@@ -67,30 +67,30 @@ class P3NativeTest {
 
 
     @Test
-    fun `small workspace created empty without p3 trees inside`() {
+    fun `small work created empty without p3 trees inside`() {
         val state = tempDir()
-        // Simulate the big install trees next to the workspace.
+        // Simulate the big install trees next to the work.
         File(state, "p3/opencode").apply { parentFile.mkdirs() }
             .writeText("binary")
         File(state, "p3/xdg/config").mkdirs()
         File(state, "p3/tmp").mkdirs()
         File(state, "p3/bin").mkdirs()
-        val workspace = P3Native.workspaceDir(state)
-        assertEquals(File(state, "p3/workspace").canonicalPath,
-            workspace.canonicalPath)
-        assertTrue(workspace.isDirectory)
-        val children = workspace.list()?.toList().orEmpty()
+        val work = P3Native.workDir(state)
+        assertEquals(File(state, "p3/work").canonicalPath,
+            work.canonicalPath)
+        assertTrue(work.isDirectory)
+        val children = work.list()?.toList().orEmpty()
         assertTrue(children.none {
             it in setOf("opencode", "xdg", "tmp", "bin", "lib") })
         // Idempotent, and a file in the way is a real error.
-        assertEquals(workspace.canonicalPath,
-            P3Native.workspaceDir(state).canonicalPath)
+        assertEquals(work.canonicalPath,
+            P3Native.workDir(state).canonicalPath)
         val blocked = tempDir()
         File(blocked, "p3").mkdirs()
-        File(blocked, "p3/workspace").writeText("not a dir")
+        File(blocked, "p3/work").writeText("not a dir")
         try {
-            P3Native.workspaceDir(blocked)
-            error("expected workspace failure")
+            P3Native.workDir(blocked)
+            error("expected work failure")
         } catch (e: P3Native.P3Error) {
             assertTrue(e.message!!.contains("not a directory"))
         }
@@ -99,15 +99,15 @@ class P3NativeTest {
     @Test
     fun `run folder maps default state dir and keeps explicit project`() {
         val state = tempDir()
-        val workspace = P3Native.workspaceDir(state)
-        // Default dispatch / no folder -> small workspace.
-        assertEquals(workspace.canonicalPath,
+        val work = P3Native.workDir(state)
+        // Default dispatch / no folder -> small work.
+        assertEquals(work.canonicalPath,
             P3Native.resolveRunFolder(state, state).canonicalPath)
-        assertEquals(workspace.canonicalPath,
+        assertEquals(work.canonicalPath,
             P3Native.resolveRunFolder(state, null).canonicalPath)
-        // The workspace itself stays the workspace.
-        assertEquals(workspace.canonicalPath,
-            P3Native.resolveRunFolder(state, workspace).canonicalPath)
+        // The work itself stays the work.
+        assertEquals(work.canonicalPath,
+            P3Native.resolveRunFolder(state, work).canonicalPath)
         // Explicit project folder is preserved as-is.
         val project = tempDir()
         assertEquals(project.canonicalPath,
@@ -115,7 +115,7 @@ class P3NativeTest {
     }
 
     @Test
-    fun `hello agents advertises small workspace folder`() {
+    fun `hello agents advertises small work folder`() {
         val state = tempDir()
         P3Native.writeStatus(state, "ready", JSONObject()
             .put("agents", org.json.JSONArray().put(JSONObject()
@@ -123,8 +123,36 @@ class P3NativeTest {
                 .put("available", true))))
         val agents = P3Native.helloAgents(state)
         assertEquals(1, agents.length())
-        assertEquals(P3Native.workspacePath(state).path,
+        assertEquals(P3Native.workPath(state).path,
             agents.getJSONObject(0).optString("folder"))
+    }
+
+
+    @Test
+    fun `manual opencode config not overwritten or bypassed`() {
+        val state = tempDir()
+        val cfg = File(state, "p3/xdg/config/opencode/opencode.json")
+        cfg.parentFile.mkdirs()
+        val manual = "{\"provider\":{\"deveco\":{\"options\":" +
+            "{\"baseURL\":\"http://127.0.0.1:17128/v2\"}," +
+            "\"models\":{\"DeepSeek-V4.1-Flash-1017\":{}}}}}"
+        cfg.writeText(manual)
+        // sandboxEnv (prepare path) must not overwrite the file.
+        val env = P3Native.sandboxEnv(emptyMap(), state)
+        assertEquals(manual, cfg.readText())
+        // Injected env config must not bypass the manual provider.
+        env.putAll(P3Native.devEcoFallbackEnv())
+        assertTrue(env.containsKey("OPENCODE_CONFIG_CONTENT"))
+        assertTrue(P3Native.preferManualProviderConfig(state, env))
+        assertTrue(!env.containsKey("OPENCODE_CONFIG_CONTENT"))
+        assertEquals(manual, cfg.readText())
+        assertTrue(P3Native.providerConfigured(state, env))
+        // Empty seeded config does not claim precedence.
+        val empty = tempDir()
+        val env2 = P3Native.sandboxEnv(emptyMap(), empty)
+        env2.putAll(P3Native.devEcoFallbackEnv())
+        assertTrue(!P3Native.preferManualProviderConfig(empty, env2))
+        assertTrue(env2.containsKey("OPENCODE_CONFIG_CONTENT"))
     }
 
     @Test
