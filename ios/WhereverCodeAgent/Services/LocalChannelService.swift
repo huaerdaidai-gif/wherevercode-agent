@@ -1054,7 +1054,7 @@ public final class LocalChannelService {
             "name": name,
             "secret": secret,
             "url_path": Self.webhookPathPrefix + webhookId,
-            "signature": "请求头 X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)",
+            "signature": "二选一：X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)；或 X-WhereverCode-Event-Id + X-WhereverCode-Timestamp + X-WhereverCode-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), \"<timestamp>.<eventId>.<body>\")（时间戳 ±300s、eventId 重放拒绝）。未签名请求一律 401 拒绝。",
             "note": "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。入帖地址为本机局域网地址加 url_path（内网服务开启时可达）。",
         ]
     }
@@ -1093,22 +1093,52 @@ public final class LocalChannelService {
     /// duplicate=true）。只写消息并走本地推送，不触发 Agent 执行。
     /// 失败抛 LocalServiceError，文案与服务端同口径；签名无效与
     /// Webhook 不存在同文案，不泄露存在性。
+    /// headers 为真实 HTTP 请求头（键已小写）：带 X-WhereverCode-*
+    /// 头时走 WebhookSigning.handleIncomingSync 验签（密钥材料同为
+    /// secretHash），覆盖缺失密钥/错误签名/超时/重放并记日志；
+    /// 未签名（两通路皆无）明确拒绝。
     public func handleInboundWebhook(
-        webhookId: String, signatureHeader: String?, body: Data
+        webhookId: String, signatureHeader: String?, body: Data,
+        headers: [String: String] = [:], now: Int? = nil
     ) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
         var sig = (signatureHeader ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if sig.lowercased().hasPrefix("sha256=") { sig = String(sig.dropFirst(7)) }
         let hook = webhooks.first { $0.id == webhookId }
-        var verified = false
-        if let hook, !sig.isEmpty {
+        // 缺失密钥（Webhook 不存在或库里无密钥哈希）：明确拒绝，
+        // 对外与签名无效同文案不泄露存在性，日志记真实原因。
+        guard let hook, !hook.secretHash.isEmpty else {
+            NSLog("[WebhookVerify] result=missing_secret webhookId=%@", webhookId)
+            throw LocalServiceError("签名无效")
+        }
+        // 未签名请求明确拒绝：两种签名通路都没有即 401，不放行。
+        let hasLegacy = !sig.isEmpty
+        let hasWhereverCode = WebhookSigning.hasWhereverCodeHeaders(headers)
+        guard hasLegacy || hasWhereverCode else {
+            NSLog("[WebhookVerify] result=unsigned_rejected webhookId=%@", webhookId)
+            throw LocalServiceError("签名无效")
+        }
+        // WhereverCode 通路：真实请求头+请求体进 handleIncomingSync
+        // 验签（时间戳窗口、eventId 原子重放登记、签名与请求体
+        // 一致性都在里面）；带了任一头就必须整套通过，不降级。
+        if hasWhereverCode {
+            let result = WebhookSigning.handleIncomingSync(
+                headers: headers, body: body, secret: hook.secretHash,
+                now: now ?? Int(clock()))
+            guard result == .ok else {
+                throw LocalServiceError("签名无效")
+            }
+        }
+        // 既有 X-Webhook-Signature 通路：带了就必须验过（与上同理，
+        // 两通路都带时两边都要过，防一通路掩盖另一通路的坏签名）。
+        if hasLegacy {
             let key = SymmetricKey(data: Data(hook.secretHash.utf8))
             let mac = HMAC<SHA256>.authenticationCode(for: body, using: key)
             let expected = mac.map { String(format: "%02x", $0) }.joined()
-            verified = Self.constantTimeEqual(expected, sig.lowercased())
-        }
-        guard let hook, verified else {
-            throw LocalServiceError("签名无效")
+            guard Self.constantTimeEqual(expected, sig.lowercased()) else {
+                NSLog("[WebhookVerify] result=bad_signature webhookId=%@", webhookId)
+                throw LocalServiceError("签名无效")
+            }
         }
         guard let parsed = try? JSONSerialization.jsonObject(with: body),
               let payload = parsed as? [String: Any] else {

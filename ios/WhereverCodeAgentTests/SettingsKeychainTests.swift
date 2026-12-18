@@ -174,4 +174,20 @@ final class SettingsKeychainTests: XCTestCase {
         let missing = await WebhookSigning.handleIncoming(headers: noSig, body: body, secret: "s3cret", now: 1100)
         XCTAssertFalse(missing)
     }
+    func testWebhookVerifyResultClassification() {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let body = Data("{\"event\":\"x\"}".utf8)
+        let headers = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "cls-1", body: body)
+        // 缺失密钥
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "", now: 1100), .missingSecret)
+        // 缺头
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: [:], body: body, secret: "s3cret", now: 1100), .missingHeaders)
+        // 超时
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1301), .expiredTimestamp)
+        // 错误签名（篡改请求体）
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: Data("x".utf8), secret: "s3cret", now: 1100), .badSignature)
+        // 正常通过后重放
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100), .ok)
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100), .replayedEvent)
+    }
 }
