@@ -197,7 +197,63 @@ class AutonomyTest {
         val (gate, log) = gate()
         assertTrue(gate.writeDecision("t1", "read_file", false) is AutonomyDecision.AutoApproved)
         assertTrue(log.listAll().isEmpty())
-        assertNull(gate.writeDecision("t1", "some_extension_tool", false))
+        // 全权模式未登记工具显式人工审批，不回落免审批（T4 双端同策略）
+        assertTrue(gate.writeDecision("t1", "some_extension_tool", false) is AutonomyDecision.NeedsUser)
+    }
+
+    // -- 双端共享白名单（T4，与 iOS 同一向量） ---------------------------
+
+    @Test
+    fun `shared allowlist exact ids only, spoofs and high risk rejected`() {
+        // 登记内的只读工具才自动批准（与 iOS 测试同一组正例）
+        for (tool in listOf("list_tasks", "read_file", "agent_channel_messages")) {
+            assertTrue(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+        assertEquals(13, AutonomyPolicy.autoApproveToolIds.size)
+        // 未登记/未知工具默认人工（不认 read.*/get.*/query.* 前缀）
+        for (tool in listOf(
+            "unknown.tool", "read.anything", "get.anything",
+            "query.anything", "search.anything", "list.anything",
+            "status.anything", "task.list", "channel.read",
+        )) {
+            assertFalse(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+        // 相似名/伪装名/变体一律拒绝：多后缀、改分隔符、大小写、空白
+        for (tool in listOf(
+            "read_files", "list_file", "read_file_backup",
+            "read.file", "read-file", "READ_FILE", "Read_File",
+            " read_file", "read_file ", "read_file.delete",
+            "list_tasks_all", "agent_channel_list_all",
+            "get_task2", "search_texts",
+        )) {
+            assertFalse(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+        // 高风险不可绕过
+        assertTrue(AutonomyPolicy.isHighRisk("token.issue"))
+        for (tool in listOf(
+            "get_secret", "read_token", "list_credentials",
+            "file.delete", "deploy_release", "exec_shell",
+        )) {
+            assertFalse(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+    }
+
+    @Test
+    fun `full mode gate auto-approves allowlisted, defers spoof and high risk`() {
+        val (gate, _) = gate()
+        // 监督模式：平台只读工具不经白名单自动放行（回落人工审批）
+        assertNull(gate.writeDecision("t1", "list_tasks", false))
+        // 设置页切全权后，后续任务同一道门立刻按新策略（实时读档位）
+        store.applyMode(AutonomyMode.FULL_AUTO)
+        assertTrue(gate.writeDecision("t2", "list_tasks", false) is AutonomyDecision.AutoApproved)
+        assertTrue(gate.writeDecision("t2", "agent_channel_messages", false) is AutonomyDecision.AutoApproved)
+        // 伪装名/高风险/未登记：全权也人工
+        for (tool in listOf("read_file_backup", "get_secret", "unknown.tool")) {
+            assertTrue(tool, gate.writeDecision("t2", tool, false) is AutonomyDecision.NeedsUser)
+        }
+        // 切回监督：后续任务恢复人工
+        store.applyMode(AutonomyMode.SUPERVISED)
+        assertNull(gate.writeDecision("t3", "list_tasks", false))
     }
 
     @Test

@@ -331,7 +331,7 @@ struct AutonomySettingsView: View {
             Section {
                 Toggle("全权模式", isOn: $autonomyFull)
                 LabeledContent("当前策略读取", value: AutonomyPolicy.shouldAutoApprove() ? "全权（自动批准）" : "监督（逐道确认）")
-                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy）；全权只自动批准明确登记的完整工具 ID 白名单内只读工具（未登记工具默认人工审批），高风险操作（删除/支付/凭证/部署/合并/执行等）不可绕过、仍人工确认。未接入：跨端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
+                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy）；全权只自动批准明确登记的完整工具 ID 白名单内只读工具（未登记工具默认人工审批），高风险操作（删除/支付/凭证/部署/合并/执行等）不可绕过、仍人工确认。Android 端同一白名单/高风险闸已接线（AutonomyPolicy + DefaultAutonomyGate，ToolRegistry 执行决策实时读 AutonomyStore，设置切换后后续任务按新策略）；未接入：跨设备云端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
                 Text("监督模式：plan 批准、派发确认、审查 verdict 每一道都等你点；全权模式：大脑总管自动批、自动派、自动采纳，返工上限 2 轮不变，超限升级给你。自动决定记在任务详情页“自动决定”里，可查可打回。")
                     .font(.caption)
                     .foregroundStyle(.secondary)

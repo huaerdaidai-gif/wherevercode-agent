@@ -118,6 +118,46 @@ object AutonomyPolicy {
     }
 
     /**
+     * 双端共享自动批准白名单（与 iOS AutonomyPolicy.autoApproveToolIds
+     * 逐字一致，T4 双端同策略）：明确登记的完整工具 ID 集合，只做
+     * 精确匹配。禁止前缀/通配：未登记工具——包括相似名、伪装名、
+     * 大小写/空白变体——默认人工审批。新增工具须双端同步登记完整
+     * ID 并确认只读无副作用；双端测试用同一组向量钉死。
+     */
+    val autoApproveToolIds: Set<String> = setOf(
+        // 工作区只读（ToolRegistry 注册表内的只读工具）
+        "read_file", "list_files", "search_text",
+        // 任务只读（TaskDispatchService 工具表）
+        "list_tasks", "get_task", "list_my_tasks", "get_delivery_diff",
+        // 频道只读（LocalPlatform 工具表）
+        "agent_channel_list", "agent_channel_messages",
+        "agent_channel_readers", "agent_channel_list_webhooks",
+        "supervision_card", "supervision_snapshot",
+    )
+
+    /**
+     * 高风险关键词（与 iOS AutonomyPolicy.highRiskKeywords 逐字一致）：
+     * 命中即不可绕过，全权模式也必须人工确认。这是白名单之外的
+     * 第二道闸：即使某工具被误登记进白名单，名字含高风险词仍不
+     * 自动批准。Android 已知写工具另走下方 L0–L4 梯子（等级授权），
+     * 不经此白名单放行。
+     */
+    val highRiskKeywords: List<String> = listOf(
+        "delete", "remove", "pay", "transfer", "credential", "token",
+        "secret", "deploy", "release", "merge", "push", "exec",
+        "shell", "write", "install", "approve", "dispatch",
+    )
+
+    fun isHighRisk(tool: String): Boolean {
+        val t = tool.lowercase()
+        return highRiskKeywords.any { t.contains(it) }
+    }
+
+    /** 精确匹配完整 ID：不折叠大小写、不去空白、不认前缀。 */
+    fun isAutoApprovable(tool: String): Boolean =
+        tool in autoApproveToolIds && !isHighRisk(tool)
+
+    /**
      * 写操作是否要用户审批（执行权限 L0–L4 的梯子）。
      *
      * - 只读永远自动：read_file / list_files / git 家读 / ask_user
