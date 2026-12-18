@@ -1544,6 +1544,10 @@ class WebSeatEngine(
             healthy = healthy,
             accepting = fresh.verificationReady && healthy,
         )
+        // Recovered: a stale failure diagnostic must not linger.
+        if (heartbeatDiagnostics.remove(seat.seatId) != null) {
+            notifyChanged()
+        }
     }
 
     private fun noteHeartbeatDiagnostic(seat: WebSeatRecord, diagnostic: String) {
