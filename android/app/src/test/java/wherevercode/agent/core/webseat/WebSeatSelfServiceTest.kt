@@ -1016,6 +1016,13 @@ class WebSeatSelfServiceTest {
         assertEquals(2, ex.getInt("rows"))
         assertEquals(2, ex.getJSONObject("anchors").getInt("srAsst"))
         assertEquals(2, ex.getJSONObject("anchors").getInt("srUser"))
+        // Negative: sr-only noise anchors are not role evidence.
+        ex = run("wcInstallDom([wcSr('Skip to content')," +
+            "wcSr('Chat history'),wcP('噪声正文332')]);")
+        assertEquals(emptyList<String>(), candidates(ex))
+        assertEquals("none", ex.getString("level"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srAsst"))
+        assertEquals(0, ex.getJSONObject("anchors").getInt("srUser"))
     }
 
     private val FAKE_DOM_JS: String = """
