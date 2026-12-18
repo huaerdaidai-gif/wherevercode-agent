@@ -845,6 +845,21 @@ class WebSeatSelfServiceTest {
         assertTrue(clearOwned.contains("focused"))
         assertTrue(clearOwned.contains("not-owned"))
         assertTrue(clearOwned.contains("326残留"))
+        // Marker lifecycle: mismatch checked before focus, so a
+        // focused-but-changed draft reports not-owned and the
+        // marker is destroyed; focused-exact keeps it.
+        assertTrue(clearOwned.indexOf("not-owned") <
+            clearOwned.indexOf("focused"))
+        assertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            "not-owned", false))
+        assertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            "empty", false))
+        assertTrue(WebSeatDraftScripts.shouldDestroyMarker(
+            "owned", true))
+        assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
+            "focused", false))
+        assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
+            "no-composer", false))
         // Claude set unchanged: row flow scripts.
         val claude = WebSeatScriptLibrary.builtinSet("claude-web")
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)

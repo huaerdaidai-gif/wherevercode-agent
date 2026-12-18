@@ -1748,6 +1748,15 @@ public enum GenericSeatScripts {
 /// cleanup. Ownership: only exact failed-ask draft clears;
 /// user/unknown draft kept. Mirror of Android clearIfOwned.
 public enum WebSeatDraftScripts {
+    /// Marker lifecycle (GPT 328 re-review): mismatch or an
+    /// empty composer destroys the marker at once, so a later
+    /// user draft that happens to match can never be cleared.
+    /// Focused-but-exact and no-composer keep it.
+    public static func shouldDestroyMarker(
+        reason: String?, cleared: Bool) -> Bool {
+        cleared || reason == "not-owned" || reason == "empty"
+    }
+
     /// Only a draft exactly matching the app-recorded failed
     /// ask may clear; unknown/user drafts are kept.
     public static func clearIfOwned(_ owned: String) -> String {
@@ -1758,7 +1767,7 @@ public enum WebSeatDraftScripts {
         return clearTemplate.replacingOccurrences(
             of: "__OWNED__", with: quoted)
     }
-    private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
+    private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
 }
 
 /// Provider-specific GPT/Gemini drivers (mirror of Android
@@ -2409,9 +2418,12 @@ public final class WebSeatSession {
             WebSeatDraftScripts.clearIfOwned(owned)),
             let data = raw.data(using: .utf8),
             let obj = try? JSONSerialization.jsonObject(with: data),
-            let dict = obj as? [String: Any],
-            (dict["cleared"] as? Bool) == true else { return }
-        failedAskDraft = nil
+            let dict = obj as? [String: Any] else { return }
+        if WebSeatDraftScripts.shouldDestroyMarker(
+            reason: dict["reason"] as? String,
+            cleared: (dict["cleared"] as? Bool) == true) {
+            failedAskDraft = nil
+        }
     }
 
     public func probeLogin() async -> Bool {
@@ -2623,7 +2635,6 @@ public final class WebSeatSession {
         let beforeLast = await lastAssistantText()
         let usersBefore = await userCountNow()
         // TYPE
-        failedAskDraft = question
         let insertRaw = await evalString(scripts.insert(question: question))
         let insertOK: Bool = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
@@ -2636,6 +2647,9 @@ public final class WebSeatSession {
                 phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
                 health: await healthSummary())
         }
+        // Register ownership only after insert readback ok:
+        // a failed insert leaves no marker (GPT 328 re-review).
+        failedAskDraft = question
         trace("TYPE", "typed \(question.count) chars")
         // SEND — poll for an enabled send button; the synthetic
         // Enter event is only the fallback (iOS has no native key
@@ -2764,7 +2778,6 @@ public final class WebSeatSession {
         // one of the confirm signals.
         let beforePath = beforeSnap.flatMap { URL(string: $0.href)?.path } ?? ""
         // TYPE
-        failedAskDraft = question
         let insertRaw = await evalString(scripts.insert(question: question))
         let insertOK: Bool = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
@@ -2777,6 +2790,9 @@ public final class WebSeatSession {
                 phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
                 health: await healthSummary())
         }
+        // Register ownership only after insert readback ok:
+        // a failed insert leaves no marker (GPT 328 re-review).
+        failedAskDraft = question
         // SEND
         var clicked = false
         for _ in 0..<10 {

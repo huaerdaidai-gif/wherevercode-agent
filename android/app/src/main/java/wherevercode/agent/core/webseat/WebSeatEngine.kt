@@ -237,8 +237,12 @@ class WebSeatSession(
         val raw = evalString(WebSeatDraftScripts.clearIfOwned(owned)) ?: return
         try {
             val obj = JSONObject(raw)
-            if (obj.optBoolean("cleared", false)) {
+            val cleared = obj.optBoolean("cleared", false)
+            if (WebSeatDraftScripts.shouldDestroyMarker(
+                    obj.optString("reason", ""), cleared)) {
                 failedAskDraft = null
+            }
+            if (cleared) {
                 Log.i(TAG, "clearResidualDraft: cleared owned " +
                     obj.optInt("before", 0) + " chars")
             }
@@ -487,7 +491,6 @@ class WebSeatSession(
 
             // TYPE：可见输入框 + 选区置末尾 + insertText，读回核对。
             phase = "TYPE"
-            failedAskDraft = question
             val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
@@ -497,6 +500,12 @@ class WebSeatSession(
             }
             if (!ins.optBoolean("ok", false)) {
                 throw WebSeatException("打字未生效（$insRaw）。")
+            }
+            // Register ownership only after insert readback ok
+            // (exact when the driver reports it): a failed insert
+            // must leave no marker behind (GPT 328 re-review).
+            if (!ins.has("exact") || ins.optBoolean("exact", false)) {
+                failedAskDraft = question
             }
             trace("typed ${ins.optInt("typed", 0)} chars")
 
@@ -707,7 +716,6 @@ class WebSeatSession(
             val beforePath = beforeSnap?.path ?: ""
 
             phase = "TYPE"
-            failedAskDraft = question
             val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
@@ -717,6 +725,12 @@ class WebSeatSession(
             }
             if (!ins.optBoolean("ok", false)) {
                 throw WebSeatException("打字未生效（$insRaw）。")
+            }
+            // Register ownership only after insert readback ok
+            // (exact when the driver reports it): a failed insert
+            // must leave no marker behind (GPT 328 re-review).
+            if (!ins.has("exact") || ins.optBoolean("exact", false)) {
+                failedAskDraft = question
             }
 
             phase = "SEND"
