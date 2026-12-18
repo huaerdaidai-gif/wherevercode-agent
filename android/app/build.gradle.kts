@@ -310,3 +310,4 @@ dependencies {
     testImplementation("org.mozilla:rhino:1.8.1")
 }
 // Claude round2: Rhino fixture dependency above is test-only.
+// Generated seat scripts avoid for-of (Rhino fixture compat).
