@@ -304,4 +304,6 @@ dependencies {
     // classpath only has stubs that throw RuntimeException ("Stub!").
     // testImplementation only — the APK keeps using the framework copy.
     testImplementation("org.json:json:20240303")
+    // B2: Rhino real-behaviour fixture for Doubao extract JS.
+    testImplementation("org.mozilla:rhino:1.8.1")
 }
