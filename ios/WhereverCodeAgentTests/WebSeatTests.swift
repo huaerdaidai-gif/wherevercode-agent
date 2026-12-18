@@ -1661,6 +1661,44 @@ final class WebSeatCustomSiteTests: XCTestCase {
         XCTAssertEqual(WebSeatPresets.identify(
             URL(string: "https://yuanbao.tencent.com/")!)?.region, "中国")
     }
+
+    func testPresetHostsUniqueAndIdentifyLongestHostWins() {
+        XCTAssertEqual(WebSeatPresets.all.count, 27)
+        XCTAssertEqual(Set(WebSeatPresets.all.map(\.providerId)).count, 27)
+        let hosts = WebSeatPresets.all.flatMap(\.hosts)
+        XCTAssertEqual(hosts.count, Set(hosts).count,
+                       "duplicate declared host")
+        for preset in WebSeatPresets.all {
+            for host in preset.hosts {
+                XCTAssertEqual(
+                    WebSeatPresets.identify(
+                        URL(string: "https://\(host)/")!)?.providerId,
+                    preset.providerId, host)
+            }
+        }
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://chat.z.ai/")!)?.providerId,
+            "zhipu-global")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://z.ai/")!)?.providerId, "zhipu-global")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://sub.chat.z.ai/")!)?.providerId,
+            "zhipu-global")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://chatglm.cn/")!)?.providerId, "zhipu")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://www.chatglm.cn/")!)?.providerId, "zhipu")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://chat.deepseek.com/")!)?.providerId,
+            "deepseek")
+        XCTAssertNil(WebSeatPresets.identify(
+            URL(string: "https://chat.z.ai.evil.example/")!))
+        XCTAssertEqual(WebSeatPresets.dedicatedProviderIds.count, 9)
+        XCTAssertEqual(WebSeatPresets.genericProviderIds.count, 18)
+        XCTAssertTrue(WebSeatPresets.all.filter {
+            !["claude", "gemini", "gpt"].contains($0.providerId)
+        }.allSatisfy { $0.verificationLevel != "verified" })
+    }
 }
 
 // MARK: - Generic driver (picker + script contracts)

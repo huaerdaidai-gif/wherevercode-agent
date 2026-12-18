@@ -352,7 +352,7 @@ public enum WebSeatPresets {
               mentionHandles: ["@Sakana Chat（网页版）", "@sakana-web", "@Sakana Chat"],
               connectorVerified: false, region: "日本", verificationLevel: "first_batch_unverified"),
         .init(providerId: "zhipu", name: "智谱清言",
-              hosts: ["chatglm.cn", "www.chatglm.cn", "z.ai"],
+              hosts: ["chatglm.cn", "www.chatglm.cn"],
               entryURL: URL(string: "https://chatglm.cn/")!,
               seatId: "zhipu-web",
               mentionHandles: ["@智谱清言（网页版）", "@zhipu-web", "@智谱清言"],
@@ -416,6 +416,18 @@ public enum WebSeatPresets {
         "doubao", "deepseek", "qwen", "kimi",
     ]
 
+    /// The other 18 presets run the generic driver. Verification
+    /// status (real-device login/send/extract/complete gates):
+    /// dedicated 9 — claude/gemini/gpt verified; grok/muse/doubao/
+    /// deepseek/qwen/kimi NOT_RUN. Generic 18 — meta/copilot/
+    /// perplexity/poe/mistral/huggingchat/falcon/sarvam/sakana/
+    /// zhipu/wenxin/yuanbao/minimax/xinghuo/stepfun/qwen-global/
+    /// kimi-global/zhipu-global, all NOT_RUN. Catalog presence is
+    /// never proof of a working seat.
+    public static var genericProviderIds: Set<String> {
+        Set(all.map(\.providerId)).subtracting(dedicatedProviderIds)
+    }
+
     public static func canonicalName(providerId: String) -> String? {
         switch providerId.lowercased() {
         case "claude": return "Claude"
@@ -433,9 +445,14 @@ public enum WebSeatPresets {
 
     public static func identify(_ url: URL) -> WebSeatPreset? {
         guard let host = url.host?.lowercased() else { return nil }
-        return all.first { preset in
-            preset.hosts.contains { host == $0 || host.hasSuffix("." + $0) }
-        }
+        // Longest declared host wins, so an overlapping subdomain
+        // (chat.z.ai) resolves to its own preset, never to the
+        // preset that merely declares the parent domain (z.ai).
+        return all.flatMap { preset in
+            preset.hosts
+                .filter { host == $0 || host.hasSuffix("." + $0) }
+                .map { (preset, $0.count) }
+        }.max { $0.1 < $1.1 }?.0
     }
 
     public static func stableSeatId(url: URL, accountLabel: String) -> String {

@@ -1424,7 +1424,7 @@ object WebSeatPresets {
             listOf("@Sakana Chat（网页版）", "@sakana-web", "@Sakana Chat"),
             region = "日本", verificationLevel = "first_batch_unverified"),
         WebSeatPreset("zhipu", "智谱清言",
-            listOf("chatglm.cn", "www.chatglm.cn", "z.ai"),
+            listOf("chatglm.cn", "www.chatglm.cn"),
             "https://chatglm.cn/", "zhipu-web",
             listOf("@智谱清言（网页版）", "@zhipu-web", "@智谱清言"),
             region = "中国"),
@@ -1479,6 +1479,17 @@ object WebSeatPresets {
         "doubao", "deepseek", "qwen", "kimi",
     )
 
+    /** The other 18 presets run the generic driver. Verification
+     * status (real-device login/send/extract/complete gates):
+     * dedicated 9 — claude/gemini/gpt verified; grok/muse/doubao/
+     * deepseek/qwen/kimi NOT_RUN. Generic 18 — meta/copilot/
+     * perplexity/poe/mistral/huggingchat/falcon/sarvam/sakana/
+     * zhipu/wenxin/yuanbao/minimax/xinghuo/stepfun/qwen-global/
+     * kimi-global/zhipu-global, all NOT_RUN. Catalog presence is
+     * never proof of a working seat. */
+    val GENERIC_PROVIDER_IDS: Set<String>
+        get() = ALL.map { it.providerId }.toSet() - DEDICATED_PROVIDER_IDS
+
     fun canonicalName(providerId: String): String? =
         when (providerId.lowercase()) {
             "claude" -> "Claude"
@@ -1499,9 +1510,13 @@ object WebSeatPresets {
         } catch (e: Exception) {
             null
         } ?: return null
-        return ALL.firstOrNull { preset ->
-            preset.hosts.any { host == it || host.endsWith(".$it") }
-        }
+        // Longest declared host wins, so an overlapping subdomain
+        // (chat.z.ai) resolves to its own preset, never to the
+        // preset that merely declares the parent domain (z.ai).
+        return ALL.flatMap { preset ->
+            preset.hosts.filter { host == it || host.endsWith(".$it") }
+                .map { preset to it.length }
+        }.maxByOrNull { it.second }?.first
     }
 
     fun origin(url: String): String {
