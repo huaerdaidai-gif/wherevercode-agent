@@ -1607,6 +1607,9 @@ object SiteSeatScripts {
         val gemini: Boolean,
         val users: String = "",
         val rows: String = "",
+        // Row body selector for wcRowText; provider-scoped so
+        // Claude-only blocks never leak into other seats.
+        val rowText: String = ".markdown, .prose",
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1633,6 +1636,7 @@ object SiteSeatScripts {
             gemini = false,
             users = "[data-testid=\"user-message\"]",
             rows = "[data-testid=\"assistant-message\"]",
+            rowText = "[class*=\"standard-markdown\"], .markdown, .prose",
         )
         "grok" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
@@ -1709,7 +1713,7 @@ object SiteSeatScripts {
            spaces below, a line comment would comment out the
            whole script (327 SyntaxError, seat never healthy). */
         const wcRowText = row => {
-          const md = row.querySelector('[class*="standard-markdown"], .markdown, .prose');
+          const md = row.querySelector(${jsList(listOf(spec.rowText))}[0]);
           const mt = md ? (md.innerText || '').trim() : '';
           if (mt) return mt;
           const parts = [];
