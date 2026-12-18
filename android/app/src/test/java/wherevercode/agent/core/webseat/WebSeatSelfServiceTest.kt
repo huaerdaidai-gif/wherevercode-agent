@@ -914,6 +914,37 @@ class WebSeatSelfServiceTest {
             "focused", false))
         assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
             "no-composer", false))
+
+    @Test
+    fun doubaoScriptsCarryReceiveRowExtractCriteria() {
+        // f9143f50 negative fixtures (script-shape level;
+        // real-device DOM probe still NOT_RUN): user,
+        // history, thinking/tool and footer markdown must
+        // never become candidates, and a zero-candidate
+        // page stays level=none instead of guessing.
+        val doubao = SiteSeatScripts.scriptSet("doubao")
+        assertTrue(doubao.extract.contains("receive_message"))
+        assertTrue(doubao.extract.contains("message_text_content"))
+        assertTrue(doubao.confirm.contains("send_message"))
+        assertTrue(doubao.extract.contains("users: wcUsers()"))
+        assertTrue(doubao.extract.contains("rows: wcRows()"))
+        assertTrue(doubao.extract.contains("wcTextSel"))
+        assertTrue(doubao.extract.contains("if (wcTextSel) return out;"))
+        assertTrue(doubao.extract.contains("停止生成"))
+        // No unscoped markdown fallback left in the spec:
+        // replies are scoped inside the receive row.
+        assertFalse(doubao.extract.contains(
+            "[class*=\"markdown-body\" i]"))
+        assertFalse(doubao.extract.contains(
+            "[data-testid*=\"message\" i]"))
+        // Other providers never carry Doubao selectors.
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        assertFalse(gpt.extract.contains("receive_message"))
+        assertFalse(gpt.extract.contains("message_text_content"))
+        val gemini = SiteSeatScripts.scriptSet("gemini")
+        assertFalse(gemini.extract.contains("receive_message"))
+    }
+
         // Claude set unchanged: row flow scripts.
         val claude = WebSeatScriptLibrary.builtinSet("claude-web")
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
