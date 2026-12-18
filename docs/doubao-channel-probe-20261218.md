@@ -15,11 +15,14 @@ CI 绿报审，不合 main，不出包；真机闭环才算通。
 ```
 
 - rows = `[data-testid="receive_message"]`
-- text = `[data-testid="message_text_content"]`（行内正文，只取此后代）
+- text = `[data-testid="message_text_content"]`（行内正文，只取此后代；
+  节点缺失或正文空时行文本为空，不回退 .markdown/TreeWalker 捞
+  thinking/tool/其他行内文本）
 - replies = receive 行内的 message_text_content（收窄，不再用未收窄的
   `[class*="markdown-body"]`，用户/历史/页脚 markdown 不成候选）
 - users = `[data-testid="send_message"]`（对称标记，**待真机探针证实**；
-  缺失时 users=0，confirm 回退 composer/blocks/path，不误报用户行）
+  缺失时 users=0 严格返回，不回退 data-turn/conversation-turn/SR
+  猜测；confirm 回退 composer/blocks/path，不误报用户行）
 - stop = 停止生成/停止 aria-label、role=button 停止、data-testid stop
 - 完成判定沿用通用引擎：stop 不可见且候选文本连续稳定 >=2 轮才 SETTLED，
   流式半截不交付；text 选择器存在时零候选直接 level=none，
@@ -28,7 +31,7 @@ CI 绿报审，不合 main，不出包；真机闭环才算通。
 `data-show-indicator` 在 message_text_content 上出现过（值为 false 的
 完成态样本）；语义未证实，本轮不作 stop 判据，列入探针待核项。
 
-## 负例清单（双端脚本形状断言已覆盖，真机行为待探针）
+## 负例清单（双端形状断言 + iOS 真 DOM 夹具，真机行为待探针）
 
 1. user：send 行文本不得进入 candidates（replies 只在 receive 内）。
 2. history：旧 receive 行只作 before 基线，新行靠 rows 增量挑选。
@@ -51,5 +54,8 @@ aria、文本长度），猜测夹具标注且不作验收。
 ## 双端对齐
 
 Android `WebSeat.kt` 与 iOS `WebSeat.swift` 的 SiteSeatScripts 同步：
-Spec 新增 text 字段、豆包 Spec、wcTextSel 行内取文、零候选不猜守卫；
-负例断言在 Android WebSeatSelfServiceTest 与 iOS WebSeatTests。
+Spec 新增 text 字段、豆包 Spec、wcTextSel 严格行内取文、显式 users
+严格计数、零候选不猜守卫；完成判定双端同口径
+`!pickEmpty && !stopVisible && stable>=2`。负例断言在 Android
+WebSeatSelfServiceTest 与 iOS WebSeatTests，iOS 另有 WKWebView
+真 DOM 夹具（缺失/空 text、send_message 缺失、stop 可见）。
