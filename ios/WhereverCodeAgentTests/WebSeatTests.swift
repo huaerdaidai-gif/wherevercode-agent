@@ -2010,6 +2010,7 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(doubao.extract.contains("receive_message"))
         XCTAssertTrue(doubao.extract.contains("message_text_content"))
         XCTAssertTrue(doubao.confirm.contains("send_message"))
+        XCTAssertTrue(doubao.confirm.contains("receive_message"))
         XCTAssertTrue(doubao.extract.contains("users: wcUsers()"))
         XCTAssertTrue(doubao.extract.contains("rows: wcRows()"))
         XCTAssertTrue(doubao.extract.contains("wcTextSel"))
