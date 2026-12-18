@@ -1100,6 +1100,28 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["level"] as? String, "sr")
     }
 
+
+    func testStageBProbeExtractGeminiDoubaoGeneric() async throws {
+        // Gemini rows/users positive markers
+        var web = try await loadedWebView("<html><body><main><user-query>问G</user-query><model-response><message-content>答G332</message-content></model-response></main></body></html>")
+        var ex = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "gemini-web").extract)
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)"); XCTAssertEqual(ex["users"] as? Int, 1, "\(ex)")
+        XCTAssertTrue(((ex["candidates"] as? [String]) ?? []).contains("答G332"), "\(ex)")
+        // Doubao known message_text_content/flow-markdown-body
+        try await load("<html><body><main><div data-testid=\"message_text_content\"><div class=\"flow-markdown-body\">答豆332</div></div></main></body></html>", into: web)
+        ex = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "doubao-web").extract)
+        XCTAssertTrue(((ex["candidates"] as? [String]) ?? []).contains("答豆332"), "\(ex)")
+        // Generic: sr segment only, user never picked; no sr => none zero
+        try await load("<html><body><main><h5 class=\"sr-only\">You said:</h5><p>用户332</p><h6 class=\"sr-only\">Claude said:</h6><p>通用答332</p></main></body></html>", into: web)
+        ex = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "generic-web").extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["通用答332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr"); XCTAssertEqual(ex["users"] as? Int, 1)
+        try await load("<html><body><main><p>只有段落332</p></main></body></html>", into: web)
+        ex = try await evalJSON(web, WebSeatScriptLibrary.builtinSet(driverId: "generic-web").extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor

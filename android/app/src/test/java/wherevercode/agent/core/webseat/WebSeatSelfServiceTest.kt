@@ -914,6 +914,19 @@ class WebSeatSelfServiceTest {
             "focused", false))
         assertFalse(WebSeatDraftScripts.shouldDestroyMarker(
             "no-composer", false))
+        // 332 stageB probe: gemini rows/users, doubao known
+        // structure, generic sr-only with level/anchors diag.
+        val gemini332 = WebSeatScriptLibrary.builtinSet("gemini-web")
+        assertTrue(gemini332.extract.contains("model-response"))
+        assertTrue(gemini332.extract.contains("user-query"))
+        val doubao332 = WebSeatScriptLibrary.builtinSet("doubao-web")
+        assertTrue(doubao332.extract.contains("message_text_content"))
+        assertTrue(doubao332.extract.contains("flow-markdown-body"))
+        val generic332 = WebSeatScriptLibrary.builtinSet("generic-web")
+        assertTrue(generic332.extract.contains("wcSrSegments"))
+        assertTrue(generic332.extract.contains("level: wcLevel"))
+        assertTrue(generic332.extract.contains("anchors: wcA"))
+        assertFalse(generic332.extract.contains("main.querySelectorAll('p, li"))
         // Claude set unchanged: row flow scripts.
         val claude = WebSeatScriptLibrary.builtinSet("claude-web")
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
