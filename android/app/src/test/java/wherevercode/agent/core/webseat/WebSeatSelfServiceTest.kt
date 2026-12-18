@@ -793,23 +793,22 @@ class WebSeatSelfServiceTest {
             poll = 7, rows = 0, candidates = 0,
             lastCandidateLength = 0, picked = false,
             stopVisible = true, stable = 0,
-            href = "https://chatgpt.com/c/x",
             decision = WebSeatAskPolicy.ExtractDecision.WAIT)
         assertEquals(
             "extractDiag poll=7 rows=0 candidates=0 " +
                 "lastCandidateLength=0 picked=false " +
                 "stopVisible=true stable=0 " +
-                "href=https://chatgpt.com/c/x extractDecision=WAIT", d)
+                "extractDecision=WAIT", d)
         assertTrue(WebSeatAskPolicy.extractDiag(
-            20, 3, 1, 9, true, false, 2, "h",
+            20, 3, 1, 9, true, false, 2,
             WebSeatAskPolicy.ExtractDecision.SETTLED)
             .endsWith("extractDecision=SETTLED"))
         assertTrue(WebSeatAskPolicy.extractDiag(
-            20, 0, 0, 0, false, false, 0, "h",
+            20, 0, 0, 0, false, false, 0,
             WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED)
             .endsWith("extractDecision=STRUCTURE_CHANGED"))
         assertTrue(WebSeatAskPolicy.extractDiag(
-            300, 1, 1, 4, true, true, 0, "h",
+            300, 1, 1, 4, true, true, 0,
             WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN)
             .endsWith("extractDecision=TIMEOUT_UNKNOWN"))
     }
