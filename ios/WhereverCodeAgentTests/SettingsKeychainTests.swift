@@ -156,4 +156,22 @@ final class SettingsKeychainTests: XCTestCase {
         let results = await [a, b]
         XCTAssertEqual(results.filter { $0 }.count, 1)
     }
+    func testWebhookSignedSendReceiveEndToEnd() async {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let body = Data("{\"event\":\"test_notification\"}".utf8)
+        // 发送端生成签名头 -> 接收端从请求头验签登记，闭环
+        let headers = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "e2e-1", body: body)
+        XCTAssertNotNil(headers["X-WhereverCode-Signature"])
+        let ok = await WebhookSigning.handleIncoming(headers: headers, body: body, secret: "s3cret", now: 1100)
+        XCTAssertTrue(ok)
+        // 重放同一请求拒绝
+        let replay = await WebhookSigning.handleIncoming(headers: headers, body: body, secret: "s3cret", now: 1100)
+        XCTAssertFalse(replay)
+        // 篡改 body 拒绝；缺签名头拒绝
+        let tampered = await WebhookSigning.handleIncoming(headers: headers, body: Data("x".utf8), secret: "s3cret", now: 1100)
+        XCTAssertFalse(tampered)
+        var noSig = headers; noSig.removeValue(forKey: "X-WhereverCode-Signature")
+        let missing = await WebhookSigning.handleIncoming(headers: noSig, body: body, secret: "s3cret", now: 1100)
+        XCTAssertFalse(missing)
+    }
 }

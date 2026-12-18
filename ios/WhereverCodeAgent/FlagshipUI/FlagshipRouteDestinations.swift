@@ -2587,7 +2587,7 @@ private struct AddAgentSheet: View {
     }
 
     /// 平台 Agent 专区「发一条测试通知」：与安卓 PlatformWebhookTester 同款
-    /// 载荷与结论口径；iOS 表单只存签名密钥引用名、无密钥值，故本次不签名并如实注明。
+    /// 载荷与结论口径；填密钥引用名时从钥匙串取密钥值真签名，取不到不发送。
     private func sendWebhookTest() {
         let hook = formWebhookUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hook.isEmpty else { webhookTestStatus = "请先填 webhook 地址。"; return }
@@ -2605,14 +2605,32 @@ private struct AddAgentSheet: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-WhereverCode-Event-Id")
-        req.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-WhereverCode-Timestamp")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        let eventId = UUID().uuidString
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        req.httpBody = body
+        // 签名发送：填了密钥引用名就必须从钥匙串取密钥值签名；
+        // 取不到如实报错且不发送，绝不冒充已签名。
+        let secretRef = formWebhookSecretRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        var signed = false
+        if !secretRef.isEmpty {
+            guard let secret = try? KeychainStore(account: secretRef).loadToken(), !secret.isEmpty else {
+                webhookTestStatus = "签名密钥引用名「\(secretRef)」在钥匙串里没有密钥值，未发送（不冒充已签名）。"
+                return
+            }
+            for (k, v) in WebhookSigning.signedHeaders(secret: secret, timestamp: timestamp, eventId: eventId, body: body) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            signed = true
+        } else {
+            req.setValue(eventId, forHTTPHeaderField: "X-WhereverCode-Event-Id")
+            req.setValue(String(timestamp), forHTTPHeaderField: "X-WhereverCode-Timestamp")
+        }
         // 定格为 let 再进 Task：var 被并发闭包捕获在新工具链的严格
         // 并发检查下是编译错误（reference to captured var in
         // concurrently-executing code），会打挂 Debug 模拟器构建。
         let request = req
-        let unsignedNote = formWebhookSecretRef.isEmpty ? "" : "（本机只存签名密钥引用名、无密钥值，本次未签名）"
+        let unsignedNote = signed ? "（已带 X-WhereverCode-Signature 签名头；HTTP 2xx 只证明端点可达，不证明对方验签成功）" : "（未填签名密钥引用名，本次未签名）"
         Task {
             do {
                 let (data, resp) = try await URLSession.shared.data(for: request)
@@ -10113,9 +10131,23 @@ public enum WebhookSigning {
         for i in a.indices { diff |= a[i] ^ b[i] }
         return diff == 0
     }
+    /// 发送端签名头：与验签同一约定，发送路径必须带此头。
+    public static func signedHeaders(secret: String, timestamp: Int, eventId: String, body: Data) -> [String: String] {
+        ["X-WhereverCode-Event-Id": eventId,
+         "X-WhereverCode-Timestamp": String(timestamp),
+         "X-WhereverCode-Signature": signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)]
+    }
     /// 真实请求接入：验签+原子重放登记，失败拒绝（返回 false 不处理）。
     public static func handleIncoming(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) async -> Bool {
         await WebhookReplayStore.shared.verifyAndRegister(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now)
+    }
+    /// 接收端入口：从真实请求头解析三头后验签+重放登记；缺头/坏时间戳直接拒绝。
+    public static func handleIncoming(headers: [String: String], body: Data, secret: String, now: Int) async -> Bool {
+        let lower = Dictionary(uniqueKeysWithValues: headers.map { ($0.key.lowercased(), $0.value) })
+        guard let eventId = lower["x-wherevercode-event-id"], !eventId.isEmpty,
+              let tsRaw = lower["x-wherevercode-timestamp"], let ts = Int(tsRaw),
+              let sig = lower["x-wherevercode-signature"], !sig.isEmpty else { return false }
+        return await handleIncoming(secret: secret, timestamp: ts, eventId: eventId, body: body, signature: sig, now: now)
     }
 }
 
