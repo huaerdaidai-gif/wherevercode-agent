@@ -785,6 +785,9 @@ class WebSeatSession(
             var stable = 0
             var emptyStreak = 0
             var href = want
+            // 329-R2: include the last count-only observation in the
+            // failure notice; Logcat alone is not a reliable field channel.
+            var lastExtractDiag = "extractDiag state=not_started"
             // Slow generation waits (stop visible); a partial
             // reply is never returned as final (326).
             for (poll in 1..WebSeatAskPolicy.EXTRACT_MAX_POLLS) {
@@ -816,7 +819,7 @@ class WebSeatSession(
                     emptyStreak = emptyStreak,
                     poll = poll,
                 )
-                Log.i(TAG, WebSeatAskPolicy.extractDiag(
+                lastExtractDiag = WebSeatAskPolicy.extractDiag(
                     poll = poll,
                     rows = snap?.rows ?: -1,
                     candidates = snap?.candidates?.size ?: -1,
@@ -827,7 +830,8 @@ class WebSeatSession(
                     stable = stable,
                     href = href,
                     decision = decision,
-                ))
+                )
+                Log.w(TAG, "329-R2 $lastExtractDiag")
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
@@ -838,10 +842,10 @@ class WebSeatSession(
                     }
                     WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED ->
                         throw WebSeatException(
-                            "页面结构变化：已确认提交，但抽不到回复行（选择器失效）。")
+                            "页面结构变化：已确认提交，但抽不到回复行（选择器失效）。$lastExtractDiag")
                     WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN ->
                         throw WebSeatException(
-                            "等待回复超时（结果未知，不发半成品）。")
+                            "等待回复超时（结果未知，不发半成品）。$lastExtractDiag")
                     WebSeatAskPolicy.ExtractDecision.WAIT -> Unit
                 }
             }
