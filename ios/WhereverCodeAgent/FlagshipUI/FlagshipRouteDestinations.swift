@@ -2604,6 +2604,8 @@ private struct AddAgentSheet: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-WhereverCode-Event-Id")
+        req.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-WhereverCode-Timestamp")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         // 定格为 let 再进 Task：var 被并发闭包捕获在新工具链的严格
         // 并发检查下是编译错误（reference to captured var in
@@ -8603,7 +8605,7 @@ public struct AccountSettingsView: View {
 
                 settingsRouteButton(title: "跨端同步", systemImage: "arrow.triangle.2.circlepath", routeId: "sync")
 
-                settingsRouteButton(title: "备份与恢复", systemImage: "arrow.counterclockwise", routeId: "recovery")
+                settingsRouteButton(title: "备份与恢复（待开发）", systemImage: "arrow.counterclockwise", routeId: "recovery")
 
                 settingsRouteButton(title: "用量与预算", systemImage: "chart.bar", routeId: "usage")
             } header: { Text("账户").textCase(nil) }
@@ -8632,7 +8634,7 @@ public struct AccountSettingsView: View {
 
                 settingsRouteButton(title: "长期记忆", systemImage: "brain", routeId: "memory")
 
-                settingsRouteButton(title: "项目上下文规则", systemImage: "doc.text", routeId: "context")
+                settingsRouteButton(title: "项目上下文规则（待开发）", systemImage: "doc.text", routeId: "context")
 
                 NavigationLink {
                     WorkspaceSettingsView()
@@ -8640,7 +8642,7 @@ public struct AccountSettingsView: View {
                     Label("工作区", systemImage: "folder")
                 }
 
-                settingsRouteButton(title: "Agent 偏好与技能", systemImage: "sparkles.rectangle.stack", routeId: "personas")
+                settingsRouteButton(title: "Agent 偏好与技能（待开发）", systemImage: "sparkles.rectangle.stack", routeId: "personas")
 
                 Button {
                     darkMode.toggle()
@@ -9019,7 +9021,8 @@ private struct ConsoleSystemSubScreen: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("前往任务中心") { onNavigateRoute("tasks") }
-                } header: { Text("任务暂停、恢复与回滚").textCase(nil) }
+                Text("备份与恢复待开发：当前页仅任务暂停说明，无备份/恢复功能。").font(.caption).foregroundStyle(.secondary)
+                } header: { Text("任务暂停、恢复与回滚（备份恢复待开发）").textCase(nil) }
             case "baseline":
                 Section {
                     LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 71")
@@ -9238,7 +9241,8 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                         Text("当长对话超出容量上限时，自动压缩早期对话并保留关键结论。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                    } header: { Text("上下文容量与自动压缩").textCase(nil) }
+                    Text("项目上下文规则待开发：当前仅容量说明，无规则编辑。").font(.caption).foregroundStyle(.secondary)
+                    } header: { Text("上下文容量与自动压缩（规则编辑待开发）").textCase(nil) }
                 case "research":
                     Section {
                         TextField("输入检索词…", text: $searchQuery)
