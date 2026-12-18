@@ -470,7 +470,7 @@ final class DmMiddleGptPresentationTests: XCTestCase {
     // MARK: - Profile store (设置 T1 个人资料保存)
 
     func testProfileStoreDefaultsEmptyAndRoundTrips() throws {
-        let data = try makeData()
+        let data = try LocalData.inMemory()
         let store = ProfileStore(kv: data.kv)
         XCTAssertEqual(try store.load(), UserProfile())
         try store.save(nickname: "  sunny  ", email: " sunny@example.com ")
