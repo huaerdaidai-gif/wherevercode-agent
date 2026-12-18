@@ -3,6 +3,7 @@
 // Web seat (chat mode): trigger gate discipline, mention
 // stripping, reply chunking, login probe heuristic and the Claude
 // page-script contract. Pure logic only; no WebView, no network.
+// Round2: strictRowText negative fixtures live below.
 
 import Foundation
 import JavaScriptCore
