@@ -9,7 +9,7 @@ import org.mozilla.javascript.Context
 import org.mozilla.javascript.ScriptableObject
 
 /**
- * B2 (4bf3312d): Android Rhino real-behaviour fixture for the
+ * B2/B3 (4bf3312d): Android Rhino real-behaviour fixture for the
  * Doubao extract script — the generated JS actually runs against
  * a minimal DOM (selector engine below), mirroring the iOS
  * WKWebView fixture testDoubaoExtractStrictInRealDOM. Covers
