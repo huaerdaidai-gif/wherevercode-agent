@@ -1013,6 +1013,8 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(cands.contains("真机问题330"))
         XCTAssertGreaterThanOrEqual(extract["users"] as? Int ?? 0, 1)
         XCTAssertGreaterThanOrEqual(extract["rows"] as? Int ?? 0, 1)
+        XCTAssertFalse((extract["level"] as? String ?? "").isEmpty, "\(extract)")
+        XCTAssertNotNil(extract["anchors"] as? [String: Any], "\(extract)")
     }
 
     /// 330r6 JS 漏项夹具：sr-only 英文标签、data-role 容器。
