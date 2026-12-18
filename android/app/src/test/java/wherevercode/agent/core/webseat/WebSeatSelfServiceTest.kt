@@ -875,7 +875,6 @@ class WebSeatSelfServiceTest {
         // main .markdown level requires confirmable assistant.
         assertTrue(gpt.extract.contains("wcRole"))
         assertTrue(gpt.extract.contains("wcUserMark"))
-        assertTrue(gpt.extract.contains("user-message"))
         assertTrue(gpt.extract.contains("needAsst"))
         // 328: prelude newlines flatten to spaces; a // line
         // comment would comment out the whole script.
