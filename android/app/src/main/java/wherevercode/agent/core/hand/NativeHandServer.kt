@@ -955,7 +955,7 @@ class NativeHandServer(
                         "添加并设为当前模型，再重新派发。")
                 }
                 // Default folder (state dir) executes in the small
-                // workspace; an explicitly authorized project folder
+                // work dir; an explicitly authorized project folder
                 // is preserved. Process cwd, authorized folder and
                 // session/new cwd all use this one resolved folder.
                 val runFolder = P3Native.resolveRunFolder(stateDir, File(folder))
