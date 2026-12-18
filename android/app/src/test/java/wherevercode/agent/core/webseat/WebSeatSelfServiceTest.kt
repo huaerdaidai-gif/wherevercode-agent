@@ -786,6 +786,35 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun extractDiagFieldsNoText() {
+        // 329: every GPT field present, decision named, and
+        // no reply text can appear (lengths only).
+        val d = WebSeatAskPolicy.extractDiag(
+            poll = 7, rows = 0, candidates = 0,
+            lastCandidateLength = 0, picked = false,
+            stopVisible = true, stable = 0,
+            href = "https://chatgpt.com/c/x",
+            decision = WebSeatAskPolicy.ExtractDecision.WAIT)
+        assertEquals(
+            "extractDiag poll=7 rows=0 candidates=0 " +
+                "lastCandidateLength=0 picked=false " +
+                "stopVisible=true stable=0 " +
+                "href=https://chatgpt.com/c/x extractDecision=WAIT", d)
+        assertTrue(WebSeatAskPolicy.extractDiag(
+            20, 3, 1, 9, true, false, 2, "h",
+            WebSeatAskPolicy.ExtractDecision.SETTLED)
+            .endsWith("extractDecision=SETTLED"))
+        assertTrue(WebSeatAskPolicy.extractDiag(
+            20, 0, 0, 0, false, false, 0, "h",
+            WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED)
+            .endsWith("extractDecision=STRUCTURE_CHANGED"))
+        assertTrue(WebSeatAskPolicy.extractDiag(
+            300, 1, 1, 4, true, true, 0, "h",
+            WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN)
+            .endsWith("extractDecision=TIMEOUT_UNKNOWN"))
+    }
+
+    @Test
     fun claimOutcomeNeverHandsOverSubmitted() {
         assertEquals("submitted_unknown",
             WebSeatAskPolicy.claimOutcome(true, 1))
