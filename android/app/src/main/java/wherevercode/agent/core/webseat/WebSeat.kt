@@ -1179,7 +1179,8 @@ object WebSeatAskPolicy {
         poll: Int,
         maxPolls: Int = EXTRACT_MAX_POLLS,
     ): ExtractDecision = when {
-        stableCount >= 2 -> ExtractDecision.SETTLED
+        !pickEmpty && !stopVisible && stableCount >= 2 ->
+            ExtractDecision.SETTLED
         pickEmpty && !stopVisible && emptyStreak >= STRUCTURE_EMPTY_POLLS ->
             ExtractDecision.STRUCTURE_CHANGED
         poll >= maxPolls -> ExtractDecision.TIMEOUT_UNKNOWN
@@ -1713,7 +1714,7 @@ object SiteSeatScripts {
            spaces below, a line comment would comment out the
            whole script (327 SyntaxError, seat never healthy). */
         const wcRowText = row => {
-          if (wcTextSel) { const tx = (row.matches && row.matches(wcTextSel)) ? row : row.querySelector(wcTextSel); if (tx) return (tx.innerText || '').trim(); }
+          if (wcTextSel) { const tx = (row.matches && row.matches(wcTextSel)) ? row : row.querySelector(wcTextSel); return tx ? (tx.innerText || '').trim() : ''; }
           const md = row.querySelector('.markdown');
           const mt = md ? (md.innerText || '').trim() : '';
           if (mt) return mt;
@@ -1789,7 +1790,7 @@ object SiteSeatScripts {
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
-        const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0 || !wcRowsSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
+        const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0 || !wcRowsSel || wcTextSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
 
