@@ -276,7 +276,7 @@ struct SettingsView: View {
                             saveMessage = "外部账号（GitHub / 网盘）OAuth 接入开发中；模型与平台凭证可在上方直接配置。"
                         }
                         .buttonStyle(.bordered)
-                        NavigationLink("权限管理") { PermissionManagementView(hasToken: appState.hasToken) }
+                        NavigationLink("权限管理") { PermissionManagementView(hasToken: appState.hasToken, mcpEndpoint: appState.settings.mcpEndpoint?.absoluteString, connectionSummary: { if case .connected(let v) = appState.connectionStatus { return v }; return nil }()) }
                         .buttonStyle(.bordered)
                         Button("Webhook 唤醒") {
                             onNavigateRoute("triggers")
@@ -594,11 +594,14 @@ struct SettingsView: View {
 /// 权限管理页：真实状态行 + 跳系统设置；不假装 App 内可改系统权限。
 struct PermissionManagementView: View {
     let hasToken: Bool
+    var mcpEndpoint: String? = nil
+    var connectionSummary: String? = nil
     var body: some View {
         Form {
             Section {
                 LabeledContent("平台凭证", value: hasToken ? "已配置" : "未配置")
-                LabeledContent("MCP 授权", value: "按工具与范围单独授权")
+                LabeledContent("MCP 授权", value: hasToken ? (connectionSummary.map { "已授权 · 已连接（\($0)）" } ?? "已配置凭证，连接未验证") : "未授权（无平台凭证）")
+                if let mcpEndpoint { LabeledContent("MCP 端点", value: mcpEndpoint) }
                 LabeledContent("系统权限（通知/相机等）", value: "在系统设置中管理")
                 Button("打开系统设置") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }

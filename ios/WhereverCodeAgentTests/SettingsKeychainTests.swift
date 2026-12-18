@@ -133,4 +133,25 @@ final class SettingsKeychainTests: XCTestCase {
             XCTAssertEqual(error as? KeychainError, .notFound)
         }
     }
+
+    func testSettingsBackupRestoreValidation() throws {
+        let suite = "wherevercode.agent.tests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        defer { d.removePersistentDomain(forName: suite) }
+        d.set("old", forKey: "settings.projectContextRules")
+        // 合法恢复
+        XCTAssertEqual(try SettingsBackup.restore(jsonText: "{\"settings.projectContextRules\":\"new\",\"settings.autonomyFull\":true}", defaults: d), 2)
+        XCTAssertEqual(d.string(forKey: "settings.projectContextRules"), "new")
+        XCTAssertTrue(d.bool(forKey: "settings.autonomyFull"))
+        // NSNull / 错型 / 未知键 / 数字冒充 bool：全部拒绝且不部分写入
+        for bad in ["{\"settings.projectContextRules\":null}",
+                    "{\"settings.projectContextRules\":123}",
+                    "{\"settings.autonomyFull\":\"yes\"}",
+                    "{\"settings.autonomyFull\":1}",
+                    "{\"settings.unknown\":\"x\",\"settings.projectContextRules\":\"partial\"}",
+                    "not json", "{}"] {
+            XCTAssertThrowsError(try SettingsBackup.restore(jsonText: bad, defaults: d), bad)
+            XCTAssertEqual(d.string(forKey: "settings.projectContextRules"), "new", bad)
+        }
+    }
 }

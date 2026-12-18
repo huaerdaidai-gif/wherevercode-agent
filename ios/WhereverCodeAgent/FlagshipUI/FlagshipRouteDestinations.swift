@@ -8957,6 +8957,52 @@ private struct EventTrailScreen: View {
     }
 }
 
+
+/// 设置备份恢复：严格 Schema 校验（白名单键+字段类型，NSNull/错型/未知键拒绝），
+/// 恢复前完整验证、快照旧值、原子写入并回读校验，失败回滚不部分写入。
+public enum SettingsBackup {
+    public static let stringKeys = ["settings.projectContextRules", "settings.agentPreferences"]
+    public static let boolKeys = ["settings.handAutoSync", "settings.autonomyFull"]
+    public static var allKeys: [String] { stringKeys + boolKeys }
+    public enum RestoreError: Error, Equatable { case notObject, unknownKey(String), typeMismatch(String), empty }
+    public static func validate(_ obj: [String: Any]) throws -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (k, v) in obj {
+            if v is NSNull { throw RestoreError.typeMismatch(k) }
+            if stringKeys.contains(k) {
+                guard let str = v as? String else { throw RestoreError.typeMismatch(k) }
+                out[k] = str
+            } else if boolKeys.contains(k) {
+                // JSONSerialization 把 bool 与 number 都桥成 NSNumber；用 CF 类型区分。
+                guard CFGetTypeID(v as CFTypeRef) == CFBooleanGetTypeID(), let b = v as? Bool else { throw RestoreError.typeMismatch(k) }
+                out[k] = b
+            } else { throw RestoreError.unknownKey(k) }
+        }
+        if out.isEmpty { throw RestoreError.empty }
+        return out
+    }
+    @discardableResult
+    public static func restore(jsonText: String, defaults: UserDefaults = .standard) throws -> Int {
+        guard let data = jsonText.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw RestoreError.notObject }
+        let validated = try validate(obj)
+        let snapshot: [String: Any?] = Dictionary(uniqueKeysWithValues: validated.keys.map { ($0, defaults.object(forKey: $0)) })
+        for (k, v) in validated { defaults.set(v, forKey: k) }
+        // 回读校验；不一致回滚快照，保证不部分写入。
+        for (k, v) in validated {
+            let ok: Bool
+            if let str = v as? String { ok = defaults.string(forKey: k) == str }
+            else if let b = v as? Bool { ok = defaults.object(forKey: k) != nil && defaults.bool(forKey: k) == b }
+            else { ok = false }
+            if !ok {
+                for (rk, rv) in snapshot { if let rv { defaults.set(rv, forKey: rk) } else { defaults.removeObject(forKey: rk) } }
+                throw RestoreError.typeMismatch(k)
+            }
+        }
+        return validated.count
+    }
+}
+
 private struct ConsoleSystemSubScreen: View {
     let route: FlagshipRoute
     @ObservedObject var appState: AppState
@@ -9031,13 +9077,12 @@ private struct ConsoleSystemSubScreen: View {
                     ShareLink(item: backupJSON) { Label("导出设置备份", systemImage: "square.and.arrow.up") }
                     TextField("粘贴备份 JSON 恢复", text: $restoreText, axis: .vertical).lineLimit(3...6)
                     Button("恢复设置") {
-                        guard let data = restoreText.data(using: .utf8),
-                              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                            backupMessage = "恢复失败：不是合法 JSON 对象，未写入任何设置。"; return
+                        do {
+                            let applied = try SettingsBackup.restore(jsonText: restoreText)
+                            backupMessage = "已恢复 \(applied) 项设置（Schema 校验通过、原子写入）。"
+                        } catch {
+                            backupMessage = "恢复失败：\(error)，未写入任何设置。"
                         }
-                        var applied = 0
-                        for k in Self.backupKeys { if let v = obj[k] { UserDefaults.standard.set(v, forKey: k); applied += 1 } }
-                        backupMessage = applied > 0 ? "已恢复 \(applied) 项设置。" : "恢复失败：备份中无可恢复的白名单设置项。"
                     }
                     if let backupMessage { Text(backupMessage).font(.caption).foregroundStyle(.secondary) }
                     Button("前往任务中心") { onNavigateRoute("tasks") }
