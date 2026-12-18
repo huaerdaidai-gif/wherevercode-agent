@@ -305,3 +305,6 @@ dependencies {
     // testImplementation only — the APK keeps using the framework copy.
     testImplementation("org.json:json:20240303")
 }
+
+// Heartbeat keepalive: independent 15s seat heartbeat; Android foreground
+// service holds a partial wake lock while on duty, released on stop.
