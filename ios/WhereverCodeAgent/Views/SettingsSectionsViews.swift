@@ -328,18 +328,35 @@ struct WorkspaceSettingsView: View {
 enum AutonomyPolicy {
     static var fullEnabled: Bool { UserDefaults.standard.bool(forKey: "settings.autonomyFull") }
     static func shouldAutoApprove() -> Bool { fullEnabled }
-    /// 自动批准白名单：只读类工具前缀。白名单外一律不自动批准。
-    static let autoApprovePrefixes = ["read", "list", "get", "search", "query", "status", "task.list", "channel.read"]
+    /// 自动批准白名单：明确登记的完整工具 ID 集合，只做精确匹配。
+    /// 禁止前缀/通配匹配（read.*/get.*/query.* 之类一律不认）：
+    /// 未登记工具——包括相似名、伪装名、大小写/空白变体——默认
+    /// 人工审批。新增工具须在此逐个登记完整 ID 并确认只读无副作用。
+    static let autoApproveToolIds: Set<String> = [
+        // 工作区只读（ToolRegistry 注册表内的只读工具）
+        "read_file", "list_files", "search_text",
+        // 任务只读（TaskDispatchService 工具表）
+        "list_tasks", "get_task", "list_my_tasks", "get_delivery_diff",
+        // 频道只读（LocalPlatform 工具表）
+        "agent_channel_list", "agent_channel_messages",
+        "agent_channel_readers", "agent_channel_list_webhooks",
+        "supervision_card", "supervision_snapshot",
+    ]
     /// 高风险关键词：命中即不可绕过，全权模式也必须人工确认。
+    /// 这是白名单之外的第二道闸：即使某工具被误登记进白名单，
+    /// 名字含高风险词仍不自动批准。
     static let highRiskKeywords = ["delete", "remove", "pay", "transfer", "credential", "token", "secret", "deploy", "release", "merge", "push", "exec", "shell", "write", "install", "approve", "dispatch"]
     static func isHighRisk(tool: String) -> Bool {
         let t = tool.lowercased()
         return highRiskKeywords.contains { t.contains($0) }
     }
     static func isAutoApprovable(tool: String) -> Bool {
-        let t = tool.lowercased()
-        guard !isHighRisk(tool: t) else { return false }
-        return autoApprovePrefixes.contains { t == $0 || t.hasPrefix($0 + ".") || t.hasPrefix($0 + "_") }
+        // 精确匹配完整 ID：不做大小写折叠、不去空白、不认前缀，
+        // 相似名/伪装名（如 read_files、read_file_backup、
+        // READ_FILE、" read_file"）全部落人工审批。
+        guard autoApproveToolIds.contains(tool) else { return false }
+        guard !isHighRisk(tool: tool) else { return false }
+        return true
     }
 }
 struct AutonomySettingsView: View {
@@ -349,7 +366,7 @@ struct AutonomySettingsView: View {
             Section {
                 Toggle("全权模式", isOn: $autonomyFull)
                 LabeledContent("当前策略读取", value: AutonomyPolicy.shouldAutoApprove() ? "全权（自动批准）" : "监督（逐道确认）")
-                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy）；全权只自动批准白名单只读工具，高风险操作（删除/支付/凭证/部署/合并/执行等）不可绕过、仍人工确认。未接入：跨端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
+                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy）；全权只自动批准明确登记的完整工具 ID 白名单内只读工具（未登记工具默认人工审批），高风险操作（删除/支付/凭证/部署/合并/执行等）不可绕过、仍人工确认。未接入：跨端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
                 Text("监督模式：plan 批准、派发确认、审查 verdict 每一道都等你点；全权模式：大脑总管自动批、自动派、自动采纳，返工上限 2 轮不变，超限升级给你。自动决定记在任务详情页“自动决定”里，可查可打回。")
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -122,7 +122,8 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
                 recordAudit("[AUTO-APPROVED autonomyFull] \(action.tool) (key=\(action.idempotencyKey))")
                 return true
             }
-            recordAudit("[HIGH-RISK manual-approval-required] \(action.tool) (key=\(action.idempotencyKey))")
+            let reason = AutonomyPolicy.isHighRisk(tool: action.tool) ? "HIGH-RISK" : "NOT-ALLOWLISTED"
+            recordAudit("[\(reason) manual-approval-required] \(action.tool) (key=\(action.idempotencyKey))")
         }
         enqueue(action)
         return false
