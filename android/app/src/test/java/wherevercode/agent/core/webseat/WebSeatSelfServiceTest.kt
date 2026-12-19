@@ -876,6 +876,15 @@ class WebSeatSelfServiceTest {
         assertFalse(WebSeatVerifyPolicy.canSkipNavigation(
             target = "https://chatgpt.com/c/abc", targetOk = true,
             messageCount = 0, visibleComposer = true))
+        // 333 real-device: persisted placeholder thread is a
+        // fresh conversation, not a continuable target.
+        assertTrue(WebSeatVerifyPolicy.normalizedTarget(
+            "https://chatgpt.com/c/local-chatgpt%3A0d0191a8") == "new")
+        assertTrue(WebSeatVerifyPolicy.canSkipNavigation(
+            target = "https://chatgpt.com/c/local-chatgpt%3A0d0191a8",
+            targetOk = true, messageCount = 0, visibleComposer = true))
+        assertTrue(WebSeatVerifyPolicy.normalizedTarget(
+            "https://chatgpt.com/c/abc") == "https://chatgpt.com/c/abc")
         // Verify retry on the same URL must reload, not re-load.
         assertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
             "https://chatgpt.com/", "https://chatgpt.com/"))

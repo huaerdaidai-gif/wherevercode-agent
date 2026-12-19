@@ -1121,6 +1121,14 @@ enum class WebSeatAskFlow { CLAUDE, SITE }
  * past conversations, so message count must not gate it).
  * Continuing a conversation always requires the target href. */
 object WebSeatVerifyPolicy {
+    /** Persisted placeholder threads (…/c/local-<seat>:<uuid>)
+     * are not real provider conversations: navigating to one
+     * redirects home and verifyPage can never match it (333
+     * real-device: target=/c/local-chatgpt:…, page=/ msgs=0,
+     * 30 polls refused). Treat as a fresh conversation. */
+    fun normalizedTarget(target: String): String =
+        if (target.contains("/c/local-") || target.contains("%3A") && target.contains("local-")) "new" else target
+
     fun targetOk(
         usesClaudeDriver: Boolean,
         target: String,
@@ -1130,7 +1138,7 @@ object WebSeatVerifyPolicy {
         composer: Boolean,
         href: String,
         driverId: String = "",
-    ): Boolean = if (target == "new") {
+    ): Boolean = if (normalizedTarget(target) == "new") {
         when {
             usesClaudeDriver -> path == "/new" && messageCount == 0
             // GPT fresh conversation lives at /; landing on /c/…
@@ -1158,7 +1166,7 @@ object WebSeatVerifyPolicy {
         targetOk: Boolean,
         messageCount: Int,
         visibleComposer: Boolean,
-    ): Boolean = target == "new" && targetOk &&
+    ): Boolean = normalizedTarget(target) == "new" && targetOk &&
         messageCount == 0 && visibleComposer
 
     /** Verify-retry navigation choice: when the current URL is
