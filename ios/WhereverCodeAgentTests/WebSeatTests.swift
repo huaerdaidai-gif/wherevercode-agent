@@ -2275,6 +2275,14 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
             target: "https://chatgpt.com/c/abc", targetOk: true,
             messageCount: 0, visibleComposer: true))
+        // Stored local-placeholder thread hrefs are not
+        // navigable (333 real-device claim failed x3).
+        XCTAssertEqual(WebSeatVerifyPolicy.normalizeTarget(
+            "https://chatgpt.com/c/local-chatgpt%3Aabc"), "new")
+        XCTAssertEqual(WebSeatVerifyPolicy.normalizeTarget(
+            "https://chatgpt.com/c/abc"),
+            "https://chatgpt.com/c/abc")
+        XCTAssertEqual(WebSeatVerifyPolicy.normalizeTarget("new"), "new")
         // Verify retry on the same URL must reload, not re-load.
         XCTAssertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
             currentURL: "https://chatgpt.com/",

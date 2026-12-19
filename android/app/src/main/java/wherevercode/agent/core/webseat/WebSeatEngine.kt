@@ -505,6 +505,7 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): Pair<String, String> = askMutex.withLock {
+        val target = WebSeatVerifyPolicy.normalizeTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
@@ -751,6 +752,7 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): GenericAskOutcome {
+        val target = WebSeatVerifyPolicy.normalizeTarget(target)
         val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
         try {

@@ -497,6 +497,15 @@ public enum WebSeatAskFlow: Equatable, Sendable {
 /// count must not gate it). Continuing a conversation always
 /// requires the target href.
 public enum WebSeatVerifyPolicy {
+    /// ChatGPT temporary/local conversations report an href like
+    /// /c/local-chatgpt%3A<uuid> that is not navigable: loading
+    /// it redirects to / and verifyPage rejects every poll
+    /// (333 real-device). Treat a stored placeholder target as
+    /// a fresh conversation. Mirror of Android normalizeTarget.
+    public static func normalizeTarget(_ target: String) -> String {
+        target.contains("/c/local-") ? "new" : target
+    }
+
     public static func targetOk(
         driverId: String = "",
         usesClaudeDriver: Bool, target: String, path: String,
@@ -2771,6 +2780,7 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
+        let target = WebSeatVerifyPolicy.normalizeTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
@@ -2929,6 +2939,7 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
+        let target = WebSeatVerifyPolicy.normalizeTarget(target)
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
         let stamp = await navigateForAsk(target: target, want: want)
         // READY

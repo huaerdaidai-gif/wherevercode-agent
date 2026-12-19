@@ -1121,6 +1121,14 @@ enum class WebSeatAskFlow { CLAUDE, SITE }
  * past conversations, so message count must not gate it).
  * Continuing a conversation always requires the target href. */
 object WebSeatVerifyPolicy {
+    /** ChatGPT temporary/local conversations report an href like
+     * /c/local-chatgpt%3A<uuid> that is not navigable: loading it
+     * redirects to / and verifyPage then rejects every poll
+     * (333 real-device: claim failed x3). A stored placeholder
+     * target must be treated as a fresh conversation. */
+    fun normalizeTarget(target: String): String =
+        if (target.contains("/c/local-")) "new" else target
+
     fun targetOk(
         usesClaudeDriver: Boolean,
         target: String,
