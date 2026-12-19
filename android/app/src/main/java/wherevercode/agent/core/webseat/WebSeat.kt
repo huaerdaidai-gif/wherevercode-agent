@@ -880,7 +880,7 @@ object ClaudeSeatScripts {
             """const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
             """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -1127,6 +1127,74 @@ data class WebSeatCustomSite(
  * site-Spec candidate flow. See [ResolvedWebSeatSite.askFlow]. */
 enum class WebSeatAskFlow { CLAUDE, SITE }
 
+
+/** Declarative per-provider isolation descriptor (generic layer).
+ * Engine criteria are uniform; a site only declares parameters.
+ * countReliable=false means no real-device probe evidence yet for
+ * user+assistant row counting: a new topic must fail closed
+ * instead of guessing an empty conversation from msgs==0. */
+data class WebSeatIsolationDescriptor(
+    val providerId: String,
+    val freshPaths: List<String>,
+    val userRowSelector: String,
+    val assistantRowSelector: String,
+    val pseudoTargetPatterns: List<String>,
+    val newChatSelectors: List<String>,
+    val editorKind: String,
+    val countReliable: Boolean,
+) {
+    fun isFreshPath(path: String): Boolean =
+        path in freshPaths || (path.isEmpty() && "/" in freshPaths) ||
+            (providerId == "doubao" && path.startsWith("/chat/local_"))
+}
+
+object WebSeatIsolationDescriptors {
+    private val NEW_CHAT_SELECTORS = listOf(
+        "button[aria-label*=\"New chat\" i]",
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"新建对话\"]",
+        "a[href*=\"/new\"]",
+    )
+    val ALL: List<WebSeatIsolationDescriptor> = listOf(
+        WebSeatIsolationDescriptor("claude", listOf("/new", "/new/"), "[data-testid=\"user-message\"]", "[data-testid=\"assistant-message\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
+        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
+        WebSeatIsolationDescriptor("gpt", listOf("/"), "[data-message-author-role=\"user\"]", "[data-message-author-role=\"assistant\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
+        WebSeatIsolationDescriptor("meta", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("grok", listOf("/"), "", ".message-bubble", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "prosemirror", false),
+        WebSeatIsolationDescriptor("muse", listOf("/"), "[data-message-author-role=\"user\"]", "[data-message-author-role=\"assistant\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", true),
+        WebSeatIsolationDescriptor("doubao", listOf("/chat", "/chat/"), "", "[data-testid=\"receive_message\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "prosemirror", true),
+        WebSeatIsolationDescriptor("deepseek", listOf("/"), "", ".ds-markdown", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "textarea", false),
+        WebSeatIsolationDescriptor("qwen", listOf("/"), "", "[data-role=\"assistant\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("kimi", listOf("/"), "", ".segment-content-box", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", false),
+        WebSeatIsolationDescriptor("copilot", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("perplexity", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("poe", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("mistral", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("huggingchat", listOf("/chat", "/chat/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("falcon", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("sarvam", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("sakana", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("zhipu", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("wenxin", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("yuanbao", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("minimax", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("xinghuo", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("stepfun", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("qwen-global", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("kimi-global", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+        WebSeatIsolationDescriptor("zhipu-global", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
+    )
+    /** The 23 non-dedicated-leg providers: 5 site-Spec drivers
+     * (grok/muse/deepseek/qwen/kimi) + 18 generic presets. */
+    val GENERIC_LAYER_PROVIDER_IDS: Set<String> =
+        ALL.map { it.providerId }.toSet() -
+            setOf("claude", "gemini", "gpt", "doubao")
+    fun forProvider(providerId: String): WebSeatIsolationDescriptor? =
+        ALL.firstOrNull { it.providerId == providerId.lowercase() }
+    fun forDriver(driverId: String): WebSeatIsolationDescriptor? =
+        forProvider(driverId.lowercase().removeSuffix("-web"))
+}
+
 /** Pure verifyPage target predicate (mirror of iOS
  * WebSeatVerifyPolicy): a fresh conversation is Claude's empty
  * /new only for the Claude driver; every other driver accepts
@@ -1162,29 +1230,25 @@ object WebSeatVerifyPolicy {
         composer: Boolean,
         href: String,
         driverId: String = "",
+        providerId: String = "",
+        messagesKnown: Boolean = true,
     ): Boolean = if (target == "new" || isLocalPseudoTarget(target)) {
-        when {
-            usesClaudeDriver -> path == "/new" && messageCount == 0
-            // GPT fresh conversation lives at /; landing on /c/…
-            // means the old conversation is still open and the
-            // question would be appended to it (326).
-            // 334: home path alone is not fresh evidence; the
-            // SPA can sit on home while old rows still render
-            // and a new topic then appends to the old thread
-            // (GPT and Doubao both replied in the same
-            // conversation). New topic must prove empty.
-            driverId == WebSeatDriverKind.GPT ->
-                sameSite && composer && messageCount == 0 &&
-                    (path == "/" || path.isEmpty())
-            driverId == WebSeatDriverKind.GEMINI ->
-                sameSite && composer && messageCount == 0 &&
-                    (path == "/app" || path == "/app/")
-            driverId == WebSeatDriverKind.DOUBAO ->
-                sameSite && composer && messageCount == 0 &&
-                    (path == "/chat" || path == "/chat/" ||
-                        path.startsWith("/chat/local_"))
-            else -> sameSite && composer
-        }
+        // Generic layer: every provider goes through its
+        // descriptor. No descriptor, an unreliable row count,
+        // a non-fresh path, or any existing row fails closed:
+        // a new topic is never appended to an old conversation
+        // on a guess (23 generic providers included).
+        val descriptor = WebSeatIsolationDescriptors
+            .forProvider(providerId)
+            ?: WebSeatIsolationDescriptors.forDriver(driverId)
+            ?: if (usesClaudeDriver) {
+                WebSeatIsolationDescriptors.forProvider("claude")
+            } else {
+                null
+            }
+        descriptor != null && descriptor.countReliable &&
+            messagesKnown && sameSite && composer &&
+            messageCount == 0 && descriptor.isFreshPath(path)
     } else {
         href.startsWith(target)
     }
@@ -1302,6 +1366,12 @@ class ResolvedWebSeatSite(
     val isCustom: Boolean,
 ) {
     val usesGenericDriver: Boolean get() = driverId == WebSeatDriverKind.GENERIC
+    /** Preset provider for descriptor lookup; generic-driver
+     * presets (meta/copilot/…) keep their own providerId even
+     * though they share generic-web scripts. */
+    val providerId: String
+        get() = WebSeatPresets.identify(homeUrl)?.providerId
+            ?: driverId.removeSuffix("-web")
     /** Only Claude keeps the claude.ai-specific health/login
      * criteria; every other dedicated driver (GPT/Gemini/…)
      * and generic use the same-site generic criteria. */
@@ -1656,7 +1726,7 @@ object WebSeatDraftScripts {
 
 /** 通用兜底驱动的页面脚本（与 iOS GenericSeatScripts 逐字一致）。 */
 object GenericSeatScripts {
-    const val PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+    const val PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, msgsKnown: false, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val FOCUS_PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});  ce.focus();  return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"""
 
@@ -1711,6 +1781,7 @@ object SiteSeatScripts {
         // instead of TreeWalker-sweeping the whole row, so
         // Thinking/tool text never becomes a candidate.
         val strictRowText: Boolean = false,
+        val countReliable: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1720,6 +1791,7 @@ object SiteSeatScripts {
             stop = listOf("button[data-testid=\"stop-button\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown",
             gemini = false,
+            countReliable = true,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -1735,6 +1807,7 @@ object SiteSeatScripts {
             stop = listOf("button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"),
             replies = "[data-testid=\"assistant-message\"] [class*=\"standard-markdown\"], [data-testid=\"assistant-message\"] .prose",
             gemini = false,
+            countReliable = true,
             users = "[data-testid=\"user-message\"]",
             rows = "[data-testid=\"assistant-message\"]",
             rowText = "[class*=\"standard-markdown\"], .markdown, .prose",
@@ -1753,6 +1826,7 @@ object SiteSeatScripts {
             stop = listOf("button[aria-label*=\"Stop\" i]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown, [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
             gemini = false,
+            countReliable = true,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -1770,6 +1844,7 @@ object SiteSeatScripts {
             stop = listOf("button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止\"]", "[role=\"button\"][aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]"),
             replies = "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
             gemini = false,
+            countReliable = true,
             rows = "[data-testid=\"receive_message\"]",
             rowText = "[data-testid=\"message_text_content\"]",
             strictRowText = true,
@@ -1801,6 +1876,7 @@ object SiteSeatScripts {
             stop = listOf("button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"),
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini = true,
+            countReliable = true,
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -1927,7 +2003,7 @@ object SiteSeatScripts {
         val spec = spec(providerId)
             ?: return WebSeatScriptLibrary.genericSet()
         val pre = prelude(spec)
-        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
+        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');

@@ -201,6 +201,7 @@ class WebSeatSession(
         val href: String,
         val composer: Boolean,
         val messageCount: Int,
+        val messagesKnown: Boolean = false,
         val path: String = "",
         val navTok: String = "",
         val visibleComposer: Boolean = false,
@@ -222,6 +223,7 @@ class WebSeatSession(
             href = obj.optString("href", ""),
             composer = obj.optBoolean("composer", false),
             messageCount = obj.optInt("msgs", 0),
+            messagesKnown = obj.optBoolean("msgsKnown", false),
             path = obj.optString("path", ""),
             navTok = obj.optString("tok", ""),
             visibleComposer = obj.optBoolean("visComposer", false),
@@ -391,6 +393,8 @@ class WebSeatSession(
             composer = st.composer,
             href = st.href,
             driverId = resolved.driverId,
+            providerId = resolved.providerId,
+            messagesKnown = st.messagesKnown,
         )
 
     /** Probe before navigating: already on the fresh target page
@@ -481,7 +485,7 @@ class WebSeatSession(
             }
             zeroSizePolls = 0
             if (attempt % 5 == 4) {
-                Log.i(TAG, "verifyPage poll $attempt: path=${st.path} msgs=${st.messageCount} visComposer=${st.visibleComposer} iw=${st.innerWidth} ih=${st.innerHeight} tokMatch=${st.navTok == navStamp} target=$target driverId=${resolved.driverId}")
+                Log.i(TAG, "verifyPage poll $attempt: path=${st.path} msgs=${st.messageCount} msgsKnown=${st.messagesKnown} providerId=${resolved.providerId} visComposer=${st.visibleComposer} iw=${st.innerWidth} ih=${st.innerHeight} tokMatch=${st.navTok == navStamp} target=$target driverId=${resolved.driverId}")
             }
             if (st.navTok == navStamp) {
                 streak = 0
