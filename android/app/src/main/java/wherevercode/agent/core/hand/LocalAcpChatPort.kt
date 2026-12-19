@@ -71,10 +71,20 @@ class SandboxLocalAcpChatPort(
         } catch (_: Exception) {
             // env 注入失败按未配置服务商如实报错（下方判定）。
         }
-        P3Native.preflightLoopbackProvider(env)?.let { problem ->
-            trySend(HandEvent.Blocked(problem, "provider_preflight_failed"))
+        // Hand-written opencode.json provider config must not be
+        // bypassed by injected OPENCODE_CONFIG_CONTENT.
+        P3Native.preferManualProviderConfig(stateDir, env)
+        val preflight = P3Native.preflightLoopbackProviderOutcome(env)
+        if (preflight.status == P3Native.PreflightStatus.FAILED) {
+            trySend(HandEvent.Blocked(
+                preflight.message.orEmpty(), "provider_preflight_failed"))
             close()
             return@callbackFlow
+        }
+        if (preflight.status == P3Native.PreflightStatus.UNVERIFIED) {
+            // Compatibility pass-through, explicitly not verified.
+            trySend(HandEvent.Progress(
+                0L, preflight.message.orEmpty(), kind = "status"))
         }
         if (!P3Native.providerConfigured(stateDir, env)) {
             trySend(
@@ -88,7 +98,19 @@ class SandboxLocalAcpChatPort(
             close()
             return@callbackFlow
         }
-        val session = AcpSession(listOf(wrapper.path, "acp"), env, stateDir, stateDir)
+        // Process cwd, authorized folder and session/new cwd are the
+        // same small work; the state dir holds the p3 binary,
+        // xdg and tmp trees and must not be scanned as the project.
+        val work = try {
+            P3Native.workDir(stateDir)
+        } catch (e: Exception) {
+            trySend(HandEvent.Blocked(
+                e.message ?: "opencode work create failed",
+                "opencode_work_failed"))
+            close()
+            return@callbackFlow
+        }
+        val session = AcpSession(listOf(wrapper.path, "acp"), env, work, work)
         sessions[taskId] = session
         val worker = Thread {
             val seq = java.util.concurrent.atomic.AtomicLong(1L)
@@ -122,7 +144,7 @@ class SandboxLocalAcpChatPort(
                     return left
                 }
                 session.initialize(minOf(30L, remaining()))
-                val sessionResult = session.sessionNewResult(stateDir, minOf(30L, remaining()))
+                val sessionResult = session.sessionNewResult(work, minOf(30L, remaining()))
                 val sessionId = sessionResult.optString("sessionId")
                 val (models, currentModel) = AcpSessionModels.parse(sessionResult)
                 var effectiveModel = currentModel
