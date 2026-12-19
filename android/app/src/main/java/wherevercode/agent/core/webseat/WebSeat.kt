@@ -1127,6 +1127,18 @@ data class WebSeatCustomSite(
  * site-Spec candidate flow. See [ResolvedWebSeatSite.askFlow]. */
 enum class WebSeatAskFlow { CLAUDE, SITE }
 
+/** Conversation policy (Funk 2026-12-19): single chat is
+ * automatic — one conversation box continues its provider
+ * thread, a new conversation (new threadKey) starts fresh.
+ * Channel mentions are always independent sessions: every
+ * channel ask starts a new provider conversation, follow-ups
+ * included, and no channel thread mapping is stored. */
+object WebSeatConversationPolicy {
+    fun target(isDM: Boolean, storedThread: String?): String =
+        if (isDM) storedThread ?: "new" else "new"
+    fun shouldRememberThread(isDM: Boolean): Boolean = isDM
+}
+
 
 /** Declarative per-provider isolation descriptor (generic layer).
  * Engine criteria are uniform; a site only declares parameters.

@@ -1072,8 +1072,6 @@ public final class WebSeatEngine: ObservableObject {
                 return false
             }
             runtime.pendingChannelReplies.removeValue(forKey: message.id)
-            rememberThread(seat, runtime: runtime,
-                           root: pending.effectiveRoot, href: pending.href)
             runtime.msgRoot[message.id] = rawRoot
             runtime.softRounds.removeValue(forKey: message.id)
             statuses[seat.seatId] = .online
@@ -1092,7 +1090,8 @@ public final class WebSeatEngine: ObservableObject {
             && active.instanceId != seat.seatId {
             return true
         }
-        let effectiveRoot = message.replyTo == nil && !isDM ? "\(channelId)|\(message.id)" : (message.threadKey ?? (isDM && message.replyTo == nil ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)"))
+        // Channel: always independent session (Funk 2026-12-19).
+        let effectiveRoot = "\(channelId)|\(message.id)"
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped
         let seatSession = session(for: seat)
@@ -1184,7 +1183,10 @@ public final class WebSeatEngine: ObservableObject {
         let askOutcome: (text: String, href: String)
         do {
             askOutcome = try await seatSession.ask(
-                question: question, target: runtime.threads[effectiveRoot] ?? "new",
+                question: question,
+                target: WebSeatConversationPolicy.target(
+                    isDM: false,
+                    storedThread: runtime.threads[effectiveRoot]),
                 onSubmitted: {
                     submittedFlag.value = true
                     _ = try? await transport.renewClaim(
@@ -1252,7 +1254,6 @@ public final class WebSeatEngine: ObservableObject {
             return false
         }
         runtime.pendingChannelReplies.removeValue(forKey: message.id)
-        rememberThread(seat, runtime: runtime, root: effectiveRoot, href: askOutcome.href)
         runtime.msgRoot[message.id] = rawRoot
         runtime.softRounds.removeValue(forKey: message.id)
         statuses[seat.seatId] = .online
@@ -1339,10 +1340,14 @@ public final class WebSeatEngine: ObservableObject {
                             started: started,
                             offsetMs: DirectDmPolicy.healthBudgetMs
                                 + DirectDmPolicy.askBudgetMs)
+                        // Single chat automatic: same box
+                        // continues, new box starts fresh.
                         let target = WebSeatVerifyPolicy.effectiveTarget(
-                            runtime.threads[root]
-                                ?? freshSeat(seat).providerThreads[root]
-                                ?? "new")
+                            WebSeatConversationPolicy.target(
+                                isDM: true,
+                                storedThread: runtime.threads[root]
+                                    ?? freshSeat(seat)
+                                        .providerThreads[root]))
                         let outcome = try await withDirectDmTimeout(
                             ms: askRemaining
                         ) { () async throws -> [String] in

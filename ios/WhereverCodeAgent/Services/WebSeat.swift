@@ -487,6 +487,20 @@ public enum WebSeatAskFlow: Equatable, Sendable {
     case claude, site
 }
 
+/// Conversation policy (Funk 2026-12-19, mirror of Android):
+/// single chat automatic (one box continues, new conversation
+/// starts fresh); channel mentions always independent.
+public enum WebSeatConversationPolicy {
+    public static func target(
+        isDM: Bool, storedThread: String?
+    ) -> String {
+        isDM ? (storedThread ?? "new") : "new"
+    }
+    public static func shouldRememberThread(isDM: Bool) -> Bool {
+        isDM
+    }
+}
+
 /// Pure verifyPage target predicate (mirror of Android
 /// WebSeatVerifyPolicy): a fresh conversation is Claude's empty
 /// /new only for the Claude driver; ChatGPT's fresh page is its

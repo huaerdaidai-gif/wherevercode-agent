@@ -2563,6 +2563,20 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertEqual(tracker.consecutiveFailures, 2)
         XCTAssertFalse(tracker.isFresh(nowMs: 200_000))
     }
+    func testConversationPolicyChannelAlwaysIndependent() {
+        XCTAssertEqual(WebSeatConversationPolicy.target(
+            isDM: false, storedThread: "https://chatgpt.com/c/1"), "new")
+        XCTAssertEqual(WebSeatConversationPolicy.target(
+            isDM: false, storedThread: nil), "new")
+        XCTAssertFalse(WebSeatConversationPolicy.shouldRememberThread(isDM: false))
+        XCTAssertEqual(WebSeatConversationPolicy.target(
+            isDM: true, storedThread: "https://chatgpt.com/c/1"),
+            "https://chatgpt.com/c/1")
+        XCTAssertEqual(WebSeatConversationPolicy.target(
+            isDM: true, storedThread: nil), "new")
+        XCTAssertTrue(WebSeatConversationPolicy.shouldRememberThread(isDM: true))
+    }
+
     func testGenericLayerDescriptorsFailClosed() {
         XCTAssertEqual(WebSeatIsolationDescriptors.all.count, 27)
         XCTAssertEqual(

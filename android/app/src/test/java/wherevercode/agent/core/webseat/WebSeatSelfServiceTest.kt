@@ -1270,6 +1270,23 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun conversationPolicyChannelAlwaysIndependent() {
+        // Channel: stored thread never reused, never remembered.
+        assertEquals("new", WebSeatConversationPolicy.target(
+            isDM = false, storedThread = "https://chatgpt.com/c/1"))
+        assertEquals("new", WebSeatConversationPolicy.target(
+            isDM = false, storedThread = null))
+        assertFalse(WebSeatConversationPolicy.shouldRememberThread(false))
+        // Single chat automatic: same box continues, new box fresh.
+        assertEquals("https://chatgpt.com/c/1",
+            WebSeatConversationPolicy.target(
+                isDM = true, storedThread = "https://chatgpt.com/c/1"))
+        assertEquals("new", WebSeatConversationPolicy.target(
+            isDM = true, storedThread = null))
+        assertTrue(WebSeatConversationPolicy.shouldRememberThread(true))
+    }
+
+    @Test
     fun genericLayerDescriptorsFailClosed() {
         assertEquals(27, WebSeatIsolationDescriptors.ALL.size)
         assertEquals(23,
