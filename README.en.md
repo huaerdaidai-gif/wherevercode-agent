@@ -24,7 +24,7 @@ Open source · Native Android / iOS · Local-first · Free first, paid optional
 
 ## Download & Quick Start
 
-Downloads, when published, will be listed on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest). As of 2026-12-19, the latest public release, v0.5.20, has no binary assets attached, so there is currently no Android APK or unsigned iOS IPA available to download directly; check the Releases page for the actual attachments. The "Current status" section below records the capabilities and verification state of build 332 (2026-12-19); it does not mean every build has been publicly released, nor that build 332 is downloadable.
+Downloads are on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest): v0.5.8-332 includes a signed Android APK and an unsigned iOS IPA (sideload and sign it yourself). The "Current status" section below records build 332 (2026-12-19); features marked `NOT_RUN` are not yet device-verified and carry no availability promise.
 
 1. Install the app, then sign in inside the app with the AI platform accounts you already have, or configure the models and Agents you need.
 2. On each device that will run tasks, complete pairing and authorization through the Hand flow provided by the app; CLI Agents must already be installed and signed in. You can also use the phone itself as the host (see the verified vs. not-yet-done split under "Current status").
@@ -93,15 +93,7 @@ Full feature parity across all three layers, automatic failover and VPS-free cro
 
 ## Roadmap
 
-- [ ] Open GPT / Gemini DMs to tasks only after the sign-in, send, extract and complete gates have all passed.
-- [ ] After the opencode injection fix is merged into a build, re-verify a live reply through the relay on a real device.
-- [ ] NAT hole punching verified on a real device; iOS foreground host.
-- [ ] Platform backend inside the app, or an equivalent one-command self-hosting path (init, upgrade and backup/restore in at most one command each).
-- [x] Native Hand server in the app (Chaquopy removed), phone-as-host, and direct tapping of every button in our own app verified on a real device.
-- [x] Realtime channels (WebSocket push + zero-quota local listening) and the supervision board.
-- [x] Platform server source published in this repo (`server/`, self-hostable).
-- [ ] Complete the push-first collaboration signalling and the autonomous execute/review/retry/recover loop (including a 24-hour unattended acceptance run).
-- [ ] Quota awareness, recovery-time reporting and task rotation; model routing prefers available free resources.
+The roadmap lives in [ROADMAP.md](ROADMAP.md) as the single source of truth (done / in progress `NOT_RUN` / planned / non-goals); this section no longer duplicates entries, so the two cannot drift apart.
 
 Open source and free does not mean third-party AI services are infinitely free; free first, paid optional, and APIs are only a fallback. Signalling without model inference does not mean task execution consumes no tokens.
 
