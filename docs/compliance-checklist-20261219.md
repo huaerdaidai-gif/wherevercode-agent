@@ -40,6 +40,8 @@
 | 18 | 路线图双处漂移 | ✅ 本分支已修复 | 原路线图只存在于三语 README 且内容不一致（日文版条目不同） | 本分支新建 `ROADMAP.md` 为唯一事实源，中/英/日三语 README 路线图段均改指针 |
 | 19 | 相对链接 | ✅ 本分支文件 | 本分支新增/修改文件中的相对链接逐一核对目标存在（LICENSE、PRIVACY、SECURITY、TERMS、SUPPORT、CONTRIBUTING、OPEN_SOURCE_CONFIGURATION、THIRD_PARTY_NOTICES/README、本文） | 全仓历史文档死链全量扫描 NOT_RUN |
 | 20 | 密钥/个人信息 | ✅ 已读文档内未见 | 本轮逐读的公开文档未见令牌、私钥、个人账号或真实对话内容 | 全仓密钥扫描 NOT_RUN（历史扫描见 `docs/SECRET_SCAN_*.md`） |
+| 21 | 跨线一致性：Python 要求（T3） | ⚠️ 残留矛盾，续单修复待复审 | T3 分支 `43448d6eb8296c8a3ca284edcf44ae15d48324e7` 的 `android/README.md` 已删 Chaquopy/Python 构建要求，但同分支 `CONTRIBUTING.md` Android 行仍列 Python 3.11 为必需，口径冲突；T3 原单因此 changes_requested、轮数用完转 needs_decision。实查 CI `android.yml` 全量 JVM 单测（含 Hand E2E）确用 Python 3.11 + `cryptography`，构建 App 则不需要 | T3 续单 `57eb0f78804a43358edc0672ffb83034` 已推 `07219f3e866a29d9f62f9c3f259fd69f18864a56` 统一为「构建不需要、全量单测需要」并 submit 待 ChatGPT 复审；复审 approve 且合并后回读 main 全文前，不得称已完全闭环 |
+| 22 | 构建工具版本：Gradle | ⚠️ 版本漂移，待集成统一 | 本分支 `README.md`/`README.en.md` Android 要求仍写 Gradle 8.2.1；CI `android.yml` 四处 `setup-gradle` 均为 8.0，T3 分支 `CONTRIBUTING.md`/`android/README.md`/`README.md` 为 8.0，其 `README.en.md` 原亦 8.2.1、已由 T3 续单 `07219f3e…` 改 8.0 | 归 T1/T3：集成合并时中/英 README 一律以 CI 的 Gradle 8.0 为准，本分支不跨线代改 README；合并后须回读三语 README 与 CONTRIBUTING 确认无 8.2.1 残留 |
 
 ## 本分支已修复（T4 范围）
 
@@ -55,13 +57,18 @@
 - T1：README 三语状态段更新到 332（保留 `NOT_RUN`）、日文版下载承诺纠正、效果图。
 - T2：安装配置文档；`OPEN_SOURCE_CONFIGURATION.md` workflows 描述更新。
 - T3：CONTRIBUTING 扩充、Issue/PR 模板。
-- 跨线待修（GPT 高级复审 2026-12-19）：`android/README.md` 开头曾将
-  Chaquopy 15.0.1 / Python 3.11 列为当前构建要求，与现行构建文件已移除
-  Chaquopy、第三方声明已标历史项冲突。T3 分支
-  `docs/oss-t3-contributing-20261219` 已于
-  `43448d6eb8296c8a3ca284edcf44ae15d48324e7` 修复：构建要求删除
-  Chaquopy/Python，明示当前构建不依赖二者，下文相关内容均为历史记录。
-  本清单已回读该新 SHA 记录此项；最终以 T3/T4 合并后 main 全文为准。
+- 跨线待修（GPT 高级复审 2026-12-19，清单 #21/#22）：`android/README.md`
+  开头曾将 Chaquopy 15.0.1 / Python 3.11 列为当前构建要求，T3 分支
+  `43448d6eb8296c8a3ca284edcf44ae15d48324e7` 已删该构建要求；但同分支
+  `CONTRIBUTING.md` 仍列 Python 3.11 为 Android 必需，残留矛盾未闭环，
+  T3 原单 changes_requested 且轮数用完。T3 续单
+  `57eb0f78804a43358edc0672ffb83034` 已推
+  `07219f3e866a29d9f62f9c3f259fd69f18864a56`：两文件统一为「构建 App
+  不需要 Python/Chaquopy、全量 JVM 单测（含 Hand E2E）需要 Python 3.11 +
+  `cryptography`（与 CI 一致）」，并把 `README.en.md` Gradle 8.2.1 改
+  8.0；该续单已 submit，待 ChatGPT 复审，未 approve 前不称闭环。Gradle
+  漂移另见 #22：本分支中/英 README 仍 8.2.1，集成时以 CI 8.0 统一，
+  合并后回读 main 全文为准。
 - 协调者：`OPEN_SOURCE_RELEASE.md` / `OPEN_SOURCE_SECURITY_REVIEW.md` 历史横幅；
   公开 Release 安装包与发版决策（不在本任务授权内）。
 
