@@ -2,9 +2,12 @@
 
 当前 P0 设计、源码审计与缺口见 [Issue #6 审计](../docs/p0/README.md)。
 构建要求：JDK 17、Gradle 8.0、SDK platform 34（AGP 会使用 build-tools 33.0.1）。
-当前 Android 构建不依赖 Chaquopy 或 Python 3.11：现行 Gradle 构建文件未声明
+当前 Android 构建不依赖 Chaquopy 或 Python：现行 Gradle 构建文件未声明
 Chaquopy 插件（原生 Hand 已去除该依赖），无需为构建 Android App 安装 Python。
-下文 Chaquopy / Python 内容均为历史可行性记录，不是当前构建要求。
+但跑全量 JVM 单测（含 Hand 端到端测试）需要 Python 3.11 与 `cryptography`
+包，与 CI（`.github/workflows/android.yml` 的 setup-python 3.11）一致；
+这只是测试环境要求，不是 App 构建依赖。下文 Chaquopy / Python 内容均为
+历史可行性记录，不是当前构建要求。
 
 ```sh
 # 已安装 JDK/SDK/Gradle，并设置 JAVA_HOME 与 ANDROID_HOME 后：

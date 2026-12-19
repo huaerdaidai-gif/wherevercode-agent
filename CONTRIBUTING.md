@@ -27,7 +27,7 @@ You only need the toolchain for the area you touch.
 
 | Area | Requirements |
 | --- | --- |
-| Android (`android/`) | JDK 17, Android SDK platform 34, Gradle 8.0 on your `PATH` (CI installs Gradle 8.0 via `gradle/actions/setup-gradle`, not a wrapper), Python 3.11; set `JAVA_HOME` and `ANDROID_HOME`. See [android/README.md](android/README.md). |
+| Android (`android/`) | JDK 17, Android SDK platform 34, Gradle 8.0 on your `PATH` (CI installs Gradle 8.0 via `gradle/actions/setup-gradle`, not a wrapper); set `JAVA_HOME` and `ANDROID_HOME`. Building the app needs no Python or Chaquopy. Running the full JVM unit-test suite (which includes Hand end-to-end tests) additionally needs Python 3.11 with the `cryptography` package, matching CI. See [android/README.md](android/README.md). |
 | iOS (`ios/`) | macOS with Xcode (iOS 17 SDK or newer). See [ios/README.md](ios/README.md). |
 | Server (`server/`) | Python 3.12 (as used by CI) and the `cryptography` package for the test suite. See [server/README.md](server/README.md). |
 | Docs only | Any text editor. No build toolchain required. |
