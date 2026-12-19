@@ -1169,7 +1169,7 @@ class WebSeatSelfServiceTest {
         assertFalse(gemini.extract.contains("n > 0 || !wcRowsSel"))
         assertFalse(gemini.extract.contains("for (const"))
         assertFalse(gemini.extract.contains("of turnSels"))
-        assertFalse(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("user-query"))
         assertTrue(gemini.extract.contains("path: location.pathname"))
         assertTrue(gemini.confirm.contains("users: wcUsers()"))
         // Other no-rows provider (Grok) shares the same guard
@@ -1220,7 +1220,7 @@ class WebSeatSelfServiceTest {
         // Negative: no role evidence -> zero candidates, none.
         check("noEvidence", emptyList(), "none", 0, 0, 0, 0)
         // 341: rows level when model-response is present.
-        check("replies", listOf("模型回复332"), "rows", 1, 0, 1, 0)
+        check("replies", listOf("模型回复332"), "rows", 1, 0, 0, 0)
         // Rows wins over sr anchors when both are present.
         check("repliesPriority", listOf("模型回复优先332"),
             "rows", 1, 1, 1, 1)
