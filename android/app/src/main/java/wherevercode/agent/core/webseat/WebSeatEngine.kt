@@ -2071,8 +2071,12 @@ class WebSeatEngine(
                         val (text, href) = withTimeoutOrNull(askRemaining) {
                             session.ask(
                                 question = message.text,
-                                target = runtime.threads[root]
-                                    ?: freshSeat(seat).providerThreads[root] ?: "new",
+                                // Single chat automatic: same box
+                                // continues, new box starts fresh.
+                                target = WebSeatConversationPolicy.target(
+                                    isDM = true,
+                                    storedThread = runtime.threads[root]
+                                        ?: freshSeat(seat).providerThreads[root]),
                                 onSubmitted = {},
                                 marks = marks,
                             )
@@ -2212,7 +2216,6 @@ class WebSeatEngine(
                     }
                 }
                 runtime.pendingChannel.remove(message.id)
-                rememberThread(seat, runtime, pending.effectiveRoot, pending.href)
                 runtime.msgRoot[message.id] = pending.effectiveRoot
                 statuses[seat.seatId] = WebSeatStatus.ONLINE
                 notifyChanged()
@@ -2240,7 +2243,9 @@ class WebSeatEngine(
         if ((unified || active.instanceId != null) &&
             active.instanceId != seat.seatId
         ) return true
-        val effectiveRoot = message.threadKey ?: (root ?: (message.replyTo ?: message.id))
+        // Channel: always an independent session (Funk
+        // 2026-12-19); root only tracks this message.
+        val effectiveRoot = "$channelId|${message.id}"
         val stripped = WebSeatGate.stripMentions(message.text, site.mentionHandles)
         val question = stripped.ifEmpty { message.text }
         val session = sessionFor(seat)
@@ -2336,7 +2341,9 @@ class WebSeatEngine(
         try {
             val (reply, href) = session.ask(
                 question = question,
-                target = runtime.threads[effectiveRoot] ?: "new",
+                target = WebSeatConversationPolicy.target(
+                    isDM = false,
+                    storedThread = runtime.threads[effectiveRoot]),
                 onSubmitted = {
                     submittedFlag = true
                     try {
@@ -2378,7 +2385,6 @@ class WebSeatEngine(
                 return false
             }
             runtime.pendingChannel.remove(message.id)
-            rememberThread(seat, runtime, effectiveRoot, href)
             runtime.msgRoot[message.id] = effectiveRoot
             runtime.softRounds.remove(message.id)
             statuses[seat.seatId] = WebSeatStatus.ONLINE
