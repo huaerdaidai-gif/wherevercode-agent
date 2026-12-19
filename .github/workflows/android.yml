@@ -263,7 +263,9 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
       - name: Build debug and compatibility APKs
         run: |
-          gradle -p android :app:assembleDebug :app:assembleCompat --build-cache --parallel --stacktrace
+          # Build variants sequentially: parallel debug+compat Kotlin compiles OOM in IR lowering.
+          gradle -p android :app:assembleDebug --build-cache --no-parallel --max-workers=2 -Dkotlin.daemon.jvmargs=-Xmx4g --stacktrace
+          gradle -p android :app:assembleCompat --build-cache --no-parallel --max-workers=2 -Dkotlin.daemon.jvmargs=-Xmx4g --stacktrace
       - name: Upload debug APK
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
