@@ -86,17 +86,7 @@ Full feature parity across all three layers, automatic failover and VPS-free cro
 
 ## Roadmap
 
-- [ ] Open GPT / Gemini DMs to tasks only after the sign-in, send, extract and complete gates have all passed.
-- [ ] After the opencode injection fix is merged into a build, re-verify a live reply through the relay on a real device.
-- [ ] NAT hole punching verified on a real device; iOS foreground host.
-- [ ] Platform backend inside the app, or an equivalent one-command self-hosting path (init, upgrade and backup/restore in at most one command each).
-- [x] Native Hand server in the app (Chaquopy removed), phone-as-host, and direct tapping of every button in our own app verified on a real device.
-- [x] Realtime channels (WebSocket push + zero-quota local listening) and the supervision board.
-- [x] Platform server source published in this repo (`server/`, self-hostable).
-- [ ] Complete the push-first collaboration signalling and the autonomous execute/review/retry/recover loop (including a 24-hour unattended acceptance run).
-- [ ] Quota awareness, recovery-time reporting and task rotation; model routing prefers available free resources.
-
-Open source and free does not mean third-party AI services are infinitely free; free first, paid optional, and APIs are only a fallback. Signalling without model inference does not mean task execution consumes no tokens.
+The roadmap lives in [ROADMAP.md](ROADMAP.md) as the single source of truth (done / in progress `NOT_RUN` / planned / non-goals); this section no longer duplicates entries, so the two cannot drift apart. Open source and free does not mean third-party AI services are infinitely free; free first, paid optional, and APIs are only a fallback. Signalling without model inference does not mean task execution consumes no tokens.
 
 ## Development & Building
 
