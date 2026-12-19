@@ -657,6 +657,22 @@ class WebSeatGateTest {
         assertTrue(SiteSeatScripts.scriptSet("gpt").send.contains("querySelectorAll(sel)"))
     }
     @Test
+    fun freshTopicMustProveEmptyConversation334() {
+        // 334: two top-level topics replied in the same provider
+        // conversation. Home path with old rows rendered is not
+        // fresh; only an empty conversation may take a new topic.
+        fun ok(driver: String, path: String, msgs: Int) =
+            WebSeatVerifyPolicy.targetOk(
+                usesClaudeDriver = false, target = "new", path = path,
+                messageCount = msgs, sameSite = true, composer = true,
+                href = "https://chatgpt.com/", driverId = driver)
+        assertTrue(ok(WebSeatDriverKind.GPT, "/", 0))
+        assertFalse(ok(WebSeatDriverKind.GPT, "/", 2))
+        assertFalse(ok(WebSeatDriverKind.GPT, "/c/abc", 0))
+        assertTrue(ok(WebSeatDriverKind.GEMINI, "/app", 0))
+        assertFalse(ok(WebSeatDriverKind.GEMINI, "/app", 2))
+    }
+    @Test
     fun presetHostsUniqueAndIdentifyLongestHostWins() {
         assertEquals(27, WebSeatPresets.ALL.size)
         assertEquals(27, WebSeatPresets.ALL.map { it.providerId }.distinct().size)

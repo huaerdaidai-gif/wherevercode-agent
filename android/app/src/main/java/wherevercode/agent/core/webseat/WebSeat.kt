@@ -1144,10 +1144,21 @@ object WebSeatVerifyPolicy {
             // GPT fresh conversation lives at /; landing on /c/…
             // means the old conversation is still open and the
             // question would be appended to it (326).
+            // 334 real-device: two top-level topics replied in
+            // the SAME provider conversation. Path alone is not
+            // fresh evidence: the SPA can sit on / while the old
+            // thread's rows are still rendered, and typing then
+            // appends to that thread. A new topic must prove an
+            // empty conversation (messageCount == 0); otherwise
+            // verifyPage refuses and the retry reloads home to
+            // force a genuinely fresh document. Fail closed,
+            // never append a new topic to an old conversation.
             driverId == WebSeatDriverKind.GPT ->
-                sameSite && composer && (path == "/" || path.isEmpty())
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/" || path.isEmpty())
             driverId == WebSeatDriverKind.GEMINI ->
-                sameSite && composer && (path == "/app" || path == "/app/")
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/app" || path == "/app/")
             else -> sameSite && composer
         }
     } else {

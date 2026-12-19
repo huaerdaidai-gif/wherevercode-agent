@@ -2229,11 +2229,15 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(ok("gpt-web", path: "/"))
         XCTAssertTrue(ok("gpt-web", path: ""))
         XCTAssertFalse(ok("gpt-web", path: "/c/abc"))
+        // 334: home path with old rows rendered is NOT fresh;
+        // a new topic must not append to the old conversation.
+        XCTAssertFalse(ok("gpt-web", path: "/", messageCount: 2))
         XCTAssertFalse(ok("gpt-web", path: "/", sameSite: false))
         XCTAssertFalse(ok("gpt-web", path: "/", composer: false))
         // Gemini fresh page lives under /app.
         XCTAssertTrue(ok("gemini-web", path: "/app"))
         XCTAssertFalse(ok("gemini-web", path: "/app/abc"))
+        XCTAssertFalse(ok("gemini-web", path: "/app", messageCount: 2))
         XCTAssertFalse(ok("gemini-web", path: "/"))
         XCTAssertFalse(ok("gemini-web", path: "/app", composer: false))
         // Claude keeps the empty-/new rule.

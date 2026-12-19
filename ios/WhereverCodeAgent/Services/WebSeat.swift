@@ -516,11 +516,22 @@ public enum WebSeatVerifyPolicy {
             if usesClaudeDriver || driver == "claude-web" || driver == "claude" {
                 return path == "/new" && messageCount == 0
             }
+            // 334 real-device (mirror of Android): two top-level
+            // topics replied in the SAME provider conversation.
+            // Path alone is not fresh evidence: the SPA can sit
+            // on the home path while the old thread's rows are
+            // still rendered, and typing then appends to that
+            // thread. A new topic must prove an empty
+            // conversation (messageCount == 0); otherwise
+            // verifyPage refuses and the retry reloads home.
+            // Fail closed, never append to an old conversation.
             if driver == "gpt-web" || driver == "gpt" {
-                return sameSite && composer && (path == "/" || path == "")
+                return sameSite && composer && messageCount == 0
+                    && (path == "/" || path == "")
             }
             if driver == "gemini-web" || driver == "gemini" {
-                return sameSite && composer && (path == "/app" || path == "/app/")
+                return sameSite && composer && messageCount == 0
+                    && (path == "/app" || path == "/app/")
             }
             return sameSite && composer
         }
