@@ -21,9 +21,10 @@ import wherevercode.agent.core.webseat.WebSeatEngine
  * (bounded by a timeout and renewed only while duty continues) so the
  * 15 s heartbeat can keep firing with the screen off instead of the
  * CPU sleeping and the seat going offline. With no duty seat the lock
- * is released. The heartbeat lifecycle is
- * owned here, not by the Activity: Activity onPause pauses only the
- * WebView poll loop (WebSeatEngine.onHostBackground), while stopping
+ * is released. The duty lifecycle is
+ * owned here, not by the Activity: Activity onPause (screen off)
+ * keeps poll/answer and heartbeat running so duty seats really
+ * claim mentions screen-off, while stopping
  * this service stops duty for real -- [onDestroy] cancels the
  * heartbeat loop, reports resting, then releases the wake lock.
  *
