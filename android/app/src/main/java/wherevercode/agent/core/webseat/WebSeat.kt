@@ -1144,7 +1144,7 @@ object WebSeatVerifyPolicy {
         val decoded = try {
             java.net.URLDecoder.decode(target, "UTF-8")
         } catch (_: Exception) { target }
-        return decoded.contains("/c/local-")
+        return decoded.contains("/c/local-") || decoded.contains("/chat/local_")
     }
 
     fun effectiveTarget(target: String): String =
@@ -1168,10 +1168,21 @@ object WebSeatVerifyPolicy {
             // GPT fresh conversation lives at /; landing on /c/…
             // means the old conversation is still open and the
             // question would be appended to it (326).
+            // 334: home path alone is not fresh evidence; the
+            // SPA can sit on home while old rows still render
+            // and a new topic then appends to the old thread
+            // (GPT and Doubao both replied in the same
+            // conversation). New topic must prove empty.
             driverId == WebSeatDriverKind.GPT ->
-                sameSite && composer && (path == "/" || path.isEmpty())
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/" || path.isEmpty())
             driverId == WebSeatDriverKind.GEMINI ->
-                sameSite && composer && (path == "/app" || path == "/app/")
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/app" || path == "/app/")
+            driverId == WebSeatDriverKind.DOUBAO ->
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/chat" || path == "/chat/" ||
+                        path.startsWith("/chat/local_"))
             else -> sameSite && composer
         }
     } else {

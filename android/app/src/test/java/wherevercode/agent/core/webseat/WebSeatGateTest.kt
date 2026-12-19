@@ -684,6 +684,24 @@ class WebSeatGateTest {
             .insertTemplate.contains("quill0.setText"))
     }
     @Test
+    fun freshTopicMustProveEmptyConversation334() {
+        fun ok(driver: String, path: String, msgs: Int) =
+            WebSeatVerifyPolicy.targetOk(
+                usesClaudeDriver = false, target = "new", path = path,
+                messageCount = msgs, sameSite = true, composer = true,
+                href = "https://chatgpt.com/", driverId = driver)
+        assertTrue(ok(WebSeatDriverKind.GPT, "/", 0))
+        assertFalse(ok(WebSeatDriverKind.GPT, "/", 2))
+        assertFalse(ok(WebSeatDriverKind.GPT, "/c/abc", 0))
+        assertTrue(ok(WebSeatDriverKind.GEMINI, "/app", 0))
+        assertFalse(ok(WebSeatDriverKind.GEMINI, "/app", 2))
+        assertTrue(ok(WebSeatDriverKind.DOUBAO, "/chat/", 0))
+        assertFalse(ok(WebSeatDriverKind.DOUBAO, "/chat/", 1))
+        assertFalse(ok(WebSeatDriverKind.DOUBAO, "/chat/3846", 0))
+        assertTrue(WebSeatVerifyPolicy.isLocalPseudoTarget(
+            "https://www.doubao.com/chat/local_123"))
+    }
+    @Test
     fun presetHostsUniqueAndIdentifyLongestHostWins() {
         assertEquals(27, WebSeatPresets.ALL.size)
         assertEquals(27, WebSeatPresets.ALL.map { it.providerId }.distinct().size)
