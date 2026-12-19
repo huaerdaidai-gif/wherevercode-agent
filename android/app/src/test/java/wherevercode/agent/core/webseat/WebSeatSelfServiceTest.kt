@@ -778,6 +778,14 @@ class WebSeatSelfServiceTest {
             WebSeatAskPolicy.extractDecision(false, true, 2, 0, 5))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, false, 2, 0, 5))
+        // 341: stop stuck visible but pick unchanged for the
+        // full stuck window settles; just below it still waits.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(false, true,
+                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS - 1, 0, 100))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.SETTLED,
+            WebSeatAskPolicy.extractDecision(false, true,
+                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS, 0, 100))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, true, 0, 30, 100))
         // Structure changed: confirmed submit, no reply row,

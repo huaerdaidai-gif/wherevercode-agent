@@ -134,6 +134,40 @@ class WebSeatDoubaoRhinoTest {
         assertFalse(ex.getBoolean("stop"))
     }
 
+    @Test
+    fun geminiStrictRowExtractsReplyNotUserOrDisclaimer() {
+        // 341: Gemini model-response row, strict message-content
+        // body; user-query and the disclaimer outside
+        // message-content must never become candidates.
+        val script = SiteSeatScripts.scriptSet("gemini").extract
+        val cx = Context.enter()
+        try {
+            cx.languageVersion = Context.VERSION_ES6
+            cx.optimizationLevel = -1
+            val scope = cx.initStandardObjects()
+            val body = """
+            document.body = el('body', {}, [
+              el('user-query', {}, [el('p', {}, ['340探针问题'])]),
+              el('model-response', {}, [
+                el('message-content', {}, [
+                  el('div', {'class': 'model-response-text'},
+                    ['GEMINI340C-OFF-OK'])]),
+                el('div', {}, ['Gemini 是一款 AI 工具，其回答未必正确无误。'])]),
+            ]);
+            """.trimIndent()
+            val result = cx.evaluateString(
+                scope, DOM_STUB + "\n" + body + "\n" + script,
+                "gemini-extract", 1, null)
+            val ex = JSONObject(Context.toString(result))
+            assertEquals(listOf("GEMINI340C-OFF-OK"), candidates(ex))
+            assertEquals("rows", ex.getString("level"))
+            assertEquals(1, ex.getInt("users"))
+            assertEquals(1, ex.getInt("rows"))
+        } finally {
+            Context.exit()
+        }
+    }
+
     private companion object {
         // Minimal DOM: element tree + selector engine covering
         // the selector shapes the generated prelude uses (tag,

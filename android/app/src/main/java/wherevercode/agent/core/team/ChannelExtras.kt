@@ -335,6 +335,15 @@ object ChannelExtras {
             val name = participant.agentName.trim()
             if (name.isNotEmpty() && !name.equals("all", ignoreCase = true) && name != "所有人") {
                 candidates += "@$name"
+                // Short-name alias: 豆包（网页版） must also answer
+                // to @豆包 (Funk 2026-12-20 typed the short name;
+                // mentions stayed null and no structured wake).
+                val short = name.removeSuffix("（网页版）")
+                    .removeSuffix("(网页版)").trim()
+                if (short.isNotEmpty() && short != name &&
+                    !short.equals("all", ignoreCase = true) && short != "所有人") {
+                    candidates += "@$short"
+                }
             }
             if (!id.equals("all", ignoreCase = true) && id != "所有人") {
                 candidates += "@$id"

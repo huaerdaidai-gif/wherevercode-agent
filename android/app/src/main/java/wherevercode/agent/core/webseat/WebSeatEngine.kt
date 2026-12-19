@@ -1060,7 +1060,11 @@ class WebSeatSession(
                 if (pick != null) {
                     marks?.replyExtracted = true
                     emptyStreak = 0
-                    if (GenericReplyPicker.isSettled(lastPick, pick, snap.stop)) {
+                    // Count unchanged picks even while stop is
+                    // visible; extractDecision gates settling
+                    // (2 polls no-stop, STOP_STUCK_STABLE_POLLS
+                    // when the stop control is stuck, 341).
+                    if (pick.isNotEmpty() && lastPick == pick) {
                         stable += 1
                     } else {
                         stable = 0
