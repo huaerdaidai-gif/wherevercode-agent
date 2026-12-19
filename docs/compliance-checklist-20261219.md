@@ -34,17 +34,18 @@
 | 12 | README 中/英状态段 | ⚠️ 落后 | 仍写「318 包 · 2026-12-17」、v0.5.20 无二进制附件；332 已合包但真机 `NOT_RUN`，更新时须保留未验标注 | 报告 T1（README 线），本分支只改路线图段为指针 |
 | 13 | 开源构建配置时效 | ⚠️ 过时 | `OPEN_SOURCE_CONFIGURATION.md` 称公开快照不含 GitHub Actions workflows；现仓 `.github/workflows/` 已有 7 个 workflow | 报告协调者/T2，建议改述为现行 CI 说明 |
 | 14 | 历史审查文档时效 | ⚠️ 过时 | `OPEN_SOURCE_SECURITY_REVIEW.md`（2026-11-12）称仓库仍 Private；`OPEN_SOURCE_RELEASE.md` 的 2026-11-12 门禁段称 Android workflow 已移除、发布前勿公开，与文首「源码已发布」矛盾 | 报告协调者：建议加「历史记录」横幅或更新门禁段 |
-| 15 | README 日文版 | ❌ 与中/英矛盾 | `README.ja.md` 写 v0.5.25 / Build 278 且「提供 APK 与未签名 IPA」，与中/英「v0.5.20 无二进制附件」直接冲突，属虚假下载承诺风险 | 报告 T1 优先修复；本分支未改日文版 |
+| 15 | README 日文版 | ❌ 与中/英矛盾 | `README.ja.md` 写 v0.5.25 / Build 278 且「提供 APK 与未签名 IPA」，与中/英「v0.5.20 无二进制附件」直接冲突，属虚假下载承诺风险 | 报告 T1 优先修复；本分支仅改日文版路线图段为指针，下载口径未代改 |
 | 16 | 未验功能表述 | ✅ 中/英合规 | README 中/英对 GPT/Gemini、opencode 中继、NAT、iOS 前台主机均标 `NOT_RUN`/未验；27 家文档标候选/`NOT_RUN` | `ROADMAP.md` 沿用同一口径 |
 | 17 | 贡献入口 | ⚠️ 偏薄 | `CONTRIBUTING.md` 约 1.1k；无 `.github/ISSUE_TEMPLATE/`、无 PR 模板 | 属 T3 范围，报告不代改 |
-| 18 | 路线图双处漂移 | ❌ 原无 ROADMAP | 路线图只存在于三语 README 且内容不一致（日文版条目不同） | 本分支新建 `ROADMAP.md` 为唯一事实源，中/英 README 改指针；日文版待 T1 同步 |
+| 18 | 路线图双处漂移 | ✅ 本分支已修复 | 原路线图只存在于三语 README 且内容不一致（日文版条目不同） | 本分支新建 `ROADMAP.md` 为唯一事实源，中/英/日三语 README 路线图段均改指针 |
 | 19 | 相对链接 | ✅ 本分支文件 | 本分支新增/修改文件中的相对链接逐一核对目标存在（LICENSE、PRIVACY、SECURITY、TERMS、SUPPORT、CONTRIBUTING、OPEN_SOURCE_CONFIGURATION、THIRD_PARTY_NOTICES/README、本文） | 全仓历史文档死链全量扫描 NOT_RUN |
 | 20 | 密钥/个人信息 | ✅ 已读文档内未见 | 本轮逐读的公开文档未见令牌、私钥、个人账号或真实对话内容 | 全仓密钥扫描 NOT_RUN（历史扫描见 `docs/SECRET_SCAN_*.md`） |
 
 ## 本分支已修复（T4 范围）
 
 1. 新建 `ROADMAP.md`：已完成/进行中（`NOT_RUN`）/计划中/非目标，唯一事实源。
-2. `README.md`、`README.en.md` 路线图段改为指向 `ROADMAP.md` 的短指针，防漂移。
+2. `README.md`、`README.en.md`、`README.ja.md` 路线图段改为指向 `ROADMAP.md`
+   的短指针，防漂移（三语统一完成，`ROADMAP.md` 为全仓唯一事实源）。
 3. `THIRD_PARTY_NOTICES/README.md`：补 ZXing、Rhino（test-only）、KSP；
    Chaquopy 段标注为历史项；明示 iOS 无第三方 SPM 依赖。
 4. 新增本清单。
