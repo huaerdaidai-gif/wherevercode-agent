@@ -293,13 +293,12 @@ class ChannelExtrasTest {
         assertNull(ChannelExtras.resolveStructuredMentions("@Muse2 别误命中", participants))
         // Empty participant list -> null (legacy text track)
         assertNull(ChannelExtras.resolveStructuredMentions("@Muse 请审查", emptyList()))
-        // 341: short-name alias for （网页版） seats (@豆包 must
-        // resolve to doubao-web; full name still resolves; a
-        // longer name sharing the prefix must not).
+        // Doubao restored to 340 (Funk 2026-12-20: do not
+        // change the working Doubao path): only the full seat
+        // name resolves; the short name must not.
         val web = listOf(ChannelParticipant(
             agentId = "doubao-web", agentName = "豆包（网页版）"))
-        assertEquals(listOf("doubao-web"),
-            ChannelExtras.resolveStructuredMentions("@豆包 在吗", web))
+        assertNull(ChannelExtras.resolveStructuredMentions("@豆包 在吗", web))
         assertEquals(listOf("doubao-web"),
             ChannelExtras.resolveStructuredMentions("@豆包（网页版） 在吗", web))
         assertNull(ChannelExtras.resolveStructuredMentions("@豆包子 在吗", web))

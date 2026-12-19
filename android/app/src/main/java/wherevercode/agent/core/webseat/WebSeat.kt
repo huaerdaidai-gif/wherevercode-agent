@@ -1310,7 +1310,9 @@ object WebSeatAskPolicy {
     /** Stop control stuck visible (screen-off frozen page)
      * with the pick unchanged this many polls (~12 s) settles:
      * generation text that has not moved for 12 s is final
-     * even if the stop button never cleared (341 Gemini). */
+     * even if the stop button never cleared. Gemini only
+     * (341); every other seat keeps the 340 settle rule
+     * (Funk 2026-12-20: Doubao/GPT working paths unchanged). */
     const val STOP_STUCK_STABLE_POLLS = 15
 
     fun confirmOk(
@@ -1332,10 +1334,12 @@ object WebSeatAskPolicy {
         emptyStreak: Int,
         poll: Int,
         maxPolls: Int = EXTRACT_MAX_POLLS,
+        stopStuckSettle: Boolean = false,
     ): ExtractDecision = when {
         !pickEmpty && !stopVisible && stableCount >= 2 ->
             ExtractDecision.SETTLED
-        !pickEmpty && stableCount >= STOP_STUCK_STABLE_POLLS ->
+        stopStuckSettle && !pickEmpty &&
+            stableCount >= STOP_STUCK_STABLE_POLLS ->
             ExtractDecision.SETTLED
         pickEmpty && !stopVisible && emptyStreak >= STRUCTURE_EMPTY_POLLS ->
             ExtractDecision.STRUCTURE_CHANGED
