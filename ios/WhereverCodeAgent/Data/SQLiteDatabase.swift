@@ -50,6 +50,11 @@ public enum SQLiteError: Error, CustomStringConvertible {
 }
 
 public final class SQLiteDatabase {
+    /// 是否落磁盘文件：":memory:"（及空路径临时库）为 false。
+    /// LocalData.shared 磁盘打开/初始化失败时静默回退内存库，
+    /// 需要真实持久的调用方（如个人资料保存）必须凭此标识
+    /// 拒绝非持久存储，不得把内存写入报成已保存。
+    public let isPersistent: Bool
     private var handle: OpaquePointer?
     private let queue = DispatchQueue(label: "wherevercode.agent.sqlite")
     private let queueKey = DispatchSpecificKey<Void>()
@@ -68,6 +73,7 @@ public final class SQLiteDatabase {
     /// Opens (creating if needed) the database at `path`.
     /// `":memory:"` gives a private in-memory database (tests).
     public init(path: String) throws {
+        isPersistent = path != ":memory:" && !path.isEmpty
         if path != ":memory:" {
             let directory = (path as NSString).deletingLastPathComponent
             if !directory.isEmpty {
