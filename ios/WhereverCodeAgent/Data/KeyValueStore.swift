@@ -27,6 +27,17 @@ public final class KeyValueStore {
         }
     }
 
+    /// 原子批量写：全部条目包在同一个 SQLite transaction 里，
+    /// 任一写失败整体 rollback，不留下部分更新（个人资料
+    /// nickname/email 双字段保存依赖此保证）。
+    public func setAtomically(_ entries: [(key: String, value: String?)]) throws {
+        try db.transaction {
+            for entry in entries {
+                try set(entry.key, entry.value)
+            }
+        }
+    }
+
     public func getJSON<T: Decodable>(_ key: String, as type: T.Type) throws -> T? {
         guard let raw = try get(key), let data = raw.data(using: .utf8) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
@@ -183,12 +194,16 @@ public final class ProfileStore {
             email: try kv.get(Self.emailKey) ?? "")
     }
 
-    /// 去首尾空白后落盘；任一写入失败即抛错，调用方不得报已保存。
+    /// 去首尾空白后落盘；双字段同一 transaction 原子写入，
+    /// 任一写入失败整体 rollback 并抛错，调用方不得报已保存，
+    /// 持久状态也不得留下新昵称+旧邮箱的部分更新。
     public func save(nickname: String, email: String) throws {
         try requirePersistent()
         let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
         let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        try kv.set(Self.nicknameKey, name)
-        try kv.set(Self.emailKey, mail)
+        try kv.setAtomically([
+            (key: Self.nicknameKey, value: name),
+            (key: Self.emailKey, value: mail),
+        ])
     }
 }
