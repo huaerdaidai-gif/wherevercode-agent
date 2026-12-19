@@ -646,13 +646,13 @@ class WebSeatSelfServiceTest {
 
     @Test
     fun verifyTargetOnlyClaudeDemandsEmptyNewPage() {
-        // ChatGPT home: path /, past conversations listed.
-        assertTrue(WebSeatVerifyPolicy.targetOk(
+        // Generic layer: existing rows never verify as fresh,
+        // and no descriptor fails closed.
+        assertFalse(WebSeatVerifyPolicy.targetOk(
             usesClaudeDriver = false, target = "new", path = "/",
             messageCount = 5, sameSite = true, composer = true,
             href = "https://chatgpt.com/"))
-        // Gemini home: /app.
-        assertTrue(WebSeatVerifyPolicy.targetOk(
+        assertFalse(WebSeatVerifyPolicy.targetOk(
             usesClaudeDriver = false, target = "new", path = "/app",
             messageCount = 3, sameSite = true, composer = true,
             href = "https://gemini.google.com/app"))
@@ -1603,6 +1603,53 @@ private val GEMINI_FIXTURES = """function __runGeminiFixtures(geminiExtract, gro
   out.grokYouOnly = run(grokExtract, [
     sr('You said:'), p('只有Grok用户332')]);
   return JSON.stringify(out);
+    @Test
+    fun genericLayerDescriptorsFailClosed() {
+        assertEquals(27, WebSeatIsolationDescriptors.ALL.size)
+        assertEquals(23,
+            WebSeatIsolationDescriptors.GENERIC_LAYER_PROVIDER_IDS.size)
+        assertEquals(
+            WebSeatPresets.ALL.map { it.providerId }.toSet(),
+            WebSeatIsolationDescriptors.ALL.map { it.providerId }.toSet())
+        fun ok(provider: String, path: String, msgs: Int = 0,
+               known: Boolean = true) = WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false, target = "new", path = path,
+            messageCount = msgs, sameSite = true, composer = true,
+            href = "https://example.com/", providerId = provider,
+            messagesKnown = known)
+        // Muse has user+assistant row selectors: reliable.
+        assertTrue(ok("muse", "/"))
+        assertFalse(ok("muse", "/", msgs = 1))
+        assertFalse(ok("muse", "/chat/1"))
+        assertFalse(ok("muse", "/", known = false))
+        // Unreliable counts fail closed even at msgs=0.
+        for (provider in listOf(
+            "grok", "deepseek", "qwen", "kimi", "meta", "copilot",
+            "perplexity", "poe", "mistral", "huggingchat", "falcon",
+            "sarvam", "sakana", "zhipu", "wenxin", "yuanbao",
+            "minimax", "xinghuo", "stepfun", "qwen-global",
+            "kimi-global", "zhipu-global",
+        )) {
+            val d = WebSeatIsolationDescriptors.forProvider(provider)!!
+            assertFalse(provider, d.countReliable)
+            assertFalse(provider, ok(provider, d.freshPaths.first()))
+        }
+        // Unknown custom site: no descriptor, fail closed.
+        assertFalse(ok("custom", "/"))
+        // Continuation is untouched by the generic layer.
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = false,
+            target = "https://www.meta.ai/chat/1", path = "/chat/1",
+            messageCount = 2, sameSite = true, composer = true,
+            href = "https://www.meta.ai/chat/1",
+            providerId = "meta", messagesKnown = false))
+        assertTrue(GenericSeatScripts.PROBE.contains("msgsKnown: false"))
+        assertTrue(SiteSeatScripts.scriptSet("muse").probe
+            .contains("msgsKnown: true"))
+        assertTrue(SiteSeatScripts.scriptSet("grok").probe
+            .contains("msgsKnown: false"))
+    }
+
 }
 """
 

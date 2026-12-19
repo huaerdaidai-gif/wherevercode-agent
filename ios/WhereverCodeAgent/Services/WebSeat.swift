@@ -496,6 +496,84 @@ public enum WebSeatAskFlow: Equatable, Sendable {
 /// (a home page may already list past conversations, so message
 /// count must not gate it). Continuing a conversation always
 /// requires the target href.
+
+/// Declarative per-provider isolation descriptor (generic
+/// layer, mirror of Android). countReliable=false means no
+/// real-device probe evidence yet for user+assistant row
+/// counting: a new topic fails closed instead of guessing an
+/// empty conversation from msgs == 0.
+public struct WebSeatIsolationDescriptor: Equatable, Sendable {
+    public let providerId: String
+    public let freshPaths: [String]
+    public let userRowSelector: String
+    public let assistantRowSelector: String
+    public let pseudoTargetPatterns: [String]
+    public let newChatSelectors: [String]
+    public let editorKind: String
+    public let countReliable: Bool
+    public func isFreshPath(_ path: String) -> Bool {
+        freshPaths.contains(path)
+            || (path.isEmpty && freshPaths.contains("/"))
+            || (providerId == "doubao" && path.hasPrefix("/chat/local_"))
+    }
+}
+
+public enum WebSeatIsolationDescriptors {
+    private static let newChatSelectors = [
+        "button[aria-label*=\"New chat\" i]",
+        "button[aria-label*=\"新对话\"]",
+        "button[aria-label*=\"新建对话\"]",
+        "a[href*=\"/new\"]",
+    ]
+    public static let all: [WebSeatIsolationDescriptor] = [
+        .init(providerId: "claude", freshPaths: ["/new", "/new/"], userRowSelector: "[data-testid=\"user-message\"]", assistantRowSelector: "[data-testid=\"assistant-message\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
+        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
+        .init(providerId: "gpt", freshPaths: ["/"], userRowSelector: "[data-message-author-role=\"user\"]", assistantRowSelector: "[data-message-author-role=\"assistant\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
+        .init(providerId: "meta", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "grok", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: ".message-bubble", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "prosemirror", countReliable: false),
+        .init(providerId: "muse", freshPaths: ["/"], userRowSelector: "[data-message-author-role=\"user\"]", assistantRowSelector: "[data-message-author-role=\"assistant\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: true),
+        .init(providerId: "doubao", freshPaths: ["/chat", "/chat/"], userRowSelector: "", assistantRowSelector: "[data-testid=\"receive_message\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "prosemirror", countReliable: true),
+        .init(providerId: "deepseek", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: ".ds-markdown", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "textarea", countReliable: false),
+        .init(providerId: "qwen", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "[data-role=\"assistant\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "kimi", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: ".segment-content-box", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: false),
+        .init(providerId: "copilot", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "perplexity", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "poe", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "mistral", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "huggingchat", freshPaths: ["/chat", "/chat/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "falcon", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "sarvam", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "sakana", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "zhipu", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "wenxin", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "yuanbao", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "minimax", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "xinghuo", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "stepfun", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "qwen-global", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "kimi-global", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+        .init(providerId: "zhipu-global", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
+    ]
+    /// The 23 non-dedicated-leg providers: 5 site-Spec drivers
+    /// (grok/muse/deepseek/qwen/kimi) + 18 generic presets.
+    public static var genericLayerProviderIds: Set<String> {
+        Set(all.map(\.providerId))
+            .subtracting(["claude", "gemini", "gpt", "doubao"])
+    }
+    public static func forProvider(
+        _ providerId: String
+    ) -> WebSeatIsolationDescriptor? {
+        all.first { $0.providerId == providerId.lowercased() }
+    }
+    public static func forDriver(
+        _ driverId: String
+    ) -> WebSeatIsolationDescriptor? {
+        var id = driverId.lowercased()
+        if id.hasSuffix("-web") { id = String(id.dropLast(4)) }
+        return forProvider(id)
+    }
+}
+
 public enum WebSeatVerifyPolicy {
     /// ChatGPT mints a local pseudo-conversation URL
     /// (/c/local-chatgpt:<uuid>) for an unsent draft; loading it
@@ -521,30 +599,24 @@ public enum WebSeatVerifyPolicy {
         driverId: String = "",
         usesClaudeDriver: Bool, target: String, path: String,
         messageCount: Int, sameSite: Bool, composer: Bool,
-        href: String
+        href: String, providerId: String = "",
+        messagesKnown: Bool = true
     ) -> Bool {
         if target == "new" || isLocalPseudoTarget(target) {
-            let driver = driverId.lowercased()
-            if usesClaudeDriver || driver == "claude-web" || driver == "claude" {
-                return path == "/new" && messageCount == 0
-            }
-            // 334: home path alone is not fresh; new topic
-            // must prove an empty conversation (GPT/Doubao
-            // replied in the same conversation).
-            if driver == "gpt-web" || driver == "gpt" {
-                return sameSite && composer && messageCount == 0
-                    && (path == "/" || path == "")
-            }
-            if driver == "gemini-web" || driver == "gemini" {
-                return sameSite && composer && messageCount == 0
-                    && (path == "/app" || path == "/app/")
-            }
-            if driver == "doubao-web" || driver == "doubao" {
-                return sameSite && composer && messageCount == 0
-                    && (path == "/chat" || path == "/chat/"
-                        || path.hasPrefix("/chat/local_"))
-            }
-            return sameSite && composer
+            // Generic layer: every provider goes through its
+            // descriptor. No descriptor, an unreliable row
+            // count, a non-fresh path, or any existing row
+            // fails closed (23 generic providers included).
+            let descriptor = WebSeatIsolationDescriptors
+                .forProvider(providerId)
+                ?? WebSeatIsolationDescriptors.forDriver(driverId)
+                ?? (usesClaudeDriver
+                    ? WebSeatIsolationDescriptors.forProvider("claude")
+                    : nil)
+            guard let descriptor else { return false }
+            return descriptor.countReliable && messagesKnown
+                && sameSite && composer && messageCount == 0
+                && descriptor.isFreshPath(path)
         }
         return href.hasPrefix(target)
     }
@@ -594,6 +666,16 @@ public struct WebSeatResolvedSite: Equatable, Sendable {
     public let isCustom: Bool
 
     public var usesGenericDriver: Bool { driverId == WebSeatDriverKind.generic }
+    /// Preset provider for descriptor lookup; generic-driver
+    /// presets keep their own providerId.
+    public var providerId: String {
+        if let preset = WebSeatPresets.identify(homeURL) {
+            return preset.providerId
+        }
+        var id = driverId.lowercased()
+        if id.hasSuffix("-web") { id = String(id.dropLast(4)) }
+        return id
+    }
     /// Only Claude keeps the claude.ai-specific health/login
     /// criteria; every other dedicated driver (GPT/Gemini/…)
     /// and generic use the same-site generic criteria.
@@ -1564,7 +1646,7 @@ public enum ClaudeSeatScripts {
         const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
         const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
@@ -1719,7 +1801,7 @@ public enum GenericSeatScripts {
     public static let probe = """
         (() => { \(pickComposer) \
         const ce = wcComposer(); \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, msgsKnown: false, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let focusProbe = """
@@ -1889,6 +1971,7 @@ public enum SiteSeatScripts {
         /// instead of TreeWalker-sweeping the whole row, so
         /// Thinking/tool text never becomes a candidate.
         var strictRowText: Bool = false
+        var countReliable: Bool = false
         let gemini: Bool
     }
 
@@ -1903,6 +1986,7 @@ public enum SiteSeatScripts {
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
+                countReliable: true,
                 gemini: false)
         }
         // Claude channel spec (332, mirror of Android): same
@@ -1921,6 +2005,7 @@ public enum SiteSeatScripts {
                 rows: "[data-testid=\"assistant-message\"]",
                 rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
                 strictRowText: true,
+                countReliable: true,
                 gemini: false)
         }
         if providerId == "grok" {
@@ -1939,6 +2024,7 @@ public enum SiteSeatScripts {
                 replies: "[data-message-author-role=\"assistant\"] .markdown, [data-message-author-role=\"assistant\"], [class*=\"assistant\" i] .markdown, [class*=\"markdown\" i]",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
+                countReliable: true,
                 gemini: false)
         }
         if providerId == "doubao" {
@@ -1958,6 +2044,7 @@ public enum SiteSeatScripts {
                 rows: "[data-testid=\"receive_message\"]",
                 rowText: "[data-testid=\"message_text_content\"]",
                 strictRowText: true,
+                countReliable: true,
                 gemini: false)
         }
         if providerId == "deepseek" {
@@ -1990,7 +2077,8 @@ public enum SiteSeatScripts {
             send: ["button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
             stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
             replies: "model-response message-content, model-response .model-response-text, .model-response-text",
-            gemini: true)
+            countReliable: true,
+                gemini: true)
         }
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -2041,7 +2129,7 @@ public enum SiteSeatScripts {
         try { const host0 = ce.closest('rich-textarea'); const quill0 = ce.__quill || (host0 && host0.__quill); if (quill0 && typeof quill0.setText === 'function') { quill0.setText(q + '\\n', 'user'); if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user'); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } } catch (e) {}
         """ : ""
         return WebSeatScriptSet(
-            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
+            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
             insertTemplate: """
             (() => { \(pre) const ce = wcComposer(); \
@@ -2347,6 +2435,7 @@ public struct WebSeatProbe: Equatable {
     public var href: String
     public var composer: Bool
     public var messageCount: Int
+    public var messagesKnown: Bool = false
     public var path: String = ""
     public var navTok: String = ""
     public var visibleComposer: Bool = false
@@ -2541,6 +2630,7 @@ public final class WebSeatSession {
             href: dict["href"] as? String ?? "",
             composer: dict["composer"] as? Bool ?? false,
             messageCount: (dict["msgs"] as? NSNumber)?.intValue ?? 0,
+            messagesKnown: dict["msgsKnown"] as? Bool ?? false,
             path: dict["path"] as? String ?? "",
             navTok: dict["tok"] as? String ?? "",
             visibleComposer: dict["visComposer"] as? Bool ?? false,
@@ -2744,7 +2834,9 @@ public final class WebSeatSession {
             messageCount: st.messageCount,
             sameSite: WebSeatHostPolicy.isSameSite(
                 homeURL: resolved.homeURL, href: st.href),
-            composer: st.composer, href: st.href)
+            composer: st.composer, href: st.href,
+            providerId: resolved.providerId,
+            messagesKnown: st.messagesKnown)
     }
 
     /// Probe before navigating: already on the fresh target page
@@ -2824,7 +2916,7 @@ public final class WebSeatSession {
             }
             zeroSizePolls = 0
             if attempt % 5 == 4 {
-                NSLog("WebSeatAsk: verifyPage poll \(attempt): path=\(st.path) msgs=\(st.messageCount) visComposer=\(st.visibleComposer) iw=\(st.innerWidth) ih=\(st.innerHeight) tokMatch=\(st.navTok == navStamp) target=\(target) driverId=\(resolved.driverId)")
+                NSLog("WebSeatAsk: verifyPage poll \(attempt): path=\(st.path) msgs=\(st.messageCount) msgsKnown=\(st.messagesKnown) providerId=\(resolved.providerId) visComposer=\(st.visibleComposer) iw=\(st.innerWidth) ih=\(st.innerHeight) tokMatch=\(st.navTok == navStamp) target=\(target) driverId=\(resolved.driverId)")
             }
             if st.navTok == navStamp { streak = 0; continue }
             // Only Claude's fresh conversation is an empty /new;

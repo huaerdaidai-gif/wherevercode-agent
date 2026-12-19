@@ -2033,11 +2033,11 @@ final class WebSeat322Tests: XCTestCase {
     }
 
     func testVerifyTargetOnlyClaudeDemandsEmptyNewPage() {
-        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
             usesClaudeDriver: false, target: "new", path: "/",
             messageCount: 5, sameSite: true, composer: true,
             href: "https://chatgpt.com/"))
-        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
             usesClaudeDriver: false, target: "new", path: "/app",
             messageCount: 3, sameSite: true, composer: true,
             href: "https://gemini.google.com/app"))
@@ -2262,8 +2262,9 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(ok("claude-web", path: "/new"))
         XCTAssertFalse(ok("claude-web", path: "/new", messageCount: 2))
         XCTAssertFalse(ok("claude-web", path: "/"))
-        // Other drivers: same site + composer, any path.
-        XCTAssertTrue(ok("grok-web", path: "/chat/1"))
+        // Generic layer: unreliable count fails closed.
+        XCTAssertFalse(ok("grok-web", path: "/"))
+        XCTAssertFalse(ok("grok-web", path: "/chat/1"))
         XCTAssertFalse(ok("grok-web", path: "/chat/1", sameSite: false))
         // Continuing a conversation still requires the href.
         XCTAssertTrue(ok(
@@ -2562,4 +2563,48 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertEqual(tracker.consecutiveFailures, 2)
         XCTAssertFalse(tracker.isFresh(nowMs: 200_000))
     }
+    func testGenericLayerDescriptorsFailClosed() {
+        XCTAssertEqual(WebSeatIsolationDescriptors.all.count, 27)
+        XCTAssertEqual(
+            WebSeatIsolationDescriptors.genericLayerProviderIds.count, 23)
+        XCTAssertEqual(
+            Set(WebSeatIsolationDescriptors.all.map(\.providerId)),
+            Set(WebSeatPresets.all.map(\.providerId)))
+        func ok(_ provider: String, _ path: String,
+                msgs: Int = 0, known: Bool = true) -> Bool {
+            WebSeatVerifyPolicy.targetOk(
+                usesClaudeDriver: false, target: "new", path: path,
+                messageCount: msgs, sameSite: true, composer: true,
+                href: "https://example.com/", providerId: provider,
+                messagesKnown: known)
+        }
+        XCTAssertTrue(ok("muse", "/"))
+        XCTAssertFalse(ok("muse", "/", msgs: 1))
+        XCTAssertFalse(ok("muse", "/chat/1"))
+        XCTAssertFalse(ok("muse", "/", known: false))
+        for provider in [
+            "grok", "deepseek", "qwen", "kimi", "meta", "copilot",
+            "perplexity", "poe", "mistral", "huggingchat", "falcon",
+            "sarvam", "sakana", "zhipu", "wenxin", "yuanbao",
+            "minimax", "xinghuo", "stepfun", "qwen-global",
+            "kimi-global", "zhipu-global",
+        ] {
+            let d = WebSeatIsolationDescriptors.forProvider(provider)!
+            XCTAssertFalse(d.countReliable, provider)
+            XCTAssertFalse(ok(provider, d.freshPaths[0]), provider)
+        }
+        XCTAssertFalse(ok("custom", "/"))
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver: false,
+            target: "https://www.meta.ai/chat/1", path: "/chat/1",
+            messageCount: 2, sameSite: true, composer: true,
+            href: "https://www.meta.ai/chat/1",
+            providerId: "meta", messagesKnown: false))
+        XCTAssertTrue(GenericSeatScripts.probe.contains("msgsKnown: false"))
+        XCTAssertTrue(SiteSeatScripts.scriptSet(providerId: "muse")
+            .probe.contains("msgsKnown: true"))
+        XCTAssertTrue(SiteSeatScripts.scriptSet(providerId: "grok")
+            .probe.contains("msgsKnown: false"))
+    }
+
 }
