@@ -489,4 +489,68 @@ final class LanPlatformServerTests: XCTestCase {
             "\(hookA.id):replayed_event", "\(hookB.id):replayed_event",
         ])
     }
+
+    /// 双签名顺序回归（P1）：有效 WhereverCode 签名 + 错误旧版
+    /// 签名被拒绝后，eventId 不得被提前消耗——同一 eventId 的
+    /// 合法双签名请求随后仍须成功；成功登记后再重放才 401。
+    /// 反向亦然：WhereverCode 签名无效 + 旧版合法被拒绝后，
+    /// 同一 eventId 的合法请求仍可成功。无效请求不消耗 eventId。
+    func testInboundWebhookDualSignatureFailureDoesNotConsumeEventId() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let created = try service.dispatch(
+            tool: "agent_channel_create_webhook",
+            args: ["channel_id": fixtureChannelId, "name": "dual-sig-hook"],
+            callerId: LocalPlatform.appAgentID, callerName: LocalPlatform.appAgentName)
+        let webhookId = try XCTUnwrap(created["webhook_id"] as? String)
+        let secret = try XCTUnwrap(created["secret"] as? String)
+        let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let path = "/api/open/v1/channel-webhooks/\(webhookId)"
+        let now = Int(Date().timeIntervalSince1970)
+        func body(_ effect: String) -> String {
+            "{\"text\":\"dual-\(effect)\",\"effect_key\":\"\(effect)\"}"
+        }
+        func legacySig(_ bodyText: String, key: String? = nil) -> String {
+            let mac = HMAC<SHA256>.authenticationCode(
+                for: Data(bodyText.utf8),
+                using: SymmetricKey(data: Data((key ?? keyMaterial).utf8)))
+            return "sha256=" + mac.map { String(format: "%02x", $0) }.joined()
+        }
+        // 1) WhereverCode 有效 + 旧版错误 -> 401，且不消耗 dual-1。
+        let dualBody = body("dual1")
+        var dual = WebhookSigning.signedHeaders(
+            secret: keyMaterial, timestamp: now, eventId: "dual-1",
+            body: Data(dualBody.utf8))
+        dual["X-Webhook-Signature"] = legacySig(dualBody, key: "wrong-secret")
+        let rejected = try await httpHeaders(path, headers: dual, body: dualBody)
+        XCTAssertEqual(rejected.0, 401, rejected.1)
+        // 同一 eventId 合法双签名重试 -> 200，未被误判重放。
+        dual["X-Webhook-Signature"] = legacySig(dualBody)
+        let retried = try await httpHeaders(path, headers: dual, body: dualBody)
+        XCTAssertEqual(retried.0, 200, retried.1)
+        // 成功登记后再重放同一请求 -> 401。
+        let replay = try await httpHeaders(path, headers: dual, body: dualBody)
+        XCTAssertEqual(replay.0, 401, replay.1)
+        // 2) WhereverCode 无效 + 旧版合法 -> 401，且不消耗 dual-2。
+        let dual2Body = body("dual2")
+        var dual2 = WebhookSigning.signedHeaders(
+            secret: "wrong-secret", timestamp: now, eventId: "dual-2",
+            body: Data(dual2Body.utf8))
+        dual2["X-Webhook-Signature"] = legacySig(dual2Body)
+        let rejected2 = try await httpHeaders(path, headers: dual2, body: dual2Body)
+        XCTAssertEqual(rejected2.0, 401, rejected2.1)
+        dual2 = WebhookSigning.signedHeaders(
+            secret: keyMaterial, timestamp: now, eventId: "dual-2",
+            body: Data(dual2Body.utf8))
+        dual2["X-Webhook-Signature"] = legacySig(dual2Body)
+        let retried2 = try await httpHeaders(path, headers: dual2, body: dual2Body)
+        XCTAssertEqual(retried2.0, 200, retried2.1)
+        // 每次请求只记一条最终验签结论。
+        let outcomes = service.webhookVerifyOutcomesSnapshot()
+            .filter { $0.webhookId == webhookId }
+            .map(\.result)
+        XCTAssertEqual(outcomes,
+                       ["bad_signature", "ok", "replayed_event",
+                        "bad_signature", "ok"])
+    }
 }

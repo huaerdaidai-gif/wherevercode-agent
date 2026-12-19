@@ -261,4 +261,37 @@ final class SettingsKeychainTests: XCTestCase {
             WebhookSigning.handleIncomingSync(headers: later, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
             .ok)
     }
+
+    /// 两阶段验签：verifyIncomingSync 只验签不登记，重复预检
+    /// 仍 ok 且不消耗 eventId；registerIncomingSync 原子登记后
+    /// 再预检/登记都按重放拒绝。双签名调用方据此先完成全部
+    /// 通路验签、最后才登记，无效请求不提前消耗 eventId。
+    func testWebhookVerifyThenRegisterTwoPhase() {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        defer { UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1") }
+        let body = Data("{\"event\":\"two-phase\"}".utf8)
+        let headers = WebhookSigning.signedHeaders(
+            secret: "s3cret", timestamp: 1000, eventId: "two-phase-1", body: body)
+        // 只验签不登记：连查两次都 ok，eventId 未被消耗。
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        // 原子登记成功一次；再登记按重放拒绝。
+        XCTAssertEqual(
+            WebhookSigning.registerIncomingSync(headers: headers, now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.registerIncomingSync(headers: headers, now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        // 登记后预检也按重放拒绝；换 Webhook 仍隔离不受影响。
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
+            .ok)
+    }
 }
