@@ -974,7 +974,7 @@ object ClaudeSeatScripts {
             """let last = ''; """ +
             """if (asst.length > 0) { const row = asst[asst.length - 1]; """ +
             """const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); """ +
-            """last = ((md ? md.innerText : '') || '').trim(); } """ +
+            """last = ((md ? (md.innerText || md.textContent) : '') || '').trim(); } """ +
             """return JSON.stringify({stop: stop, count: asst.length, text: last, href: location.href}); })()"""
 
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
@@ -1805,16 +1805,28 @@ object SiteSeatScripts {
         // Thinking/tool text never becomes a candidate.
         val strictRowText: Boolean = false,
         val countReliable: Boolean = false,
+        // 343 per-seat screen-off opt-ins (Funk: fix each seat
+        // in its own spec, never the shared engine). Default
+        // false keeps every other seat on the 340 behaviour:
+        // send/stop picks require a sized (visible) element.
+        // Opted-in seats pick the control by selector alone
+        // (still never disabled / display:none), because
+        // screen-off layout can report 0 size for a live
+        // control: 342 Gemini/Doubao draft never sent, GPT
+        // generating stop never seen -> STRUCTURE_CHANGED.
+        val sendAny: Boolean = false,
+        val stopAny: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
         "gpt" -> Spec(
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"),
-            stop = listOf("button[data-testid=\"stop-button\"]"),
+            stop = listOf("button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown",
             gemini = false,
             countReliable = true,
+            stopAny = true,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -1835,6 +1847,8 @@ object SiteSeatScripts {
             rows = "[data-testid=\"assistant-message\"]",
             rowText = "[class*=\"standard-markdown\"], .markdown, .prose",
             strictRowText = true,
+            sendAny = true,
+            stopAny = true,
         )
         "grok" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
@@ -1871,6 +1885,7 @@ object SiteSeatScripts {
             rows = "[data-testid=\"receive_message\"]",
             rowText = "[data-testid=\"message_text_content\"]",
             strictRowText = true,
+            sendAny = true,
         )
         "deepseek" -> Spec(
             composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
@@ -1913,6 +1928,7 @@ object SiteSeatScripts {
             rows = "model-response",
             rowText = "message-content, .model-response-text",
             strictRowText = true,
+            sendAny = true,
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -1927,7 +1943,7 @@ object SiteSeatScripts {
         const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
         const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; };
-        const wcSendBtn = () => wcPick(${jsList(spec.send)});
+        const wcSendBtn = ${if (spec.sendAny) "() => { const sels = " + jsList(spec.send) + "; for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { const e = els[j]; if (!e.disabled && !e.readOnly && e.getAttribute('aria-disabled') !== 'true') return e; } } return null; }" else "() => wcPick(" + jsList(spec.send) + ")"};
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
         const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
@@ -2030,7 +2046,7 @@ object SiteSeatScripts {
           if (out.length) wcLevel = 'sr';
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
-        const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
+        const wcStop = ${if (spec.stopAny) "() => " + jsList(spec.stop) + ".some(sel => Array.from(document.querySelectorAll(sel)).some(e => { if (!e || e.disabled) return false; try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (err) {} return true; }))" else "() => " + jsList(spec.stop) + ".some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis))"};
         const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")

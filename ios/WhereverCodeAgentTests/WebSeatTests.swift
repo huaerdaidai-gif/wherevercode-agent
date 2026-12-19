@@ -2423,6 +2423,28 @@ final class WebSeat326Tests: XCTestCase {
     }
 
 
+    func testFourSeatsScreenOffOptInsStayPerSeat() {
+        // 343 mirror of Android: Gemini/Doubao/Claude send and
+        // GPT/Claude stop pick by selector alone screen-off;
+        // other seats keep the sized-element pick.
+        for provider in ["gemini", "doubao", "claude"] {
+            let set = SiteSeatScripts.scriptSet(providerId: provider)
+            XCTAssertTrue(set.send.contains(
+                "e.getAttribute('aria-disabled') !== 'true'"),
+                provider)
+        }
+        for provider in ["gpt", "claude"] {
+            let set = SiteSeatScripts.scriptSet(providerId: provider)
+            XCTAssertTrue(set.extract.contains(
+                ".some(e => { if (!e || e.disabled)"),
+                provider)
+        }
+        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
+        XCTAssertTrue(grok.send.contains("const wcSendBtn = () => wcPick("))
+        XCTAssertTrue(ClaudeSeatScripts.extractLast.contains(
+            "md.innerText || md.textContent"))
+    }
+
     func testDoubaoScriptsCarryReceiveRowExtractCriteria() {
         // f9143f50 negative fixtures (script-shape level;
         // real-device DOM probe still NOT_RUN): user,

@@ -1765,7 +1765,7 @@ public enum ClaudeSeatScripts {
         let last = ''; \
         if (asst.length > 0) { const row = asst[asst.length - 1]; \
         const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); \
-        last = ((md ? md.innerText : '') || '').trim(); } \
+        last = ((md ? (md.innerText || md.textContent) : '') || '').trim(); } \
         return JSON.stringify({stop: stop, count: asst.length, text: last, href: location.href}); })()
         """
 
@@ -1986,6 +1986,11 @@ public enum SiteSeatScripts {
         /// Thinking/tool text never becomes a candidate.
         var strictRowText: Bool = false
         var countReliable: Bool = false
+        // 343 per-seat screen-off opt-ins, mirror of Android:
+        // default false keeps the 340 sized-element picks for
+        // every other seat.
+        var sendAny: Bool = false
+        var stopAny: Bool = false
         let gemini: Bool
     }
 
@@ -1994,13 +1999,14 @@ public enum SiteSeatScripts {
             return Spec(
                 composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
-                stop: ["button[data-testid=\"stop-button\"]"],
+                stop: ["button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"],
                 // 327: .markdown preferred; row visible-text
                 // fallback when absent (see wcRowText).
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
                 countReliable: true,
+                stopAny: true,
                 gemini: false)
         }
         // Claude channel spec (332, mirror of Android): same
@@ -2020,6 +2026,8 @@ public enum SiteSeatScripts {
                 rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
                 strictRowText: true,
                 countReliable: true,
+                sendAny: true,
+                stopAny: true,
                 gemini: false)
         }
         if providerId == "grok" {
@@ -2059,6 +2067,7 @@ public enum SiteSeatScripts {
                 rowText: "[data-testid=\"message_text_content\"]",
                 strictRowText: true,
                 countReliable: true,
+                sendAny: true,
                 gemini: false)
         }
         if providerId == "deepseek" {
@@ -2100,6 +2109,7 @@ public enum SiteSeatScripts {
             rowText: "message-content, .model-response-text",
             strictRowText: true,
             countReliable: true,
+            sendAny: true,
                 gemini: true)
         }
         // Unknown provider: never silently run another site's
@@ -2118,12 +2128,18 @@ public enum SiteSeatScripts {
         guard let spec = spec(providerId) else {
             return WebSeatScriptLibrary.genericSet()
         }
+        let sendBtnJs = spec.sendAny
+            ? "() => { const sels = \(jsList(spec.send)); for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { const e = els[j]; if (!e.disabled && !e.readOnly && e.getAttribute('aria-disabled') !== 'true') return e; } } return null; }"
+            : "() => wcPick(\(jsList(spec.send)))"
+        let stopJs = spec.stopAny
+            ? "() => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => { if (!e || e.disabled) return false; try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (err) {} return true; }))"
+            : "() => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown))"
         let pre = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
         const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
         const wcComposer = () => wcPick(\(jsList(spec.composer))); \
         const wcAnyComposer = () => { const sels = \(jsList(spec.composer)); for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
-        const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
+        const wcSendBtn = \(sendBtnJs); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
@@ -2139,7 +2155,7 @@ public enum SiteSeatScripts {
         const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
-        const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown));
+        const wcStop = \(stopJs);
         """
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
