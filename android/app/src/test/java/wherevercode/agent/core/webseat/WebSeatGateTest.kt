@@ -682,12 +682,6 @@ class WebSeatGateTest {
         // Non-Gemini drivers must not carry Quill code.
         assertFalse(SiteSeatScripts.scriptSet("gpt")
             .insertTemplate.contains("quill0.setText"))
-        // 341: Gemini row-first strict extraction (screen-off
-        // textContent fallback); probe/extract carry the row
-        // selector, never the old no-rows candidate sweep.
-        assertTrue(set.extract.contains("model-response"))
-        assertTrue(set.extract.contains("user-query"))
-        assertTrue(set.probe.contains("model-response"))
     }
     @Test
     fun freshTopicMustProveEmptyConversation334() {

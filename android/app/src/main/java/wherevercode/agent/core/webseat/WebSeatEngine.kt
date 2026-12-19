@@ -1060,16 +1060,7 @@ class WebSeatSession(
                 if (pick != null) {
                     marks?.replyExtracted = true
                     emptyStreak = 0
-                    // 340 settle counting for every seat except
-                    // Gemini: unchanged picks count only with
-                    // no stop visible (isSettled). Gemini alone
-                    // also counts while its stop control is
-                    // stuck visible (341, scoped 2026-12-20 so
-                    // Doubao/GPT keep the 340 behaviour).
-                    val geminiSeat =
-                        resolved.providerId.equals("gemini", true)
-                    if (pick.isNotEmpty() && lastPick == pick &&
-                        (!snap.stop || geminiSeat)) {
+                    if (GenericReplyPicker.isSettled(lastPick, pick, snap.stop)) {
                         stable += 1
                     } else {
                         stable = 0
@@ -1086,8 +1077,6 @@ class WebSeatSession(
                     stableCount = stable,
                     emptyStreak = emptyStreak,
                     poll = poll,
-                    stopStuckSettle =
-                        resolved.providerId.equals("gemini", true),
                 )
                 Log.i(TAG, WebSeatAskPolicy.extractDiag(
                     poll = poll,
