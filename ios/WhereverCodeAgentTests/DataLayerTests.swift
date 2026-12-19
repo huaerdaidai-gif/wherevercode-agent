@@ -524,7 +524,7 @@ final class DmMiddleGptPresentationTests: XCTestCase {
         // 失败（upsert 的 INSERT/UPDATE 两路都拦），save 必须抛错
         // 且 nickname 不得已更新——重新 load 两字段仍均为旧值。
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("profile-atomic-\\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("profile-atomic-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let data = try LocalData(database: SQLiteDatabase(
