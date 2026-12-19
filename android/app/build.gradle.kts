@@ -1,7 +1,6 @@
 // Duty heartbeat lifecycle: AgentService owns screen-off heartbeat;
 // Activity onPause pauses only the WebView poll loop.
 // stopDuty (service destroy / seat disable) ends heartbeat + wake lock.
-// CI retrigger after iOS simulator job failure on comment-only iOS diff.
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.Properties

@@ -160,6 +160,15 @@ class KeepAliveGuard(
         return true
     }
 
+    /** Re-acquire a bounded lock before its timeout expires. */
+    fun renew(): Boolean {
+        if (!held) return start()
+        release()
+        acquire()
+        held = true
+        return true
+    }
+
     fun stop(): Boolean {
         if (!held) return false
         held = false

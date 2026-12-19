@@ -159,6 +159,24 @@ class SeatHeartbeatTest {
     }
 
     @Test
+    fun keepAliveRenewReacquiresBoundedLock() {
+        var acquires = 0
+        var releases = 0
+        val guard = KeepAliveGuard(
+            acquire = { acquires += 1 },
+            release = { releases += 1 },
+        )
+        assertTrue(guard.renew())
+        assertEquals(1, acquires)
+        assertTrue(guard.renew())
+        assertEquals(1, releases)
+        assertEquals(2, acquires)
+        assertTrue(guard.held)
+        assertTrue(guard.stop())
+        assertEquals(2, releases)
+    }
+
+    @Test
     fun backgroundKeepsDutyHeartbeatButPausesPoll() {
         val lifecycle = SeatDutyLifecycle()
         lifecycle.onHostForeground()

@@ -22,7 +22,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -940,8 +943,21 @@ class WebSeatEngine(
         @Volatile
         private var dutyEngine: WebSeatEngine? = null
 
+        private const val FINAL_HEARTBEAT_TIMEOUT_MS = 3_000L
+
         fun stopDutyFromService() {
             dutyEngine?.stopDuty()
+        }
+
+        /** True only while an enabled, tokened seat is on duty. */
+        fun hasDutySeatFromService(): Boolean {
+            val engine = dutyEngine ?: return false
+            if (!engine.dutyActive) return false
+            return try {
+                engine.seats().any { it.enabled && engine.store.hasToken(it.seatId) }
+            } catch (t: Throwable) {
+                false
+            }
         }
     }
 
@@ -1200,16 +1216,23 @@ class WebSeatEngine(
         // 最后一跳心跳标「后台休眠」：平台在租约内显示后台休眠，
         // 过期后转离线（与 iOS 同口径，不冒充常驻）。
         try {
-            for (seat in seats()) {
-                if (seat.enabled && store.hasToken(seat.seatId)) {
-                    val transport = transportFor(seat)
-                    scope.launch {
-                        runCatching {
-                            transport.seatHeartbeat(
-                                seat.seatId, state = "background",
-                                healthy = false, accepting = false,
-                            )
-                        }
+            val resting = seats().filter { it.enabled && store.hasToken(it.seatId) }
+            if (resting.isNotEmpty()) {
+                // Final resting beat is awaited (bounded) so the
+                // service does not release its wake lock before the
+                // report has had a real chance to leave the device.
+                runBlocking {
+                    withTimeoutOrNull(FINAL_HEARTBEAT_TIMEOUT_MS) {
+                        resting.map { seat ->
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    transportFor(seat).seatHeartbeat(
+                                        seat.seatId, state = "background",
+                                        healthy = false, accepting = false,
+                                    )
+                                }
+                            }
+                        }.awaitAll()
                     }
                 }
             }
