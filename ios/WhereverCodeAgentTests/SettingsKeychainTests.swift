@@ -219,4 +219,46 @@ final class SettingsKeychainTests: XCTestCase {
         XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100), .ok)
         XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100), .replayedEvent)
     }
+
+    /// 升级兼容：旧版重放记录是纯 eventId（无 Webhook 作用域）。
+    /// 预置旧记录后，带 webhookId 重放同一 eventId 必须拒绝，
+    /// 不能因升级到 webhookId+eventId 隔离而丢掉重放保护；旧
+    /// 记录无法归属某个 Webhook，过期前对任何 Webhook 都拒绝
+    /// （沿用旧版全局语义）。旧记录过期清理后，新记录仍按
+    /// Webhook 隔离：不同 Webhook 同 eventId 互不误拒。
+    func testWebhookReplayLegacyRecordUpgradeCompatibility() {
+        let key = "webhook.seenEventIds.v1"
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let body = Data("{\"event\":\"legacy\"}".utf8)
+        // 预置旧版记录：纯 eventId -> 登记时间（升级前格式）。
+        UserDefaults.standard.set(["legacy-evt": 1000], forKey: key)
+        let headers = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "legacy-evt", body: body)
+        // 带 webhookId 重放旧事件：拒绝（本轮核心断言）。
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        // 旧记录无作用域：换另一个 Webhook 同样拒绝，不放行。
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
+            .replayedEvent)
+        // 不同 eventId 不受旧记录影响，且新记录按 Webhook 隔离。
+        let fresh = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "fresh-evt", body: body)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: fresh, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: fresh, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: fresh, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        // 旧记录过期（>2 倍容差）后清理：同一 eventId 可再用，
+        // 不会因历史记录永久误拒。
+        UserDefaults.standard.set(["legacy-evt": 0], forKey: key)
+        let later = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1100, eventId: "legacy-evt", body: body)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: later, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+    }
 }

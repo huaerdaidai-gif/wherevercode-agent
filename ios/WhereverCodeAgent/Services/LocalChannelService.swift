@@ -1995,6 +1995,12 @@ public enum WebhookSigning {
 /// 重放隔离按 WebhookID + eventID：不同 Webhook 用同一 eventId
 /// 互不影响，只有同一 Webhook 重放同一 eventId 才拒绝。无
 /// webhookId 的旧调用方退回仅 eventId 作用域（兼容既有测试）。
+/// 升级兼容：旧版记录是同一 UserDefaults 键下的纯 eventId 条目
+/// （无 Webhook 作用域，无法得知它属于哪个 Webhook）。这类旧
+/// 记录在过期清理前对任何 webhookId 都算已见——宁可沿用旧版
+/// 全局拒绝语义，也不能因升级丢掉重放保护、让旧事件被重放
+/// 放行。旧记录过期（>2 倍时间戳容差）后自动清理，此后新记录
+/// 全部按 webhookId 隔离，不同 Webhook 同 eventId 互不误拒。
 public final class WebhookReplayStore: @unchecked Sendable {
     public static let shared = WebhookReplayStore()
     private let key = "webhook.seenEventIds.v1"
@@ -2005,7 +2011,10 @@ public final class WebhookReplayStore: @unchecked Sendable {
         var seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
         seen = seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
         let replayKey = webhookId.isEmpty ? eventId : "\(webhookId)|\(eventId)"
-        let seenForThisWebhook: Set<String> = seen[replayKey] == nil ? [] : [eventId]
+        // 旧版纯 eventId 记录（升级前写入、无作用域）与本 Webhook
+        // 的隔离记录都算已见；webhookId 为空时两者是同一键。
+        let alreadySeen = seen[replayKey] != nil || seen[eventId] != nil
+        let seenForThisWebhook: Set<String> = alreadySeen ? [eventId] : []
         let result = WebhookSigning.verifyResult(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: seenForThisWebhook)
         guard result == .ok else {
             UserDefaults.standard.set(seen, forKey: key)
