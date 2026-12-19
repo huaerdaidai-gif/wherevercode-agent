@@ -1127,7 +1127,7 @@ public final class LocalChannelService {
         if hasWhereverCode {
             let result = WebhookSigning.handleIncomingSync(
                 headers: headers, body: body, secret: hook.secretHash,
-                now: now ?? Int(clock()))
+                now: now ?? Int(clock()), webhookId: hook.id)
             recordWebhookVerifyOutcome(webhookId: webhookId, result: result.logName)
             guard result == .ok else {
                 throw LocalServiceError("签名无效")
@@ -1957,7 +1957,7 @@ public enum WebhookSigning {
     /// 真实请求接入（同步核）：LanPlatformServer 的 HTTP 处理是同步
     /// 的，故接收路径走此同步入口；验签+原子重放登记，失败拒绝。
     /// 每次结果都记日志（只记结果与 eventId，不记密钥/签名/请求体）。
-    public static func handleIncomingSync(headers: [String: String], body: Data, secret: String, now: Int) -> WebhookVerifyResult {
+    public static func handleIncomingSync(headers: [String: String], body: Data, secret: String, now: Int, webhookId: String = "") -> WebhookVerifyResult {
         let lower = Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
         let eventId = lower["x-wherevercode-event-id"] ?? ""
         let result: WebhookVerifyResult
@@ -1972,41 +1972,46 @@ public enum WebhookSigning {
                 secret: secret,
                 timestamp: Int(lower["x-wherevercode-timestamp"] ?? "") ?? 0,
                 eventId: eventId, body: body,
-                signature: lower["x-wherevercode-signature"] ?? "", now: now)
+                signature: lower["x-wherevercode-signature"] ?? "", now: now, webhookId: webhookId)
         }
         NSLog("[WebhookVerify] result=%@ eventId=%@", result.logName, eventId.isEmpty ? "-" : eventId)
         return result
     }
     /// 异步入口（既有调用方/测试）：转同步核，语义一致。
-    public static func handleIncoming(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) async -> Bool {
+    public static func handleIncoming(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, webhookId: String = "") async -> Bool {
         handleIncomingSync(
             headers: ["X-WhereverCode-Event-Id": eventId,
                       "X-WhereverCode-Timestamp": String(timestamp),
                       "X-WhereverCode-Signature": signature],
-            body: body, secret: secret, now: now) == .ok
+            body: body, secret: secret, now: now, webhookId: webhookId) == .ok
     }
-    public static func handleIncoming(headers: [String: String], body: Data, secret: String, now: Int) async -> Bool {
-        handleIncomingSync(headers: headers, body: body, secret: secret, now: now) == .ok
+    public static func handleIncoming(headers: [String: String], body: Data, secret: String, now: Int, webhookId: String = "") async -> Bool {
+        handleIncomingSync(headers: headers, body: body, secret: secret, now: now, webhookId: webhookId) == .ok
     }
 }
 
 /// 原子重放登记：NSLock 串行化 check+insert（同步接收路径可用），
 /// UserDefaults 持久（带时间戳清理，窗口大于时间戳容差两倍）。
+/// 重放隔离按 WebhookID + eventID：不同 Webhook 用同一 eventId
+/// 互不影响，只有同一 Webhook 重放同一 eventId 才拒绝。无
+/// webhookId 的旧调用方退回仅 eventId 作用域（兼容既有测试）。
 public final class WebhookReplayStore: @unchecked Sendable {
     public static let shared = WebhookReplayStore()
     private let key = "webhook.seenEventIds.v1"
     private let lock = NSLock()
     public init() {}
-    public func verifyAndRegister(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int) -> WebhookVerifyResult {
+    public func verifyAndRegister(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, webhookId: String = "") -> WebhookVerifyResult {
         lock.lock(); defer { lock.unlock() }
         var seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
         seen = seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
-        let result = WebhookSigning.verifyResult(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: Set(seen.keys))
+        let replayKey = webhookId.isEmpty ? eventId : "\(webhookId)|\(eventId)"
+        let seenForThisWebhook: Set<String> = seen[replayKey] == nil ? [] : [eventId]
+        let result = WebhookSigning.verifyResult(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: seenForThisWebhook)
         guard result == .ok else {
             UserDefaults.standard.set(seen, forKey: key)
             return result
         }
-        seen[eventId] = now
+        seen[replayKey] = now
         UserDefaults.standard.set(seen, forKey: key)
         return .ok
     }

@@ -437,4 +437,56 @@ final class LanPlatformServerTests: XCTestCase {
             !(($0["name"] as? String) ?? "").hasPrefix("模拟验证-")
         }, "\(hookList)")
     }
+
+    /// 重放隔离按 WebhookID + eventID：不同 Webhook 用同一
+    /// eventId 各自真实 HTTP 验签通过入帖，互不误拒；同一
+    /// Webhook 重放同一 eventId 仍 401。
+    func testWebhookReplayIsolatedByWebhookIdSameEventId() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        func makeHook(_ name: String) throws -> (id: String, keyMaterial: String) {
+            let created = try service.dispatch(
+                tool: "agent_channel_create_webhook",
+                args: ["channel_id": fixtureChannelId, "name": name],
+                callerId: LocalPlatform.appAgentID,
+                callerName: LocalPlatform.appAgentName)
+            let id = try XCTUnwrap(created["webhook_id"] as? String)
+            let secret = try XCTUnwrap(created["secret"] as? String)
+            let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            return (id, keyMaterial)
+        }
+        let hookA = try makeHook("replay-iso-a")
+        let hookB = try makeHook("replay-iso-b")
+        XCTAssertNotEqual(hookA.id, hookB.id)
+        let now = Int(Date().timeIntervalSince1970)
+        let sharedEventId = "shared-event-1"
+        func body(_ effect: String) -> String {
+            "{\"text\":\"replay-iso-\(effect)\",\"effect_key\":\"\(effect)\"}"
+        }
+        func post(_ hook: (id: String, keyMaterial: String), effect: String) async throws -> (Int, String) {
+            let headers = WebhookSigning.signedHeaders(
+                secret: hook.keyMaterial, timestamp: now,
+                eventId: sharedEventId, body: Data(body(effect).utf8))
+            return try await httpHeaders(
+                "/api/open/v1/channel-webhooks/\(hook.id)",
+                headers: headers, body: body(effect))
+        }
+        // 同一 eventId、不同 Webhook：都应 200 入帖，不互相误拒。
+        let firstA = try await post(hookA, effect: "iso-a")
+        XCTAssertEqual(firstA.0, 200, firstA.1)
+        let firstB = try await post(hookB, effect: "iso-b")
+        XCTAssertEqual(firstB.0, 200, firstB.1)
+        // 同一 Webhook 重放同一 eventId：401，且验签分类为重放。
+        let replayA = try await post(hookA, effect: "iso-a")
+        XCTAssertEqual(replayA.0, 401, replayA.1)
+        let replayB = try await post(hookB, effect: "iso-b")
+        XCTAssertEqual(replayB.0, 401, replayB.1)
+        let outcomes = service.webhookVerifyOutcomesSnapshot()
+            .filter { $0.webhookId == hookA.id || $0.webhookId == hookB.id }
+            .map { "\($0.webhookId):\($0.result)" }
+        XCTAssertEqual(outcomes, [
+            "\(hookA.id):ok", "\(hookB.id):ok",
+            "\(hookA.id):replayed_event", "\(hookB.id):replayed_event",
+        ])
+    }
 }
