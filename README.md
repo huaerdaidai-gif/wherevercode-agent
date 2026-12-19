@@ -104,7 +104,7 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 本仓库是独立 App 项目。Android 使用 Kotlin/Gradle，iOS 使用 Swift/SwiftUI，平台服务端在 `server/`。
 
-Android（需 JDK 17、Android SDK 34、Gradle 8.2.1，并设置 `JAVA_HOME` 与 `ANDROID_HOME`）：
+Android（需 JDK 17、Android SDK 34、Gradle 8.0，并设置 `JAVA_HOME` 与 `ANDROID_HOME`）：
 
 ```sh
 ./scripts/build-android-p0.sh

@@ -1,7 +1,7 @@
 # WhereverCode Agent Android
 
 当前 P0 设计、源码审计与缺口见 [Issue #6 审计](../docs/p0/README.md)。
-构建要求：JDK 17、Gradle 8.2.1、SDK platform 34（AGP 会使用 build-tools 33.0.1）、Chaquopy 15.0.1 / Python 3.11。
+构建要求：JDK 17、Gradle 8.0、SDK platform 34（AGP 会使用 build-tools 33.0.1）、Chaquopy 15.0.1 / Python 3.11。
 
 ```sh
 # 已安装 JDK/SDK/Gradle，并设置 JAVA_HOME 与 ANDROID_HOME 后：
