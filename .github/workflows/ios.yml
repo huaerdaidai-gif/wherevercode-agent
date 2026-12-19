@@ -550,6 +550,7 @@ jobs:
                 sleep 2
                 kill -9 "$pid" 2>/dev/null || true
                 wait "$pid" 2>/dev/null || true
+                cp "$logf" /tmp/ios-sim-test.log 2>/dev/null || true
                 rm -f "$logf"
                 return 124
               fi
@@ -559,6 +560,7 @@ jobs:
                 sleep 2
                 kill -9 "$pid" 2>/dev/null || true
                 wait "$pid" 2>/dev/null || true
+                cp "$logf" /tmp/ios-sim-test.log 2>/dev/null || true
                 rm -f "$logf"
                 return 124
               fi
@@ -629,7 +631,18 @@ jobs:
           t_a1=$(date +%s)
           run_unit_tests || rc=$?
           echo "::notice::Simulator unit test attempt=1 rc=$rc elapsed=$(( $(date +%s) - t_a1 ))s"
-          # rc=124: deterministic hang, no retry (330r5); result bundle uploads always.
+          # rc=124 with zero test output is a simulator launch wedge
+          # (2026-12-19: main 50437734406 and integration 50446173451 /
+          # 50447196332 wedged at launch, same code green on the fix branch).
+          # Reset the simulator and retry once; a second 124 still fails.
+          if [ "$rc" -eq 124 ]; then
+            echo "::notice::Simulator wedged (rc=124); resetting simulator and retrying once"
+            reset_simulator
+            rc=0
+            t_a2=$(date +%s)
+            run_unit_tests || rc=$?
+            echo "::notice::Simulator unit test attempt=2 rc=$rc elapsed=$(( $(date +%s) - t_a2 ))s"
+          fi
           echo "::notice::Simulator unit tests finished with rc=$rc in $(( $(date +%s) - t_test ))s"
           if [ -f /tmp/ios-sim-test.log ]; then
             python3 - << 'PYEOF'
