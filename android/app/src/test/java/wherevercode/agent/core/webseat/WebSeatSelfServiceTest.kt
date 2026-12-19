@@ -778,6 +778,14 @@ class WebSeatSelfServiceTest {
             WebSeatAskPolicy.extractDecision(false, true, 2, 0, 5))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, false, 2, 0, 5))
+        // 341: stop stuck visible but pick unchanged for the
+        // full stuck window settles; just below it still waits.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(false, true,
+                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS - 1, 0, 100))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.SETTLED,
+            WebSeatAskPolicy.extractDecision(false, true,
+                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS, 0, 100))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, true, 0, 30, 100))
         // Structure changed: confirmed submit, no reply row,
@@ -1161,7 +1169,7 @@ class WebSeatSelfServiceTest {
         assertFalse(gemini.extract.contains("n > 0 || !wcRowsSel"))
         assertFalse(gemini.extract.contains("for (const"))
         assertFalse(gemini.extract.contains("of turnSels"))
-        assertFalse(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("user-query"))
         assertTrue(gemini.extract.contains("path: location.pathname"))
         assertTrue(gemini.confirm.contains("users: wcUsers()"))
         // Other no-rows provider (Grok) shares the same guard
@@ -1211,11 +1219,11 @@ class WebSeatSelfServiceTest {
         check("youOnly", emptyList(), "none", 0, 1, 0, 1)
         // Negative: no role evidence -> zero candidates, none.
         check("noEvidence", emptyList(), "none", 0, 0, 0, 0)
-        // Replies level when model-response is present.
-        check("replies", listOf("模型回复332"), "replies", 1, 0, 0, 0)
-        // Replies wins over sr anchors when both are present.
+        // 341: rows level when model-response is present.
+        check("replies", listOf("模型回复332"), "rows", 1, 0, 0, 0)
+        // Rows wins over sr anchors when both are present.
         check("repliesPriority", listOf("模型回复优先332"),
-            "replies", 1, 1, 1, 1)
+            "rows", 1, 1, 1, 1)
         // Consecutive turns: both replies, users/rows/anchors 2.
         check("multiTurn", listOf("答一332", "答二332"),
             "sr", 2, 2, 2, 2)

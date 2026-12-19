@@ -541,7 +541,7 @@ public enum WebSeatIsolationDescriptors {
     ]
     public static let all: [WebSeatIsolationDescriptor] = [
         .init(providerId: "claude", freshPaths: ["/new", "/new/"], userRowSelector: "[data-testid=\"user-message\"]", assistantRowSelector: "[data-testid=\"assistant-message\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
-        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
+        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "user-query", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
         .init(providerId: "gpt", freshPaths: ["/"], userRowSelector: "[data-message-author-role=\"user\"]", assistantRowSelector: "[data-message-author-role=\"assistant\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
         .init(providerId: "meta", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
         .init(providerId: "grok", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: ".message-bubble", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "prosemirror", countReliable: false),
@@ -2091,6 +2091,14 @@ public enum SiteSeatScripts {
             send: ["button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
             stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
             replies: "model-response message-content, model-response .model-response-text, .model-response-text",
+            // 341 mirror of Android: row-first strict extraction
+            // (textContent fallback) so screen-off probe counting
+            // and extraction agree; empty candidates made an old
+            // conversation look fresh and EXTRACT never picked.
+            users: "user-query",
+            rows: "model-response",
+            rowText: "message-content, .model-response-text",
+            strictRowText: true,
             countReliable: true,
                 gemini: true)
         }
@@ -2252,6 +2260,9 @@ public enum WebSeatAskPolicy {
         emptyStreak: Int, poll: Int, maxPolls: Int
     ) -> ExtractDecision {
         if !pickEmpty && !stop && stableCount >= 2 { return .settled }
+        // 341: stop stuck visible (screen-off frozen page) with
+        // the pick unchanged ~12 s settles as final.
+        if !pickEmpty && stableCount >= 15 { return .settled }
         if pickEmpty && !stop && emptyStreak >= 20 {
             return .structureChanged
         }
@@ -3278,7 +3289,9 @@ public final class WebSeatSession {
             if let pick {
                 marks?.replyExtracted = true
                 emptyStreak = 0
-                if pick == lastPick && !stop {
+                // Count unchanged picks even while stop visible;
+                // decide() gates settling (341).
+                if pick == lastPick && !pick.isEmpty {
                     stable += 1
                 } else {
                     stable = 0

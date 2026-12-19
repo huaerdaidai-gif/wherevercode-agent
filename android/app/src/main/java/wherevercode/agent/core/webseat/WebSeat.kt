@@ -1169,7 +1169,7 @@ object WebSeatIsolationDescriptors {
     )
     val ALL: List<WebSeatIsolationDescriptor> = listOf(
         WebSeatIsolationDescriptor("claude", listOf("/new", "/new/"), "[data-testid=\"user-message\"]", "[data-testid=\"assistant-message\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
-        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
+        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "user-query", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
         WebSeatIsolationDescriptor("gpt", listOf("/"), "[data-message-author-role=\"user\"]", "[data-message-author-role=\"assistant\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
         WebSeatIsolationDescriptor("meta", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
         WebSeatIsolationDescriptor("grok", listOf("/"), "", ".message-bubble", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "prosemirror", false),
@@ -1307,6 +1307,11 @@ object WebSeatAskPolicy {
     const val EXTRACT_MAX_POLLS = 300
     const val EXTRACT_POLL_MS = 800L
     const val STRUCTURE_EMPTY_POLLS = 20
+    /** Stop control stuck visible (screen-off frozen page)
+     * with the pick unchanged this many polls (~12 s) settles:
+     * generation text that has not moved for 12 s is final
+     * even if the stop button never cleared (341 Gemini). */
+    const val STOP_STUCK_STABLE_POLLS = 15
 
     fun confirmOk(
         beforeBlocks: Int,
@@ -1329,6 +1334,8 @@ object WebSeatAskPolicy {
         maxPolls: Int = EXTRACT_MAX_POLLS,
     ): ExtractDecision = when {
         !pickEmpty && !stopVisible && stableCount >= 2 ->
+            ExtractDecision.SETTLED
+        !pickEmpty && stableCount >= STOP_STUCK_STABLE_POLLS ->
             ExtractDecision.SETTLED
         pickEmpty && !stopVisible && emptyStreak >= STRUCTURE_EMPTY_POLLS ->
             ExtractDecision.STRUCTURE_CHANGED
@@ -1889,6 +1896,19 @@ object SiteSeatScripts {
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini = true,
             countReliable = true,
+            // 341: row-first strict extraction. Screen-off the
+            // reply is in the DOM (Funk photo: GEMINI340C-OFF-OK
+            // generated) but non-strict wcRowText relied on
+            // innerText/layout and a visibility-skipping walker,
+            // so candidates read empty: probe msgs=0 made an old
+            // conversation look fresh (navigation skipped, no new
+            // conversation opened) and EXTRACT never picked.
+            // Strict rows use textContent fallback, so probe
+            // counting and extraction agree screen-off.
+            users = "user-query",
+            rows = "model-response",
+            rowText = "message-content, .model-response-text",
+            strictRowText = true,
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
