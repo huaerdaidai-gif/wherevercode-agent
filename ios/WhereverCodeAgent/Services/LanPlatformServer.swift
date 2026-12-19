@@ -192,10 +192,15 @@ public final class LanPlatformServer {
             return Self.jsonError(400, "请求体不能为空")
         }
         do {
+            // 真实 HTTP 请求头+请求体原样交给账本验签：带
+            // X-WhereverCode-* 头时账本内走 WebhookSigning.
+            // handleIncomingSync（超时/重放/坏签名/缺密钥全拒并
+            // 记日志），未签名请求同样 401 拒绝，不在此放行。
             let result = try service.handleInboundWebhook(
                 webhookId: webhookId,
                 signatureHeader: req.headers["x-webhook-signature"],
-                body: body)
+                body: body,
+                headers: req.headers)
             let text = (try? JSONSerialization.data(withJSONObject: result))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "{\"ok\":true}"
             return HttpResponse(status: 200, body: text, contentType: "application/json")

@@ -273,4 +273,165 @@ final class SettingsKeychainTests: XCTestCase {
             XCTAssertEqual(d.string(forKey: "settings.projectContextRules"), "new", bad)
         }
     }
+
+    func testWebhookSigningVerify() {
+        let body = Data("{\"event\":\"test\"}".utf8)
+        let sig = WebhookSigning.signature(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body)
+        XCTAssertTrue(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "wrong", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 2000, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1100, seenEventIds: ["e1"]))
+        // 篡改 body/eventId、边界时间戳
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: Data("x".utf8), signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e2", body: body, signature: sig, now: 1100, seenEventIds: []))
+        XCTAssertTrue(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1300, seenEventIds: []))
+        XCTAssertFalse(WebhookSigning.verify(secret: "s3cret", timestamp: 1000, eventId: "e1", body: body, signature: sig, now: 1301, seenEventIds: []))
+    }
+    func testWebhookExtremeTimestampNoOverflow() {
+        let body = Data("{}".utf8)
+        // 外部请求头可带极端整数：不得溢出崩溃，一律 expired 拒绝
+        for ts in [Int.min, Int.max, Int.min + 1, Int.max - 1, -1, 0] {
+            let sig = WebhookSigning.signature(secret: "s", timestamp: ts, eventId: "x1", body: body)
+            XCTAssertEqual(
+                WebhookSigning.verifyResult(secret: "s", timestamp: ts, eventId: "x1", body: body, signature: sig, now: 1000, seenEventIds: []),
+                .expiredTimestamp, "timestamp=\(ts)")
+        }
+        // now 本身极端（时钟异常）同样不崩
+        for now in [Int.min, Int.max] {
+            XCTAssertFalse(WebhookSigning.isTimestampWithinWindow(now: now, timestamp: 1000, window: 300))
+            XCTAssertTrue(WebhookSigning.isTimestampWithinWindow(now: now, timestamp: now, window: 300))
+        }
+        // 窗口边界仍精确：±300 过、±301 拒
+        XCTAssertTrue(WebhookSigning.isTimestampWithinWindow(now: 1300, timestamp: 1000, window: 300))
+        XCTAssertTrue(WebhookSigning.isTimestampWithinWindow(now: 700, timestamp: 1000, window: 300))
+        XCTAssertFalse(WebhookSigning.isTimestampWithinWindow(now: 1301, timestamp: 1000, window: 300))
+        XCTAssertFalse(WebhookSigning.isTimestampWithinWindow(now: 699, timestamp: 1000, window: 300))
+        // 真实请求头路径带 Int.min 时间戳：拒绝不崩
+        let headers = ["X-WhereverCode-Event-Id": "ext-1",
+                       "X-WhereverCode-Timestamp": String(Int.min),
+                       "X-WhereverCode-Signature": "sha256=00"]
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s", now: 1000), .expiredTimestamp)
+        let headersMax = ["X-WhereverCode-Event-Id": "ext-2",
+                          "X-WhereverCode-Timestamp": String(Int.max),
+                          "X-WhereverCode-Signature": "sha256=00"]
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headersMax, body: body, secret: "s", now: 1000), .expiredTimestamp)
+    }
+    func testWebhookReplayAtomic() async {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let body = Data("{}".utf8)
+        let sig = WebhookSigning.signature(secret: "s", timestamp: 1000, eventId: "r1", body: body)
+        async let a = WebhookSigning.handleIncoming(secret: "s", timestamp: 1000, eventId: "r1", body: body, signature: sig, now: 1000)
+        async let b = WebhookSigning.handleIncoming(secret: "s", timestamp: 1000, eventId: "r1", body: body, signature: sig, now: 1000)
+        let results = await [a, b]
+        XCTAssertEqual(results.filter { $0 }.count, 1)
+    }
+    func testWebhookSignedSendReceiveEndToEnd() async {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let body = Data("{\"event\":\"test_notification\"}".utf8)
+        // 发送端生成签名头 -> 接收端从请求头验签登记，闭环
+        let headers = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "e2e-1", body: body)
+        XCTAssertNotNil(headers["X-WhereverCode-Signature"])
+        let ok = await WebhookSigning.handleIncoming(headers: headers, body: body, secret: "s3cret", now: 1100)
+        XCTAssertTrue(ok)
+        // 重放同一请求拒绝
+        let replay = await WebhookSigning.handleIncoming(headers: headers, body: body, secret: "s3cret", now: 1100)
+        XCTAssertFalse(replay)
+        // 篡改 body 拒绝；缺签名头拒绝
+        let tampered = await WebhookSigning.handleIncoming(headers: headers, body: Data("x".utf8), secret: "s3cret", now: 1100)
+        XCTAssertFalse(tampered)
+        var noSig = headers; noSig.removeValue(forKey: "X-WhereverCode-Signature")
+        let missing = await WebhookSigning.handleIncoming(headers: noSig, body: body, secret: "s3cret", now: 1100)
+        XCTAssertFalse(missing)
+    }
+    func testWebhookVerifyResultClassification() {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let body = Data("{\"event\":\"x\"}".utf8)
+        let headers = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "cls-1", body: body)
+        // 缺失密钥
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "", now: 1100), .missingSecret)
+        // 缺头
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: [:], body: body, secret: "s3cret", now: 1100), .missingHeaders)
+        // 超时
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1301), .expiredTimestamp)
+        // 错误签名（篡改请求体）
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: Data("x".utf8), secret: "s3cret", now: 1100), .badSignature)
+        // 正常通过后重放
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100), .ok)
+        XCTAssertEqual(WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100), .replayedEvent)
+    }
+
+    /// 升级兼容：旧版重放记录是纯 eventId（无 Webhook 作用域）。
+    /// 预置旧记录后，带 webhookId 重放同一 eventId 必须拒绝，
+    /// 不能因升级到 webhookId+eventId 隔离而丢掉重放保护；旧
+    /// 记录无法归属某个 Webhook，过期前对任何 Webhook 都拒绝
+    /// （沿用旧版全局语义）。旧记录过期清理后，新记录仍按
+    /// Webhook 隔离：不同 Webhook 同 eventId 互不误拒。
+    func testWebhookReplayLegacyRecordUpgradeCompatibility() {
+        let key = "webhook.seenEventIds.v1"
+        UserDefaults.standard.removeObject(forKey: key)
+        defer { UserDefaults.standard.removeObject(forKey: key) }
+        let body = Data("{\"event\":\"legacy\"}".utf8)
+        // 预置旧版记录：纯 eventId -> 登记时间（升级前格式）。
+        UserDefaults.standard.set(["legacy-evt": 1000], forKey: key)
+        let headers = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "legacy-evt", body: body)
+        // 带 webhookId 重放旧事件：拒绝（本轮核心断言）。
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        // 旧记录无作用域：换另一个 Webhook 同样拒绝，不放行。
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
+            .replayedEvent)
+        // 不同 eventId 不受旧记录影响，且新记录按 Webhook 隔离。
+        let fresh = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1000, eventId: "fresh-evt", body: body)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: fresh, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: fresh, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: fresh, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        // 旧记录过期（>2 倍容差）后清理：同一 eventId 可再用，
+        // 不会因历史记录永久误拒。
+        UserDefaults.standard.set(["legacy-evt": 0], forKey: key)
+        let later = WebhookSigning.signedHeaders(secret: "s3cret", timestamp: 1100, eventId: "legacy-evt", body: body)
+        XCTAssertEqual(
+            WebhookSigning.handleIncomingSync(headers: later, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+    }
+
+    /// 两阶段验签：verifyIncomingSync 只验签不登记，重复预检
+    /// 仍 ok 且不消耗 eventId；registerIncomingSync 原子登记后
+    /// 再预检/登记都按重放拒绝。双签名调用方据此先完成全部
+    /// 通路验签、最后才登记，无效请求不提前消耗 eventId。
+    func testWebhookVerifyThenRegisterTwoPhase() {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        defer { UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1") }
+        let body = Data("{\"event\":\"two-phase\"}".utf8)
+        let headers = WebhookSigning.signedHeaders(
+            secret: "s3cret", timestamp: 1000, eventId: "two-phase-1", body: body)
+        // 只验签不登记：连查两次都 ok，eventId 未被消耗。
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        // 原子登记成功一次；再登记按重放拒绝。
+        XCTAssertEqual(
+            WebhookSigning.registerIncomingSync(headers: headers, now: 1100, webhookId: "whk_aaa"),
+            .ok)
+        XCTAssertEqual(
+            WebhookSigning.registerIncomingSync(headers: headers, now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        // 登记后预检也按重放拒绝；换 Webhook 仍隔离不受影响。
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_aaa"),
+            .replayedEvent)
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
+            .ok)
+    }
 }
