@@ -29,7 +29,8 @@ public final class KeyValueStore {
 
     /// 原子批量写：全部条目包在同一个 SQLite transaction 里，
     /// 任一写失败整体 rollback，不留下部分更新（个人资料
-    /// nickname/email 双字段保存依赖此保证）。
+    /// nickname/email 双字段保存依赖此保证；第二写失败回滚
+    /// 由 DataLayerTests 触发器注入用例覆盖）。
     public func setAtomically(_ entries: [(key: String, value: String?)]) throws {
         try db.transaction {
             for entry in entries {
