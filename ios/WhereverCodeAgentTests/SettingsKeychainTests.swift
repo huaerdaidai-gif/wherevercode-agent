@@ -133,4 +133,119 @@ final class SettingsKeychainTests: XCTestCase {
             XCTAssertEqual(error as? KeychainError, .notFound)
         }
     }
+
+    func testAutonomyPolicyExecutionPath() async {
+        let key = "settings.autonomyFull"
+        let old = UserDefaults.standard.object(forKey: key)
+        defer { if let old { UserDefaults.standard.set(old, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        let action = BrainAction(tool: "list_tasks", requiresApproval: true, idempotencyKey: "k1")
+        // 监督模式：不自动批准，入队待确认
+        UserDefaults.standard.set(false, forKey: key)
+        let supervised = InteractiveApprovalStore()
+        let supervisedResult = await supervised.requestApproval(action: action)
+        XCTAssertFalse(supervisedResult)
+        XCTAssertEqual(supervised.items.count, 1)
+        // 全权模式：自动批准、不入队、记审计
+        UserDefaults.standard.set(true, forKey: key)
+        let full = InteractiveApprovalStore()
+        let fullResult = await full.requestApproval(action: action)
+        XCTAssertTrue(fullResult)
+        XCTAssertEqual(full.items.count, 0)
+        XCTAssertTrue(full.auditTrail.contains { $0.contains("AUTO-APPROVED") })
+        // 全权模式高风险不可绕过：删除类入队人工确认、不自动批准
+        let risky = BrainAction(tool: "file.delete", requiresApproval: true, idempotencyKey: "k2")
+        let riskyStore = InteractiveApprovalStore()
+        let riskyResult = await riskyStore.requestApproval(action: risky)
+        XCTAssertFalse(riskyResult)
+        XCTAssertEqual(riskyStore.items.count, 1)
+        XCTAssertTrue(riskyStore.auditTrail.contains { $0.contains("HIGH-RISK") })
+        // 白名单是完整工具 ID 精确集合：登记内的只读工具才自动批准
+        XCTAssertTrue(AutonomyPolicy.isAutoApprovable(tool: "list_tasks"))
+        XCTAssertTrue(AutonomyPolicy.isAutoApprovable(tool: "read_file"))
+        XCTAssertTrue(AutonomyPolicy.isAutoApprovable(tool: "agent_channel_messages"))
+        // 未登记/未知工具默认人工审批（不认 read.*/get.*/query.* 前缀）
+        for tool in ["unknown.tool", "read.anything", "get.anything",
+                     "query.anything", "search.anything", "list.anything",
+                     "status.anything", "task.list", "channel.read"] {
+            XCTAssertFalse(AutonomyPolicy.isAutoApprovable(tool: tool), tool)
+        }
+        // 相似名/伪装名/变体一律拒绝：多后缀、改分隔符、大小写、空白
+        for tool in ["read_files", "list_file", "read_file_backup",
+                     "read.file", "read-file", "READ_FILE", "Read_File",
+                     " read_file", "read_file ", "read_file.delete",
+                     "list_tasks_all", "agent_channel_list_all",
+                     "get_task2", "search_texts"] {
+            XCTAssertFalse(AutonomyPolicy.isAutoApprovable(tool: tool), tool)
+        }
+        // 高风险不可绕过：含高风险词的名字即使形似只读也不自动批准
+        XCTAssertTrue(AutonomyPolicy.isHighRisk(tool: "token.issue"))
+        for tool in ["get_secret", "read_token", "list_credentials",
+                     "file.delete", "deploy_release", "exec_shell"] {
+            XCTAssertFalse(AutonomyPolicy.isAutoApprovable(tool: tool), tool)
+        }
+        // 执行路径：全权模式下伪装名工具入队人工确认、不自动批准
+        let spoof = BrainAction(tool: "read_file_backup", requiresApproval: true, idempotencyKey: "k3")
+        let spoofStore = InteractiveApprovalStore()
+        let spoofResult = await spoofStore.requestApproval(action: spoof)
+        XCTAssertFalse(spoofResult)
+        XCTAssertEqual(spoofStore.items.count, 1)
+        XCTAssertFalse(spoofStore.auditTrail.contains { $0.contains("AUTO-APPROVED") })
+        // 执行路径：全权模式下未知工具同样入队人工确认
+        let unknown = BrainAction(tool: "query_everything", requiresApproval: true, idempotencyKey: "k4")
+        let unknownStore = InteractiveApprovalStore()
+        let unknownResult = await unknownStore.requestApproval(action: unknown)
+        XCTAssertFalse(unknownResult)
+        XCTAssertEqual(unknownStore.items.count, 1)
+        // 执行路径（与 Android 同向量）：全权模式下未登记白名单的
+        // 只读形工具/只读命令/未知伪装名一律入队人工，不自动批准
+        for tool in ["list_github_files", "read_github_file", "ask_user",
+                     "run_command", "write_file", "unknown_extension_tool",
+                     "list_github_files_all", "read_github_files", "ask_users",
+                     "run_commands", "READ_GITHUB_FILE", " ask_user"] {
+            XCTAssertFalse(AutonomyPolicy.isAutoApprovable(tool: tool), tool)
+            let store = InteractiveApprovalStore()
+            let result = await store.requestApproval(
+                action: BrainAction(tool: tool, requiresApproval: true, idempotencyKey: "k-\(tool)"))
+            XCTAssertFalse(result, tool)
+            XCTAssertEqual(store.items.count, 1, tool)
+            XCTAssertFalse(store.auditTrail.contains { $0.contains("AUTO-APPROVED") }, tool)
+        }
+        // 全权模式白名单先于 requiresApproval=false：未登记/高风险/
+        // 未知工具即使被调用方标记无需审批，也一律入队人工确认，
+        // 不得绕过白名单自动放行（实际审批执行路径负向测试）。
+        for tool in ["list_github_files", "read_github_file", "ask_user",
+                     "run_command", "write_file", "file.delete",
+                     "token.issue", "unknown_extension_tool",
+                     "read_file_backup", "READ_FILE"] {
+            let store = InteractiveApprovalStore()
+            let result = await store.requestApproval(
+                action: BrainAction(tool: tool, requiresApproval: false, idempotencyKey: "k-false-\(tool)"))
+            XCTAssertFalse(result, tool)
+            XCTAssertEqual(store.items.count, 1, tool)
+            XCTAssertFalse(store.auditTrail.contains { $0.contains("AUTO-APPROVED") }, tool)
+            XCTAssertTrue(store.auditTrail.contains { $0.contains("manual-approval-required") }, tool)
+        }
+        // 全权模式白名单内工具：requiresApproval 为 true/false 均自动
+        // 批准、不入队（白名单是唯一自动放行口）。
+        for requiresApproval in [true, false] {
+            let store = InteractiveApprovalStore()
+            let result = await store.requestApproval(
+                action: BrainAction(tool: "list_tasks", requiresApproval: requiresApproval, idempotencyKey: "k-allow-\(requiresApproval)"))
+            XCTAssertTrue(result)
+            XCTAssertEqual(store.items.count, 0)
+            XCTAssertTrue(store.auditTrail.contains { $0.contains("AUTO-APPROVED") })
+        }
+        // 监督模式不回归：需审批动作不自动批准、入队待确认；
+        // 调用方标记无需审批的动作保持原语义直接放行、不入队。
+        UserDefaults.standard.set(false, forKey: key)
+        let supervisedAgain = InteractiveApprovalStore()
+        let supervisedAgainResult = await supervisedAgain.requestApproval(action: action)
+        XCTAssertFalse(supervisedAgainResult)
+        XCTAssertEqual(supervisedAgain.items.count, 1)
+        let supervisedNoApproval = InteractiveApprovalStore()
+        let supervisedNoApprovalResult = await supervisedNoApproval.requestApproval(
+            action: BrainAction(tool: "unknown_extension_tool", requiresApproval: false, idempotencyKey: "k-supervised-false"))
+        XCTAssertTrue(supervisedNoApprovalResult)
+        XCTAssertEqual(supervisedNoApproval.items.count, 0)
+    }
 }
