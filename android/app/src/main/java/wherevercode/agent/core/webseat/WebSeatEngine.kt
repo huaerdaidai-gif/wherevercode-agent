@@ -372,7 +372,7 @@ class WebSeatSession(
      * means skip the token + load entirely (see
      * [WebSeatVerifyPolicy.canSkipNavigation]). */
     private suspend fun alreadyOnFreshTarget(target: String): Boolean {
-        if (target != "new") return false
+        if (WebSeatVerifyPolicy.normalizedTarget(target) != "new") return false
         val st = probe() ?: return false
         return WebSeatVerifyPolicy.canSkipNavigation(
             target = target,
@@ -505,6 +505,7 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): Pair<String, String> = askMutex.withLock {
+        val target = WebSeatVerifyPolicy.normalizedTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
@@ -751,6 +752,7 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): GenericAskOutcome {
+        val target = WebSeatVerifyPolicy.normalizedTarget(target)
         val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
         try {
@@ -1655,6 +1657,7 @@ class WebSeatEngine(
         href: String,
     ) {
         if (href.isEmpty()) return
+        if (WebSeatVerifyPolicy.normalizedTarget(href) == "new" && href != "new") return
         runtime.threads[root] = href
         val fresh = freshSeat(seat)
         fresh.providerThreads[root] = href

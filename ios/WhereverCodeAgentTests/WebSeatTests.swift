@@ -2275,6 +2275,11 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
             target: "https://chatgpt.com/c/abc", targetOk: true,
             messageCount: 0, visibleComposer: true))
+        XCTAssertEqual(WebSeatVerifyPolicy.normalizedTarget(
+            "https://chatgpt.com/c/local-chatgpt%3A0d0191a8"), "new")
+        XCTAssertTrue(WebSeatVerifyPolicy.canSkipNavigation(
+            target: "https://chatgpt.com/c/local-chatgpt%3A0d0191a8",
+            targetOk: true, messageCount: 0, visibleComposer: true))
         // Verify retry on the same URL must reload, not re-load.
         XCTAssertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
             currentURL: "https://chatgpt.com/",

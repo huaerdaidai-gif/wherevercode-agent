@@ -497,13 +497,21 @@ public enum WebSeatAskFlow: Equatable, Sendable {
 /// count must not gate it). Continuing a conversation always
 /// requires the target href.
 public enum WebSeatVerifyPolicy {
+    /// Persisted placeholder threads (…/c/local-<seat>:<uuid>)
+    /// are not real provider conversations (mirror of Android):
+    /// navigating to one redirects home and verifyPage can
+    /// never match it. Treat as a fresh conversation.
+    public static func normalizedTarget(_ target: String) -> String {
+        (target.contains("/c/local-") || (target.contains("%3A") && target.contains("local-"))) ? "new" : target
+    }
+
     public static func targetOk(
         driverId: String = "",
         usesClaudeDriver: Bool, target: String, path: String,
         messageCount: Int, sameSite: Bool, composer: Bool,
         href: String
     ) -> Bool {
-        if target == "new" {
+        if normalizedTarget(target) == "new" {
             let driver = driverId.lowercased()
             if usesClaudeDriver || driver == "claude-web" || driver == "claude" {
                 return path == "/new" && messageCount == 0
@@ -530,7 +538,7 @@ public enum WebSeatVerifyPolicy {
         target: String, targetOk: Bool,
         messageCount: Int, visibleComposer: Bool
     ) -> Bool {
-        target == "new" && targetOk
+        normalizedTarget(target) == "new" && targetOk
             && messageCount == 0 && visibleComposer
     }
 
@@ -2650,7 +2658,7 @@ public final class WebSeatSession {
     /// means skip the token + load entirely (see
     /// WebSeatVerifyPolicy.canSkipNavigation).
     private func alreadyOnFreshTarget(target: String) async -> Bool {
-        guard target == "new", let st = await probe() else { return false }
+        guard WebSeatVerifyPolicy.normalizedTarget(target) == "new", let st = await probe() else { return false }
         return WebSeatVerifyPolicy.canSkipNavigation(
             target: target,
             targetOk: targetOkFor(st, target: target),
@@ -2771,6 +2779,7 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
+        let target = WebSeatVerifyPolicy.normalizedTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
@@ -2929,6 +2938,7 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
+        let target = WebSeatVerifyPolicy.normalizedTarget(target)
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
         let stamp = await navigateForAsk(target: target, want: want)
         // READY
