@@ -8728,22 +8728,71 @@ public struct AccountSettingsView: View {
 }
 
 public struct ProfileEditScreen: View {
-    @State private var nickname = "WhereverCode 用户"
-    @State private var email = "user@wherevercode.local"
+    @State private var nickname = ""
+    @State private var email = ""
+    @State private var statusText: String?
+    @State private var statusIsError = false
+    @State private var loaded = false
+
+    private var store: ProfileStore { ProfileStore(kv: LocalData.shared.kv) }
 
     public var body: some View {
         Form {
             Section {
                 TextField("昵称", text: $nickname)
                 TextField("邮箱", text: $email)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             } header: { Text("基本信息").textCase(nil) }
             Section {
                 LabeledContent("默认模式", value: "本地优先")
                 LabeledContent("凭证存储", value: "仅保存在本设备安全区域")
             } header: { Text("工作模式").textCase(nil) }
+            if let statusText {
+                Section {
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(statusIsError ? Color.red : Color.secondary)
+                }
+            }
         }
         .navigationTitle("个人资料")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { save() }
+            }
+        }
+        .onAppear { loadOnce() }
+    }
+
+    private func loadOnce() {
+        guard !loaded else { return }
+        loaded = true
+        do {
+            let profile = try store.load()
+            nickname = profile.nickname
+            email = profile.email
+        } catch {
+            statusText = "读取已保存资料失败：\(error)"
+            statusIsError = true
+        }
+    }
+
+    private func save() {
+        do {
+            try store.save(nickname: nickname, email: email)
+            // 回读落盘值再报成功，保存与显示一致。
+            let profile = try store.load()
+            nickname = profile.nickname
+            email = profile.email
+            statusText = "个人资料已保存"
+            statusIsError = false
+        } catch {
+            statusText = "保存失败，未落盘：\(error)"
+            statusIsError = true
+        }
     }
 }
 
