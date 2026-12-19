@@ -519,6 +519,34 @@ final class DmMiddleGptPresentationTests: XCTestCase {
         }
     }
 
+    func testProfileStoreSecondWriteFailureRollsBackBothFields() throws {
+        // 双字段原子性：先存旧资料，再用触发器令 email 第二写
+        // 失败（upsert 的 INSERT/UPDATE 两路都拦），save 必须抛错
+        // 且 nickname 不得已更新——重新 load 两字段仍均为旧值。
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("profile-atomic-\\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let data = try LocalData(database: SQLiteDatabase(
+            path: dir.appendingPathComponent("profile.db").path))
+        let store = ProfileStore(kv: data.kv)
+        try store.save(nickname: "旧昵称", email: "old@example.com")
+        try data.database.execute("""
+            CREATE TRIGGER fail_profile_email_insert
+            BEFORE INSERT ON kv WHEN NEW.key = 'profile.email'
+            BEGIN SELECT RAISE(ABORT, 'injected email write failure'); END
+            """)
+        try data.database.execute("""
+            CREATE TRIGGER fail_profile_email_update
+            BEFORE UPDATE ON kv WHEN NEW.key = 'profile.email'
+            BEGIN SELECT RAISE(ABORT, 'injected email write failure'); END
+            """)
+        XCTAssertThrowsError(
+            try store.save(nickname: "新昵称", email: "new@example.com"))
+        XCTAssertEqual(try store.load(),
+                       UserProfile(nickname: "旧昵称", email: "old@example.com"))
+    }
+
     func testProfileStoreSaveFailureThrows() throws {
         // 无 kv 表的裸库：写入必失败，Store 必须抛错而非假成功。
         let bare = try SQLiteDatabase.inMemory()
