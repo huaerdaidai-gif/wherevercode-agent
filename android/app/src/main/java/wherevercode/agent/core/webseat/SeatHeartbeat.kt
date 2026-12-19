@@ -180,19 +180,18 @@ class KeepAliveGuard(
 /**
  * Duty heartbeat lifecycle, split from the host Activity lifecycle.
  *
- * The poll/answer loop needs the Activity's WebView host, so it must
- * pause when the Activity goes to background (screen off). The duty
- * heartbeat is plain HTTP transport with no WebView/main-thread host
- * dependency, and the foreground service + wake lock keep the process
- * and CPU alive, so it must keep beating while the seat is on duty.
- * Conflating the two (Activity onPause cancelling the heartbeat and
- * reporting background/healthy=false) made screen-off duty go
- * offline despite the wake lock: a wake lock cannot revive a
- * cancelled coroutine.
+ * Screen-off duty must really answer (Funk 2026-12-19): the
+ * 338 device test proved heartbeat-only background duty never
+ * claims a mention (Gemini and GPT alike) -- healthy stayed
+ * true while no poll ran. The seat WebViews already live in a
+ * background keep-alive host and the foreground service + wake
+ * lock keep process/CPU alive, so poll/answer keeps running
+ * while on duty, foreground or screen-off. Only stopDuty ends
+ * poll and heartbeat.
  *
  * Transitions:
- * - [onHostForeground]: duty starts/resumes, poll may run.
- * - [onHostBackground]: poll pauses, duty heartbeat continues.
+ * - [onHostForeground]: duty starts/resumes, poll runs.
+ * - [onHostBackground]: screen off; poll and heartbeat continue.
  * - [stopDuty]: duty ends; heartbeat and poll both stop, the caller
  *   reports resting and releases the wake lock.
  */
@@ -205,8 +204,8 @@ class SeatDutyLifecycle {
     /** Heartbeat runs whenever the seat is on duty, foreground or not. */
     val heartbeatShouldRun: Boolean get() = dutyActive
 
-    /** Poll/answer needs the foreground WebView host. */
-    val pollShouldRun: Boolean get() = dutyActive && hostForeground
+    /** Poll/answer runs whenever on duty, screen off included. */
+    val pollShouldRun: Boolean get() = dutyActive
 
     fun onHostForeground() {
         dutyActive = true
@@ -214,8 +213,8 @@ class SeatDutyLifecycle {
     }
 
     fun onHostBackground() {
-        // Duty is untouched: backgrounding the host (screen off) must
-        // not cancel the heartbeat or report the seat resting.
+        // Duty is untouched: backgrounding the host (screen off)
+        // must not cancel poll/heartbeat or report resting.
         hostForeground = false
     }
 

@@ -177,19 +177,19 @@ class SeatHeartbeatTest {
     }
 
     @Test
-    fun backgroundKeepsDutyHeartbeatButPausesPoll() {
+    fun backgroundKeepsDutyHeartbeatAndPoll() {
         val lifecycle = SeatDutyLifecycle()
         lifecycle.onHostForeground()
         assertTrue(lifecycle.dutyActive)
         assertTrue(lifecycle.heartbeatShouldRun)
         assertTrue(lifecycle.pollShouldRun)
-        // Screen off / Activity onPause: poll pauses (no WebView
-        // host), duty heartbeat must continue.
+        // Screen off / Activity onPause: poll and heartbeat
+        // both continue so mentions are really claimed.
         lifecycle.onHostBackground()
         assertTrue(lifecycle.dutyActive)
         assertFalse(lifecycle.hostForeground)
         assertTrue(lifecycle.heartbeatShouldRun)
-        assertFalse(lifecycle.pollShouldRun)
+        assertTrue(lifecycle.pollShouldRun)
         // Back to foreground: poll resumes, duty never restarted.
         lifecycle.onHostForeground()
         assertTrue(lifecycle.heartbeatShouldRun)
@@ -217,7 +217,8 @@ class SeatHeartbeatTest {
         lifecycle.onHostForeground()
         guard.start()
         lifecycle.onHostBackground()
-        // Screen-off duty: heartbeat running, wake lock held.
+        // Screen-off duty: poll+heartbeat running, lock held.
+        assertTrue(lifecycle.pollShouldRun)
         assertTrue(lifecycle.heartbeatShouldRun)
         assertTrue(guard.held)
         // Stop duty / stop service: heartbeat loop cancelled and
