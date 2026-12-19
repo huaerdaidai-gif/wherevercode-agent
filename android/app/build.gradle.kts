@@ -309,8 +309,4 @@ dependencies {
     // tree in JVM unit tests. testImplementation only.
     testImplementation("org.mozilla:rhino:1.8.1")
 }
-// Claude round2: Rhino fixture dependency above is test-only.
 // Generated seat scripts avoid for-of (Rhino fixture compat).
-// Seat script for-of sweep complete (round2).
-// Rhino const-loop fix round2.
-// 332r4 Gemini/Grok no-rows fixtures: dual CI retrigger (comment only).
