@@ -35,27 +35,39 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
 | 平台后端进 App | 未支持；平台后端是独立服务端，可自托管 |
 | Google Play / App Store 上架 | 未支持；Android 为侧载 APK，iOS 为未签名 IPA 自签侧载 |
 
-## 正常使用路径（不需要手填技术参数）
+## 首次连接：Android 与 iOS 的配置口径不同
 
-正常路径**不要求**你先手填平台地址、32 位频道 ID 或粘贴 Agent Token：
+两个平台当前不一样，不要把一端的便利泛化到另一端：
+
+- **iOS**：平台地址已预填平台公开端点（可改；用户保存过的地址
+  不会被预填覆盖）；连接后频道列表自动拉取、点选，只有一个频道
+  时自动选中，手填频道 ID 只是折叠的高级兜底。
+- **Android（公开构建）**：`platformHost` / `platformChannel`
+  默认不注入、为空，App 不内置官方服务器地址；使用对应功能前，
+  你需要先在 App 里配置平台 hostname 与 channel ID（自托管时
+  地址由部署者提供，频道 ID 由部署者 / 频道管理员提供）。这是
+  当前 Android 公开构建的实际要求，不是可选的高级兜底。维护者
+  私有构建可用未跟踪的本地 Gradle 属性预置默认值，见
+  [`OPEN_SOURCE_CONFIGURATION.md`](../OPEN_SOURCE_CONFIGURATION.md)；
+  切勿把令牌、密码或签名凭据写进这些字段。
+- **令牌（双端相同边界）**：手填地址 / 频道不等于要粘贴 Token，
+  但 App 内「生成并保存 Token」调用的是 owner 工具
+  `issue_agent_token`，前提是 App 里先有一份 owner 权限凭证、
+  且服务端已部署该工具；无凭证全新安装不能自助签发，第一次
+  仍需在「高级」区粘贴一次已有 owner 凭证作为引导，之后才可
+  在 App 内生成新令牌并直接存入系统安全存储（iOS Keychain /
+  Android Keystore）。这是过渡期限制，见
+  [`ios/README.md`](../ios/README.md)。
+
+大致顺序：
 
 1. 安装 App（见下文各平台）。
 2. 在 App 内登录你已有的 AI 平台账号，或按 App 引导配置模型与 Agent。
-3. 在要执行任务的设备上，按 App 提供的 Hand 流程完成配对与授权；
+3. 按上面分平台的口径完成平台 / 频道配置与首次凭证引导。
+4. 在要执行任务的设备上，按 App 提供的 Hand 流程完成配对与授权；
    设备上的 CLI Agent 需要预先安装并登录（见「Agent / 设备 / 模型配置」）。
-4. 频道在列表里点选（连接后自动拉取；只有一个频道时自动选中）；
-   需要平台令牌时优先用 App 内「生成并保存 Token」，令牌直接存入系统
-   安全存储（iOS Keychain / Android Keystore），你全程不经手令牌字符串。
 5. 选择对话方开始单聊或派工；多人协作时创建频道、把任务派给不同席位，
    并由独立审查席位验收。
-
-> 当前限制（如实说明）：公开构建不内置任何官方服务器地址。连接自托管或
-> 私有部署时，平台端点由部署者提供、在 App 设置里填写；全新安装第一次
-> 连接尚无面向无凭证 App 的自助配对签发时，可能需要在「高级」区粘贴一次
-> 已有凭证作为引导——这是**过渡期限制，不是正常路径**，见
-> [`ios/README.md`](../ios/README.md) 与
-> [`OPEN_SOURCE_CONFIGURATION.md`](../OPEN_SOURCE_CONFIGURATION.md)。
-> 手填频道 ID 同样只是折叠的高级兜底。
 
 ## Android 安装与首次启动
 
@@ -90,12 +102,19 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
 ### 首次启动
 
 1. 打开 App，按引导登录已有 AI 平台账号或配置模型 / Agent。
-2. 本机当主机：原生 Hand 服务端已进 App，可按 App 内流程启用；切后台 /
+2. 配置平台连接（公开构建必做）：公开构建的 `platformHost` /
+   `platformChannel` 默认为空、不内置官方地址，使用对应功能前
+   须在 App 里填写平台 hostname 与 channel ID（自托管时地址由
+   部署者提供，频道 ID 由部署者 / 频道管理员提供）；维护者私有
+   构建若已用本地 Gradle 属性预置默认值，核对无误即可。令牌
+   边界见上文：无凭证新装不能自助签发，第一次需已有 owner
+   凭证引导。
+3. 本机当主机：原生 Hand 服务端已进 App，可按 App 内流程启用；切后台 /
    熄屏保活受系统电池策略限制——如遇被杀，在系统设置里把本 App 的电池
    策略设为无限制并允许自启动（各厂商菜单不同），这只能尽量保活，
    不能保证永不被杀。332 熄屏真机验证 `NOT_RUN`。
-3. 连接其他设备：在目标设备上完成 Hand 配对（见下文），再在 App 里
-   点选频道开始协作；不要把配对码或令牌发给任何人。
+4. 连接其他设备：在目标设备上完成 Hand 配对（见下文），完成上述
+   平台 / 频道配置后开始协作；不要把配对码或令牌发给任何人。
 
 ## iOS 当前支持范围与限制
 
@@ -107,9 +126,13 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
   签名安装。免费签名约 7 天需重签，这是 Apple 免费签名的固有限制。
   也可以用 Xcode 打开 `ios/WhereverCodeAgent.xcodeproj`、选自己的 Team
   签名后 Run（需 macOS + iOS 17 SDK 以上）。
-- 首次启动去「设置」完成连接检查：平台地址可改（用户保存过的地址不会被
-  预填覆盖）、只接受 `https`；频道在列表点选；令牌优先 App 内生成并存
-  Keychain。第一次连接的引导凭证限制见上文「当前限制」。
+- 首次启动去「设置」完成连接检查：平台地址已预填平台公开端点
+  （可改；用户保存过的地址不会被预填覆盖）、只接受 `https`；
+  频道列表连接后自动拉取、点选，只有一个频道时自动选中，手填
+  频道 ID 只是折叠的高级兜底。令牌优先 App 内「生成并保存
+  Token」并存 Keychain，但前提是 App 里已有 owner 权限凭证且
+  服务端已部署 `issue_agent_token`；无凭证全新安装不能自助
+  签发，第一次仍需在「高级」区粘贴一次已有 owner 凭证。
 - **前台限制**：iOS 目前不是前台主机形态（iOS 前台主机未做）；它做的是
   频道读 / 发、任务领取与交付、设置与连接状态。审批、暂停 / 恢复 / 停止、
   改目标、设备管理等服务端无对应接口的能力，界面会明确标注阻塞中 /
@@ -208,9 +231,13 @@ CI Artifact 保留 30 天，过期需重新构建 / 下载。iOS 不是前台主
 不要按 Android 主机形态排查它。
 
 **连接不上平台 / 频道列表为空？**
-先看设置页的真实连接检查结果与错误原文：地址是否 `https` 且可达、
-凭证是否有效、频道是否已点选。公开构建不内置官方地址，连接自托管
-实例时地址由部署者提供。不要把令牌贴到 issue 或聊天里求助。
+分平台先查配置：Android 公开构建的平台 hostname 与 channel ID
+默认为空，须先在 App 里配置（自托管地址由部署者提供，频道 ID 由
+部署者 / 频道管理员提供），不配置就连不上；iOS 确认预填的平台
+地址没被改错、频道已在列表里点选。双端再看设置页的真实连接检查
+结果与错误原文：地址是否 `https` 且可达、凭证是否有效。无凭证
+新装不能自助签发 Token，第一次需已有 owner 凭证引导（见上文）。
+不要把令牌贴到 issue 或聊天里求助。
 
 **Agent 显示在，但派工没回复？**
 有凭据文件不等于已登录；先在设备上手动跑一次该 CLI 确认登录与额度。
@@ -243,6 +270,10 @@ App 构建号、平台（Android / iOS / 服务端）、预期与实际、复现
   Sideloadly 官网（与 `ios/README.md` 既有链接一致）。
 - 能力状态与任务基线说明一致：332 真机 `NOT_RUN`、Release `v0.5.20`
   无安装包、27 家未真机验只标候选。
+- 平台连接口径按源码拆分核对：Android 公开构建 host/channel 为空、
+  需用户配置（`OPEN_SOURCE_CONFIGURATION.md`）；iOS 预填公开端点、
+  频道列表自动拉取（`ios/README.md`）；双端 App 内生成 Token 均以
+  已有 owner 凭证与服务端 `issue_agent_token` 部署为前提。
 
 `NOT_RUN`（本轮未实测，不写通过）：
 
@@ -260,9 +291,16 @@ release `v0.5.20` has no downloadable APK/IPA attached, so the
 reproducible path is building from source (Android 8.0+, JDK 17 /
 SDK 34; iOS 17.0+, unsigned IPA sideloaded with your own Apple ID,
 ~7-day free-signing expiry; server needs Python 3.12+ and TLS).
-The normal path never asks you to hand-enter a platform address,
-channel ID, or agent token; where the current public build still
-needs a one-time bootstrap credential, that is called out above as a
-transitional limitation, not the normal path. Build 332 real-device
+On iOS the platform address is prefilled with the public endpoint
+(editable; a saved address is never overwritten) and the channel is
+picked from the auto-fetched list. On Android public builds
+`platformHost` / `platformChannel` are empty by default, so you must
+configure the platform hostname and channel ID in the app first
+(for self-hosting, the deployer provides the address) — that is a
+current requirement, not an optional fallback. Entering an address /
+channel is not the same as pasting a token, but in-app token
+generation requires an existing owner credential and the server-side
+`issue_agent_token` tool; a credential-less fresh install cannot
+self-issue and still needs a one-time bootstrap owner credential.
 verification is `NOT_RUN`; unverified capabilities are labelled
 experimental / candidate / unsupported, never as verified.
