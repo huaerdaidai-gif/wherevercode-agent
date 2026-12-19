@@ -909,6 +909,19 @@ final class WebSeatTests: XCTestCase {
             reason: "no-composer", cleared: false))
         XCTAssertTrue(WebSeatDraftScripts.shouldDestroyMarker(
             reason: "empty", cleared: false))
+        // 333 clearAny: a focused residual draft is blurred and
+        // cleared (startup / pre-type / ask failure), unlike the
+        // ownership clear above which keeps a focused draft.
+        _ = try await web.evaluateJavaScript(
+            "(() => { const c=document.getElementById('prompt-textarea'); c.innerText='聚焦残留草稿'; c.focus(); return true; })()")
+        let anyCleared = try await evalJSON(
+            web, WebSeatDraftScripts.clearAny)
+        XCTAssertEqual(anyCleared["cleared"] as? Bool, true, "\(anyCleared)")
+        XCTAssertEqual(anyCleared["reason"] as? String, "any")
+        let afterAny = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea').innerText") as? String
+        XCTAssertEqual(
+            afterAny?.trimmingCharacters(in: .whitespacesAndNewlines), "")
         // .markdown 存在但为空同样走 fallback。
         _ = try await web.evaluateJavaScript("""
         (() => { const row = document.createElement('div');
@@ -1837,16 +1850,19 @@ final class WebSeatScriptPackageTests: XCTestCase {
             seatId: "claude-web-1", site: .claude, dataStoreId: "ds-1")
         record.providerThreads["app-conversation:conv-1"] =
             "https://claude.ai/chat/abc"
+        record.failedAskDraft = "失败残留草稿"
         let data = try JSONEncoder().encode(record)
         let back = try JSONDecoder().decode(WebSeatRecord.self, from: data)
         XCTAssertEqual(back.providerThreads["app-conversation:conv-1"],
                        "https://claude.ai/chat/abc")
+        XCTAssertEqual(back.failedAskDraft, "失败残留草稿")
         let legacy = "{\"seatId\":\"claude-web-1\",\"driverId\":\"claude-web\","
             + "\"displayName\":\"Claude\",\"platformAgentId\":\"claude-web\","
             + "\"dataStoreId\":\"ds-1\"}"
         let old = try JSONDecoder().decode(
             WebSeatRecord.self, from: Data(legacy.utf8))
         XCTAssertTrue(old.providerThreads.isEmpty)
+        XCTAssertEqual(old.failedAskDraft, "")
     }
 
     func testUnknownDriverOverrideIsIgnored() throws {
@@ -2275,11 +2291,6 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
             target: "https://chatgpt.com/c/abc", targetOk: true,
             messageCount: 0, visibleComposer: true))
-        XCTAssertEqual(WebSeatVerifyPolicy.normalizedTarget(
-            "https://chatgpt.com/c/local-chatgpt%3A0d0191a8"), "new")
-        XCTAssertTrue(WebSeatVerifyPolicy.canSkipNavigation(
-            target: "https://chatgpt.com/c/local-chatgpt%3A0d0191a8",
-            targetOk: true, messageCount: 0, visibleComposer: true))
         // Verify retry on the same URL must reload, not re-load.
         XCTAssertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
             currentURL: "https://chatgpt.com/",
@@ -2305,6 +2316,68 @@ final class WebSeat326Tests: XCTestCase {
             XCTAssertTrue(set.focusProbe.contains(
                 "ce.contains(document.activeElement)"))
         }
+    }
+
+    func testLocalPseudoTargetVerifiesAsNewConversation() {
+        // 333: a stored ChatGPT local pseudo-conversation target
+        // (unsent-draft URL) lands on the fresh home page; it
+        // must verify as "new", not as a continuation href.
+        let pseudo = "https://chatgpt.com/c/local-chatgpt%3Aabc"
+        XCTAssertTrue(WebSeatVerifyPolicy.isLocalPseudoTarget(pseudo))
+        XCTAssertTrue(WebSeatVerifyPolicy.isLocalPseudoTarget(
+            "https://chatgpt.com/c/local-chatgpt:abc"))
+        XCTAssertEqual(WebSeatVerifyPolicy.effectiveTarget(pseudo), "new")
+        XCTAssertEqual(WebSeatVerifyPolicy.effectiveTarget("new"), "new")
+        // 333 log scenario: path=/ msgs=0 visible composer.
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            driverId: "gpt-web", usesClaudeDriver: false,
+            target: pseudo, path: "/", messageCount: 0,
+            sameSite: true, composer: true,
+            href: "https://chatgpt.com/"))
+        // Pseudo target on an old conversation page must not
+        // pass: typing there would append to that thread.
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            driverId: "gpt-web", usesClaudeDriver: false,
+            target: pseudo, path: "/c/old", messageCount: 0,
+            sameSite: true, composer: true,
+            href: "https://chatgpt.com/c/old"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            driverId: "gpt-web", usesClaudeDriver: false,
+            target: pseudo, path: "/", messageCount: 0,
+            sameSite: false, composer: true,
+            href: "https://example.com/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            driverId: "gpt-web", usesClaudeDriver: false,
+            target: pseudo, path: "/", messageCount: 0,
+            sameSite: true, composer: false,
+            href: "https://chatgpt.com/"))
+        // Already on the fresh home page: navigation may skip.
+        XCTAssertTrue(WebSeatVerifyPolicy.canSkipNavigation(
+            target: pseudo, targetOk: true,
+            messageCount: 0, visibleComposer: true))
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: pseudo, targetOk: true,
+            messageCount: 1, visibleComposer: true))
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: pseudo, targetOk: true,
+            messageCount: 0, visibleComposer: false))
+        // Negative: a real continuation target is not pseudo and
+        // still requires its own href.
+        let real = "https://chatgpt.com/c/abc"
+        XCTAssertFalse(WebSeatVerifyPolicy.isLocalPseudoTarget(real))
+        XCTAssertEqual(WebSeatVerifyPolicy.effectiveTarget(real), real)
+        XCTAssertTrue(WebSeatVerifyPolicy.targetOk(
+            driverId: "gpt-web", usesClaudeDriver: false,
+            target: real, path: "/c/abc", messageCount: 2,
+            sameSite: true, composer: true, href: real))
+        XCTAssertFalse(WebSeatVerifyPolicy.targetOk(
+            driverId: "gpt-web", usesClaudeDriver: false,
+            target: real, path: "/", messageCount: 0,
+            sameSite: true, composer: true,
+            href: "https://chatgpt.com/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: real, targetOk: true,
+            messageCount: 0, visibleComposer: true))
     }
 
     func testGptScriptsRowSelectorsAndStopVisibility() {

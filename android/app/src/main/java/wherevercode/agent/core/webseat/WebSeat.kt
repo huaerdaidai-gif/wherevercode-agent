@@ -112,6 +112,9 @@ data class WebSeatRecord(
     var dutyErrorAtEpochSeconds: Long = 0,
     /** App conversation thread root -> provider conversation URL (persisted). */
     var providerThreads: MutableMap<String, String> = mutableMapOf(),
+    /** Exact failed-ask draft ownership, persisted so startup
+     * can clear the residual after an App restart (333). */
+    var failedAskDraft: String = "",
 ) {
     val site: WebSeatSite? get() = WebSeatSite.site(driverId)
 
@@ -237,6 +240,7 @@ data class WebSeatRecord(
         put("dutyError", dutyError)
         put("dutyErrorAtEpochSeconds", dutyErrorAtEpochSeconds)
         put("providerThreads", JSONObject(providerThreads as Map<*, *>))
+        put("failedAskDraft", failedAskDraft)
     }
 
     companion object {
@@ -275,6 +279,7 @@ data class WebSeatRecord(
                 dutyError = obj.optString("dutyError", ""),
                 dutyErrorAtEpochSeconds = obj.optLong("dutyErrorAtEpochSeconds", 0),
                 providerThreads = threads,
+                failedAskDraft = obj.optString("failedAskDraft", ""),
             )
         }
     }
@@ -1121,13 +1126,23 @@ enum class WebSeatAskFlow { CLAUDE, SITE }
  * past conversations, so message count must not gate it).
  * Continuing a conversation always requires the target href. */
 object WebSeatVerifyPolicy {
-    /** Persisted placeholder threads (…/c/local-<seat>:<uuid>)
-     * are not real provider conversations: navigating to one
-     * redirects home and verifyPage can never match it (333
-     * real-device: target=/c/local-chatgpt:…, page=/ msgs=0,
-     * 30 polls refused). Treat as a fresh conversation. */
-    fun normalizedTarget(target: String): String =
-        if (target.contains("/c/local-") || target.contains("%3A") && target.contains("local-")) "new" else target
+    /** ChatGPT mints a local pseudo-conversation URL
+     * (/c/local-chatgpt:<uuid>) for an unsent draft; loading it
+     * lands on the fresh home page (/), so it must verify as a
+     * new conversation, never as a continuation href (333:
+     * stored pseudo target + path=/ refused all 30+30 polls). */
+    fun isLocalPseudoTarget(target: String): Boolean {
+        val decoded = try {
+            java.net.URLDecoder.decode(target, "UTF-8")
+        } catch (_: Exception) { target }
+        return decoded.contains("/c/local-")
+    }
+
+    fun effectiveTarget(target: String): String =
+        if (isLocalPseudoTarget(target)) "new" else target
+
+    /** Alias used by the placeholder-thread fix tests. */
+    fun normalizedTarget(target: String): String = effectiveTarget(target)
 
     fun targetOk(
         usesClaudeDriver: Boolean,
@@ -1138,7 +1153,7 @@ object WebSeatVerifyPolicy {
         composer: Boolean,
         href: String,
         driverId: String = "",
-    ): Boolean = if (normalizedTarget(target) == "new") {
+    ): Boolean = if (target == "new" || isLocalPseudoTarget(target)) {
         when {
             usesClaudeDriver -> path == "/new" && messageCount == 0
             // GPT fresh conversation lives at /; landing on /c/…
@@ -1166,7 +1181,7 @@ object WebSeatVerifyPolicy {
         targetOk: Boolean,
         messageCount: Int,
         visibleComposer: Boolean,
-    ): Boolean = normalizedTarget(target) == "new" && targetOk &&
+    ): Boolean = (target == "new" || isLocalPseudoTarget(target)) && targetOk &&
         messageCount == 0 && visibleComposer
 
     /** Verify-retry navigation choice: when the current URL is
@@ -1609,6 +1624,13 @@ object WebSeatDraftScripts {
         val quoted = org.json.JSONObject.quote(owned)
         return CLEAR_TEMPLATE.replace("__OWNED__", quoted)
     }
+
+    /** Funk 2026-12-19: residual draft in the seat composer is
+     * cleared at startup, before typing a fresh ask, and on
+     * ask failure. The seat page is the agent workspace; a
+     * leftover draft otherwise appends to the next question
+     * and breaks exact-insert verification. */
+    const val CLEAR_ANY: String = """(() => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]', '.ProseMirror[contenteditable="true"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); let ce = null; for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer', before: 0, after: 0}); const txt = () => ((ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')) || '').trim(); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (document.activeElement === ce && ce.blur) ce.blur(); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'any', before: before, after: after}); })()"""
     private const val CLEAR_TEMPLATE: String = """(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\r\n?/g, '\n').split('\n').map(v => v.trim()).filter(v => v.length).join('\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]', '.ProseMirror[contenteditable="true"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); let ce = null; for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"""
 }
 
