@@ -1,0 +1,25 @@
+name: Release assets
+on:
+  workflow_dispatch:
+    inputs:
+      tag: {required: true, type: string}
+      android_run: {required: true, type: string}
+      ios_run: {required: true, type: string}
+permissions:
+  contents: write
+  actions: read
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {run-id: "${{ inputs.android_run }}", pattern: "wherevercode-agent-maintainer-candidate-*", path: android, github-token: "${{ secrets.GITHUB_TOKEN }}"}
+      - uses: actions/download-artifact@v4
+        with: {run-id: "${{ inputs.ios_run }}", name: WhereverCodeAgent-unsigned-ipa, path: ios, github-token: "${{ secrets.GITHUB_TOKEN }}"}
+      - run: |
+          set -euo pipefail
+          APK=$(find android -name '*.apk' | head -1); cp "$APK" WhereverCodeAgent-334.apk
+          IPA=$(find ios -name '*.ipa' | head -1); cp "$IPA" WhereverCodeAgent-334-unsigned.ipa
+          sha256sum WhereverCodeAgent-334.apk WhereverCodeAgent-334-unsigned.ipa
+          gh release upload "${{ inputs.tag }}" WhereverCodeAgent-334.apk WhereverCodeAgent-334-unsigned.ipa --clobber --repo "$GITHUB_REPOSITORY"
+        env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
