@@ -6,7 +6,9 @@
 
 **所有する AI Agent を 1 つの App に集め、デバイスを越えて協働させましょう。**
 
-オープンソース · Android / iOS ネイティブ · ローカルファースト
+オープンソース · Android / iOS ネイティブ · ローカルファースト · 無料優先、有料は任意
+
+WhereverCode は無料のオープンソース AI チーム協働プラットフォームです。方向はユーザーが決め、計画・コーディング・テスト・レビューは専門 AI が担います。プラットフォームは割り当て・スケジュール・協働のみを行い、独自の計算資源や Agent は提供しません。既存の AI プラットフォーム、サブスクリプション、無料枠を App 内でログインして使います。
 
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) [![Release](https://img.shields.io/github/v/release/huaerdaidai-gif/wherevercode-agent)](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
 
@@ -14,11 +16,15 @@
 
 </div>
 
+| ホーム | コントロール | チャンネル | 監督 |
+| --- | --- | --- | --- |
+| ![ホーム](docs/images/home.png) | ![コントロール](docs/images/control.png) | ![チャンネル](docs/images/channel.png) | ![監督](docs/images/supervision.png) |
+
+> 上記は情報設計を示す既存のリポジトリ画像であり、**Build 332 の実機スクリーンショットではありません**。332 の実機画像は実機検証後に追加し、旧画像を新版の効果として提示しません。
+
 ## ダウンロードとクイックスタート
 
-[最新 Release（v0.5.25 · Build 278）](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)
-
-最新リリース：**v0.5.25（Build 278）**。旧リリースは整理済みで、最新版のみを保持しています。Android は APK、iOS は未署名 IPA を提供します。Sideloadly や AltStore などでご自身で署名してサイドロードし、Apple の制限に従ってください。
+ダウンロード入口は [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest) です。2026-12-19 時点で、最新の公開 Release v0.5.20 にはバイナリ添付がなく、直接ダウンロードできる Android APK / iOS 未署名 IPA はありません。実際の添付は Releases ページで確認してください。下記の現況は Build 332（2026-12-19）の能力と検証状態であり、332 が公開・ダウンロード可能であることを意味しません。
 
 1. App をインストールし、「コントロール」で必要なモデルまたは Agent を設定します。
 2. タスクを実行するコンピュータや対応端末で、App が提供する Hand インストールコマンドを貼り付けてデバイス側コンポーネントを起動し、ペアリングと承認を完了します。CLI Agent は事前にインストールとログインが必要です。
@@ -32,7 +38,9 @@
 
 目標は：**ユーザーが目標・意思決定・承認を担い、Agent が割り当て・実行・報告・納品を担うこと。** 特定ベンダーや恒久的な役割には固定されません。コードとワークスペースは、ユーザーが管理するデバイスに優先的に保持されます。クラウド AI を呼び出す際、承認したコンテキストは当該サービスによって処理されます。
 
-## 現在の能力（v0.5.25 · Build 278）
+## 現在の能力（Build 332 · 2026-12-19）
+
+検証状態は 3 段階で表記します：**検証済み**（実機等の証拠あり）、**実験中**（統合済みだが実機未検証、`NOT_RUN`）、**未対応**（未実装または未開放）。Build 332 の 4 社チャンネル、設定、opencode、画面オフ関連機能は実機検証 `NOT_RUN` です。27 の Web 席位のうち実機未検証のものは候補のみで、利用可能を約束しません。
 
 | モジュール | 状態 |
 | --- | --- |
