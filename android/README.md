@@ -1,7 +1,10 @@
 # WhereverCode Agent Android
 
 当前 P0 设计、源码审计与缺口见 [Issue #6 审计](../docs/p0/README.md)。
-构建要求：JDK 17、Gradle 8.0、SDK platform 34（AGP 会使用 build-tools 33.0.1）、Chaquopy 15.0.1 / Python 3.11。
+构建要求：JDK 17、Gradle 8.0、SDK platform 34（AGP 会使用 build-tools 33.0.1）。
+当前 Android 构建不依赖 Chaquopy 或 Python 3.11：现行 Gradle 构建文件未声明
+Chaquopy 插件（原生 Hand 已去除该依赖），无需为构建 Android App 安装 Python。
+下文 Chaquopy / Python 内容均为历史可行性记录，不是当前构建要求。
 
 ```sh
 # 已安装 JDK/SDK/Gradle，并设置 JAVA_HOME 与 ANDROID_HOME 后：
@@ -93,7 +96,7 @@ Android 10 行为变更（developer.android.com，`Behavior changes: apps target
   但静态链接的二进制不行，且属于钻空子的实现，排在最后。
   本 spike 的 `RuntimeEnv.runDataDirElf()` 已把这个回退写进去，但默认不走它。
 
-### Python 3：Chaquopy（已定）
+### 历史：Python 3 / Chaquopy（已移除，非当前构建要求）
 
 - Chaquopy 14.0 + Python 3.11（多个来源一致的稳定组合；更新的 17.0/Python 3.14
   说法只见于内容农场页，未采信）。Gradle 插件把 CPython 嵌进 APK，
@@ -207,14 +210,14 @@ Android 10 行为变更（developer.android.com，`Behavior changes: apps target
 |---|---|
 | `android/README.md` | 本文件：可行性结论 |
 | `android/settings.gradle.kts`、`android/build.gradle.kts`、`android/gradle.properties` | Gradle 工程骨架（AGP 8.1.4、Gradle 8.0、Kotlin 1.9.0） |
-| `android/app/build.gradle.kts` | targetSdk 28、minSdk 26、arm64-v8a、Chaquopy 14.0 + Python 3.11 |
+| `android/app/build.gradle.kts` | 历史记录：targetSdk 28、minSdk 26、arm64-v8a、Chaquopy 14.0 + Python 3.11（Chaquopy 已移除，非当前构建要求） |
 | `android/app/src/main/AndroidManifest.xml` | 权限、前台服务、MainActivity |
 | `android/app/src/main/java/.../MainActivity.kt` | 最简界面 |
 | `android/app/src/main/java/.../AgentDiscovery.kt` | 移植的发现逻辑 |
 | `android/app/src/main/java/.../RuntimeEnv.kt` | Python / shell / node 供给 |
 | `android/app/src/main/java/.../AgentRunner.kt` | CodeBuddy `-p` / Codex `exec` 调用 |
 | `android/app/src/main/java/.../AgentService.kt` | 前台服务保活 |
-| `android/app/src/main/python/spike_probe.py` | Python 探针（标准库 only） |
+| `android/app/src/main/python/spike_probe.py` | 历史 Python 探针（标准库 only；当前 main 已无此文件） |
 | `android/app/src/main/res/layout/activity_main.xml` | 界面布局 |
 | `.github/workflows/android.yml` | CI 出 debug APK（**本次因钥匙无 Workflow 权限未能写入，完整内容暂存于 `android/workflow-android.yml.txt`，见上**） |
 
