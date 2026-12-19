@@ -657,6 +657,36 @@ class WebSeatGateTest {
         assertTrue(SiteSeatScripts.scriptSet("gpt").send.contains("querySelectorAll(sel)"))
     }
     @Test
+    fun gptExtractOptInWaitsPastDefaultStructureVerdict() {
+        // 344: GPT slow generation, rows=0/stop missed, died at
+        // poll 20. GPT opt-in threshold waits to 150; the
+        // shared default for every other seat stays 20.
+        fun decide(empty: Int, threshold: Int? = null) =
+            if (threshold == null) WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = false,
+                stableCount = 0, emptyStreak = empty, poll = empty)
+            else WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = false,
+                stableCount = 0, emptyStreak = empty, poll = empty,
+                structureEmptyPolls = threshold)
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT, decide(20, 150))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT, decide(149, 150))
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED,
+            decide(150, 150))
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED, decide(20))
+        val gpt = SiteSeatScripts.scriptSet("gpt").extract
+        assertTrue(gpt.contains("const wcStopAnySize = true;"))
+        assertTrue(gpt.contains("const wcGeneratingSr = true;"))
+        assertTrue(gpt.contains("emptyPolls: 150"))
+        assertTrue(gpt.contains("正在回应"))
+        val grok = SiteSeatScripts.scriptSet("grok").extract
+        assertTrue(grok.contains("const wcStopAnySize = false;"))
+        assertTrue(grok.contains("const wcGeneratingSr = false;"))
+        assertTrue(grok.contains("emptyPolls: 20"))
+    }
+    @Test
     fun claudeInsertTemplatePlaceholderIsBareNotQuoted() {
         // 334 device: template built via insert(placeholder)
         // quoted it; substitution then produced ""question"",

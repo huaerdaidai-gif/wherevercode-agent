@@ -22,8 +22,8 @@ import org.mozilla.javascript.ScriptableObject
  */
 class WebSeatDoubaoRhinoTest {
 
-    private fun extract(bodyJs: String): JSONObject {
-        val script = SiteSeatScripts.scriptSet("doubao").extract
+    private fun extract(bodyJs: String, provider: String = "doubao"): JSONObject {
+        val script = SiteSeatScripts.scriptSet(provider).extract
         val cx = Context.enter()
         try {
             cx.languageVersion = Context.VERSION_ES6
@@ -132,6 +132,45 @@ class WebSeatDoubaoRhinoTest {
         assertEquals(0, ex.getInt("users"))
         assertEquals(1, ex.getInt("rows"))
         assertFalse(ex.getBoolean("stop"))
+    }
+
+    @Test
+    fun gptZeroSizeStopAndGeneratingSrCountAsGenerating() {
+        // 344 device shape: submitted, no assistant row yet,
+        // stop control zero-size screen-off, sr status says
+        // ChatGPT is responding. Must read as generating.
+        val ex = extract(
+            """
+            var stop = el('button', {'data-testid': 'stop-button'}, []);
+            stop.offsetWidth = 0; stop.offsetHeight = 0;
+            document.body = el('body', {}, [
+              el('div', {'data-message-author-role': 'user'},
+                [el('p', {}, ['问题'])]),
+              el('div', {'class': 'sr-only'}, ['ChatGPT 正在回应']),
+              stop,
+            ]);
+            """.trimIndent(), provider = "gpt",
+        )
+        assertEquals(emptyList<String>(), candidates(ex))
+        assertTrue(ex.getBoolean("stop"))
+        assertEquals(150, ex.getInt("emptyPolls"))
+    }
+
+    @Test
+    fun grokZeroSizeStopAndGptSrDoNotCountAsGenerating() {
+        // Negative guard: GPT opt-ins must not leak to Grok.
+        val ex = extract(
+            """
+            var stop = el('button', {'aria-label': 'Stop'}, []);
+            stop.offsetWidth = 0; stop.offsetHeight = 0;
+            document.body = el('body', {}, [
+              el('div', {'class': 'sr-only'}, ['ChatGPT 正在回应']),
+              stop,
+            ]);
+            """.trimIndent(), provider = "grok",
+        )
+        assertFalse(ex.getBoolean("stop"))
+        assertEquals(20, ex.getInt("emptyPolls"))
     }
 
     private companion object {

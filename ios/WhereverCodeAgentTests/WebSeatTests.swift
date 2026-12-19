@@ -1361,6 +1361,35 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
     }
 
+    /// 344 GPT opt-in in a real DOM: zero-size stop plus the
+    /// sr generating status count as generating with no
+    /// assistant row yet; Grok negative guard stays false/20.
+    @MainActor
+    func testGptGeneratingOptInRealDOMAndGrokNegative() async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        let web = try await loadedWebView(
+            "<html><body>"
+            + "<div data-message-author-role='user'><p>问题</p></div>"
+            + "<div class='sr-only'>ChatGPT 正在回应</div>"
+            + "<button data-testid='stop-button' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "</body></html>")
+        var ex = try await evalJSON(web, gpt.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 150, "\(ex)")
+        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
+        try await load(
+            "<html><body>"
+            + "<div class='sr-only'>ChatGPT 正在回应</div>"
+            + "<button aria-label='Stop' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "</body></html>", into: web)
+        ex = try await evalJSON(web, grok.extract)
+        XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 20, "\(ex)")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
@@ -2197,6 +2226,23 @@ final class WebSeat326Tests: XCTestCase {
             decide(pickEmpty: true, stop: true, emptyStreak: 5,
                    poll: 300),
             .timeoutUnknown)
+        // 344 GPT opt-in: empty threshold 150 waits past the
+        // shared 20-poll structure verdict; default unchanged.
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: false, stableCount: 0,
+                emptyStreak: 20, poll: 20, maxPolls: 300,
+                structureEmptyPolls: 150), .wait)
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: false, stableCount: 0,
+                emptyStreak: 149, poll: 149, maxPolls: 300,
+                structureEmptyPolls: 150), .wait)
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: false, stableCount: 0,
+                emptyStreak: 150, poll: 150, maxPolls: 300,
+                structureEmptyPolls: 150), .structureChanged)
         // Settled exactly at the last poll still settles.
         XCTAssertEqual(
             decide(stableCount: 2, poll: 300), .settled)
