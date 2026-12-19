@@ -139,8 +139,9 @@ object AutonomyPolicy {
      * 高风险关键词（与 iOS AutonomyPolicy.highRiskKeywords 逐字一致）：
      * 命中即不可绕过，全权模式也必须人工确认。这是白名单之外的
      * 第二道闸：即使某工具被误登记进白名单，名字含高风险词仍不
-     * 自动批准。Android 已知写工具另走下方 L0–L4 梯子（等级授权），
-     * 不经此白名单放行。
+     * 自动批准。下方 L0–L4 梯子只在监督模式决定已知工具审批；
+     * 全权模式白名单外一律人工，不经梯子的 false 绕过（与 iOS
+     * InteractiveApprovalStore 同语义）。
      */
     val highRiskKeywords: List<String> = listOf(
         "delete", "remove", "pay", "transfer", "credential", "token",
@@ -158,7 +159,8 @@ object AutonomyPolicy {
         tool in autoApproveToolIds && !isHighRisk(tool)
 
     /**
-     * 写操作是否要用户审批（执行权限 L0–L4 的梯子）。
+     * 写操作是否要用户审批（监督模式执行权限 L0–L4 的梯子；
+     * 全权模式不调用本表放行白名单外工具，见 AutonomyGate）。
      *
      * - 只读永远自动：read_file / list_files / git 家读 / ask_user
      *   一律 false，与等级无关。

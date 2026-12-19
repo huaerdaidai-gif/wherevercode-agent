@@ -19,7 +19,8 @@ import wherevercode.agent.core.control.InMemoryControlAuditLog
  *
  * 钉死的语义：
  * - 默认 = 监督模式（审批门全开），与 update9 之前行为一致；
- * - 全权模式四道门全自动批，但返工上限 2 轮一到就升级给用户；
+ * - 全权模式 plan/dispatch/verdict 自动批，写门只自动批双端
+ *   共享白名单内工具，白名单外一律人工；返工上限 2 轮升级；
  * - 派发跟主动性走，不跟 L 级；写操作跟 L 级走，只读永远自动；
  * - 自动决定记审计（actor = 大脑总管），只读与“门不管”的工具不记；
  * - 模式切换实时生效（门每次决策重读档位），已批过的决定不动
@@ -146,7 +147,7 @@ class AutonomyTest {
     // -- 门：全权模式自动批并记审计 ------------------------------------------
 
     @Test
-    fun `full auto approves all four gates and records each decision`() {
+    fun `full auto approves plan dispatch verdict, write outside allowlist defers`() {
         store.applyMode(AutonomyMode.FULL_AUTO)
         val (gate, log) = gate()
         val plan = gate.planDecision("t1")
@@ -155,11 +156,12 @@ class AutonomyTest {
         assertTrue(dispatch is AutonomyDecision.AutoApproved)
         val verdict = gate.verdictDecision("t1", "approve", 1)
         assertTrue(verdict is AutonomyDecision.AutoApproved)
+        // write_file 不在双端共享白名单：全权也不经 L4 梯子绕过
         val write = gate.writeDecision("t1", "write_file", false)
-        assertTrue(write is AutonomyDecision.AutoApproved)
+        assertTrue(write is AutonomyDecision.NeedsUser)
         val entries = log.listForTask("t1")
         assertEquals(
-            listOf("auto_approve_plan", "auto_dispatch", "auto_adopt_verdict", "auto_approve_write"),
+            listOf("auto_approve_plan", "auto_dispatch", "auto_adopt_verdict"),
             entries.map { it.action },
         )
         assertTrue(entries.all { it.actor == DefaultAutonomyGate.ACTOR && it.ok && it.ts == now })
@@ -254,6 +256,37 @@ class AutonomyTest {
         // 切回监督：后续任务恢复人工
         store.applyMode(AutonomyMode.SUPERVISED)
         assertNull(gate.writeDecision("t3", "list_tasks", false))
+    }
+
+    @Test
+    fun `full mode defers non-allowlisted tools the ladder would auto-approve`() {
+        val (gate, _) = gate()
+        // 监督模式不回归：梯子免审批的只读工具仍自动放行，
+        // 只读 run_command 仍自动放行。
+        for (tool in listOf("list_github_files", "read_github_file", "ask_user")) {
+            assertTrue(tool, gate.writeDecision("t1", tool, false) is AutonomyDecision.AutoApproved)
+        }
+        assertTrue(gate.writeDecision("t1", "run_command", true) is AutonomyDecision.AutoApproved)
+        // 全权模式：上述工具未登记白名单，不得经
+        // writeNeedsApproval=false 绕过，一律人工（与 iOS 同向量）。
+        store.applyMode(AutonomyMode.FULL_AUTO)
+        for (tool in listOf(
+            "list_github_files", "read_github_file", "ask_user",
+            "write_file", "write_github_file", "create_github_branch",
+            "create_github_pr", "unknown_extension_tool",
+            "list_github_files_all", "read_github_files", "ask_users",
+            "run_commands", "READ_GITHUB_FILE", " ask_user",
+        )) {
+            assertTrue(tool, gate.writeDecision("t2", tool, false) is AutonomyDecision.NeedsUser)
+        }
+        // run_command 只读/非只读在全权模式同样人工（未登记白名单）
+        assertTrue(gate.writeDecision("t2", "run_command", true) is AutonomyDecision.NeedsUser)
+        assertTrue(gate.writeDecision("t2", "run_command", false) is AutonomyDecision.NeedsUser)
+        // 白名单内仍自动，切回监督梯子语义恢复
+        assertTrue(gate.writeDecision("t2", "read_file", false) is AutonomyDecision.AutoApproved)
+        store.applyMode(AutonomyMode.SUPERVISED)
+        assertTrue(gate.writeDecision("t3", "list_github_files", false) is AutonomyDecision.AutoApproved)
+        assertTrue(gate.writeDecision("t3", "run_command", true) is AutonomyDecision.AutoApproved)
     }
 
     @Test

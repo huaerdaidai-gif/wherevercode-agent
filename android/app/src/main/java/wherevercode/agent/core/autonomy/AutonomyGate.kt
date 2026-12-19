@@ -134,29 +134,29 @@ class DefaultAutonomyGate(
             }
         }
         // 双端共享白名单（T4）：全权模式只自动批准精确登记的只读
-        // 工具 ID（与 iOS 同一集合/同一高风险第二道闸）。门每次决策
+        // 工具 ID（与 iOS 同一集合/同一高风险第二道闸）。白名单外
+        // 一律显式人工审批，绝不落到下方 L0–L4 梯子——梯子对
+        // list_github_files/read_github_file/ask_user/只读
+        // run_command 等返回 false（免审批），全权模式若继续走
+        // 梯子，未登记工具会被绕过白名单自动放行。门每次决策
         // 重读 AutonomyStore，设置页切换后后续任务立刻按新策略走。
         val fullMode = AutonomyPolicy.modeOf(settings.initiative, settings.executionLevel) ==
             AutonomyMode.FULL_AUTO
-        if (fullMode && AutonomyPolicy.isAutoApprovable(tool)) {
-            return AutonomyDecision.AutoApproved(
-                "全权模式·双端共享白名单：$tool 自动放行",
+        if (fullMode) {
+            if (AutonomyPolicy.isAutoApprovable(tool)) {
+                return AutonomyDecision.AutoApproved(
+                    "全权模式·双端共享白名单：$tool 自动放行",
+                )
+            }
+            val reason = if (AutonomyPolicy.isHighRisk(tool)) "HIGH-RISK" else "NOT-ALLOWLISTED"
+            return AutonomyDecision.NeedsUser(
+                "全权模式·$reason：$tool 未登记双端共享白名单，需用户审批",
             )
         }
+        // 监督模式保持原语义：已知工具走 L0–L4 梯子，未知工具
+        // 回落 ToolRegistry needsApproval（未知默认人工）。
         val needs = AutonomyPolicy.writeNeedsApproval(tool, settings.executionLevel, isReadOnlyRun)
-        if (needs == null) {
-            // 未登记/伪装名/高风险工具：全权模式也不绕过，显式人工
-            // 审批（不回落扩展工具自报的免审批）；监督模式保持原
-            // 回落（ToolRegistry needsApproval，未知默认人工）。
-            return if (fullMode) {
-                val reason = if (AutonomyPolicy.isHighRisk(tool)) "HIGH-RISK" else "NOT-ALLOWLISTED"
-                AutonomyDecision.NeedsUser(
-                    "全权模式·$reason：$tool 未登记双端共享白名单，需用户审批",
-                )
-            } else {
-                null
-            }
-        }
+            ?: return null
         return if (needs) {
             AutonomyDecision.NeedsUser(
                 "执行权限 ${settings.executionLevel.label}：$tool 需用户审批",

@@ -196,5 +196,25 @@ final class SettingsKeychainTests: XCTestCase {
         let unknownResult = await unknownStore.requestApproval(action: unknown)
         XCTAssertFalse(unknownResult)
         XCTAssertEqual(unknownStore.items.count, 1)
+        // 执行路径（与 Android 同向量）：全权模式下未登记白名单的
+        // 只读形工具/只读命令/未知伪装名一律入队人工，不自动批准
+        for tool in ["list_github_files", "read_github_file", "ask_user",
+                     "run_command", "write_file", "unknown_extension_tool",
+                     "list_github_files_all", "read_github_files", "ask_users",
+                     "run_commands", "READ_GITHUB_FILE", " ask_user"] {
+            XCTAssertFalse(AutonomyPolicy.isAutoApprovable(tool: tool), tool)
+            let store = InteractiveApprovalStore()
+            let result = await store.requestApproval(
+                action: BrainAction(tool: tool, requiresApproval: true, idempotencyKey: "k-\(tool)"))
+            XCTAssertFalse(result, tool)
+            XCTAssertEqual(store.items.count, 1, tool)
+            XCTAssertFalse(store.auditTrail.contains { $0.contains("AUTO-APPROVED") }, tool)
+        }
+        // 监督模式不回归：不自动批准、入队待确认（原语义不变）
+        UserDefaults.standard.set(false, forKey: key)
+        let supervisedAgain = InteractiveApprovalStore()
+        let supervisedAgainResult = await supervisedAgain.requestApproval(action: action)
+        XCTAssertFalse(supervisedAgainResult)
+        XCTAssertEqual(supervisedAgain.items.count, 1)
     }
 }
