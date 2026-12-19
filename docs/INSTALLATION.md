@@ -302,5 +302,5 @@ channel is not the same as pasting a token, but in-app token
 generation requires an existing owner credential and the server-side
 `issue_agent_token` tool; a credential-less fresh install cannot
 self-issue and still needs a one-time bootstrap owner credential.
-Build 332 real-device verification is `NOT_RUN`; unverified
+Build 332 real-device verification is `NOT_RUN`; unverified capabilities are labelled
 experimental / candidate / unsupported, never as verified.
