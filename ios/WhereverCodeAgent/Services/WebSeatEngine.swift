@@ -1092,8 +1092,7 @@ public final class WebSeatEngine: ObservableObject {
             && active.instanceId != seat.seatId {
             return true
         }
-        let effectiveRoot = message.threadKey ?? (isDM && message.replyTo == nil
-            ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)")
+        let effectiveRoot = message.replyTo == nil && !isDM ? "\(channelId)|\(message.id)" : (message.threadKey ?? (isDM && message.replyTo == nil ? "dm:\(channelId)" : "\(channelId)|\(rawRoot)"))
         let stripped = WebSeatGate.stripMentions(message.text, handles: site.mentionHandles)
         let question = stripped.isEmpty ? message.text : stripped
         let seatSession = session(for: seat)
