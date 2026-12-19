@@ -276,9 +276,7 @@ struct SettingsView: View {
                             saveMessage = "外部账号（GitHub / 网盘）OAuth 接入开发中；模型与平台凭证可在上方直接配置。"
                         }
                         .buttonStyle(.bordered)
-                        Button("权限管理") {
-                            onNavigateRoute("settings")
-                        }
+                        NavigationLink("权限管理") { PermissionManagementView(hasToken: appState.hasToken, mcpEndpoint: appState.settings.mcpEndpoint?.absoluteString, connectionSummary: { if case .connected(let v) = appState.connectionStatus { return v }; return nil }()) }
                         .buttonStyle(.bordered)
                         Button("Webhook 唤醒") {
                             onNavigateRoute("triggers")
@@ -590,5 +588,28 @@ struct SettingsView: View {
         } catch {
             errorMessage = (error as? KeychainError)?.message ?? "清除凭证失败。"
         }
+    }
+}
+
+/// 权限管理页：真实状态行 + 跳系统设置；不假装 App 内可改系统权限。
+struct PermissionManagementView: View {
+    let hasToken: Bool
+    var mcpEndpoint: String? = nil
+    var connectionSummary: String? = nil
+    var body: some View {
+        Form {
+            Section {
+                // 三状态分开：凭证存在≠连接成功≠MCP 工具授权完成。
+                LabeledContent("凭证配置", value: hasToken ? "已配置（仅证明凭证存在）" : "未配置")
+                LabeledContent("平台连接", value: connectionSummary.map { "已连接（\($0)）" } ?? "未验证（本页未探测连接）")
+                LabeledContent("MCP 授权", value: "未验证（需 MCP tools/list 探测成功才算，本页不以 Token 存在代替授权证明）")
+                if let mcpEndpoint { LabeledContent("MCP 端点", value: mcpEndpoint) }
+                LabeledContent("系统权限（通知/相机等）", value: "在系统设置中管理")
+                Button("打开系统设置") {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                }
+            } header: { Text("权限管理").textCase(nil) }
+        }
+        .navigationTitle("权限管理")
     }
 }
