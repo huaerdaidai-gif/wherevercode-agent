@@ -7,7 +7,6 @@ import PackageDescription
 // Android duty heartbeat now survives host background under its
 // foreground service; iOS background stays resting (system limit).
 // Dual-platform CI head for the duty lifecycle split.
-// Retrigger: previous Xcode simulator job failed on comment-only diff.
 // Pure-logic SPM package target for fast headless `swift test` on macOS
 // without booting an iOS Simulator. UI/AppKit/UIKit/Keychain-dependent files
 // and tests remain covered by the Xcode iOS Simulator Gate.
@@ -56,13 +55,7 @@ let package = Package(
         )
     ]
 )
-// Claude round2 strictRowText fixtures are covered in WebSeatTests.
 // Generated seat scripts avoid for-of (Rhino fixture compat).
-// Seat script for-of sweep complete (round2).
-// Rhino const-loop fix round2.
-// Retrigger after SPM queue cancellation.
-// Retrigger 2 after iOS queue cancellation.
-// 332r4 Gemini/Grok no-rows fixtures: dual CI retrigger (comment only).
 
 // Heartbeat keepalive: independent 15s seat heartbeat; iOS screen-off
 // standby stays within official background limits (not claimed as on).
