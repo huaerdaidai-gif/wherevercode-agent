@@ -656,6 +656,40 @@ class WebSeatGateTest {
         assertTrue(insert.contains("sendReady: sendReady"))
         assertTrue(SiteSeatScripts.scriptSet("gpt").send.contains("querySelectorAll(sel)"))
     }
+    @Test
+    fun presetHostsUniqueAndIdentifyLongestHostWins() {
+        assertEquals(27, WebSeatPresets.ALL.size)
+        assertEquals(27, WebSeatPresets.ALL.map { it.providerId }.distinct().size)
+        val hosts = WebSeatPresets.ALL.flatMap { it.hosts }
+        assertEquals("duplicate declared host", hosts.size, hosts.distinct().size)
+        // Every declared host identifies as its own preset.
+        for (preset in WebSeatPresets.ALL) for (host in preset.hosts) {
+            assertEquals(host, preset.providerId,
+                WebSeatPresets.identify("https://$host/")?.providerId)
+        }
+        // Overlapping subdomains: longest declared host wins.
+        assertEquals("zhipu-global",
+            WebSeatPresets.identify("https://chat.z.ai/")?.providerId)
+        assertEquals("zhipu-global",
+            WebSeatPresets.identify("https://z.ai/")?.providerId)
+        assertEquals("zhipu-global",
+            WebSeatPresets.identify("https://sub.chat.z.ai/")?.providerId)
+        assertEquals("zhipu",
+            WebSeatPresets.identify("https://chatglm.cn/")?.providerId)
+        assertEquals("zhipu",
+            WebSeatPresets.identify("https://www.chatglm.cn/")?.providerId)
+        assertEquals("deepseek",
+            WebSeatPresets.identify("https://chat.deepseek.com/")?.providerId)
+        assertEquals(null,
+            WebSeatPresets.identify("https://chat.z.ai.evil.example/")?.providerId)
+        // 9 dedicated + 18 generic; only claude/gemini/gpt verified,
+        // the rest NOT_RUN (verificationLevel never "verified").
+        assertEquals(9, WebSeatPresets.DEDICATED_PROVIDER_IDS.size)
+        assertEquals(18, WebSeatPresets.GENERIC_PROVIDER_IDS.size)
+        assertTrue(WebSeatPresets.ALL.filter {
+            it.providerId !in setOf("claude", "gemini", "gpt")
+        }.all { it.verificationLevel != "verified" })
+    }
 }
 
 // CI 触发用空行（上一提交误带 [skip ci]，本提交补跑安卓 CI）。

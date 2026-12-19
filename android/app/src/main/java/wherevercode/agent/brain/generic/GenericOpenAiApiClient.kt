@@ -168,7 +168,14 @@ class GenericOpenAiApiClient(
                     val item = data.optJSONObject(i) ?: continue
                     val id = item.stringOrEmpty("id")
                     if (id.isNotBlank()) {
-                        models += ModelInfo(id = id, displayName = id)
+                        models += ModelInfo(
+                            id = id,
+                            displayName = id,
+                            // 13aee189 P1-1：/models 元数据若带
+                            // context 上限就如实带回（真实来源），
+                            // 没带就是 null（未知），不猜。
+                            contextTokens = parseModelContextTokens(item),
+                        )
                     }
                 }
                 Result.success(models)
@@ -249,6 +256,27 @@ class GenericOpenAiApiClient(
     }
 
     companion object {
+        /**
+         * 从 `/models` 单条模型元数据里读真实 context 上限
+         * （13aee189 P1-1）。各家字段名不一，只认明确的容量字段：
+         * `context_length` / `context_window` /
+         * `max_context_tokens` / `max_model_len`。缺失、非数字、
+         * <=0 或溢出 Int 一律返回 null（未知不伪造）。
+         */
+        internal fun parseModelContextTokens(item: JSONObject): Int? {
+            for (field in listOf(
+                "context_length",
+                "context_window",
+                "max_context_tokens",
+                "max_model_len",
+            )) {
+                if (item.isNull(field)) continue
+                val value = item.optLong(field, -1L)
+                if (value in 1..Int.MAX_VALUE.toLong()) return value.toInt()
+            }
+            return null
+        }
+
         internal fun ioReason(e: IOException): String =
             if (e is SocketTimeoutException) "超时" else "网络异常"
 

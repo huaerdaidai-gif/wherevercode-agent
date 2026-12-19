@@ -275,14 +275,21 @@ struct ConnectionManagementView: View {
 /// Android's explanation text and says plainly that the switch
 /// itself is not wired on iOS — no fake toggle.
 struct CrossDeviceSyncView: View {
+    @AppStorage("settings.handAutoSync") private var handAutoSync = false
+    @State private var syncMessage: String?
     var body: some View {
         Form {
             Section {
-                LabeledContent("自动同步 Hand", value: "未接入")
+                Toggle("自动同步 Hand", isOn: $handAutoSync)
+                Text("范围声明：本轮只做本机策略持久与手动同步尝试；Hand 自动更新执行仍由设备卡「更新 Hand」承担，未声称双端自动一致。").font(.caption).foregroundStyle(.secondary)
+                Button("立即同步策略") {
+                    syncMessage = handAutoSync ? "已接入：开关本机持久保存。未接入：自动执行 Hand 更新（仍由设备卡「更新 Hand」手动触发），本次未执行更新、不假报成功。" : "自动同步关：未执行同步。已接入仅开关持久，未接入自动更新执行。"
+                }
+                if let syncMessage { Text(syncMessage).font(.caption).foregroundStyle(.secondary) }
                 Text("App 更新后，已连接设备的 Hand 还是旧版，App 发新东西旧 Hand 会拒收。设备卡上有 Hand 版本与“更新 Hand”按钮；更新前先备份旧版，失败自动回滚。旧版 Hand（版本未知）不支持自更新，首次部署请走一键安装。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("iOS 尚未接入 Hand 自动同步开关与「检查全部设备更新」：本页先与安卓同文案说明 Hand 更新机制，设置项接入后在这里操作。")
+                Text("状态：自动同步开关已接入本机持久；「检查全部设备更新」与自动更新执行未接入（仍由设备卡手动触发），不假报已同步。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: { Text("Hand 同步").textCase(nil) }
@@ -318,13 +325,17 @@ struct WorkspaceSettingsView: View {
 /// carries Android's mode explanation verbatim and says plainly
 /// that the pickers are not wired on iOS — no fake rows.
 struct AutonomySettingsView: View {
+    @AppStorage("settings.autonomyFull") private var autonomyFull = false
     var body: some View {
         Form {
             Section {
+                Toggle("全权模式", isOn: $autonomyFull)
+                LabeledContent("当前策略读取", value: AutonomyPolicy.shouldAutoApprove() ? "全权（自动批准）" : "监督（逐道确认）")
+                Text("已接入：全权开关进入本机审批执行决策（InteractiveApprovalStore.requestApproval 读取 AutonomyPolicy）；全权只自动批准明确登记的完整工具 ID 白名单内只读工具（未登记工具默认人工审批），高风险操作（删除/支付/凭证/部署/合并/执行等）不可绕过、仍人工确认。Android 端同一白名单/高风险闸已接线（AutonomyPolicy + DefaultAutonomyGate，ToolRegistry 执行决策实时读 AutonomyStore，设置切换后后续任务按新策略）；未接入：跨设备云端策略同步与服务端派发/采纳，未声称完成。").font(.caption).foregroundStyle(.secondary)
                 Text("监督模式：plan 批准、派发确认、审查 verdict 每一道都等你点；全权模式：大脑总管自动批、自动派、自动采纳，返工上限 2 轮不变，超限升级给你。自动决定记在任务详情页“自动决定”里，可查可打回。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Text("iOS 尚未接入自主度设置（模式 / 主动性 / 执行权限 / 界面自由度）：本页先与安卓同文案说明两种模式，设置项接入后在这里切换。")
+                Text("状态：模式（监督/全权）已接入本机审批决策；主动性 / 执行权限 / 界面自由度未接入，未声称完成。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } header: { Text("自主度（大脑总管）").textCase(nil) }

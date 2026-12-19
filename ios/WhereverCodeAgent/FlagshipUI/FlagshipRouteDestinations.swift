@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -2586,7 +2587,7 @@ private struct AddAgentSheet: View {
     }
 
     /// 平台 Agent 专区「发一条测试通知」：与安卓 PlatformWebhookTester 同款
-    /// 载荷与结论口径；iOS 表单只存签名密钥引用名、无密钥值，故本次不签名并如实注明。
+    /// 载荷与结论口径；填密钥引用名时从钥匙串取密钥值真签名，取不到不发送。
     private func sendWebhookTest() {
         let hook = formWebhookUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hook.isEmpty else { webhookTestStatus = "请先填 webhook 地址。"; return }
@@ -2604,12 +2605,32 @@ private struct AddAgentSheet: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        let eventId = UUID().uuidString
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        req.httpBody = body
+        // 签名发送：填了密钥引用名就必须从钥匙串取密钥值签名；
+        // 取不到如实报错且不发送，绝不冒充已签名。
+        let secretRef = formWebhookSecretRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        var signed = false
+        if !secretRef.isEmpty {
+            guard let secret = try? KeychainStore(account: secretRef).loadToken(), !secret.isEmpty else {
+                webhookTestStatus = "签名密钥引用名「\(secretRef)」在钥匙串里没有密钥值，未发送（不冒充已签名）。"
+                return
+            }
+            for (k, v) in WebhookSigning.signedHeaders(secret: secret, timestamp: timestamp, eventId: eventId, body: body) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            signed = true
+        } else {
+            req.setValue(eventId, forHTTPHeaderField: "X-WhereverCode-Event-Id")
+            req.setValue(String(timestamp), forHTTPHeaderField: "X-WhereverCode-Timestamp")
+        }
         // 定格为 let 再进 Task：var 被并发闭包捕获在新工具链的严格
         // 并发检查下是编译错误（reference to captured var in
         // concurrently-executing code），会打挂 Debug 模拟器构建。
         let request = req
-        let unsignedNote = formWebhookSecretRef.isEmpty ? "" : "（本机只存签名密钥引用名、无密钥值，本次未签名）"
+        let unsignedNote = signed ? "（已带 X-WhereverCode-Signature 签名头；HTTP 2xx 只证明端点可达，不证明对方验签成功）" : "（未填签名密钥引用名，本次未签名）"
         Task {
             do {
                 let (data, resp) = try await URLSession.shared.data(for: request)
@@ -8728,22 +8749,71 @@ public struct AccountSettingsView: View {
 }
 
 public struct ProfileEditScreen: View {
-    @State private var nickname = "WhereverCode 用户"
-    @State private var email = "user@wherevercode.local"
+    @State private var nickname = ""
+    @State private var email = ""
+    @State private var statusText: String?
+    @State private var statusIsError = false
+    @State private var loaded = false
+
+    private var store: ProfileStore { ProfileStore(kv: LocalData.shared.kv) }
 
     public var body: some View {
         Form {
             Section {
                 TextField("昵称", text: $nickname)
                 TextField("邮箱", text: $email)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             } header: { Text("基本信息").textCase(nil) }
             Section {
                 LabeledContent("默认模式", value: "本地优先")
                 LabeledContent("凭证存储", value: "仅保存在本设备安全区域")
             } header: { Text("工作模式").textCase(nil) }
+            if let statusText {
+                Section {
+                    Text(statusText)
+                        .font(.caption)
+                        .foregroundStyle(statusIsError ? Color.red : Color.secondary)
+                }
+            }
         }
         .navigationTitle("个人资料")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { save() }
+            }
+        }
+        .onAppear { loadOnce() }
+    }
+
+    private func loadOnce() {
+        guard !loaded else { return }
+        loaded = true
+        do {
+            let profile = try store.load()
+            nickname = profile.nickname
+            email = profile.email
+        } catch {
+            statusText = "读取已保存资料失败：\(error)"
+            statusIsError = true
+        }
+    }
+
+    private func save() {
+        do {
+            try store.save(nickname: nickname, email: email)
+            // 回读落盘值再报成功，保存与显示一致。
+            let profile = try store.load()
+            nickname = profile.nickname
+            email = profile.email
+            statusText = "个人资料已保存"
+            statusIsError = false
+        } catch {
+            statusText = "保存失败，未落盘：\(error)"
+            statusIsError = true
+        }
     }
 }
 
@@ -8955,10 +9025,65 @@ private struct EventTrailScreen: View {
     }
 }
 
+
+/// 设置备份恢复：严格 Schema 校验（白名单键+字段类型，NSNull/错型/未知键拒绝），
+/// 恢复前完整验证、快照旧值、原子写入并回读校验，失败回滚不部分写入。
+public enum SettingsBackup {
+    public static let stringKeys = ["settings.projectContextRules", "settings.agentPreferences"]
+    public static let boolKeys = ["settings.handAutoSync"]
+    public static var allKeys: [String] { stringKeys + boolKeys }
+    public enum RestoreError: Error, Equatable { case notObject, unknownKey(String), typeMismatch(String), empty }
+    public static func validate(_ obj: [String: Any]) throws -> [String: Any] {
+        var out: [String: Any] = [:]
+        for (k, v) in obj {
+            if v is NSNull { throw RestoreError.typeMismatch(k) }
+            if stringKeys.contains(k) {
+                guard let str = v as? String else { throw RestoreError.typeMismatch(k) }
+                out[k] = str
+            } else if boolKeys.contains(k) {
+                // JSONSerialization 把 bool 与 number 都桥成 NSNumber；用 CF 类型区分。
+                guard CFGetTypeID(v as CFTypeRef) == CFBooleanGetTypeID(), let b = v as? Bool else { throw RestoreError.typeMismatch(k) }
+                out[k] = b
+            } else { throw RestoreError.unknownKey(k) }
+        }
+        if out.isEmpty { throw RestoreError.empty }
+        return out
+    }
+    @discardableResult
+    public static func restore(jsonText: String, defaults: UserDefaults = .standard) throws -> Int {
+        guard let data = jsonText.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw RestoreError.notObject }
+        let validated = try validate(obj)
+        let snapshot: [String: Any?] = Dictionary(uniqueKeysWithValues: validated.keys.map { ($0, defaults.object(forKey: $0)) })
+        for (k, v) in validated { defaults.set(v, forKey: k) }
+        // 回读校验；不一致回滚快照，保证不部分写入。
+        for (k, v) in validated {
+            let ok: Bool
+            if let str = v as? String { ok = defaults.string(forKey: k) == str }
+            else if let b = v as? Bool { ok = defaults.object(forKey: k) != nil && defaults.bool(forKey: k) == b }
+            else { ok = false }
+            if !ok {
+                for (rk, rv) in snapshot { if let rv { defaults.set(rv, forKey: rk) } else { defaults.removeObject(forKey: rk) } }
+                throw RestoreError.typeMismatch(k)
+            }
+        }
+        return validated.count
+    }
+}
+
 private struct ConsoleSystemSubScreen: View {
     let route: FlagshipRoute
     @ObservedObject var appState: AppState
     var onNavigateRoute: (String) -> Void
+    @State private var restoreText = ""
+    @State private var backupMessage: String?
+    private static let backupKeys = ["settings.projectContextRules", "settings.agentPreferences", "settings.handAutoSync"]
+    private var backupJSON: String {
+        var dict: [String: Any] = [:]
+        for k in Self.backupKeys { if let v = UserDefaults.standard.object(forKey: k) { dict[k] = v } }
+        let data = (try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys])) ?? Data("{}".utf8)
+        return String(decoding: data, as: UTF8.self)
+    }
 
     var body: some View {
         let events = LocalData.shared.eventLog.listEvents()
@@ -9015,11 +9140,21 @@ private struct ConsoleSystemSubScreen: View {
                 } header: { Text("跨端同步状态说明").textCase(nil) }
             case "recovery":
                 Section {
-                    Text("• 本地对话与任务：支持随时停止当前回复或切换暂停状态。\n• 远端平台任务：\(ReservedFeature.stopTask.notImplementedReason)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Text("导出本机设置（上下文规则/Agent偏好/同步策略）为 JSON；恢复时粘贴 JSON 只写回白名单键，自主度全权开关不进备份、恢复不能开启，非法内容拒绝并报错。")
+                        .font(.caption).foregroundStyle(.secondary)
+                    ShareLink(item: backupJSON) { Label("导出设置备份", systemImage: "square.and.arrow.up") }
+                    TextField("粘贴备份 JSON 恢复", text: $restoreText, axis: .vertical).lineLimit(3...6)
+                    Button("恢复设置") {
+                        do {
+                            let applied = try SettingsBackup.restore(jsonText: restoreText)
+                            backupMessage = "已恢复 \(applied) 项设置（Schema 校验通过、原子写入）。"
+                        } catch {
+                            backupMessage = "恢复失败：\(error)，未写入任何设置。"
+                        }
+                    }
+                    if let backupMessage { Text(backupMessage).font(.caption).foregroundStyle(.secondary) }
                     Button("前往任务中心") { onNavigateRoute("tasks") }
-                } header: { Text("任务暂停、恢复与回滚").textCase(nil) }
+                } header: { Text("备份与恢复（本机设置）").textCase(nil) }
             case "baseline":
                 Section {
                     LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 71")
@@ -9040,6 +9175,8 @@ private struct ConsoleAutomationSubScreen: View {
     var onNavigateRoute: (String) -> Void = { _ in }
     @State private var autoGoalText = ""
     @State private var simulatedWebhookResult: String?
+    @State private var webhookSimulationRunning = false
+    @State private var webhookSimulationPassed = false
 
     /// Webhook 地址由已配置的平台地址拼出；未配置时显示「未配置」，
     /// 不写死任何平台主机。
@@ -9063,21 +9200,24 @@ private struct ConsoleAutomationSubScreen: View {
                 Section {
                     HStack(spacing: 8) {
                         webhookStateBadge(title: "1. 端点生成", state: webhookURLText == "未配置" ? "未配置" : "已生成", isOk: webhookURLText != "未配置")
-                        webhookStateBadge(title: "2. 验签合法", state: "本机未验证", isOk: false)
-                        webhookStateBadge(title: "3. 触发器就绪", state: "本机未验证", isOk: false)
-                        webhookStateBadge(title: "4. 模拟建单", state: simulatedWebhookResult != nil ? "已实际执行" : "未执行", isOk: simulatedWebhookResult != nil)
+                        webhookStateBadge(title: "2. 验签合法", state: webhookSimulationPassed ? "已真实验证" : "本机未验证", isOk: webhookSimulationPassed)
+                        webhookStateBadge(title: "3. 触发器就绪", state: webhookSimulationPassed ? "已真实验证" : "本机未验证", isOk: webhookSimulationPassed)
+                        webhookStateBadge(title: "4. 模拟建单", state: webhookSimulationPassed ? "正常才建单" : "未执行", isOk: webhookSimulationPassed)
                     }
                     .padding(.vertical, 4)
 
-                    Button("模拟收到 Git Push 唤醒事件并触发 Agent 派工") {
+                    Button(webhookSimulationRunning
+                           ? "真实 HTTP 模拟验签中…"
+                           : "真实 HTTP 模拟五类 Webhook 验签（正常才建单）") {
                         simulateWebhookWakeup()
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(webhookSimulationRunning)
 
                     if let res = simulatedWebhookResult {
                         Text(res)
                             .font(.caption2)
-                            .foregroundStyle(.green)
+                            .foregroundStyle(webhookSimulationRunning ? Color.secondary : (webhookSimulationPassed ? Color.green : Color.red))
                     }
                 } header: { Text("唤醒四态（本机口径：未验证不标绿）").textCase(nil) }
             case "wakepolicy":
@@ -9127,25 +9267,60 @@ private struct ConsoleAutomationSubScreen: View {
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
     }
 
+    /// 真实 HTTP 闭环模拟：临时本机端口发五类请求（正常/错误签名/
+    /// 篡改请求体/超时/重放）进真实接收路径验签，逐类记录 HTTP
+    /// 状态、验签分类与失败原因；只有正常类验签通过才建单，
+    /// 失败请求绝不建单（不再本地直接建单冒充唤醒）。
     private func simulateWebhookWakeup() {
-        let taskId = "task-webhook-" + UUID().uuidString.prefix(6)
-        let newTask = LocalTask(
-            taskId: String(taskId),
-            sessionId: "ch-general",
-            title: "[Webhook 唤醒] 收到 main 分支代码推送，触发自动化审查",
-            description: "本机模拟的 Git Push 事件（未收到真实 Webhook 请求，未做真实 HMAC 验签）",
-            state: "queued",
-            assignedAgentId: "codex",
-            priority: 1
-        )
-        do {
-            _ = try LocalData.shared.tasks.createTask(newTask)
-            _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "assigned", note: "Webhook 唤醒指派给 Codex")
-            _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "working", note: "Codex 开始执行自动化审查")
-            simulatedWebhookResult = "✓ 模拟唤醒完成：已在任务中心生成任务 \(newTask.taskId)（状态: working）。此为本机模拟，未收到真实 Webhook 请求、未做真实 HMAC 验签。"
-            LocalData.shared.approvalStore.recordAudit("[WEBHOOK_WAKEUP_SIM] 模拟 git_push 事件 -> 本机建单 \(newTask.taskId) (状态: 已实际执行；未收到真实 Webhook、未验签)")
-        } catch {
-            simulatedWebhookResult = "唤醒建单失败: \(error.localizedDescription)"
+        guard !webhookSimulationRunning else { return }
+        webhookSimulationRunning = true
+        webhookSimulationPassed = false
+        simulatedWebhookResult = "正在以真实 HTTP 请求模拟五类 Webhook 验签…"
+        Task { @MainActor in
+            defer { webhookSimulationRunning = false }
+            LocalPlatform.install()
+            guard let service = LocalPlatform.serviceOrNull() else {
+                webhookSimulationPassed = false
+                simulatedWebhookResult = "模拟失败：本地平台服务未启动，未建单。"
+                LocalData.shared.approvalStore.recordAudit(
+                    "[WEBHOOK_SIM] 真实 HTTP 模拟失败：本地平台服务未启动，未建单")
+                return
+            }
+            do {
+                let report = try await WebhookSimulationRunner.run(
+                    service: service,
+                    channelId: LocalPlatform.defaultChannelId()
+                ) {
+                    // 仅正常类真实 HTTP 200 且验签 ok 时被调用一次。
+                    let taskId = "task-webhook-" + UUID().uuidString.prefix(6)
+                    let newTask = LocalTask(
+                        taskId: String(taskId),
+                        sessionId: "ch-general",
+                        title: "[Webhook 唤醒] 收到 main 分支代码推送，触发自动化审查",
+                        description: "真实 HTTP Webhook 模拟：正常签名验签通过后建单；错误签名/篡改/超时/重放均已拒绝且未建单",
+                        state: "queued",
+                        assignedAgentId: "codex",
+                        priority: 1
+                    )
+                    _ = try LocalData.shared.tasks.createTask(newTask)
+                    _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "assigned", note: "Webhook 验签通过后指派给 Codex")
+                    _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "working", note: "Codex 开始执行自动化审查")
+                    return newTask.taskId
+                }
+                webhookSimulationPassed = report.passed && report.createdTaskId != nil
+                simulatedWebhookResult = report.summaryText
+                for item in report.cases {
+                    LocalData.shared.approvalStore.recordAudit(
+                        "[WEBHOOK_SIM] \(item.name) HTTP \(item.httpStatus) 验签 \(item.verifyResult)"
+                        + (item.failureReason.map { "（\($0)）" } ?? "")
+                        + (item.taskCreated ? "，已建单 \(report.createdTaskId ?? "")" : "，未建单"))
+                }
+            } catch {
+                webhookSimulationPassed = false
+                simulatedWebhookResult = "真实 HTTP 模拟失败：\(error.localizedDescription)，未建单。"
+                LocalData.shared.approvalStore.recordAudit(
+                    "[WEBHOOK_SIM] 真实 HTTP 模拟失败：\(error.localizedDescription)，未建单")
+            }
         }
     }
 }
@@ -9160,6 +9335,8 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
     @State private var searchQuery = ""
     @State private var searchHits: [WebSearchHit] = []
     @State private var searchError: String?
+    @AppStorage("settings.projectContextRules") private var projectContextRules = ""
+    @AppStorage("settings.agentPreferences") private var agentPreferences = ""
     @State private var plugins: [PluginRecord] = []
 
     var body: some View {
@@ -9235,10 +9412,21 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                 case "context":
                     Section {
                         LabeledContent("估算容量上限", value: "\(LocalData.shared.contextManager.budgetEstimatedTokens) tokens")
-                        Text("当长对话超出容量上限时，自动压缩早期对话并保留关键结论。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    } header: { Text("上下文容量与自动压缩").textCase(nil) }
+                        Text("项目上下文规则（本机持久保存，纳入设置备份）：")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $projectContextRules).frame(minHeight: 100)
+                        Text(projectContextRules.isEmpty ? "尚未填写规则。" : "已保存 \(projectContextRules.count) 字，重启保留。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    } header: { Text("项目上下文规则").textCase(nil) }
+                case "personas":
+                    Section {
+                        Text("Agent 偏好（本机持久保存，纳入设置备份）：")
+                            .font(.caption).foregroundStyle(.secondary)
+                        TextEditor(text: $agentPreferences).frame(minHeight: 100)
+                        Text(agentPreferences.isEmpty ? "尚未填写偏好。" : "已保存 \(agentPreferences.count) 字，重启保留。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("前往技能市场") { onNavigateRoute("skillsmarket") }
+                    } header: { Text("Agent 偏好与技能").textCase(nil) }
                 case "research":
                     Section {
                         TextField("输入检索词…", text: $searchQuery)

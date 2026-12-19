@@ -27,6 +27,10 @@ public final class LocalData: ObservableObject {
 
     public static let databaseFileName = "wherevercode-tasks.db"
 
+    /// 底层库是否落磁盘；shared 磁盘失败回退内存时为 false，
+    /// 需要真实持久的路径（如个人资料保存）须据此报错。
+    public var isPersistent: Bool { database.isPersistent }
+
     public init(database: SQLiteDatabase) throws {
         self.database = database
         try Self.createSchema(database)

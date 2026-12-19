@@ -6,6 +6,9 @@ import Foundation
 public final class KeyValueStore {
     private let db: SQLiteDatabase
 
+    /// 底层库是否落磁盘（false = 内存 fallback，重启即丢）。
+    public var isPersistent: Bool { db.isPersistent }
+
     public init(db: SQLiteDatabase) {
         self.db = db
     }
@@ -21,6 +24,18 @@ public final class KeyValueStore {
                 [.text(key), .text(value)])
         } else {
             try db.execute("DELETE FROM kv WHERE key = ?", [.text(key)])
+        }
+    }
+
+    /// 原子批量写：全部条目包在同一个 SQLite transaction 里，
+    /// 任一写失败整体 rollback，不留下部分更新（个人资料
+    /// nickname/email 双字段保存依赖此保证；第二写失败回滚
+    /// 由 DataLayerTests 触发器注入用例覆盖）。
+    public func setAtomically(_ entries: [(key: String, value: String?)]) throws {
+        try db.transaction {
+            for entry in entries {
+                try set(entry.key, entry.value)
+            }
         }
     }
 
@@ -130,5 +145,66 @@ public struct AcpModelChoice: Codable, Equatable, Sendable {
         self.models = models
         self.currentModel = currentModel
         self.selectedModel = selectedModel
+    }
+}
+/// 个人资料（设置 T1）：昵称/邮箱的专属持久化，与安卓
+/// SharedPreferences 的 profile_nickname/profile_email 同义，
+/// iOS 落共享 SQLite 的 kv 表（重启保留）。读写均 throws：
+/// 保存失败必须由页面显错，绝不假成功。
+public struct UserProfile: Equatable, Sendable {
+    public var nickname: String
+    public var email: String
+    public init(nickname: String = "", email: String = "") {
+        self.nickname = nickname
+        self.email = email
+    }
+}
+
+public enum ProfileStoreError: Error, Equatable, CustomStringConvertible {
+    /// 存储落在内存 fallback（磁盘打开/初始化失败），保存不会跨重启。
+    case nonPersistentStorage
+
+    public var description: String {
+        switch self {
+        case .nonPersistentStorage:
+            return "本地存储不可持久化（磁盘数据库打开失败，已回退内存），个人资料未落盘"
+        }
+    }
+}
+
+public final class ProfileStore {
+    private let kv: KeyValueStore
+    static let nicknameKey = "profile.nickname"
+    static let emailKey = "profile.email"
+
+    public init(kv: KeyValueStore) {
+        self.kv = kv
+    }
+
+    /// 非持久存储（内存 fallback）一律拒绝：读到的不是重启后
+    /// 还在的资料，写进去重启即丢，均不得报成功。
+    private func requirePersistent() throws {
+        guard kv.isPersistent else { throw ProfileStoreError.nonPersistentStorage }
+    }
+
+    /// 未保存过返回空资料（页面显示占位，不再硬编码假值）。
+    public func load() throws -> UserProfile {
+        try requirePersistent()
+        return UserProfile(
+            nickname: try kv.get(Self.nicknameKey) ?? "",
+            email: try kv.get(Self.emailKey) ?? "")
+    }
+
+    /// 去首尾空白后落盘；双字段同一 transaction 原子写入，
+    /// 任一写入失败整体 rollback 并抛错，调用方不得报已保存，
+    /// 持久状态也不得留下新昵称+旧邮箱的部分更新。
+    public func save(nickname: String, email: String) throws {
+        try requirePersistent()
+        let name = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let mail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        try kv.setAtomically([
+            (key: Self.nicknameKey, value: name),
+            (key: Self.emailKey, value: mail),
+        ])
     }
 }

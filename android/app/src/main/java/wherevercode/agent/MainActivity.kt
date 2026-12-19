@@ -1980,7 +1980,8 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onCycleTheme = { cycleTheme() },
-            onTodo = { title -> toast("【待开发】$title 尚未开发") },
+            // 待开发行自带逐行诚实说明（不会备份/保存/生效什么），原样展示。
+            onTodo = { message -> toast(message) },
             profileName = {
                 getSharedPreferences(PREFS_PROFILE, MODE_PRIVATE)
                     .getString(KEY_PROFILE_NICKNAME, null)

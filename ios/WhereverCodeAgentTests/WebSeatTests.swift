@@ -3,6 +3,7 @@
 // Web seat (chat mode): trigger gate discipline, mention
 // stripping, reply chunking, login probe heuristic and the Claude
 // page-script contract. Pure logic only; no WebView, no network.
+// Round2: strictRowText negative fixtures live below.
 
 import Foundation
 import JavaScriptCore
@@ -1100,6 +1101,253 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["level"] as? String, "sr")
     }
 
+    /// 332 Claude channel spec: rows first (assistant-message /
+    /// standard-markdown, thinking-tool outside the markdown
+    /// block excluded), sr segmentation as last level, and
+    /// negative fixtures never guess (zero candidates, none).
+    /// Fixtures are guessed shapes labelled as such; they are
+    /// not real-device acceptance (probe anchors NOT_RUN).
+    /// CI retrigger: prior run wedged in the simulator with
+    /// no test output for 180s (rc=124), no case failure.
+    /// RowText scope fix (332): rerun iOS lines on final SHA.
+    @MainActor
+    func testClaudeExtractRowsSrAndNegatives() async throws {
+        let composer = "<form><div contenteditable=\"true\"></div></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = SiteSeatScripts.scriptSet(providerId: "claude")
+        // 1 rows: user row excluded, thinking/tool + footer
+        // outside standard-markdown excluded.
+        let web = try await loadedWebView(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"><p>Claude回复332</p></div>"
+            + "<div role=\"toolbar\"><button>Copy</button></div></div>"
+            + "<footer><p>页脚332</p></footer>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Claude回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows")
+        XCTAssertEqual(ex["rows"] as? Int, 1); XCTAssertEqual(ex["users"] as? Int, 1)
+        // 2 sr segmentation: You said / Claude said.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p>"
+            + "<h6 class=\"sr-only\">Claude said:</h6><p>sr回复332</p>"
+            + "<p>Claude 也可能会犯错，请核查重要信息。</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["sr回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        let anchors = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors?["srUser"] as? Int, 1)
+        // 3 negative: only You said -> zero, none.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有用户332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // 4 negative: history/noise sr-only + main paragraphs.
+        try await load(page("<span class=\"sr-only\">Chat history</span>"
+            + "<span class=\"sr-only\">Skip to content</span><p>历史噪声332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // 5 negative: assistant anchor, empty body -> zero
+        // candidates but rows counts the anchor.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p>"
+            + "<h6 class=\"sr-only\">Claude said:</h6>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        // 6 negative: user text mentioning Claude said outside
+        // sr-only is not assistant evidence.
+        try await load(page("<div data-testid=\"user-message\"><p>Claude said hello332</p></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // 7 P1-1 negative: empty standard-markdown + Thinking/
+        // tool text in the row -> strict body extraction returns
+        // empty, never TreeWalker-sweeps the row.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"></div>"
+            + "<div>ToolUse332</div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 8 P1-1 negative: missing standard-markdown + Thinking/
+        // tool text in the row -> zero candidates, none.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div>ToolUse332</div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 9 P1-1 negative: empty body + Thinking + sr anchor ->
+        // sr segmentation must not rescue non-body text when an
+        // assistant row exists.
+        try await load(page(
+            "<h6 class=\"sr-only\">Claude said:</h6>"
+            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div class=\"standard-markdown\"></div></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        let anchors9 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors9?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors9?["srUser"] as? Int, 0)
+    }
+
+    /// 332 Gemini sr anchor: Spec has no users/rows yet
+    /// (real-device probe pending duty switch, guessed
+    /// fixtures are not acceptance). Replies-empty must reach
+    /// sr level with positive Gemini evidence; You-said-only
+    /// and no-evidence pages stay zero candidates / none.
+    @MainActor
+    func testGeminiExtractSrAnchorWithoutRowsSpec() async throws {
+        let composer = "<form><rich-textarea><div class=\"ql-editor\" contenteditable=\"true\"></div></rich-textarea></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gemini-web")
+        let web = try await loadedWebView(page("<h5 class=\"sr-only\">You said:</h5><p>Gemini用户问题332</p><h6 class=\"sr-only\">Gemini said:</h6><p>Gemini回复332</p>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Gemini回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        XCTAssertNotNil(ex["path"] as? String, "\(ex)")
+        let anchors = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors?["srAsst"] as? Int, 1)
+        XCTAssertEqual(anchors?["srUser"] as? Int, 1)
+        // Negative: only You said -> zero, never user as reply.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有用户332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // Negative: no role evidence at all -> zero / none.
+        try await load(page("<div class=\"markdown\"><p>无证据332</p></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        // Replies level still wins when model-response present.
+        try await load(page("<model-response><message-content><p>模型回复332</p></message-content></model-response>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["模型回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "replies")
+        // 332r2: replies wins over sr anchors when both present.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p><h6 class=\"sr-only\">Gemini said:</h6><p>sr回复不应胜出</p><model-response><message-content><p>模型回复优先332</p></message-content></model-response>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["模型回复优先332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "replies")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        // 332r2: consecutive sr turns, users/rows/anchors = 2.
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问一332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答一332</p><h5 class=\"sr-only\">You said:</h5><p>问二332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答二332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["答一332", "答二332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["users"] as? Int, 2)
+        XCTAssertEqual(ex["rows"] as? Int, 2)
+        let anchors2 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors2?["srAsst"] as? Int, 2)
+        XCTAssertEqual(anchors2?["srUser"] as? Int, 2)
+        // 332r2 negative: sr-only noise is not role evidence.
+        try await load(page("<span class=\"sr-only\">Skip to content</span><span class=\"sr-only\">Chat history</span><p>噪声正文332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        let anchors3 = ex["anchors"] as? [String: Any]
+        XCTAssertEqual(anchors3?["srAsst"] as? Int, 0)
+        XCTAssertEqual(anchors3?["srUser"] as? Int, 0)
+        XCTAssertEqual(ex["users"] as? Int, 0)
+        XCTAssertEqual(ex["rows"] as? Int, 0)
+    }
+
+
+    /// 332r4 other no-rows provider regression (Grok): guard
+    /// removal must reach sr there too; You-said-only stays
+    /// zero / none and users fall back to the sr user anchor.
+    @MainActor
+    func testGrokExtractSrAnchorWithoutRowsSpec() async throws {
+        let composer = "<form><div class=\"ProseMirror\" contenteditable=\"true\"></div></form>"
+        func page(_ body: String) -> String { "<html><body><main>" + body + "</main>" + composer + "</body></html>" }
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "grok-web")
+        XCTAssertFalse(set.extract.contains("if (!wcRowsSel) return out"))
+        XCTAssertFalse(set.extract.contains("n > 0 || !wcRowsSel"))
+        let web = try await loadedWebView(page("<h5 class=\"sr-only\">You said:</h5><p>Grok用户问题332</p><h6 class=\"sr-only\">Grok said:</h6><p>Grok回复332</p>"))
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Grok回复332"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "sr")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 1)
+        try await load(page("<h5 class=\"sr-only\">You said:</h5><p>只有Grok用户332</p>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 0)
+    }
+
+    /// f9143f50 B2/B3: Doubao extract in a real DOM (not
+    /// string assertions). Missing/empty message_text_content
+    /// must yield zero candidates (never thinking/tool/
+    /// markdown fallback); send_message is not a users guess
+    /// (users only via data-turn/SR fallback), and user/
+    /// history/footer markdown outside the receive row is
+    /// never a candidate.
+    @MainActor
+    func testDoubaoExtractStrictInRealDOM() async throws {
+        let set = SiteSeatScripts.scriptSet(providerId: "doubao")
+        func page(_ body: String) -> String {
+            "<html><body>" + body + "</body></html>"
+        }
+        let web = try await loadedWebView(page(""))
+        // 1 receive row without text node: thinking/tool only.
+        try await load(page(
+            "<div data-turn='user'><p>用户问题</p></div>"
+            + "<div data-testid='receive_message'>"
+            + "<div class='markdown'>思考与工具文本</div></div>"
+            + "<footer><div class='markdown'>页脚文本</div></footer>"),
+            into: web)
+        var ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
+        // users=1 via data-turn fallback (B3 wcUsers).
+        XCTAssertEqual(ex["users"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
+        // 2 text node present but empty: still zero candidates.
+        try await load(page(
+            "<div data-testid='receive_message'>"
+            + "<div data-testid='message_content'>"
+            + "<div data-testid='message_text_content'></div></div>"
+            + "<div class='markdown'>工具文本</div></div>"),
+            into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "none", "\(ex)")
+        // 3 positive row + send row + visible stop control.
+        try await load(page(
+            "<div data-testid='send_message'><p>用户问题</p></div>"
+            + "<div data-testid='union_message'>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_content'>"
+            + "<div data-testid='message_text_content'>豆包回复正文</div>"
+            + "</div></div></div>"
+            + "<div class='markdown'>历史与页脚文本</div>"
+            + "<button aria-label='停止生成' "
+            + "style='width:80px;height:32px'>停止</button>"),
+            into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["豆包回复正文"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows", "\(ex)")
+        // B3: send_message row present but not counted.
+        XCTAssertEqual(ex["users"] as? Int, 0, "\(ex)")
+        XCTAssertEqual(ex["rows"] as? Int, 1, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
@@ -1412,6 +1660,44 @@ final class WebSeatCustomSiteTests: XCTestCase {
             "copilot-web")
         XCTAssertEqual(WebSeatPresets.identify(
             URL(string: "https://yuanbao.tencent.com/")!)?.region, "中国")
+    }
+
+    func testPresetHostsUniqueAndIdentifyLongestHostWins() {
+        XCTAssertEqual(WebSeatPresets.all.count, 27)
+        XCTAssertEqual(Set(WebSeatPresets.all.map(\.providerId)).count, 27)
+        let hosts = WebSeatPresets.all.flatMap(\.hosts)
+        XCTAssertEqual(hosts.count, Set(hosts).count,
+                       "duplicate declared host")
+        for preset in WebSeatPresets.all {
+            for host in preset.hosts {
+                XCTAssertEqual(
+                    WebSeatPresets.identify(
+                        URL(string: "https://\(host)/")!)?.providerId,
+                    preset.providerId, host)
+            }
+        }
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://chat.z.ai/")!)?.providerId,
+            "zhipu-global")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://z.ai/")!)?.providerId, "zhipu-global")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://sub.chat.z.ai/")!)?.providerId,
+            "zhipu-global")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://chatglm.cn/")!)?.providerId, "zhipu")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://www.chatglm.cn/")!)?.providerId, "zhipu")
+        XCTAssertEqual(WebSeatPresets.identify(
+            URL(string: "https://chat.deepseek.com/")!)?.providerId,
+            "deepseek")
+        XCTAssertNil(WebSeatPresets.identify(
+            URL(string: "https://chat.z.ai.evil.example/")!))
+        XCTAssertEqual(WebSeatPresets.dedicatedProviderIds.count, 9)
+        XCTAssertEqual(WebSeatPresets.genericProviderIds.count, 18)
+        XCTAssertTrue(WebSeatPresets.all.filter {
+            !["claude", "gemini", "gpt"].contains($0.providerId)
+        }.allSatisfy { $0.verificationLevel != "verified" })
     }
 }
 
@@ -1875,6 +2161,10 @@ final class WebSeat326Tests: XCTestCase {
         // Slow generation: visible stop always waits, even with
         // a stable-looking pick or a long empty streak.
         XCTAssertEqual(decide(stop: true, stableCount: 2), .wait)
+        // f9143f50 P2 mirror: empty pick never settles,
+        // even with a stable count and no stop.
+        XCTAssertEqual(
+            decide(pickEmpty: true, stableCount: 2), .wait)
         XCTAssertEqual(
             decide(pickEmpty: true, stop: true, emptyStreak: 40), .wait)
         // Structure change: confirmed submit, no pick, no stop,
@@ -1999,6 +2289,42 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertFalse(gemini.extract.contains("data-message-author-role"))
     }
 
+
+    func testDoubaoScriptsCarryReceiveRowExtractCriteria() {
+        // f9143f50 negative fixtures (script-shape level;
+        // real-device DOM probe still NOT_RUN): user,
+        // history, thinking/tool and footer markdown must
+        // never become candidates, and a zero-candidate
+        // page stays level=none instead of guessing.
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        XCTAssertTrue(doubao.extract.contains("receive_message"))
+        XCTAssertTrue(doubao.extract.contains("message_text_content"))
+        XCTAssertFalse(doubao.extract.contains("send_message"))
+        XCTAssertFalse(doubao.confirm.contains("send_message"))
+        XCTAssertTrue(doubao.confirm.contains("receive_message"))
+        XCTAssertTrue(doubao.extract.contains("users: wcUsers()"))
+        XCTAssertTrue(doubao.extract.contains("rows: wcRows()"))
+        XCTAssertTrue(doubao.extract.contains("wcStrictRowText"))
+        XCTAssertTrue(doubao.extract.contains("wcRowTextSel"))
+        // B3 muse1 strict mechanism mirror (see real-DOM
+        // fixture): sr rescue guarded, users data-turn/SR
+        // fallback only.
+        XCTAssertTrue(doubao.extract.contains(
+            "if (!(wcStrictRowText && wcRowsSel &&"))
+        XCTAssertTrue(doubao.extract.contains(
+            "if (n > 0) return n;"))
+        XCTAssertTrue(doubao.extract.contains("停止生成"))
+        XCTAssertFalse(doubao.extract.contains(
+            "[class*=\"markdown-body\" i]"))
+        XCTAssertFalse(doubao.extract.contains(
+            "[data-testid*=\"message\" i]"))
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        XCTAssertFalse(gpt.extract.contains("receive_message"))
+        XCTAssertFalse(gpt.extract.contains("message_text_content"))
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        XCTAssertFalse(gemini.extract.contains("receive_message"))
+    }
+
     func testClaudeScriptsUnchanged() {
         let js = ClaudeSeatScripts.extractLast
         XCTAssertTrue(js.contains("[data-testid=\"assistant-message\"]"))
@@ -2010,5 +2336,98 @@ final class WebSeat326Tests: XCTestCase {
         let claude = WebSeatScriptLibrary.builtinSet(driverId: "claude-web")
         XCTAssertEqual(claude.extract, ClaudeSeatScripts.extractLast)
         XCTAssertEqual(claude.confirm, ClaudeSeatScripts.confirm)
+    }
+
+    // MARK: Seat heartbeat freshness (2026-12-18, mirror of Android)
+
+    func testSeatHeartbeatIntervalInsideFreshWindow() {
+        XCTAssertEqual(SeatHeartbeatPolicy.intervalMs, 15_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.freshWindowMs, 45_000)
+        XCTAssertTrue(SeatHeartbeatPolicy.isFresh(lastSuccessMs: 1_000, nowMs: 46_000))
+        XCTAssertFalse(SeatHeartbeatPolicy.isFresh(lastSuccessMs: 1_000, nowMs: 46_001))
+        XCTAssertFalse(SeatHeartbeatPolicy.isFresh(lastSuccessMs: 0, nowMs: 1_000))
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 0), 15_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 1), 3_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 2), 6_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 3), 12_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 99), 15_000)
+    }
+
+    func testSeatHeartbeatLoopBeatsEvery15s() async {
+        let tracker = SeatHeartbeatTracker()
+        var now: Int64 = 0
+        var beatTimes: [Int64] = []
+        var sleeps: [UInt64] = []
+        await runSeatHeartbeatLoop(
+            tracker: tracker,
+            nowMs: { now },
+            sleep: { ms in sleeps.append(ms); now += Int64(ms) },
+            beat: { beatTimes.append(now) },
+            maxBeats: 4)
+        XCTAssertEqual(beatTimes, [0, 15_000, 30_000, 45_000])
+        XCTAssertEqual(sleeps, [15_000, 15_000, 15_000])
+        XCTAssertTrue(tracker.isFresh(nowMs: now))
+    }
+
+    func testSeatHeartbeatLoopFailureDiagnosedAndRetried() async {
+        struct Boom: Error {}
+        let tracker = SeatHeartbeatTracker()
+        var now: Int64 = 0
+        var attempts = 0
+        var diagnostics: [String] = []
+        var sleeps: [UInt64] = []
+        await runSeatHeartbeatLoop(
+            tracker: tracker,
+            nowMs: { now },
+            sleep: { ms in sleeps.append(ms); now += Int64(ms) },
+            beat: {
+                attempts += 1
+                if attempts <= 2 { throw Boom() }
+            },
+            onDiagnostic: { diagnostics.append($0) },
+            maxBeats: 3)
+        XCTAssertEqual(diagnostics.count, 2)
+        XCTAssertTrue(diagnostics[0].contains("heartbeat failed (#1)"))
+        XCTAssertTrue(diagnostics[1].contains("heartbeat failed (#2)"))
+        XCTAssertEqual(sleeps, [3_000, 6_000])
+        XCTAssertEqual(tracker.consecutiveFailures, 0)
+        XCTAssertTrue(tracker.isFresh(nowMs: now))
+    }
+
+    func testSeatHeartbeatBeforeReplyRetriesOnce() async {
+        struct Boom: Error {}
+        let tracker = SeatHeartbeatTracker()
+        var attempts = 0
+        var diagnostics: [String] = []
+        let ok = await heartbeatBeforeReply(
+            tracker: tracker,
+            nowMs: { 100_000 },
+            sleep: { _ in },
+            beat: {
+                attempts += 1
+                if attempts == 1 { throw Boom() }
+            },
+            onDiagnostic: { diagnostics.append($0) })
+        XCTAssertTrue(ok)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(diagnostics.count, 1)
+        XCTAssertTrue(diagnostics[0].hasPrefix("pre-reply heartbeat failed"))
+        XCTAssertTrue(tracker.isFresh(nowMs: 100_000))
+    }
+
+    func testSeatHeartbeatBeforeReplyDoubleFailureDiagnosed() async {
+        struct Boom: Error {}
+        let tracker = SeatHeartbeatTracker()
+        var diagnostics: [String] = []
+        let ok = await heartbeatBeforeReply(
+            tracker: tracker,
+            nowMs: { 200_000 },
+            sleep: { _ in },
+            beat: { throw Boom() },
+            onDiagnostic: { diagnostics.append($0) })
+        XCTAssertFalse(ok)
+        XCTAssertEqual(diagnostics.count, 2)
+        XCTAssertEqual(tracker.consecutiveFailures, 2)
+        XCTAssertFalse(tracker.isFresh(nowMs: 200_000))
     }
 }

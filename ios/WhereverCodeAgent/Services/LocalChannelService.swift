@@ -147,6 +147,7 @@ public final class LocalChannelService {
     private var reactions: [String: [(emoji: String, agentIds: [String])]] = [:]
     private var readMarkers: [String: String] = [:]
     private var webhooks: [Webhook] = []
+    private var webhookVerifyOutcomes: [WebhookVerifyOutcome] = []
     private var effectKeys: [String: String] = [:]
     private var seqCounter: Int64 = 0
     private var storedDefaultChannelId: String = ""
@@ -1054,7 +1055,7 @@ public final class LocalChannelService {
             "name": name,
             "secret": secret,
             "url_path": Self.webhookPathPrefix + webhookId,
-            "signature": "请求头 X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)",
+            "signature": "二选一：X-Webhook-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), body)；或 X-WhereverCode-Event-Id + X-WhereverCode-Timestamp + X-WhereverCode-Signature: sha256=HMAC_SHA256(key=sha256_hex(secret), \"<timestamp>.<eventId>.<body>\")（时间戳 ±300s、eventId 重放拒绝）。未签名请求一律 401 拒绝。",
             "note": "secret 只在这一次返回，库里只存哈希，丢了只能删掉重建。入帖地址为本机局域网地址加 url_path（内网服务开启时可达）。",
         ]
     }
@@ -1093,22 +1094,80 @@ public final class LocalChannelService {
     /// duplicate=true）。只写消息并走本地推送，不触发 Agent 执行。
     /// 失败抛 LocalServiceError，文案与服务端同口径；签名无效与
     /// Webhook 不存在同文案，不泄露存在性。
+    /// headers 为真实 HTTP 请求头（键已小写）：带 X-WhereverCode-*
+    /// 头时走 WebhookSigning 两阶段验签（先 verifyIncomingSync
+    /// 只验签、全部通路通过后 registerIncomingSync 原子登记
+    /// eventId，任一验签失败不消耗 eventId；密钥材料同为
+    /// secretHash），覆盖缺失密钥/错误签名/超时/重放并记日志；
+    /// 未签名（两通路皆无）明确拒绝。
     public func handleInboundWebhook(
-        webhookId: String, signatureHeader: String?, body: Data
+        webhookId: String, signatureHeader: String?, body: Data,
+        headers: [String: String] = [:], now: Int? = nil
     ) throws -> [String: Any] {
         lock.lock(); defer { lock.unlock() }
         var sig = (signatureHeader ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if sig.lowercased().hasPrefix("sha256=") { sig = String(sig.dropFirst(7)) }
         let hook = webhooks.first { $0.id == webhookId }
-        var verified = false
-        if let hook, !sig.isEmpty {
+        // 缺失密钥（Webhook 不存在或库里无密钥哈希）：明确拒绝，
+        // 对外与签名无效同文案不泄露存在性，日志记真实原因。
+        guard let hook, !hook.secretHash.isEmpty else {
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: "missing_secret")
+            NSLog("[WebhookVerify] result=missing_secret webhookId=%@", webhookId)
+            throw LocalServiceError("签名无效")
+        }
+        // 未签名请求明确拒绝：两种签名通路都没有即 401，不放行。
+        let hasLegacy = !sig.isEmpty
+        let hasWhereverCode = WebhookSigning.hasWhereverCodeHeaders(headers)
+        guard hasLegacy || hasWhereverCode else {
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: "unsigned_rejected")
+            NSLog("[WebhookVerify] result=unsigned_rejected webhookId=%@", webhookId)
+            throw LocalServiceError("签名无效")
+        }
+        let nowSeconds = now ?? Int(clock())
+        // 双签名顺序（P1）：先完成全部签名验证，最后才原子登记
+        // eventId。任一通路验签失败都不得消耗 eventId，否则被
+        // 拒绝的请求能提前烧掉合法 eventId、使随后的合法请求
+        // 被误判重放。WhereverCode 通路先只验签不登记（时间戳
+        // 窗口、重放预检、签名与请求体一致性）；带了任一头就
+        // 必须整套通过，不降级。
+        if hasWhereverCode {
+            let result = WebhookSigning.verifyIncomingSync(
+                headers: headers, body: body, secret: hook.secretHash,
+                now: nowSeconds, webhookId: hook.id)
+            guard result == .ok else {
+                recordWebhookVerifyOutcome(webhookId: webhookId, result: result.logName)
+                NSLog("[WebhookVerify] result=%@ webhookId=%@", result.logName, webhookId)
+                throw LocalServiceError("签名无效")
+            }
+        }
+        // 既有 X-Webhook-Signature 通路：带了就必须验过（两通路
+        // 都带时两边都要过，防一通路掩盖另一通路的坏签名）。
+        // 此步仍不登记 eventId：旧签名失败时上面的 WhereverCode
+        // 验签只是预检，eventId 未被消耗，合法重试仍可成功。
+        if hasLegacy {
             let key = SymmetricKey(data: Data(hook.secretHash.utf8))
             let mac = HMAC<SHA256>.authenticationCode(for: body, using: key)
             let expected = mac.map { String(format: "%02x", $0) }.joined()
-            verified = Self.constantTimeEqual(expected, sig.lowercased())
+            guard Self.constantTimeEqual(expected, sig.lowercased()) else {
+                recordWebhookVerifyOutcome(webhookId: webhookId, result: "bad_signature")
+                NSLog("[WebhookVerify] result=bad_signature webhookId=%@", webhookId)
+                throw LocalServiceError("签名无效")
+            }
         }
-        guard let hook, verified else {
-            throw LocalServiceError("签名无效")
+        // 全部验签通过后才原子登记 eventId：登记时在锁内复检
+        // 重放（隔离键与旧版纯 eventId 记录都算已见），并发同
+        // eventId 只有一个能登记成功，其余按重放拒绝。此前任
+        // 何验签失败都不登记、不消耗 eventId。
+        if hasWhereverCode {
+            let result = WebhookSigning.registerIncomingSync(
+                headers: headers, now: nowSeconds, webhookId: hook.id)
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: result.logName)
+            guard result == .ok else {
+                NSLog("[WebhookVerify] result=%@ webhookId=%@", result.logName, webhookId)
+                throw LocalServiceError("签名无效")
+            }
+        } else {
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: "ok")
         }
         guard let parsed = try? JSONSerialization.jsonObject(with: body),
               let payload = parsed as? [String: Any] else {
@@ -1157,6 +1216,22 @@ public final class LocalChannelService {
         let json = messageJson(message, viewerId: callerId)
         fireMessage(channelId: channel.id, messageJson: json)
         return ["ok": true, "duplicate": false, "message": json]
+    }
+
+    /// 真实验签结果记录（只记 webhookId+结果分类+时间，不记密钥/
+    /// 签名/请求体）：模拟器与诊断据此显示失败原因；对外 HTTP
+    /// 仍只回通用「签名无效」，不泄露存在性/分类给外部调用方。
+    private func recordWebhookVerifyOutcome(webhookId: String, result: String) {
+        webhookVerifyOutcomes.append(
+            WebhookVerifyOutcome(webhookId: webhookId, result: result, at: clock()))
+        if webhookVerifyOutcomes.count > 100 {
+            webhookVerifyOutcomes.removeFirst(webhookVerifyOutcomes.count - 100)
+        }
+    }
+
+    public func webhookVerifyOutcomesSnapshot() -> [WebhookVerifyOutcome] {
+        lock.lock(); defer { lock.unlock() }
+        return webhookVerifyOutcomes
     }
 
     private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
@@ -1824,3 +1899,388 @@ public final class LocalChannelService {
         return atAllRegex.firstMatch(in: stripped, range: range) != nil
     }
 }
+
+// MARK: - Webhook 签名验签（接收路径真源）
+
+/// Webhook 签名约定：HMAC-SHA256(secret, "<timestamp>.<eventId>.<body>") hex，
+/// 头 X-WhereverCode-Signature: sha256=<hex>，另带 X-WhereverCode-Event-Id
+/// 与 X-WhereverCode-Timestamp；时间戳 ±300s；eventId 重放拒绝。
+/// 真实接收路径：LanPlatformServer.handleInboundWebhook 把真实 HTTP
+/// 请求头+请求体交给 LocalChannelService.handleInboundWebhook，后者
+/// 在请求带任一 X-WhereverCode-* 头时两阶段验签：先
+/// verifyIncomingSync 只验签不登记，双签名全部通过后才
+/// registerIncomingSync 原子登记 eventId（无效请求不消耗
+/// eventId）；单通路调用方可用 handleIncomingSync 一步完成，
+/// 密钥材料为该 Webhook 的 sha256_hex(secret)（与既有
+/// X-Webhook-Signature 通路同一密钥材料，库里只存哈希）。
+/// 未签名请求明确拒绝：两种签名头都没有、或带了 WhereverCode 头
+/// 却缺项/验签失败，一律 401，不降级、不放行。
+public enum WebhookVerifyResult: Equatable, Sendable {
+    case ok
+    case missingSecret
+    case missingHeaders
+    case expiredTimestamp
+    case replayedEvent
+    case badSignature
+    public var logName: String {
+        switch self {
+        case .ok: return "ok"
+        case .missingSecret: return "missing_secret"
+        case .missingHeaders: return "missing_headers"
+        case .expiredTimestamp: return "expired_timestamp"
+        case .replayedEvent: return "replayed_event"
+        case .badSignature: return "bad_signature"
+        }
+    }
+}
+public enum WebhookSigning {
+    public static let maxClockSkewSeconds = 300
+    /// 无溢出时间窗比较：timestamp 来自外部请求头，可为 Int.min /
+    /// Int.max。禁止 abs(now - timestamp)——减法与 abs(Int.min)
+    /// 都会溢出崩溃。先 reporting-overflow 减法，溢出即窗外；
+    /// 再用 magnitude（UInt）比大小，Int.min 也安全。
+    public static func isTimestampWithinWindow(now: Int, timestamp: Int, window: Int) -> Bool {
+        let (diff, overflow) = now.subtractingReportingOverflow(timestamp)
+        if overflow { return false }
+        return diff.magnitude <= UInt(window.magnitude)
+    }
+    public static func signature(secret: String, timestamp: Int, eventId: String, body: Data) -> String {
+        var msg = Data("\(timestamp).\(eventId).".utf8); msg.append(body)
+        let mac = HMAC<SHA256>.authenticationCode(for: msg, using: SymmetricKey(data: Data(secret.utf8)))
+        return "sha256=" + mac.map { String(format: "%02x", $0) }.joined()
+    }
+    public static func verify(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, seenEventIds: Set<String>) -> Bool {
+        verifyResult(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: seenEventIds) == .ok
+    }
+    public static func verifyResult(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, seenEventIds: Set<String>) -> WebhookVerifyResult {
+        guard !secret.isEmpty else { return .missingSecret }
+        guard !eventId.isEmpty, !signature.isEmpty else { return .missingHeaders }
+        guard isTimestampWithinWindow(now: now, timestamp: timestamp, window: maxClockSkewSeconds) else { return .expiredTimestamp }
+        guard !seenEventIds.contains(eventId) else { return .replayedEvent }
+        let expected = self.signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)
+        let a = Array(signature.utf8), b = Array(expected.utf8)
+        guard a.count == b.count else { return .badSignature }
+        var diff: UInt8 = 0
+        for i in a.indices { diff |= a[i] ^ b[i] }
+        return diff == 0 ? .ok : .badSignature
+    }
+    /// 发送端签名头：与验签同一约定，发送路径必须带此头。
+    public static func signedHeaders(secret: String, timestamp: Int, eventId: String, body: Data) -> [String: String] {
+        ["X-WhereverCode-Event-Id": eventId,
+         "X-WhereverCode-Timestamp": String(timestamp),
+         "X-WhereverCode-Signature": signature(secret: secret, timestamp: timestamp, eventId: eventId, body: body)]
+    }
+    /// 请求是否声称走 WhereverCode 签名通路（任一头出现即算，
+    /// 缺项/坏值在验签时拒绝，不许悄悄降级成未签名或旧通路）。
+    public static func hasWhereverCodeHeaders(_ headers: [String: String]) -> Bool {
+        let keys = Set(headers.keys.map { $0.lowercased() })
+        return keys.contains("x-wherevercode-event-id")
+            || keys.contains("x-wherevercode-timestamp")
+            || keys.contains("x-wherevercode-signature")
+    }
+    /// 只验签、不登记 eventId：双签名请求必须先完成全部通路
+    /// 验签，再调用 registerIncomingSync 原子登记；任一通路
+    /// 失败时 eventId 未被消耗，合法重试不会被误判重放。
+    /// 重放只做预检（已登记的 eventId 在此即拒绝），最终以
+    /// 登记时的锁内复检为准。结果日志由调用方按最终结论记。
+    public static func verifyIncomingSync(headers: [String: String], body: Data, secret: String, now: Int, webhookId: String = "") -> WebhookVerifyResult {
+        let lower = Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let eventId = lower["x-wherevercode-event-id"] ?? ""
+        guard !secret.isEmpty else { return .missingSecret }
+        guard !eventId.isEmpty,
+              !(lower["x-wherevercode-signature"] ?? "").isEmpty,
+              let timestamp = Int(lower["x-wherevercode-timestamp"] ?? "") else {
+            return .missingHeaders
+        }
+        return WebhookReplayStore.shared.verifyOnly(
+            secret: secret, timestamp: timestamp, eventId: eventId,
+            body: body, signature: lower["x-wherevercode-signature"] ?? "",
+            now: now, webhookId: webhookId)
+    }
+    /// 原子登记 eventId：全部验签通过后才调用。锁内复检重放
+    /// 并登记，同一 Webhook 同一 eventId 只有一个能成功，其余
+    /// 返回 .replayedEvent。不得在验签完成前调用，否则无效
+    /// 请求会提前消耗 eventId。
+    public static func registerIncomingSync(headers: [String: String], now: Int, webhookId: String = "") -> WebhookVerifyResult {
+        let lower = Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let eventId = lower["x-wherevercode-event-id"] ?? ""
+        guard !eventId.isEmpty else { return .missingHeaders }
+        return WebhookReplayStore.shared.registerIfUnseen(
+            eventId: eventId, now: now, webhookId: webhookId)
+            ? .ok : .replayedEvent
+    }
+    /// 真实请求接入（同步核）：LanPlatformServer 的 HTTP 处理是同步
+    /// 的，故接收路径走此同步入口。单通路一步完成：先验签、通过
+    /// 后原子登记，任一步失败都不消耗 eventId。双签名调用方不得
+    /// 用此入口抢先登记，须按 verifyIncomingSync（全部通路）->
+    /// registerIncomingSync 的顺序走。每次结果都记日志（只记结果
+    /// 与 eventId，不记密钥/签名/请求体）。
+    public static func handleIncomingSync(headers: [String: String], body: Data, secret: String, now: Int, webhookId: String = "") -> WebhookVerifyResult {
+        let lower = Dictionary(headers.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })
+        let eventId = lower["x-wherevercode-event-id"] ?? ""
+        let verified = verifyIncomingSync(
+            headers: headers, body: body, secret: secret, now: now,
+            webhookId: webhookId)
+        let result = verified == .ok
+            ? registerIncomingSync(headers: headers, now: now, webhookId: webhookId)
+            : verified
+        NSLog("[WebhookVerify] result=%@ eventId=%@", result.logName, eventId.isEmpty ? "-" : eventId)
+        return result
+    }
+    /// 异步入口（既有调用方/测试）：转同步核，语义一致。
+    public static func handleIncoming(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, webhookId: String = "") async -> Bool {
+        handleIncomingSync(
+            headers: ["X-WhereverCode-Event-Id": eventId,
+                      "X-WhereverCode-Timestamp": String(timestamp),
+                      "X-WhereverCode-Signature": signature],
+            body: body, secret: secret, now: now, webhookId: webhookId) == .ok
+    }
+    public static func handleIncoming(headers: [String: String], body: Data, secret: String, now: Int, webhookId: String = "") async -> Bool {
+        handleIncomingSync(headers: headers, body: body, secret: secret, now: now, webhookId: webhookId) == .ok
+    }
+}
+
+/// 两阶段重放登记：verifyOnly 只验签不登记，全部验签通过后
+/// registerIfUnseen 以 NSLock 串行化 check+insert 原子登记
+/// （同步接收路径可用），无效请求不消耗 eventId。
+/// UserDefaults 持久（带时间戳清理，窗口大于时间戳容差两倍）。
+/// 重放隔离按 WebhookID + eventID：不同 Webhook 用同一 eventId
+/// 互不影响，只有同一 Webhook 重放同一 eventId 才拒绝。无
+/// webhookId 的旧调用方退回仅 eventId 作用域（兼容既有测试）。
+/// 升级兼容：旧版记录是同一 UserDefaults 键下的纯 eventId 条目
+/// （无 Webhook 作用域，无法得知它属于哪个 Webhook）。这类旧
+/// 记录在过期清理前对任何 webhookId 都算已见——宁可沿用旧版
+/// 全局拒绝语义，也不能因升级丢掉重放保护、让旧事件被重放
+/// 放行。旧记录过期（>2 倍时间戳容差）后自动清理，此后新记录
+/// 全部按 webhookId 隔离，不同 Webhook 同 eventId 互不误拒。
+public final class WebhookReplayStore: @unchecked Sendable {
+    public static let shared = WebhookReplayStore()
+    private let key = "webhook.seenEventIds.v1"
+    private let lock = NSLock()
+    public init() {}
+    private func loadPrunedSeen(now: Int) -> [String: Int] {
+        let seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
+        return seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
+    }
+    private func replayKey(eventId: String, webhookId: String) -> String {
+        webhookId.isEmpty ? eventId : "\(webhookId)|\(eventId)"
+    }
+    private func alreadySeen(_ seen: [String: Int], eventId: String, webhookId: String) -> Bool {
+        // 旧版纯 eventId 记录（升级前写入、无作用域）与本 Webhook
+        // 的隔离记录都算已见；webhookId 为空时两者是同一键。
+        seen[replayKey(eventId: eventId, webhookId: webhookId)] != nil
+            || seen[eventId] != nil
+    }
+    /// 只验签、不登记：不写 UserDefaults、不消耗 eventId。双签名
+    /// 请求先用此预检，全部通路验签通过后再 registerIfUnseen。
+    public func verifyOnly(secret: String, timestamp: Int, eventId: String, body: Data, signature: String, now: Int, webhookId: String = "") -> WebhookVerifyResult {
+        lock.lock(); defer { lock.unlock() }
+        let seen = loadPrunedSeen(now: now)
+        let seenForThisWebhook: Set<String> = alreadySeen(seen, eventId: eventId, webhookId: webhookId) ? [eventId] : []
+        return WebhookSigning.verifyResult(secret: secret, timestamp: timestamp, eventId: eventId, body: body, signature: signature, now: now, seenEventIds: seenForThisWebhook)
+    }
+    /// 原子登记：锁内复检重放并登记，同一 Webhook 同一 eventId
+    /// 只有一个能成功。全部验签通过后才调用；登记失败即重放。
+    public func registerIfUnseen(eventId: String, now: Int, webhookId: String = "") -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        var seen = loadPrunedSeen(now: now)
+        guard !alreadySeen(seen, eventId: eventId, webhookId: webhookId) else {
+            UserDefaults.standard.set(seen, forKey: key)
+            return false
+        }
+        seen[replayKey(eventId: eventId, webhookId: webhookId)] = now
+        UserDefaults.standard.set(seen, forKey: key)
+        return true
+    }
+}
+
+
+/// 一次入站 Webhook 真实验签结果（内存诊断记录，不落盘）。
+public struct WebhookVerifyOutcome: Equatable, Sendable {
+    public let webhookId: String
+    /// ok / bad_signature / expired_timestamp / replayed_event /
+    /// missing_secret / missing_headers / unsigned_rejected
+    public let result: String
+    public let at: Double
+    public init(webhookId: String, result: String, at: Double) {
+        self.webhookId = webhookId; self.result = result; self.at = at
+    }
+}
+
+/// 模拟器单类结果：真实 HTTP 状态 + 接收端记录的真实验签分类。
+public struct WebhookSimulationCaseResult: Equatable, Sendable {
+    public let name: String
+    public let httpStatus: Int
+    public let verifyResult: String
+    public let failureReason: String?
+    public let taskCreated: Bool
+}
+
+public struct WebhookSimulationReport: Sendable {
+    public let cases: [WebhookSimulationCaseResult]
+    public let createdTaskId: String?
+    public let taskError: String?
+    /// 五类全按预期（正常 200/ok，其余 401 且分类正确）才算通过。
+    public var passed: Bool {
+        cases.map(\.httpStatus) == [200, 401, 401, 401, 401]
+            && cases.map(\.verifyResult)
+                == ["ok", "bad_signature", "bad_signature",
+                    "expired_timestamp", "replayed_event"]
+    }
+    public var summaryText: String {
+        var lines = cases.map { item in
+            var line = "\(item.name)：HTTP \(item.httpStatus)，验签 \(item.verifyResult)"
+            if let reason = item.failureReason { line += "（\(reason)）" }
+            line += item.taskCreated ? "，已建单" : "，未建单"
+            return line
+        }
+        if let createdTaskId {
+            lines.append("正常签名验签通过后已在任务中心生成任务 \(createdTaskId)；其余四类失败请求均未建单。")
+        } else if let taskError {
+            lines.append("正常签名验签通过，但建单失败：\(taskError)")
+        } else {
+            lines.append("正常签名未验签通过，未建单。")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Webhook 模拟器真实 HTTP 闭环：临时本机端口起 LanPlatformServer，
+/// 以真实 URLSession POST 依次模拟正常签名、错误签名、篡改请求体、
+/// 超时、重放五类请求，进真实接收路径
+/// LanPlatformServer -> LocalChannelService.handleInboundWebhook
+/// 验签。每类记录 HTTP 状态、真实验签分类与失败原因（日志与报告
+/// 均不含密钥/签名/请求体）。只有正常类 200 且验签 ok 才调用
+/// createTask 建单一次；四类失败请求绝不建单、不入帖。模拟用
+/// Webhook 用完即删，密钥不外泄、不落盘。
+public enum WebhookSimulationRunner {
+    public static func run(
+        service: LocalChannelService,
+        channelId: String?,
+        createTask: () throws -> String
+    ) async throws -> WebhookSimulationReport {
+        let callerId = LocalPlatform.appAgentID
+        let callerName = LocalPlatform.appAgentName
+        var resolvedChannelId = channelId ?? ""
+        if resolvedChannelId.isEmpty || !service.channelExists(resolvedChannelId) {
+            resolvedChannelId = service.defaultChannelId()
+        }
+        if resolvedChannelId.isEmpty || !service.channelExists(resolvedChannelId) {
+            let created = try service.dispatch(
+                tool: "agent_channel_create",
+                args: ["name": "Webhook 模拟验证"],
+                callerId: callerId, callerName: callerName)
+            resolvedChannelId = created["id"] as? String ?? ""
+        }
+        guard !resolvedChannelId.isEmpty else {
+            throw LocalServiceError("模拟验证频道创建失败")
+        }
+        let runSuffix = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+        let createdHook = try service.dispatch(
+            tool: "agent_channel_create_webhook",
+            args: ["channel_id": resolvedChannelId, "name": "模拟验证-\(runSuffix)"],
+            callerId: callerId, callerName: callerName)
+        guard let webhookId = createdHook["webhook_id"] as? String,
+              let secret = createdHook["secret"] as? String else {
+            throw LocalServiceError("模拟验证 Webhook 创建失败")
+        }
+        defer {
+            _ = try? service.dispatch(
+                tool: "agent_channel_delete_webhook",
+                args: ["channel_id": resolvedChannelId, "webhook_id": webhookId],
+                callerId: callerId, callerName: callerName)
+        }
+        // 接收端密钥材料 = sha256_hex(secret)（库里只存哈希）。
+        let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let server = LanPlatformServer(
+            serviceProvider: { service }, registry: LanTokenRegistry(), port: 0)
+        guard server.start() else {
+            throw LocalServiceError("模拟验证本机 HTTP 服务启动失败")
+        }
+        defer { server.stop() }
+        for _ in 0..<100 where server.port == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard server.port != 0 else {
+            throw LocalServiceError("模拟验证本机 HTTP 服务端口未就绪")
+        }
+        let url = URL(string: "http://127.0.0.1:\(server.port)\(LocalChannelService.webhookPathPrefix)\(webhookId)")!
+        let now = Int(Date().timeIntervalSince1970)
+        func body(_ effect: String) -> String {
+            "{\"text\":\"[Webhook模拟] Git Push 唤醒事件（真实 HTTP 验签闭环）\",\"effect_key\":\"sim-\(runSuffix)-\(effect)\",\"sender_name\":\"模拟验证\"}"
+        }
+        func headers(effect: String, eventId: String, timestamp: Int,
+                     key: String? = nil, signBody: String? = nil) -> [String: String] {
+            WebhookSigning.signedHeaders(
+                secret: key ?? keyMaterial, timestamp: timestamp,
+                eventId: eventId, body: Data((signBody ?? body(effect)).utf8))
+        }
+        let okHeaders = headers(effect: "ok", eventId: "sim-\(runSuffix)-ok", timestamp: now)
+        let plan: [(name: String, headers: [String: String], body: String)] = [
+            ("正常签名", okHeaders, body("ok")),
+            ("错误签名",
+             headers(effect: "wrong", eventId: "sim-\(runSuffix)-wrong",
+                     timestamp: now, key: "wrong-secret-material"),
+             body("wrong")),
+            ("篡改请求体",
+             headers(effect: "tamper", eventId: "sim-\(runSuffix)-tamper",
+                     timestamp: now, signBody: body("other")),
+             body("tamper")),
+            ("超时",
+             headers(effect: "expired", eventId: "sim-\(runSuffix)-expired",
+                     timestamp: now - WebhookSigning.maxClockSkewSeconds - 1),
+             body("expired")),
+            ("重放", okHeaders, body("ok")),
+        ]
+        var cases: [WebhookSimulationCaseResult] = []
+        var createdTaskId: String?
+        var taskError: String?
+        for (index, item) in plan.enumerated() {
+            let outcomesBefore = service.webhookVerifyOutcomesSnapshot().count
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.httpBody = Data(item.body.utf8)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            for (key, value) in item.headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let newOutcomes = Array(service.webhookVerifyOutcomesSnapshot()
+                .dropFirst(outcomesBefore))
+                .filter { $0.webhookId == webhookId }
+            let verifyResult = newOutcomes.last?.result ?? "unknown"
+            var taskCreated = false
+            // 失败不建单：只有正常类真实 HTTP 200 且验签 ok 才建单。
+            if index == 0, status == 200, verifyResult == "ok" {
+                do {
+                    createdTaskId = try createTask()
+                    taskCreated = true
+                } catch {
+                    taskError = error.localizedDescription
+                }
+            }
+            let reason: String?
+            switch verifyResult {
+            case "ok": reason = nil
+            case "bad_signature": reason = "签名与密钥/请求体不一致，已拒绝"
+            case "expired_timestamp": reason = "时间戳超出 ±300 秒窗口，已拒绝"
+            case "replayed_event": reason = "eventId 已处理，重放已拒绝"
+            case "missing_secret": reason = "Webhook 密钥缺失，已拒绝"
+            case "missing_headers": reason = "签名头缺项，已拒绝"
+            case "unsigned_rejected": reason = "未签名请求，已拒绝"
+            default: reason = "验签结果未知（HTTP \(status)），已按失败处理"
+            }
+            NSLog("[WebhookSim] case=%@ http=%d verify=%@ taskCreated=%@",
+                  item.name, status, verifyResult, taskCreated ? "true" : "false")
+            cases.append(WebhookSimulationCaseResult(
+                name: item.name, httpStatus: status,
+                verifyResult: verifyResult, failureReason: reason,
+                taskCreated: taskCreated))
+        }
+        return WebhookSimulationReport(
+            cases: cases, createdTaskId: createdTaskId, taskError: taskError)
+    }
+}
+

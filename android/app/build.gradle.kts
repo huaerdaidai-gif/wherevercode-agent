@@ -1,3 +1,6 @@
+// Duty heartbeat lifecycle: AgentService owns screen-off heartbeat;
+// Activity onPause pauses only the WebView poll loop.
+// stopDuty (service destroy / seat disable) ends heartbeat + wake lock.
 import java.io.ByteArrayOutputStream
 import java.time.Instant
 import java.util.Properties
@@ -304,4 +307,12 @@ dependencies {
     // classpath only has stubs that throw RuntimeException ("Stub!").
     // testImplementation only — the APK keeps using the framework copy.
     testImplementation("org.json:json:20240303")
+    // Real JS execution for WebSeat extract behaviour fixtures
+    // (332 P1-2): Rhino runs the generated script against a DOM
+    // tree in JVM unit tests. testImplementation only.
+    testImplementation("org.mozilla:rhino:1.8.1")
 }
+// Generated seat scripts avoid for-of (Rhino fixture compat).
+
+// Heartbeat keepalive: independent 15s seat heartbeat; Android foreground
+// service holds a partial wake lock while on duty, released on stop.

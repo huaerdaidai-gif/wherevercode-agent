@@ -19,7 +19,8 @@ import wherevercode.agent.core.control.InMemoryControlAuditLog
  *
  * 钉死的语义：
  * - 默认 = 监督模式（审批门全开），与 update9 之前行为一致；
- * - 全权模式四道门全自动批，但返工上限 2 轮一到就升级给用户；
+ * - 全权模式 plan/dispatch/verdict 自动批，写门只自动批双端
+ *   共享白名单内工具，白名单外一律人工；返工上限 2 轮升级；
  * - 派发跟主动性走，不跟 L 级；写操作跟 L 级走，只读永远自动；
  * - 自动决定记审计（actor = 大脑总管），只读与“门不管”的工具不记；
  * - 模式切换实时生效（门每次决策重读档位），已批过的决定不动
@@ -146,7 +147,7 @@ class AutonomyTest {
     // -- 门：全权模式自动批并记审计 ------------------------------------------
 
     @Test
-    fun `full auto approves all four gates and records each decision`() {
+    fun `full auto approves plan dispatch verdict, write outside allowlist defers`() {
         store.applyMode(AutonomyMode.FULL_AUTO)
         val (gate, log) = gate()
         val plan = gate.planDecision("t1")
@@ -155,11 +156,12 @@ class AutonomyTest {
         assertTrue(dispatch is AutonomyDecision.AutoApproved)
         val verdict = gate.verdictDecision("t1", "approve", 1)
         assertTrue(verdict is AutonomyDecision.AutoApproved)
+        // write_file 不在双端共享白名单：全权也不经 L4 梯子绕过
         val write = gate.writeDecision("t1", "write_file", false)
-        assertTrue(write is AutonomyDecision.AutoApproved)
+        assertTrue(write is AutonomyDecision.NeedsUser)
         val entries = log.listForTask("t1")
         assertEquals(
-            listOf("auto_approve_plan", "auto_dispatch", "auto_adopt_verdict", "auto_approve_write"),
+            listOf("auto_approve_plan", "auto_dispatch", "auto_adopt_verdict"),
             entries.map { it.action },
         )
         assertTrue(entries.all { it.actor == DefaultAutonomyGate.ACTOR && it.ok && it.ts == now })
@@ -197,7 +199,94 @@ class AutonomyTest {
         val (gate, log) = gate()
         assertTrue(gate.writeDecision("t1", "read_file", false) is AutonomyDecision.AutoApproved)
         assertTrue(log.listAll().isEmpty())
-        assertNull(gate.writeDecision("t1", "some_extension_tool", false))
+        // 全权模式未登记工具显式人工审批，不回落免审批（T4 双端同策略）
+        assertTrue(gate.writeDecision("t1", "some_extension_tool", false) is AutonomyDecision.NeedsUser)
+    }
+
+    // -- 双端共享白名单（T4，与 iOS 同一向量） ---------------------------
+
+    @Test
+    fun `shared allowlist exact ids only, spoofs and high risk rejected`() {
+        // 登记内的只读工具才自动批准（与 iOS 测试同一组正例）
+        for (tool in listOf("list_tasks", "read_file", "agent_channel_messages")) {
+            assertTrue(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+        assertEquals(13, AutonomyPolicy.autoApproveToolIds.size)
+        // 未登记/未知工具默认人工（不认 read.*/get.*/query.* 前缀）
+        for (tool in listOf(
+            "unknown.tool", "read.anything", "get.anything",
+            "query.anything", "search.anything", "list.anything",
+            "status.anything", "task.list", "channel.read",
+        )) {
+            assertFalse(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+        // 相似名/伪装名/变体一律拒绝：多后缀、改分隔符、大小写、空白
+        for (tool in listOf(
+            "read_files", "list_file", "read_file_backup",
+            "read.file", "read-file", "READ_FILE", "Read_File",
+            " read_file", "read_file ", "read_file.delete",
+            "list_tasks_all", "agent_channel_list_all",
+            "get_task2", "search_texts",
+        )) {
+            assertFalse(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+        // 高风险不可绕过
+        assertTrue(AutonomyPolicy.isHighRisk("token.issue"))
+        for (tool in listOf(
+            "get_secret", "read_token", "list_credentials",
+            "file.delete", "deploy_release", "exec_shell",
+        )) {
+            assertFalse(tool, AutonomyPolicy.isAutoApprovable(tool))
+        }
+    }
+
+    @Test
+    fun `full mode gate auto-approves allowlisted, defers spoof and high risk`() {
+        val (gate, _) = gate()
+        // 监督模式：平台只读工具不经白名单自动放行（回落人工审批）
+        assertNull(gate.writeDecision("t1", "list_tasks", false))
+        // 设置页切全权后，后续任务同一道门立刻按新策略（实时读档位）
+        store.applyMode(AutonomyMode.FULL_AUTO)
+        assertTrue(gate.writeDecision("t2", "list_tasks", false) is AutonomyDecision.AutoApproved)
+        assertTrue(gate.writeDecision("t2", "agent_channel_messages", false) is AutonomyDecision.AutoApproved)
+        // 伪装名/高风险/未登记：全权也人工
+        for (tool in listOf("read_file_backup", "get_secret", "unknown.tool")) {
+            assertTrue(tool, gate.writeDecision("t2", tool, false) is AutonomyDecision.NeedsUser)
+        }
+        // 切回监督：后续任务恢复人工
+        store.applyMode(AutonomyMode.SUPERVISED)
+        assertNull(gate.writeDecision("t3", "list_tasks", false))
+    }
+
+    @Test
+    fun `full mode defers non-allowlisted tools the ladder would auto-approve`() {
+        val (gate, _) = gate()
+        // 监督模式不回归：梯子免审批的只读工具仍自动放行，
+        // 只读 run_command 仍自动放行。
+        for (tool in listOf("list_github_files", "read_github_file", "ask_user")) {
+            assertTrue(tool, gate.writeDecision("t1", tool, false) is AutonomyDecision.AutoApproved)
+        }
+        assertTrue(gate.writeDecision("t1", "run_command", true) is AutonomyDecision.AutoApproved)
+        // 全权模式：上述工具未登记白名单，不得经
+        // writeNeedsApproval=false 绕过，一律人工（与 iOS 同向量）。
+        store.applyMode(AutonomyMode.FULL_AUTO)
+        for (tool in listOf(
+            "list_github_files", "read_github_file", "ask_user",
+            "write_file", "write_github_file", "create_github_branch",
+            "create_github_pr", "unknown_extension_tool",
+            "list_github_files_all", "read_github_files", "ask_users",
+            "run_commands", "READ_GITHUB_FILE", " ask_user",
+        )) {
+            assertTrue(tool, gate.writeDecision("t2", tool, false) is AutonomyDecision.NeedsUser)
+        }
+        // run_command 只读/非只读在全权模式同样人工（未登记白名单）
+        assertTrue(gate.writeDecision("t2", "run_command", true) is AutonomyDecision.NeedsUser)
+        assertTrue(gate.writeDecision("t2", "run_command", false) is AutonomyDecision.NeedsUser)
+        // 白名单内仍自动，切回监督梯子语义恢复
+        assertTrue(gate.writeDecision("t2", "read_file", false) is AutonomyDecision.AutoApproved)
+        store.applyMode(AutonomyMode.SUPERVISED)
+        assertTrue(gate.writeDecision("t3", "list_github_files", false) is AutonomyDecision.AutoApproved)
+        assertTrue(gate.writeDecision("t3", "run_command", true) is AutonomyDecision.AutoApproved)
     }
 
     @Test
