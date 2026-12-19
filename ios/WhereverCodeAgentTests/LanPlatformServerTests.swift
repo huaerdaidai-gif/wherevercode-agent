@@ -5,6 +5,7 @@
 // 非成员门禁、WS 非成员 403、WS 推送到达、Accept 向量。真套接字
 // loopback 实测（NWListener 临时端口），断言口径与安卓一致，不放宽。
 
+import CryptoKit
 import Foundation
 import Network
 import XCTest
@@ -58,6 +59,17 @@ final class LanPlatformServerTests: XCTestCase {
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         return (status, String(data: data, encoding: .utf8) ?? "")
+    }
+
+    private func httpHeaders(_ path: String, headers: [String: String], body: String) async throws -> (Int, String) {
+        var request = URLRequest(url: URL(string: baseURL + path)!)
+        request.httpMethod = "POST"
+        request.httpBody = Data(body.utf8)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? -1,
+                String(data: data, encoding: .utf8) ?? "")
     }
 
     private func mcp(_ token: String, _ name: String, _ arguments: String = "{}") async throws -> (Int, String) {
@@ -290,5 +302,255 @@ final class LanPlatformServerTests: XCTestCase {
         let pushed = await waitFor(probe, "lan-ios-push", timeoutSeconds: 5)
         XCTAssertTrue(pushed, receivedText(probe))
         probe.connection.cancel()
+    }
+    /// T5 端到端：真实 HTTP 请求进 LanPlatformServer 入站 Webhook
+    /// 处理器，X-WhereverCode-* 三头验签与请求体一致才入帖；
+    /// 缺失密钥（未知 Webhook）/错误签名/超时/重放/未签名/
+    /// 缺头/篡改请求体一律 401；既有 X-Webhook-Signature 通路
+    /// 仍通，但带坏的 WhereverCode 头时不许靠旧通路降级放行。
+    func testInboundWebhookWhereverCodeSigningEndToEnd() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let created = try service.dispatch(
+            tool: "agent_channel_create_webhook",
+            args: ["channel_id": fixtureChannelId, "name": "e2e-hook"],
+            callerId: LocalPlatform.appAgentID, callerName: LocalPlatform.appAgentName)
+        let webhookId = try XCTUnwrap(created["webhook_id"] as? String)
+        let secret = try XCTUnwrap(created["secret"] as? String)
+        // 接收端密钥材料 = sha256_hex(secret)（库里只存哈希）
+        let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let path = "/api/open/v1/channel-webhooks/\(webhookId)"
+        let now = Int(Date().timeIntervalSince1970)
+        func body(_ effect: String) -> String {
+            "{\"text\":\"e2e-\(effect)\",\"effect_key\":\"\(effect)\"}"
+        }
+        func signed(_ effect: String, eventId: String, ts: Int, key: String? = nil, signBody: String? = nil) -> [String: String] {
+            WebhookSigning.signedHeaders(
+                secret: key ?? keyMaterial, timestamp: ts, eventId: eventId,
+                body: Data((signBody ?? body(effect)).utf8))
+        }
+        // 合法签名 + 请求体一致 -> 200 入帖
+        let ok = try await httpHeaders(path, headers: signed("k1", eventId: "e2e-ok", ts: now), body: body("k1"))
+        XCTAssertEqual(ok.0, 200, ok.1)
+        XCTAssertTrue(ok.1.contains("duplicate"), ok.1)
+        // 重放同一请求（同 eventId）-> 401
+        let replay = try await httpHeaders(path, headers: signed("k1", eventId: "e2e-ok", ts: now), body: body("k1"))
+        XCTAssertEqual(replay.0, 401, replay.1)
+        // 篡改请求体（签名对的是另一份 body）-> 401
+        let tampered = try await httpHeaders(
+            path, headers: signed("k2", eventId: "e2e-tamper", ts: now, signBody: body("other")),
+            body: body("k2"))
+        XCTAssertEqual(tampered.0, 401, tampered.1)
+        // 错误密钥签名 -> 401
+        let wrongKey = try await httpHeaders(
+            path, headers: signed("k3", eventId: "e2e-wrong", ts: now, key: "wrong-secret"),
+            body: body("k3"))
+        XCTAssertEqual(wrongKey.0, 401, wrongKey.1)
+        // 超时时间戳（窗口外）-> 401
+        let expired = try await httpHeaders(
+            path, headers: signed("k4", eventId: "e2e-expired", ts: now - 301),
+            body: body("k4"))
+        XCTAssertEqual(expired.0, 401, expired.1)
+        // 未签名请求明确拒绝 -> 401
+        let unsigned = try await httpHeaders(path, headers: [:], body: body("k5"))
+        XCTAssertEqual(unsigned.0, 401, unsigned.1)
+        // 只带一个 WhereverCode 头（缺签名/时间戳）-> 401 不降级
+        let partial = try await httpHeaders(
+            path, headers: ["X-WhereverCode-Event-Id": "e2e-partial"], body: body("k6"))
+        XCTAssertEqual(partial.0, 401, partial.1)
+        // 缺失密钥：未知 Webhook id 即使签名形制完整 -> 401
+        let unknown = try await httpHeaders(
+            "/api/open/v1/channel-webhooks/whk_unknown",
+            headers: signed("k7", eventId: "e2e-unknown", ts: now), body: body("k7"))
+        XCTAssertEqual(unknown.0, 401, unknown.1)
+        // 既有 X-Webhook-Signature 通路仍通（body-only 签名）
+        let legacyBody = body("k8")
+        let legacyMac = HMAC<SHA256>.authenticationCode(
+            for: Data(legacyBody.utf8), using: SymmetricKey(data: Data(keyMaterial.utf8)))
+        let legacySig = "sha256=" + legacyMac.map { String(format: "%02x", $0) }.joined()
+        let legacy = try await httpHeaders(
+            path, headers: ["X-Webhook-Signature": legacySig], body: legacyBody)
+        XCTAssertEqual(legacy.0, 200, legacy.1)
+        // 旧通路合法但 WhereverCode 头是坏的 -> 401，不许降级掩盖
+        var both = signed("k9", eventId: "e2e-both", ts: now, key: "wrong-secret")
+        let bothBody = body("k9")
+        let bothMac = HMAC<SHA256>.authenticationCode(
+            for: Data(bothBody.utf8), using: SymmetricKey(data: Data(keyMaterial.utf8)))
+        both["X-Webhook-Signature"] = "sha256=" + bothMac.map { String(format: "%02x", $0) }.joined()
+        let downgrade = try await httpHeaders(path, headers: both, body: bothBody)
+        XCTAssertEqual(downgrade.0, 401, downgrade.1)
+    }
+
+    /// T5 模拟器端到端回归：模拟器以真实 HTTP 请求依次模拟正常
+    /// 签名、错误签名、篡改请求体、超时、重放五类，进真实接收
+    /// 路径验签；逐类记录 HTTP 状态、真实验签分类与失败原因；
+    /// 只有正常类建单一次，四类失败不建单、不入帖。
+    func testWebhookSimulationRealHttpFiveCasesOnlyNormalCreatesTask() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        var createCount = 0
+        let report = try await WebhookSimulationRunner.run(
+            service: service, channelId: fixtureChannelId
+        ) {
+            createCount += 1
+            return "task-webhook-sim-test"
+        }
+        XCTAssertTrue(report.passed, report.summaryText)
+        XCTAssertEqual(report.cases.map(\.name),
+                       ["正常签名", "错误签名", "篡改请求体", "超时", "重放"])
+        XCTAssertEqual(report.cases.map(\.httpStatus), [200, 401, 401, 401, 401])
+        XCTAssertEqual(report.cases.map(\.verifyResult),
+                       ["ok", "bad_signature", "bad_signature",
+                        "expired_timestamp", "replayed_event"])
+        XCTAssertNil(report.cases[0].failureReason)
+        for failure in report.cases.dropFirst() {
+            XCTAssertNotNil(failure.failureReason, failure.name)
+            XCTAssertFalse(failure.taskCreated, failure.name)
+        }
+        XCTAssertTrue(report.cases[0].taskCreated)
+        XCTAssertEqual(createCount, 1, "失败请求不得建单")
+        XCTAssertEqual(report.createdTaskId, "task-webhook-sim-test")
+        XCTAssertNil(report.taskError)
+        // 真实验签结果已记录（分类齐全，不含密钥/签名）。
+        let outcomes = service.webhookVerifyOutcomesSnapshot().map(\.result)
+        XCTAssertEqual(Array(outcomes.suffix(5)),
+                       ["ok", "bad_signature", "bad_signature",
+                        "expired_timestamp", "replayed_event"])
+        // 只有正常类入帖一次，失败请求不入帖。
+        let messages = try service.dispatch(
+            tool: "agent_channel_messages",
+            args: ["channel_id": fixtureChannelId, "limit": 50],
+            callerId: LocalPlatform.appAgentID,
+            callerName: LocalPlatform.appAgentName)
+        let list = messages["messages"] as? [[String: Any]] ?? []
+        let simPosts = list.filter {
+            ($0["text"] as? String ?? "").contains("[Webhook模拟]")
+        }
+        XCTAssertEqual(simPosts.count, 1, "\(list)")
+        // 模拟用 Webhook 用完即删。
+        let hooks = try service.dispatch(
+            tool: "agent_channel_list_webhooks",
+            args: ["channel_id": fixtureChannelId],
+            callerId: LocalPlatform.appAgentID,
+            callerName: LocalPlatform.appAgentName)
+        let hookList = hooks["webhooks"] as? [[String: Any]] ?? []
+        XCTAssertTrue(hookList.allSatisfy {
+            !(($0["name"] as? String) ?? "").hasPrefix("模拟验证-")
+        }, "\(hookList)")
+    }
+
+    /// 重放隔离按 WebhookID + eventID：不同 Webhook 用同一
+    /// eventId 各自真实 HTTP 验签通过入帖，互不误拒；同一
+    /// Webhook 重放同一 eventId 仍 401。
+    func testWebhookReplayIsolatedByWebhookIdSameEventId() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        func makeHook(_ name: String) throws -> (id: String, keyMaterial: String) {
+            let created = try service.dispatch(
+                tool: "agent_channel_create_webhook",
+                args: ["channel_id": fixtureChannelId, "name": name],
+                callerId: LocalPlatform.appAgentID,
+                callerName: LocalPlatform.appAgentName)
+            let id = try XCTUnwrap(created["webhook_id"] as? String)
+            let secret = try XCTUnwrap(created["secret"] as? String)
+            let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+                .map { String(format: "%02x", $0) }.joined()
+            return (id, keyMaterial)
+        }
+        let hookA = try makeHook("replay-iso-a")
+        let hookB = try makeHook("replay-iso-b")
+        XCTAssertNotEqual(hookA.id, hookB.id)
+        let now = Int(Date().timeIntervalSince1970)
+        let sharedEventId = "shared-event-1"
+        func body(_ effect: String) -> String {
+            "{\"text\":\"replay-iso-\(effect)\",\"effect_key\":\"\(effect)\"}"
+        }
+        func post(_ hook: (id: String, keyMaterial: String), effect: String) async throws -> (Int, String) {
+            let headers = WebhookSigning.signedHeaders(
+                secret: hook.keyMaterial, timestamp: now,
+                eventId: sharedEventId, body: Data(body(effect).utf8))
+            return try await httpHeaders(
+                "/api/open/v1/channel-webhooks/\(hook.id)",
+                headers: headers, body: body(effect))
+        }
+        // 同一 eventId、不同 Webhook：都应 200 入帖，不互相误拒。
+        let firstA = try await post(hookA, effect: "iso-a")
+        XCTAssertEqual(firstA.0, 200, firstA.1)
+        let firstB = try await post(hookB, effect: "iso-b")
+        XCTAssertEqual(firstB.0, 200, firstB.1)
+        // 同一 Webhook 重放同一 eventId：401，且验签分类为重放。
+        let replayA = try await post(hookA, effect: "iso-a")
+        XCTAssertEqual(replayA.0, 401, replayA.1)
+        let replayB = try await post(hookB, effect: "iso-b")
+        XCTAssertEqual(replayB.0, 401, replayB.1)
+        let outcomes = service.webhookVerifyOutcomesSnapshot()
+            .filter { $0.webhookId == hookA.id || $0.webhookId == hookB.id }
+            .map { "\($0.webhookId):\($0.result)" }
+        XCTAssertEqual(outcomes, [
+            "\(hookA.id):ok", "\(hookB.id):ok",
+            "\(hookA.id):replayed_event", "\(hookB.id):replayed_event",
+        ])
+    }
+
+    /// 双签名顺序回归（P1）：有效 WhereverCode 签名 + 错误旧版
+    /// 签名被拒绝后，eventId 不得被提前消耗——同一 eventId 的
+    /// 合法双签名请求随后仍须成功；成功登记后再重放才 401。
+    /// 反向亦然：WhereverCode 签名无效 + 旧版合法被拒绝后，
+    /// 同一 eventId 的合法请求仍可成功。无效请求不消耗 eventId。
+    func testInboundWebhookDualSignatureFailureDoesNotConsumeEventId() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        let created = try service.dispatch(
+            tool: "agent_channel_create_webhook",
+            args: ["channel_id": fixtureChannelId, "name": "dual-sig-hook"],
+            callerId: LocalPlatform.appAgentID, callerName: LocalPlatform.appAgentName)
+        let webhookId = try XCTUnwrap(created["webhook_id"] as? String)
+        let secret = try XCTUnwrap(created["secret"] as? String)
+        let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let path = "/api/open/v1/channel-webhooks/\(webhookId)"
+        let now = Int(Date().timeIntervalSince1970)
+        func body(_ effect: String) -> String {
+            "{\"text\":\"dual-\(effect)\",\"effect_key\":\"\(effect)\"}"
+        }
+        func legacySig(_ bodyText: String, key: String? = nil) -> String {
+            let mac = HMAC<SHA256>.authenticationCode(
+                for: Data(bodyText.utf8),
+                using: SymmetricKey(data: Data((key ?? keyMaterial).utf8)))
+            return "sha256=" + mac.map { String(format: "%02x", $0) }.joined()
+        }
+        // 1) WhereverCode 有效 + 旧版错误 -> 401，且不消耗 dual-1。
+        let dualBody = body("dual1")
+        var dual = WebhookSigning.signedHeaders(
+            secret: keyMaterial, timestamp: now, eventId: "dual-1",
+            body: Data(dualBody.utf8))
+        dual["X-Webhook-Signature"] = legacySig(dualBody, key: "wrong-secret")
+        let rejected = try await httpHeaders(path, headers: dual, body: dualBody)
+        XCTAssertEqual(rejected.0, 401, rejected.1)
+        // 同一 eventId 合法双签名重试 -> 200，未被误判重放。
+        dual["X-Webhook-Signature"] = legacySig(dualBody)
+        let retried = try await httpHeaders(path, headers: dual, body: dualBody)
+        XCTAssertEqual(retried.0, 200, retried.1)
+        // 成功登记后再重放同一请求 -> 401。
+        let replay = try await httpHeaders(path, headers: dual, body: dualBody)
+        XCTAssertEqual(replay.0, 401, replay.1)
+        // 2) WhereverCode 无效 + 旧版合法 -> 401，且不消耗 dual-2。
+        let dual2Body = body("dual2")
+        var dual2 = WebhookSigning.signedHeaders(
+            secret: "wrong-secret", timestamp: now, eventId: "dual-2",
+            body: Data(dual2Body.utf8))
+        dual2["X-Webhook-Signature"] = legacySig(dual2Body)
+        let rejected2 = try await httpHeaders(path, headers: dual2, body: dual2Body)
+        XCTAssertEqual(rejected2.0, 401, rejected2.1)
+        dual2 = WebhookSigning.signedHeaders(
+            secret: keyMaterial, timestamp: now, eventId: "dual-2",
+            body: Data(dual2Body.utf8))
+        dual2["X-Webhook-Signature"] = legacySig(dual2Body)
+        let retried2 = try await httpHeaders(path, headers: dual2, body: dual2Body)
+        XCTAssertEqual(retried2.0, 200, retried2.1)
+        // 每次请求只记一条最终验签结论。
+        let outcomes = service.webhookVerifyOutcomesSnapshot()
+            .filter { $0.webhookId == webhookId }
+            .map(\.result)
+        XCTAssertEqual(outcomes,
+                       ["bad_signature", "ok", "replayed_event",
+                        "bad_signature", "ok"])
     }
 }

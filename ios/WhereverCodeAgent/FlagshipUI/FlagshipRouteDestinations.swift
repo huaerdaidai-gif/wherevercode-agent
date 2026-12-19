@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -2586,7 +2587,7 @@ private struct AddAgentSheet: View {
     }
 
     /// 平台 Agent 专区「发一条测试通知」：与安卓 PlatformWebhookTester 同款
-    /// 载荷与结论口径；iOS 表单只存签名密钥引用名、无密钥值，故本次不签名并如实注明。
+    /// 载荷与结论口径；填密钥引用名时从钥匙串取密钥值真签名，取不到不发送。
     private func sendWebhookTest() {
         let hook = formWebhookUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !hook.isEmpty else { webhookTestStatus = "请先填 webhook 地址。"; return }
@@ -2604,14 +2605,32 @@ private struct AddAgentSheet: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-WhereverCode-Event-Id")
-        req.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-WhereverCode-Timestamp")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+        let eventId = UUID().uuidString
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let body = (try? JSONSerialization.data(withJSONObject: payload)) ?? Data()
+        req.httpBody = body
+        // 签名发送：填了密钥引用名就必须从钥匙串取密钥值签名；
+        // 取不到如实报错且不发送，绝不冒充已签名。
+        let secretRef = formWebhookSecretRef.trimmingCharacters(in: .whitespacesAndNewlines)
+        var signed = false
+        if !secretRef.isEmpty {
+            guard let secret = try? KeychainStore(account: secretRef).loadToken(), !secret.isEmpty else {
+                webhookTestStatus = "签名密钥引用名「\(secretRef)」在钥匙串里没有密钥值，未发送（不冒充已签名）。"
+                return
+            }
+            for (k, v) in WebhookSigning.signedHeaders(secret: secret, timestamp: timestamp, eventId: eventId, body: body) {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            signed = true
+        } else {
+            req.setValue(eventId, forHTTPHeaderField: "X-WhereverCode-Event-Id")
+            req.setValue(String(timestamp), forHTTPHeaderField: "X-WhereverCode-Timestamp")
+        }
         // 定格为 let 再进 Task：var 被并发闭包捕获在新工具链的严格
         // 并发检查下是编译错误（reference to captured var in
         // concurrently-executing code），会打挂 Debug 模拟器构建。
         let request = req
-        let unsignedNote = formWebhookSecretRef.isEmpty ? "" : "（本机只存签名密钥引用名、无密钥值，本次未签名）"
+        let unsignedNote = signed ? "（已带 X-WhereverCode-Signature 签名头；HTTP 2xx 只证明端点可达，不证明对方验签成功）" : "（未填签名密钥引用名，本次未签名）"
         Task {
             do {
                 let (data, resp) = try await URLSession.shared.data(for: request)
@@ -9156,6 +9175,8 @@ private struct ConsoleAutomationSubScreen: View {
     var onNavigateRoute: (String) -> Void = { _ in }
     @State private var autoGoalText = ""
     @State private var simulatedWebhookResult: String?
+    @State private var webhookSimulationRunning = false
+    @State private var webhookSimulationPassed = false
 
     /// Webhook 地址由已配置的平台地址拼出；未配置时显示「未配置」，
     /// 不写死任何平台主机。
@@ -9179,16 +9200,19 @@ private struct ConsoleAutomationSubScreen: View {
                 Section {
                     HStack(spacing: 8) {
                         webhookStateBadge(title: "1. 端点生成", state: webhookURLText == "未配置" ? "未配置" : "已生成", isOk: webhookURLText != "未配置")
-                        webhookStateBadge(title: "2. 验签合法", state: "本机未验证", isOk: false)
-                        webhookStateBadge(title: "3. 触发器就绪", state: "本机未验证", isOk: false)
-                        webhookStateBadge(title: "4. 模拟建单", state: simulatedWebhookResult != nil ? "已实际执行" : "未执行", isOk: simulatedWebhookResult != nil)
+                        webhookStateBadge(title: "2. 验签合法", state: webhookSimulationPassed ? "已真实验证" : "本机未验证", isOk: webhookSimulationPassed)
+                        webhookStateBadge(title: "3. 触发器就绪", state: webhookSimulationPassed ? "已真实验证" : "本机未验证", isOk: webhookSimulationPassed)
+                        webhookStateBadge(title: "4. 模拟建单", state: webhookSimulationPassed ? "正常才建单" : "未执行", isOk: webhookSimulationPassed)
                     }
                     .padding(.vertical, 4)
 
-                    Button("模拟收到 Git Push 唤醒事件并触发 Agent 派工") {
+                    Button(webhookSimulationRunning
+                           ? "真实 HTTP 模拟验签中…"
+                           : "真实 HTTP 模拟五类 Webhook 验签（正常才建单）") {
                         simulateWebhookWakeup()
                     }
                     .buttonStyle(.borderedProminent)
+                    .disabled(webhookSimulationRunning)
 
                     if let res = simulatedWebhookResult {
                         Text(res)
@@ -9243,25 +9267,59 @@ private struct ConsoleAutomationSubScreen: View {
         .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
     }
 
+    /// 真实 HTTP 闭环模拟：临时本机端口发五类请求（正常/错误签名/
+    /// 篡改请求体/超时/重放）进真实接收路径验签，逐类记录 HTTP
+    /// 状态、验签分类与失败原因；只有正常类验签通过才建单，
+    /// 失败请求绝不建单（不再本地直接建单冒充唤醒）。
     private func simulateWebhookWakeup() {
-        let taskId = "task-webhook-" + UUID().uuidString.prefix(6)
-        let newTask = LocalTask(
-            taskId: String(taskId),
-            sessionId: "ch-general",
-            title: "[Webhook 唤醒] 收到 main 分支代码推送，触发自动化审查",
-            description: "本机模拟的 Git Push 事件（未收到真实 Webhook 请求，未做真实 HMAC 验签）",
-            state: "queued",
-            assignedAgentId: "codex",
-            priority: 1
-        )
-        do {
-            _ = try LocalData.shared.tasks.createTask(newTask)
-            _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "assigned", note: "Webhook 唤醒指派给 Codex")
-            _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "working", note: "Codex 开始执行自动化审查")
-            simulatedWebhookResult = "✓ 模拟唤醒完成：已在任务中心生成任务 \(newTask.taskId)（状态: working）。此为本机模拟，未收到真实 Webhook 请求、未做真实 HMAC 验签。"
-            LocalData.shared.approvalStore.recordAudit("[WEBHOOK_WAKEUP_SIM] 模拟 git_push 事件 -> 本机建单 \(newTask.taskId) (状态: 已实际执行；未收到真实 Webhook、未验签)")
-        } catch {
-            simulatedWebhookResult = "唤醒建单失败: \(error.localizedDescription)"
+        guard !webhookSimulationRunning else { return }
+        webhookSimulationRunning = true
+        simulatedWebhookResult = "正在以真实 HTTP 请求模拟五类 Webhook 验签…"
+        Task { @MainActor in
+            defer { webhookSimulationRunning = false }
+            LocalPlatform.install()
+            guard let service = LocalPlatform.serviceOrNull() else {
+                webhookSimulationPassed = false
+                simulatedWebhookResult = "模拟失败：本地平台服务未启动，未建单。"
+                LocalData.shared.approvalStore.recordAudit(
+                    "[WEBHOOK_SIM] 真实 HTTP 模拟失败：本地平台服务未启动，未建单")
+                return
+            }
+            do {
+                let report = try await WebhookSimulationRunner.run(
+                    service: service,
+                    channelId: LocalPlatform.defaultChannelId()
+                ) {
+                    // 仅正常类真实 HTTP 200 且验签 ok 时被调用一次。
+                    let taskId = "task-webhook-" + UUID().uuidString.prefix(6)
+                    let newTask = LocalTask(
+                        taskId: String(taskId),
+                        sessionId: "ch-general",
+                        title: "[Webhook 唤醒] 收到 main 分支代码推送，触发自动化审查",
+                        description: "真实 HTTP Webhook 模拟：正常签名验签通过后建单；错误签名/篡改/超时/重放均已拒绝且未建单",
+                        state: "queued",
+                        assignedAgentId: "codex",
+                        priority: 1
+                    )
+                    _ = try LocalData.shared.tasks.createTask(newTask)
+                    _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "assigned", note: "Webhook 验签通过后指派给 Codex")
+                    _ = try LocalData.shared.tasks.transition(taskId: newTask.taskId, to: "working", note: "Codex 开始执行自动化审查")
+                    return newTask.taskId
+                }
+                webhookSimulationPassed = report.passed && report.createdTaskId != nil
+                simulatedWebhookResult = report.summaryText
+                for item in report.cases {
+                    LocalData.shared.approvalStore.recordAudit(
+                        "[WEBHOOK_SIM] \(item.name) HTTP \(item.httpStatus) 验签 \(item.verifyResult)"
+                        + (item.failureReason.map { "（\($0)）" } ?? "")
+                        + (item.taskCreated ? "，已建单 \(report.createdTaskId ?? "")" : "，未建单"))
+                }
+            } catch {
+                webhookSimulationPassed = false
+                simulatedWebhookResult = "真实 HTTP 模拟失败：\(error.localizedDescription)，未建单。"
+                LocalData.shared.approvalStore.recordAudit(
+                    "[WEBHOOK_SIM] 真实 HTTP 模拟失败：\(error.localizedDescription)，未建单")
+            }
         }
     }
 }
