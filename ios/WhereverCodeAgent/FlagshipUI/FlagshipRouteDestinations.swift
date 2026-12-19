@@ -2604,8 +2604,6 @@ private struct AddAgentSheet: View {
         req.httpMethod = "POST"
         req.timeoutInterval = 10
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(UUID().uuidString, forHTTPHeaderField: "X-WhereverCode-Event-Id")
-        req.setValue(String(Int(Date().timeIntervalSince1970)), forHTTPHeaderField: "X-WhereverCode-Timestamp")
         req.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         // 定格为 let 再进 Task：var 被并发闭包捕获在新工具链的严格
         // 并发检查下是编译错误（reference to captured var in
@@ -8962,7 +8960,7 @@ private struct EventTrailScreen: View {
 /// 恢复前完整验证、快照旧值、原子写入并回读校验，失败回滚不部分写入。
 public enum SettingsBackup {
     public static let stringKeys = ["settings.projectContextRules", "settings.agentPreferences"]
-    public static let boolKeys = ["settings.handAutoSync", "settings.autonomyFull"]
+    public static let boolKeys = ["settings.handAutoSync"]
     public static var allKeys: [String] { stringKeys + boolKeys }
     public enum RestoreError: Error, Equatable { case notObject, unknownKey(String), typeMismatch(String), empty }
     public static func validate(_ obj: [String: Any]) throws -> [String: Any] {
@@ -9009,7 +9007,7 @@ private struct ConsoleSystemSubScreen: View {
     var onNavigateRoute: (String) -> Void
     @State private var restoreText = ""
     @State private var backupMessage: String?
-    private static let backupKeys = ["settings.projectContextRules", "settings.agentPreferences", "settings.handAutoSync", "settings.autonomyFull"]
+    private static let backupKeys = ["settings.projectContextRules", "settings.agentPreferences", "settings.handAutoSync"]
     private var backupJSON: String {
         var dict: [String: Any] = [:]
         for k in Self.backupKeys { if let v = UserDefaults.standard.object(forKey: k) { dict[k] = v } }
@@ -9072,7 +9070,7 @@ private struct ConsoleSystemSubScreen: View {
                 } header: { Text("跨端同步状态说明").textCase(nil) }
             case "recovery":
                 Section {
-                    Text("导出本机设置（上下文规则/Agent偏好/同步与自主度策略）为 JSON；恢复时粘贴 JSON 只写回白名单键，非法内容拒绝并报错。")
+                    Text("导出本机设置（上下文规则/Agent偏好/同步策略）为 JSON；恢复时粘贴 JSON 只写回白名单键，自主度全权开关不进备份、恢复不能开启，非法内容拒绝并报错。")
                         .font(.caption).foregroundStyle(.secondary)
                     ShareLink(item: backupJSON) { Label("导出设置备份", systemImage: "square.and.arrow.up") }
                     TextField("粘贴备份 JSON 恢复", text: $restoreText, axis: .vertical).lineLimit(3...6)
