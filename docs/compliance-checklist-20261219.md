@@ -55,6 +55,13 @@
 - T1：README 三语状态段更新到 332（保留 `NOT_RUN`）、日文版下载承诺纠正、效果图。
 - T2：安装配置文档；`OPEN_SOURCE_CONFIGURATION.md` workflows 描述更新。
 - T3：CONTRIBUTING 扩充、Issue/PR 模板。
+- 跨线待修（GPT 高级复审 2026-12-19）：`android/README.md` 开头曾将
+  Chaquopy 15.0.1 / Python 3.11 列为当前构建要求，与现行构建文件已移除
+  Chaquopy、第三方声明已标历史项冲突。T3 分支
+  `docs/oss-t3-contributing-20261219` 已于
+  `43448d6eb8296c8a3ca284edcf44ae15d48324e7` 修复：构建要求删除
+  Chaquopy/Python，明示当前构建不依赖二者，下文相关内容均为历史记录。
+  本清单已回读该新 SHA 记录此项；最终以 T3/T4 合并后 main 全文为准。
 - 协调者：`OPEN_SOURCE_RELEASE.md` / `OPEN_SOURCE_SECURITY_REVIEW.md` 历史横幅；
   公开 Release 安装包与发版决策（不在本任务授权内）。
 
