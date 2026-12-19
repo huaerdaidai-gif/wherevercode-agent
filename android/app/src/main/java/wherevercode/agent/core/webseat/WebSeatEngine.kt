@@ -2236,7 +2236,7 @@ class WebSeatEngine(
         if ((unified || active.instanceId != null) &&
             active.instanceId != seat.seatId
         ) return true
-        val effectiveRoot = message.threadKey ?: (root ?: (message.replyTo ?: message.id))
+        val effectiveRoot = if (message.replyTo == null) "$channelId|${message.id}" else message.threadKey ?: (root ?: message.replyTo)
         val stripped = WebSeatGate.stripMentions(message.text, site.mentionHandles)
         val question = stripped.ifEmpty { message.text }
         val session = sessionFor(seat)
