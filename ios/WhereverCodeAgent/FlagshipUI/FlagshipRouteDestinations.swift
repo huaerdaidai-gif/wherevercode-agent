@@ -9034,6 +9034,13 @@ private struct ConsoleSystemSubScreen: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } header: { Text("跨端同步状态说明").textCase(nil) }
+            case "recovery":
+                Section {
+                    Text("• 本地对话与任务：支持随时停止当前回复或切换暂停状态。\n• 远端平台任务：\(ReservedFeature.stopTask.notImplementedReason)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("前往任务中心") { onNavigateRoute("tasks") }
+                } header: { Text("任务暂停、恢复与回滚").textCase(nil) }
             case "baseline":
                 Section {
                     LabeledContent("总路由数", value: "\(FlagshipRoutes.all.count) / 71")
@@ -9096,7 +9103,7 @@ private struct ConsoleAutomationSubScreen: View {
                     if let res = simulatedWebhookResult {
                         Text(res)
                             .font(.caption2)
-                            .foregroundStyle(.green)
+                            .foregroundStyle(webhookSimulationRunning ? Color.secondary : (webhookSimulationPassed ? Color.green : Color.red))
                     }
                 } header: { Text("唤醒四态（本机口径：未验证不标绿）").textCase(nil) }
             case "wakepolicy":
@@ -9153,6 +9160,7 @@ private struct ConsoleAutomationSubScreen: View {
     private func simulateWebhookWakeup() {
         guard !webhookSimulationRunning else { return }
         webhookSimulationRunning = true
+        webhookSimulationPassed = false
         simulatedWebhookResult = "正在以真实 HTTP 请求模拟五类 Webhook 验签…"
         Task { @MainActor in
             defer { webhookSimulationRunning = false }
