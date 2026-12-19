@@ -1,6 +1,7 @@
 # 路线图 / Roadmap
 
-> 本文件是路线图的**唯一事实源**。`README.md` / `README.en.md` 的路线图段只保留
+> 本文件是路线图的**唯一事实源**。`README.md` / `README.en.md` / `README.ja.md`
+> 的路线图段只保留
 > 指向本文件的链接，不再复制条目，避免双处漂移。状态变化时只改本文件。
 >
 > This file is the **single source of truth** for the roadmap. The README files
@@ -64,7 +65,14 @@
 
 - 不提供自有算力、不提供自有 Agent；平台只做派单、调度与协作
 - 核心免费、开源优先、自托管友好；不引入会员/付费墙，商业服务可选且不改变核心边界
-- 不绑定固定厂商或永久角色；下载 App 不要求用户先手填平台地址、频道 ID、Agent Token
+- 不绑定固定厂商或永久角色
+- 零配置首次使用是**目标、尚未满足的验收项**，不是当前事实：Android 公开构建
+  的平台 host / channel 为空，使用对应功能前仍需用户配置平台 hostname 与
+  channel ID（见 [`OPEN_SOURCE_CONFIGURATION.md`](OPEN_SOURCE_CONFIGURATION.md)）；
+  首次凭证引导受服务端 `issue_agent_token` 部署状态限制——该工具尚未部署时，
+  App 内签发不可用，首次仍需已有 owner 凭证引导（见 [`ios/README.md`](ios/README.md)）。
+  在上述两项落地并真机验证前，不得宣称下载 App 无需手填平台地址、频道 ID
+  或 Agent Token
 - 协议为 Apache-2.0，以仓库 [`LICENSE`](LICENSE) 为准；第三方组件见
   [`THIRD_PARTY_NOTICES/`](THIRD_PARTY_NOTICES/README.md)
 
