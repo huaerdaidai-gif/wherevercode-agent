@@ -147,6 +147,7 @@ public final class LocalChannelService {
     private var reactions: [String: [(emoji: String, agentIds: [String])]] = [:]
     private var readMarkers: [String: String] = [:]
     private var webhooks: [Webhook] = []
+    private var webhookVerifyOutcomes: [WebhookVerifyOutcome] = []
     private var effectKeys: [String: String] = [:]
     private var seqCounter: Int64 = 0
     private var storedDefaultChannelId: String = ""
@@ -1108,6 +1109,7 @@ public final class LocalChannelService {
         // 缺失密钥（Webhook 不存在或库里无密钥哈希）：明确拒绝，
         // 对外与签名无效同文案不泄露存在性，日志记真实原因。
         guard let hook, !hook.secretHash.isEmpty else {
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: "missing_secret")
             NSLog("[WebhookVerify] result=missing_secret webhookId=%@", webhookId)
             throw LocalServiceError("签名无效")
         }
@@ -1115,6 +1117,7 @@ public final class LocalChannelService {
         let hasLegacy = !sig.isEmpty
         let hasWhereverCode = WebhookSigning.hasWhereverCodeHeaders(headers)
         guard hasLegacy || hasWhereverCode else {
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: "unsigned_rejected")
             NSLog("[WebhookVerify] result=unsigned_rejected webhookId=%@", webhookId)
             throw LocalServiceError("签名无效")
         }
@@ -1125,6 +1128,7 @@ public final class LocalChannelService {
             let result = WebhookSigning.handleIncomingSync(
                 headers: headers, body: body, secret: hook.secretHash,
                 now: now ?? Int(clock()))
+            recordWebhookVerifyOutcome(webhookId: webhookId, result: result.logName)
             guard result == .ok else {
                 throw LocalServiceError("签名无效")
             }
@@ -1136,8 +1140,12 @@ public final class LocalChannelService {
             let mac = HMAC<SHA256>.authenticationCode(for: body, using: key)
             let expected = mac.map { String(format: "%02x", $0) }.joined()
             guard Self.constantTimeEqual(expected, sig.lowercased()) else {
+                recordWebhookVerifyOutcome(webhookId: webhookId, result: "bad_signature")
                 NSLog("[WebhookVerify] result=bad_signature webhookId=%@", webhookId)
                 throw LocalServiceError("签名无效")
+            }
+            if !hasWhereverCode {
+                recordWebhookVerifyOutcome(webhookId: webhookId, result: "ok")
             }
         }
         guard let parsed = try? JSONSerialization.jsonObject(with: body),
@@ -1187,6 +1195,22 @@ public final class LocalChannelService {
         let json = messageJson(message, viewerId: callerId)
         fireMessage(channelId: channel.id, messageJson: json)
         return ["ok": true, "duplicate": false, "message": json]
+    }
+
+    /// 真实验签结果记录（只记 webhookId+结果分类+时间，不记密钥/
+    /// 签名/请求体）：模拟器与诊断据此显示失败原因；对外 HTTP
+    /// 仍只回通用「签名无效」，不泄露存在性/分类给外部调用方。
+    private func recordWebhookVerifyOutcome(webhookId: String, result: String) {
+        webhookVerifyOutcomes.append(
+            WebhookVerifyOutcome(webhookId: webhookId, result: result, at: clock()))
+        if webhookVerifyOutcomes.count > 100 {
+            webhookVerifyOutcomes.removeFirst(webhookVerifyOutcomes.count - 100)
+        }
+    }
+
+    public func webhookVerifyOutcomesSnapshot() -> [WebhookVerifyOutcome] {
+        lock.lock(); defer { lock.unlock() }
+        return webhookVerifyOutcomes
     }
 
     private static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
@@ -1987,3 +2011,194 @@ public final class WebhookReplayStore: @unchecked Sendable {
         return .ok
     }
 }
+
+
+/// 一次入站 Webhook 真实验签结果（内存诊断记录，不落盘）。
+public struct WebhookVerifyOutcome: Equatable, Sendable {
+    public let webhookId: String
+    /// ok / bad_signature / expired_timestamp / replayed_event /
+    /// missing_secret / missing_headers / unsigned_rejected
+    public let result: String
+    public let at: Double
+    public init(webhookId: String, result: String, at: Double) {
+        self.webhookId = webhookId; self.result = result; self.at = at
+    }
+}
+
+/// 模拟器单类结果：真实 HTTP 状态 + 接收端记录的真实验签分类。
+public struct WebhookSimulationCaseResult: Equatable, Sendable {
+    public let name: String
+    public let httpStatus: Int
+    public let verifyResult: String
+    public let failureReason: String?
+    public let taskCreated: Bool
+}
+
+public struct WebhookSimulationReport: Sendable {
+    public let cases: [WebhookSimulationCaseResult]
+    public let createdTaskId: String?
+    public let taskError: String?
+    /// 五类全按预期（正常 200/ok，其余 401 且分类正确）才算通过。
+    public var passed: Bool {
+        cases.map(\.httpStatus) == [200, 401, 401, 401, 401]
+            && cases.map(\.verifyResult)
+                == ["ok", "bad_signature", "bad_signature",
+                    "expired_timestamp", "replayed_event"]
+    }
+    public var summaryText: String {
+        var lines = cases.map { item in
+            var line = "\(item.name)：HTTP \(item.httpStatus)，验签 \(item.verifyResult)"
+            if let reason = item.failureReason { line += "（\(reason)）" }
+            line += item.taskCreated ? "，已建单" : "，未建单"
+            return line
+        }
+        if let createdTaskId {
+            lines.append("正常签名验签通过后已在任务中心生成任务 \(createdTaskId)；其余四类失败请求均未建单。")
+        } else if let taskError {
+            lines.append("正常签名验签通过，但建单失败：\(taskError)")
+        } else {
+            lines.append("正常签名未验签通过，未建单。")
+        }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// Webhook 模拟器真实 HTTP 闭环：临时本机端口起 LanPlatformServer，
+/// 以真实 URLSession POST 依次模拟正常签名、错误签名、篡改请求体、
+/// 超时、重放五类请求，进真实接收路径
+/// LanPlatformServer -> LocalChannelService.handleInboundWebhook
+/// 验签。每类记录 HTTP 状态、真实验签分类与失败原因（日志与报告
+/// 均不含密钥/签名/请求体）。只有正常类 200 且验签 ok 才调用
+/// createTask 建单一次；四类失败请求绝不建单、不入帖。模拟用
+/// Webhook 用完即删，密钥不外泄、不落盘。
+public enum WebhookSimulationRunner {
+    public static func run(
+        service: LocalChannelService,
+        channelId: String?,
+        createTask: () throws -> String
+    ) async throws -> WebhookSimulationReport {
+        let callerId = LocalPlatform.appAgentID
+        let callerName = LocalPlatform.appAgentName
+        var resolvedChannelId = channelId ?? ""
+        if resolvedChannelId.isEmpty || !service.channelExists(resolvedChannelId) {
+            resolvedChannelId = service.defaultChannelId()
+        }
+        if resolvedChannelId.isEmpty || !service.channelExists(resolvedChannelId) {
+            let created = try service.dispatch(
+                tool: "agent_channel_create",
+                args: ["name": "Webhook 模拟验证"],
+                callerId: callerId, callerName: callerName)
+            resolvedChannelId = created["id"] as? String ?? ""
+        }
+        guard !resolvedChannelId.isEmpty else {
+            throw LocalServiceError("模拟验证频道创建失败")
+        }
+        let runSuffix = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8)).lowercased()
+        let createdHook = try service.dispatch(
+            tool: "agent_channel_create_webhook",
+            args: ["channel_id": resolvedChannelId, "name": "模拟验证-\(runSuffix)"],
+            callerId: callerId, callerName: callerName)
+        guard let webhookId = createdHook["webhook_id"] as? String,
+              let secret = createdHook["secret"] as? String else {
+            throw LocalServiceError("模拟验证 Webhook 创建失败")
+        }
+        defer {
+            _ = try? service.dispatch(
+                tool: "agent_channel_delete_webhook",
+                args: ["channel_id": resolvedChannelId, "webhook_id": webhookId],
+                callerId: callerId, callerName: callerName)
+        }
+        // 接收端密钥材料 = sha256_hex(secret)（库里只存哈希）。
+        let keyMaterial = SHA256.hash(data: Data(secret.utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let server = LanPlatformServer(
+            serviceProvider: { service }, registry: LanTokenRegistry(), port: 0)
+        guard server.start() else {
+            throw LocalServiceError("模拟验证本机 HTTP 服务启动失败")
+        }
+        defer { server.stop() }
+        for _ in 0..<100 where server.port == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        guard server.port != 0 else {
+            throw LocalServiceError("模拟验证本机 HTTP 服务端口未就绪")
+        }
+        let url = URL(string: "http://127.0.0.1:\(server.port)\(LocalChannelService.webhookPathPrefix)\(webhookId)")!
+        let now = Int(Date().timeIntervalSince1970)
+        func body(_ effect: String) -> String {
+            "{\"text\":\"[Webhook模拟] Git Push 唤醒事件（真实 HTTP 验签闭环）\",\"effect_key\":\"sim-\(runSuffix)-\(effect)\",\"sender_name\":\"模拟验证\"}"
+        }
+        func headers(effect: String, eventId: String, timestamp: Int,
+                     key: String? = nil, signBody: String? = nil) -> [String: String] {
+            WebhookSigning.signedHeaders(
+                secret: key ?? keyMaterial, timestamp: timestamp,
+                eventId: eventId, body: Data((signBody ?? body(effect)).utf8))
+        }
+        let okHeaders = headers(effect: "ok", eventId: "sim-\(runSuffix)-ok", timestamp: now)
+        let plan: [(name: String, headers: [String: String], body: String)] = [
+            ("正常签名", okHeaders, body("ok")),
+            ("错误签名",
+             headers(effect: "wrong", eventId: "sim-\(runSuffix)-wrong",
+                     timestamp: now, key: "wrong-secret-material"),
+             body("wrong")),
+            ("篡改请求体",
+             headers(effect: "tamper", eventId: "sim-\(runSuffix)-tamper",
+                     timestamp: now, signBody: body("other")),
+             body("tamper")),
+            ("超时",
+             headers(effect: "expired", eventId: "sim-\(runSuffix)-expired",
+                     timestamp: now - WebhookSigning.maxClockSkewSeconds - 1),
+             body("expired")),
+            ("重放", okHeaders, body("ok")),
+        ]
+        var cases: [WebhookSimulationCaseResult] = []
+        var createdTaskId: String?
+        var taskError: String?
+        for (index, item) in plan.enumerated() {
+            let outcomesBefore = service.webhookVerifyOutcomesSnapshot().count
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.httpBody = Data(item.body.utf8)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            for (key, value) in item.headers {
+                request.setValue(value, forHTTPHeaderField: key)
+            }
+            let (_, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+            let newOutcomes = Array(service.webhookVerifyOutcomesSnapshot()
+                .dropFirst(outcomesBefore))
+                .filter { $0.webhookId == webhookId }
+            let verifyResult = newOutcomes.last?.result ?? "unknown"
+            var taskCreated = false
+            // 失败不建单：只有正常类真实 HTTP 200 且验签 ok 才建单。
+            if index == 0, status == 200, verifyResult == "ok" {
+                do {
+                    createdTaskId = try createTask()
+                    taskCreated = true
+                } catch {
+                    taskError = error.localizedDescription
+                }
+            }
+            let reason: String?
+            switch verifyResult {
+            case "ok": reason = nil
+            case "bad_signature": reason = "签名与密钥/请求体不一致，已拒绝"
+            case "expired_timestamp": reason = "时间戳超出 ±300 秒窗口，已拒绝"
+            case "replayed_event": reason = "eventId 已处理，重放已拒绝"
+            case "missing_secret": reason = "Webhook 密钥缺失，已拒绝"
+            case "missing_headers": reason = "签名头缺项，已拒绝"
+            case "unsigned_rejected": reason = "未签名请求，已拒绝"
+            default: reason = "验签结果未知（HTTP \(status)），已按失败处理"
+            }
+            NSLog("[WebhookSim] case=%@ http=%d verify=%@ taskCreated=%@",
+                  item.name, status, verifyResult, taskCreated ? "true" : "false")
+            cases.append(WebhookSimulationCaseResult(
+                name: item.name, httpStatus: status,
+                verifyResult: verifyResult, failureReason: reason,
+                taskCreated: taskCreated))
+        }
+        return WebhookSimulationReport(
+            cases: cases, createdTaskId: createdTaskId, taskError: taskError)
+    }
+}
+

@@ -380,4 +380,61 @@ final class LanPlatformServerTests: XCTestCase {
         let downgrade = try await httpHeaders(path, headers: both, body: bothBody)
         XCTAssertEqual(downgrade.0, 401, downgrade.1)
     }
+
+    /// T5 模拟器端到端回归：模拟器以真实 HTTP 请求依次模拟正常
+    /// 签名、错误签名、篡改请求体、超时、重放五类，进真实接收
+    /// 路径验签；逐类记录 HTTP 状态、真实验签分类与失败原因；
+    /// 只有正常类建单一次，四类失败不建单、不入帖。
+    func testWebhookSimulationRealHttpFiveCasesOnlyNormalCreatesTask() async throws {
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        var createCount = 0
+        let report = try await WebhookSimulationRunner.run(
+            service: service, channelId: fixtureChannelId
+        ) {
+            createCount += 1
+            return "task-webhook-sim-test"
+        }
+        XCTAssertTrue(report.passed, report.summaryText)
+        XCTAssertEqual(report.cases.map(\.name),
+                       ["正常签名", "错误签名", "篡改请求体", "超时", "重放"])
+        XCTAssertEqual(report.cases.map(\.httpStatus), [200, 401, 401, 401, 401])
+        XCTAssertEqual(report.cases.map(\.verifyResult),
+                       ["ok", "bad_signature", "bad_signature",
+                        "expired_timestamp", "replayed_event"])
+        XCTAssertNil(report.cases[0].failureReason)
+        for failure in report.cases.dropFirst() {
+            XCTAssertNotNil(failure.failureReason, failure.name)
+            XCTAssertFalse(failure.taskCreated, failure.name)
+        }
+        XCTAssertTrue(report.cases[0].taskCreated)
+        XCTAssertEqual(createCount, 1, "失败请求不得建单")
+        XCTAssertEqual(report.createdTaskId, "task-webhook-sim-test")
+        XCTAssertNil(report.taskError)
+        // 真实验签结果已记录（分类齐全，不含密钥/签名）。
+        let outcomes = service.webhookVerifyOutcomesSnapshot().map(\.result)
+        XCTAssertEqual(Array(outcomes.suffix(5)),
+                       ["ok", "bad_signature", "bad_signature",
+                        "expired_timestamp", "replayed_event"])
+        // 只有正常类入帖一次，失败请求不入帖。
+        let messages = try service.dispatch(
+            tool: "agent_channel_messages",
+            args: ["channel_id": fixtureChannelId, "limit": 50],
+            callerId: LocalPlatform.appAgentID,
+            callerName: LocalPlatform.appAgentName)
+        let list = messages["messages"] as? [[String: Any]] ?? []
+        let simPosts = list.filter {
+            ($0["text"] as? String ?? "").contains("[Webhook模拟]")
+        }
+        XCTAssertEqual(simPosts.count, 1, "\(list)")
+        // 模拟用 Webhook 用完即删。
+        let hooks = try service.dispatch(
+            tool: "agent_channel_list_webhooks",
+            args: ["channel_id": fixtureChannelId],
+            callerId: LocalPlatform.appAgentID,
+            callerName: LocalPlatform.appAgentName)
+        let hookList = hooks["webhooks"] as? [[String: Any]] ?? []
+        XCTAssertTrue(hookList.allSatisfy {
+            !(($0["name"] as? String) ?? "").hasPrefix("模拟验证-")
+        }, "\(hookList)")
+    }
 }
