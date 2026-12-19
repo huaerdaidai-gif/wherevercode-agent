@@ -1219,11 +1219,11 @@ class WebSeatSelfServiceTest {
         check("youOnly", emptyList(), "none", 0, 1, 0, 1)
         // Negative: no role evidence -> zero candidates, none.
         check("noEvidence", emptyList(), "none", 0, 0, 0, 0)
-        // Replies level when model-response is present.
-        check("replies", listOf("模型回复332"), "replies", 1, 0, 0, 0)
-        // Replies wins over sr anchors when both are present.
+        // 341: rows level when model-response is present.
+        check("replies", listOf("模型回复332"), "rows", 1, 0, 1, 0)
+        // Rows wins over sr anchors when both are present.
         check("repliesPriority", listOf("模型回复优先332"),
-            "replies", 1, 1, 1, 1)
+            "rows", 1, 1, 1, 1)
         // Consecutive turns: both replies, users/rows/anchors 2.
         check("multiTurn", listOf("答一332", "答二332"),
             "sr", 2, 2, 2, 2)

@@ -1244,16 +1244,16 @@ final class WebSeatTests: XCTestCase {
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "none")
-        // Replies level still wins when model-response present.
+        // 341: rows level when model-response present.
         try await load(page("<model-response><message-content><p>模型回复332</p></message-content></model-response>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual(ex["candidates"] as? [String], ["模型回复332"], "\(ex)")
-        XCTAssertEqual(ex["level"] as? String, "replies")
-        // 332r2: replies wins over sr anchors when both present.
+        XCTAssertEqual(ex["level"] as? String, "rows")
+        // 341: rows wins over sr anchors when both present.
         try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p><h6 class=\"sr-only\">Gemini said:</h6><p>sr回复不应胜出</p><model-response><message-content><p>模型回复优先332</p></message-content></model-response>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual(ex["candidates"] as? [String], ["模型回复优先332"], "\(ex)")
-        XCTAssertEqual(ex["level"] as? String, "replies")
+        XCTAssertEqual(ex["level"] as? String, "rows")
         XCTAssertEqual(ex["users"] as? Int, 1)
         // 332r2: consecutive sr turns, users/rows/anchors = 2.
         try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问一332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答一332</p><h5 class=\"sr-only\">You said:</h5><p>问二332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答二332</p>"), into: web)
