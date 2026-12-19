@@ -657,6 +657,33 @@ class WebSeatGateTest {
         assertTrue(SiteSeatScripts.scriptSet("gpt").send.contains("querySelectorAll(sel)"))
     }
     @Test
+    fun claudeInsertTemplatePlaceholderIsBareNotQuoted() {
+        // 334 device: template built via insert(placeholder)
+        // quoted it; substitution then produced ""question"",
+        // JS SyntaxError, TYPE returned null instantly.
+        val set = WebSeatScriptLibrary.builtinSet("claude-web")
+        assertTrue(set.insertTemplate.contains(
+            "insertText', false, __WC_QUESTION_JSON__)"))
+        assertFalse(set.insertTemplate.contains(
+            "\"__WC_QUESTION_JSON__\""))
+        val script = set.insert("hello")
+        assertTrue(script.contains("insertText', false, \"hello\")"))
+        assertFalse(script.contains("\"\"hello\"\""))
+        assertEquals(script, ClaudeSeatScripts.insert("hello"))
+    }
+    @Test
+    fun geminiInsertDrivesQuillAndSendHasChineseLabel() {
+        // 334 device: exact=true editorOk=false sendReady=false,
+        // draft filled, never sent, blank page.
+        val set = SiteSeatScripts.scriptSet("gemini")
+        assertTrue(set.insertTemplate.contains("quill0.setText"))
+        assertTrue(set.insertTemplate.contains("rich-textarea"))
+        assertTrue(set.send.contains("发送消息"))
+        // Non-Gemini drivers must not carry Quill code.
+        assertFalse(SiteSeatScripts.scriptSet("gpt")
+            .insertTemplate.contains("quill0.setText"))
+    }
+    @Test
     fun presetHostsUniqueAndIdentifyLongestHostWins() {
         assertEquals(27, WebSeatPresets.ALL.size)
         assertEquals(27, WebSeatPresets.ALL.map { it.providerId }.distinct().size)
