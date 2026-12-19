@@ -1794,6 +1794,8 @@ class TestReadFileLineAddressingAndBudgets(GitHubToolsBase):
         self.assertEqual(vp._result_budget_for_tool("github_read_file"), 100_000)
         self.assertEqual(vp._result_budget_for_tool("github_compare"), 50_000)
         self.assertEqual(vp._result_budget_for_tool("get_delivery_diff"), 50_000)
+        self.assertEqual(vp._result_budget_for_tool("agent_channel_messages"), 50_000)
+        self.assertEqual(vp._result_budget_for_tool("agent_channel_post"), 50_000)
         self.assertEqual(vp._result_hard_cap(), 200_000)
 
         with mock.patch.dict(os.environ, {

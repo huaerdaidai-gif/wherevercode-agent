@@ -128,7 +128,7 @@ data class TeamChannelSnapshot(
  *   横滑，不怕人多。平台 Agent（Example Agent 等）是端点直连成员；设备/
  *   云端 Agent 由调度器当中转——频道里 `@名字` 叫它，调度器把消息
  *   转到它的 Hand/API，回复再贴回频道。
- * - 消息上限：一条最多 4000 字（与平台/iOS 统一），超了发不出去，当场明说。
+ * - 消息上限：一条最多 20000 字（与平台/iOS 统一），超了发不出去，当场明说。
  * - 轮次上限 3 轮：用户每发一条消息计一轮，到顶后输入栏锁住，点
  *   “开始新一轮”才继续。
  * - 频道不执行代码、派发只走显式动作（频道补全一期，supersede 旧
@@ -365,7 +365,7 @@ class TeamChannelController(
      */
     private val composer: ChatComposerView =
         ChatComposerView(context, ChatComposerView.Arrangement.INLINE).apply {
-            input.hint = "给频道发一条短消息（≤4000 字），@名字 叫一位 Agent…"
+            input.hint = "给频道发一条消息（≤20000 字），@名字 叫一位 Agent…"
             onSendRequest = { sendMessage() }
         }
 
@@ -621,7 +621,7 @@ class TeamChannelController(
             fun refreshModes() {
                 styleSegment(discussion, !asTask)
                 styleSegment(task, asTask)
-                composer.input.hint = if (asTask) "任务目标与验收要求…" else "给频道发一条短消息（≤4000 字），@名字 叫一位 Agent…"
+                composer.input.hint = if (asTask) "任务目标与验收要求…" else "给频道发一条消息（≤20000 字），@名字 叫一位 Agent…"
             }
             fun modeSegment(label: String, taskMode: Boolean) =
                 UiKit.text(context, label, 13f, R.color.text_primary).apply {

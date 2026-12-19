@@ -168,7 +168,7 @@ object PlatformAgent {
         "专用频道 ID（可选；公开版不预置频道 ID）。"
 
     /** 平台消息单条上限（`agent_channel_post` 的 `text` maxLength）。 */
-    const val MAX_POST_CHARS: Int = 4000
+    const val MAX_POST_CHARS: Int = 20000
 
     /** 是否平台 Agent 记录（不认 brainKind，只认 adapterId，与 Manus 同款做法）。 */
     fun isPlatformAgentRecord(record: AgentRecord): Boolean =

@@ -291,18 +291,18 @@ final class WebSeatTests: XCTestCase {
     }
 
     func testChunkLongTextSplitsWithinLimit() {
-        let text = String(repeating: "a", count: 8000)
+        let text = String(repeating: "a", count: 40000)
         let chunks = WebSeatEngine.chunkText(text)
         XCTAssertEqual(chunks.count, 3)
-        XCTAssertTrue(chunks.allSatisfy { $0.count <= 3900 })
-        XCTAssertEqual(chunks.joined().count, 8000)
+        XCTAssertTrue(chunks.allSatisfy { $0.count <= 19900 })
+        XCTAssertEqual(chunks.joined().count, 40000)
     }
 
     func testChunkPrefersNewlineBoundary() {
-        let text = String(repeating: "x", count: 3890) + "\n" + String(repeating: "y", count: 100)
+        let text = String(repeating: "x", count: 19890) + "\n" + String(repeating: "y", count: 100)
         let chunks = WebSeatEngine.chunkText(text)
         XCTAssertEqual(chunks.count, 2)
-        XCTAssertEqual(chunks[0].count, 3890)
+        XCTAssertEqual(chunks[0].count, 19890)
     }
 
     // MARK: Direct-DM budget / host / healthy (285 GPT regression)
@@ -497,8 +497,8 @@ final class WebSeatTests: XCTestCase {
             var keys: [String] = []
         }
         struct Jitter: Error {}
-        // Real chunker: a 4000-char detail makes 2 chunks.
-        let longDetail = String(repeating: "x", count: 4000)
+        // Real chunker: a 20000-char detail makes 2 chunks.
+        let longDetail = String(repeating: "x", count: 20000)
         for path in ["health", "ask"] {
             for mode in ["hang", "throw"] {
                 let pending = DirectDmPending()

@@ -1798,7 +1798,7 @@ class LocalChannelService(
 
     companion object {
         const val DEFAULT_CHANNEL_NAME: String = "本地频道"
-        const val MAX_POST_CHARS: Int = 4000
+        const val MAX_POST_CHARS: Int = 20000
         const val WEBHOOK_PATH_PREFIX: String = "/api/open/v1/channel-webhooks/"
         const val MAX_WEBHOOK_BODY_BYTES: Int = 65_536
         const val SUPERVISION_STALL_SECONDS: Double = 900.0

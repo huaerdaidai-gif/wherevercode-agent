@@ -467,7 +467,7 @@ class UrlConnectionPlatformHttpClient(
  * 永不进请求体、日志与错误消息。
  *
  * 参数口径（与平台 `wherevercode_server.py` / C1 契约对齐）：
- * - `agent_channel_post`：`channel_id` + `text`（最长 4000 字）+
+ * - `agent_channel_post`：`channel_id` + `text`（最长 20000 字）+
  *   可选 `reply_to` + 可选 `mentions`（结构化收件人 Agent id 数组）。
  *   三态语义与接收侧 `WebSeatGate.shouldRespond` 严格一致：
  *   - 缺省/`null`：不传 `mentions` 字段，走旧正文 `@Name` 文本轨（未知收件人 id 时保持不回归）；

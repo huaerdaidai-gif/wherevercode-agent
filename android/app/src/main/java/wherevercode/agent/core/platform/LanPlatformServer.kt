@@ -24,7 +24,7 @@ import wherevercode.agent.core.mcp.encodeWsFrame
  * 挂到局域网——同网设备用现成的平台客户端（PlatformChannelMcpTransport
  * ＋ ChannelWsClient）连进来，就是多了一位普通成员，全功能不依赖
  * 公网。这里只做三件事：HTTP 上的 MCP tools/call、WS 订阅推送、
- * 令牌鉴权（[LanTokenRegistry]）；一切频道语义（成员门禁、4000 字、
+ * 令牌鉴权（[LanTokenRegistry]）；一切频道语义（成员门禁、20000 字、
  * 幂等、角色保护）仍由账本 dispatch 执行，本类不复制规则。
  *
  * 结构与 [wherevercode.agent.core.dispatch.McpDispatchHttpServer]

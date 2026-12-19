@@ -2280,7 +2280,7 @@ class WebSeatEngine(
                 val generated = answer
                 if (generated == null) {
                     // Chunked explicit notice: never truncated by
-                    // the 4000-char post limit, posted in-window.
+                    // the 20000-char post limit, posted in-window.
                     DirectDmAskOutcome.Failure(
                         (lastError?.message ?: "网页席位无回复") +
                             "\n[DM trace] seat=${seat.effectivePlatformAgentId}" +

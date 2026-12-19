@@ -1386,7 +1386,7 @@ public final class WebSeatEngine: ObservableObject {
                 await recordVerificationGates(seat, marks: marks, session: seatSession)
                 guard let answer else {
                     // Explicit failure, chunked so it is never
-                    // truncated by the 4000-char post limit, and
+                    // truncated by the 20000-char post limit, and
                     // with the phase/health message
                     // (localizedDescription dropped both).
                     let detail = (lastError as? WebSeatError)?.message
@@ -1427,8 +1427,8 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     /// Split an over-long reply into channel-sized chunks
-    /// (server limit 4000; keep headroom).
-    public nonisolated static func chunkText(_ text: String, limit: Int = 3900) -> [String] {
+    /// (server limit 20000; keep headroom).
+    public nonisolated static func chunkText(_ text: String, limit: Int = 19900) -> [String] {
         guard text.count > limit else { return [text] }
         var chunks: [String] = []
         var rest = Substring(text)
