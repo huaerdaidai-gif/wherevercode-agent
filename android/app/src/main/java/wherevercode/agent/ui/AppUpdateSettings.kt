@@ -266,6 +266,10 @@ class AppUpdateSettings(
             pendingInstallFile = null
             setStatus(e.message ?: "更新包不兼容，未安装。")
             refreshButtons()
+        } catch (e: Exception) {
+            // 打开安装器失败（如无可用安装器）：明确未安装，不崩、不假成功。
+            setStatus(AppUpdateGovernance.installFailureStatus(e))
+            refreshButtons()
         }
     }
 
@@ -318,15 +322,19 @@ class AppUpdateSettings(
         setStatus("正在断开 Google Drive…")
         refreshButtons()
         Thread {
-            try {
+            val failure = try {
                 runBlocking { auth.signOut() }
-            } catch (_: Exception) {
+                null
+            } catch (e: Exception) {
+                e
             }
             activity.runOnUiThread {
                 busy = false
-                pendingRemote = null
-                pendingInstallFile = null
-                setStatus("已断开 Google Drive。")
+                if (failure == null) {
+                    pendingRemote = null
+                    pendingInstallFile = null
+                }
+                setStatus(AppUpdateGovernance.signOutStatus(failure))
                 refreshButtons()
             }
         }.start()
@@ -352,6 +360,7 @@ class AppUpdateSettings(
                 val value = input.text.toString().trim()
                 if (value.isEmpty()) {
                     prefs.edit().remove(KEY_CLIENT_ID).apply()
+                    pendingRemote = null
                     refreshStatus()
                     return@setPositiveButton
                 }
@@ -396,12 +405,14 @@ class AppUpdateSettings(
             .setPositiveButton("保存") { _, _ ->
                 val value = input.text.toString().trim()
                 if (value.isEmpty()) {
-                    try {
+                    val failure = try {
                         auth.clearClientSecret()
-                    } catch (_: Exception) {
+                        null
+                    } catch (e: Exception) {
+                        e
                     }
                     refreshStatus()
-                    note("已清除 Google OAuth 客户端密钥。")
+                    note(AppUpdateGovernance.clearSecretNote(failure))
                     return@setPositiveButton
                 }
                 if (!value.startsWith("GOCSPX-")) {
@@ -429,7 +440,7 @@ class AppUpdateSettings(
         when {
             !driveConfigured -> {
                 if (pendingRemote == null) {
-                    setStatus("更新源：GitHub Releases（公开）。点“检查更新”。")
+                    setStatus(AppUpdateGovernance.githubModeStatus(driveConfigured) ?: "")
                 }
             }
             id.isBlank() -> {
@@ -469,10 +480,17 @@ class AppUpdateSettings(
             pendingInstallFile != null -> "安装更新包"
             else -> "下载并安装"
         }
-        buttonDriveSignIn.visibility = if (signedIn) View.GONE else View.VISIBLE
+        // GitHub 更新源模式不用 Drive：登录/断开/客户端配置行全部隐藏，
+        // 不把无关路径展示成可用入口。
+        val driveVisible = AppUpdateGovernance.driveControlsVisible(driveConfigured)
+        driveClientIdRow.visibility = if (driveVisible) View.VISIBLE else View.GONE
+        driveClientSecretRow.visibility = if (driveVisible) View.VISIBLE else View.GONE
+        buttonDriveSignIn.visibility =
+            if (driveVisible && !signedIn) View.VISIBLE else View.GONE
         buttonDriveSignIn.isEnabled = !busy && id.isNotBlank()
         buttonDriveSignIn.text = if (driveSigningIn) "取消登录" else "连接 Google Drive"
-        buttonDriveSignOut.visibility = if (signedIn) View.VISIBLE else View.GONE
+        buttonDriveSignOut.visibility =
+            if (driveVisible && signedIn) View.VISIBLE else View.GONE
         buttonDriveSignOut.isEnabled = !busy
     }
 

@@ -130,13 +130,21 @@ class SettingsHomeControllerTest {
         assertEquals("settings_voice", rec.screen)
         clickRow(c.root, "消息与通知")
         assertEquals("notifications", rec.screen)
-        // 未实现：点开只给待开发提示，不路由到假页面。
-        for (title in listOf("备份与恢复", "长期记忆", "项目上下文规则", "Agent 偏好与技能")) {
+        // 未实现：点开只给逐行待开发说明（写清不会发生什么），不路由到假页面。
+        val expectedTodo = mapOf(
+            "备份与恢复" to "【待开发】备份与恢复尚未开发：当前不会备份或恢复任何数据，请勿依赖此入口保存资料。",
+            "长期记忆" to "【待开发】长期记忆尚未开发：当前不会在此保存或读取长期记忆。",
+            "项目上下文规则" to "【待开发】项目上下文规则尚未开发：当前不会在此设置任何规则，也不会对项目生效。",
+            "Agent 偏好与技能" to "【待开发】Agent 偏好与技能尚未开发：当前不会在此保存偏好，也不会启用任何技能。",
+        )
+        for ((title, message) in expectedTodo) {
             rec.todo = null
             rec.screen = null
+            rec.section = null
             clickRow(c.root, title)
-            assertEquals(title, rec.todo)
+            assertEquals(message, rec.todo)
             assertEquals(null, rec.screen)
+            assertEquals(null, rec.section)
         }
         // 四行待开发徽标，且这四行不带可进入箭头（其余行箭头照旧）。
         val texts = allTexts(c.root)
