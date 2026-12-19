@@ -248,4 +248,29 @@ final class SettingsKeychainTests: XCTestCase {
         XCTAssertTrue(supervisedNoApprovalResult)
         XCTAssertEqual(supervisedNoApproval.items.count, 0)
     }
+
+    func testSettingsBackupRestoreValidation() throws {
+        let suite = "wherevercode.agent.tests.\(UUID().uuidString)"
+        let d = UserDefaults(suiteName: suite)!
+        defer { d.removePersistentDomain(forName: suite) }
+        d.set("old", forKey: "settings.projectContextRules")
+        // 合法恢复
+        XCTAssertEqual(try SettingsBackup.restore(jsonText: "{\"settings.projectContextRules\":\"new\",\"settings.handAutoSync\":true}", defaults: d), 2)
+        XCTAssertEqual(d.string(forKey: "settings.projectContextRules"), "new")
+        XCTAssertTrue(d.bool(forKey: "settings.handAutoSync"))
+        // 自主度全权开关不进备份白名单：粘贴 JSON 不能静默开启，且不部分写入。
+        XCTAssertThrowsError(try SettingsBackup.restore(jsonText: "{\"settings.projectContextRules\":\"partial\",\"settings.autonomyFull\":true}", defaults: d))
+        XCTAssertEqual(d.string(forKey: "settings.projectContextRules"), "new")
+        XCTAssertFalse(d.bool(forKey: "settings.autonomyFull"))
+        // NSNull / 错型 / 未知键 / 数字冒充 bool：全部拒绝且不部分写入
+        for bad in ["{\"settings.projectContextRules\":null}",
+                    "{\"settings.projectContextRules\":123}",
+                    "{\"settings.handAutoSync\":\"yes\"}",
+                    "{\"settings.handAutoSync\":1}",
+                    "{\"settings.unknown\":\"x\",\"settings.projectContextRules\":\"partial\"}",
+                    "not json", "{}"] {
+            XCTAssertThrowsError(try SettingsBackup.restore(jsonText: bad, defaults: d), bad)
+            XCTAssertEqual(d.string(forKey: "settings.projectContextRules"), "new", bad)
+        }
+    }
 }
