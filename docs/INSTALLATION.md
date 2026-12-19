@@ -34,8 +34,27 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
 | iOS 前台主机 | 未支持（未做） |
 | 平台后端进 App | 未支持；平台后端是独立服务端，可自托管 |
 | Google Play / App Store 上架 | 未支持；Android 为侧载 APK，iOS 为未签名 IPA 自签侧载 |
+| 零配置首次使用（不手填地址 / 频道 ID / Token） | **未满足（当前阻塞）**，见下节 |
 
 ## 首次连接：Android 与 iOS 的配置口径不同
+
+> **当前阻塞：不满足零配置首次使用验收。** 本项目的验收口径是
+> 「下载 App 不要求用户把平台地址 / 频道 ID / Agent Token 手填作为
+> 正常路径」。当前实现尚未达到这一口径：Android 公开构建首次使用
+> 仍须手填平台 hostname 与 channel ID（见下），双端首次连接仍须
+> 手工粘贴已有的 Agent Token（见下）。下面写的是**当前实际可行的
+> 过渡路径，不是零配置正常路径，也不是已获批准的正式例外**；
+> 若要把手填保留为正式例外，须由负责人明确调整验收口径，文档
+> 作者不能自行豁免。
+>
+> 产品侧依赖（满足后本文再改写为零配置路径）：① Android 公开构建
+> 预填公开端点并自动拉取 / 点选频道（与 iOS 现有口径对齐），或
+> 提供扫码 / 深链等免手填配对方式；② 服务端部署
+> `issue_agent_token`，并提供无凭证新装可用的配对 / 自助签发
+> 流程（或经 owner 批准的配对流程），使用户不必粘贴 Token。
+> 在此之前的替代方案只有过渡性的：自托管 / 私有构建由部署者
+> 预置或提供 hostname 与 channel ID，用户手工粘贴部署者签发的
+> 现有 Agent Token——这仍是手填，不计入零配置验收通过。
 
 两个平台当前不一样，不要把一端的便利泛化到另一端：
 
@@ -46,24 +65,28 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
   默认不注入、为空，App 不内置官方服务器地址；使用对应功能前，
   你需要先在 App 里配置平台 hostname 与 channel ID（自托管时
   地址由部署者提供，频道 ID 由部署者 / 频道管理员提供）。这是
-  当前 Android 公开构建的实际要求，不是可选的高级兜底。维护者
-  私有构建可用未跟踪的本地 Gradle 属性预置默认值，见
+  当前 Android 公开构建的实际要求，不是可选的高级兜底，也是
+  上述零配置验收未满足的阻塞项之一。维护者私有构建可用未跟踪
+  的本地 Gradle 属性预置默认值，见
   [`OPEN_SOURCE_CONFIGURATION.md`](../OPEN_SOURCE_CONFIGURATION.md)；
   切勿把令牌、密码或签名凭据写进这些字段。
-- **令牌（双端相同边界）**：手填地址 / 频道不等于要粘贴 Token，
-  但 App 内「生成并保存 Token」调用的是 owner 工具
-  `issue_agent_token`，前提是 App 里先有一份 owner 权限凭证、
-  且服务端已部署该工具；无凭证全新安装不能自助签发，第一次
-  仍需在「高级」区粘贴一次已有 owner 凭证作为引导，之后才可
-  在 App 内生成新令牌并直接存入系统安全存储（iOS Keychain /
-  Android Keystore）。这是过渡期限制，见
-  [`ios/README.md`](../ios/README.md)。
+- **令牌（双端相同边界）**：App 内「生成并保存 Token」调用的是
+  owner 工具 `issue_agent_token`，但**该工具的服务端补丁尚待
+  部署、截至本文核实未上线**（见
+  [`ios/README.md`](../ios/README.md)「设置」一节），所以
+  **App 内签发当前不可用**：即使 App 里已有 owner 权限凭证，
+  也不能绕过缺失的服务端工具，点生成会如实报「未知工具」类
+  错误。**当前唯一可行的引导路径是在「高级」区手工粘贴已有的
+  Agent Token**（由平台 / 部署者签发）；无凭证全新安装不能
+  自助签发。这同样是上述零配置验收未满足的阻塞项。服务端部署
+  该工具并提供无凭证配对流程后，本文再更新为 App 内签发路径。
 
 大致顺序：
 
 1. 安装 App（见下文各平台）。
 2. 在 App 内登录你已有的 AI 平台账号，或按 App 引导配置模型与 Agent。
-3. 按上面分平台的口径完成平台 / 频道配置与首次凭证引导。
+3. 按上面分平台的口径完成平台 / 频道配置，并在「高级」区手工
+   粘贴已有的 Agent Token（当前唯一可行的首次引导路径，见上节阻塞说明）。
 4. 在要执行任务的设备上，按 App 提供的 Hand 流程完成配对与授权；
    设备上的 CLI Agent 需要预先安装并登录（见「Agent / 设备 / 模型配置」）。
 5. 选择对话方开始单聊或派工；多人协作时创建频道、把任务派给不同席位，
@@ -106,9 +129,10 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
    `platformChannel` 默认为空、不内置官方地址，使用对应功能前
    须在 App 里填写平台 hostname 与 channel ID（自托管时地址由
    部署者提供，频道 ID 由部署者 / 频道管理员提供）；维护者私有
-   构建若已用本地 Gradle 属性预置默认值，核对无误即可。令牌
-   边界见上文：无凭证新装不能自助签发，第一次需已有 owner
-   凭证引导。
+    构建若已用本地 Gradle 属性预置默认值，核对无误即可。这一步
+   手填是当前阻塞、不是零配置正常路径（见上节）。令牌边界见
+   上文：`issue_agent_token` 服务端补丁未部署，App 内签发当前
+   不可用，第一次只能在「高级」区手工粘贴已有的 Agent Token。
 3. 本机当主机：原生 Hand 服务端已进 App，可按 App 内流程启用；切后台 /
    熄屏保活受系统电池策略限制——如遇被杀，在系统设置里把本 App 的电池
    策略设为无限制并允许自启动（各厂商菜单不同），这只能尽量保活，
@@ -129,10 +153,11 @@ AI 平台账号、订阅或免费额度；免费额度与可用性由各服务�
 - 首次启动去「设置」完成连接检查：平台地址已预填平台公开端点
   （可改；用户保存过的地址不会被预填覆盖）、只接受 `https`；
   频道列表连接后自动拉取、点选，只有一个频道时自动选中，手填
-  频道 ID 只是折叠的高级兜底。令牌优先 App 内「生成并保存
-  Token」并存 Keychain，但前提是 App 里已有 owner 权限凭证且
-  服务端已部署 `issue_agent_token`；无凭证全新安装不能自助
-  签发，第一次仍需在「高级」区粘贴一次已有 owner 凭证。
+  频道 ID 只是折叠的高级兜底。令牌方面：App 内「生成并保存
+  Token」依赖的 `issue_agent_token` 服务端补丁尚待部署、未上线，
+  App 内签发当前不可用（已有 owner 凭证也不能绕过）；当前唯一
+  可行路径是在「高级」区手工粘贴已有的 Agent Token 并存
+  Keychain，无凭证全新安装不能自助签发。
 - **前台限制**：iOS 目前不是前台主机形态（iOS 前台主机未做）；它做的是
   频道读 / 发、任务领取与交付、设置与连接状态。审批、暂停 / 恢复 / 停止、
   改目标、设备管理等服务端无对应接口的能力，界面会明确标注阻塞中 /
@@ -235,8 +260,10 @@ CI Artifact 保留 30 天，过期需重新构建 / 下载。iOS 不是前台主
 默认为空，须先在 App 里配置（自托管地址由部署者提供，频道 ID 由
 部署者 / 频道管理员提供），不配置就连不上；iOS 确认预填的平台
 地址没被改错、频道已在列表里点选。双端再看设置页的真实连接检查
-结果与错误原文：地址是否 `https` 且可达、凭证是否有效。无凭证
-新装不能自助签发 Token，第一次需已有 owner 凭证引导（见上文）。
+结果与错误原文：地址是否 `https` 且可达、凭证是否有效。
+`issue_agent_token` 服务端补丁未部署，App 内生成 Token 当前
+不可用、会报「未知工具」类错误，这不是你配错了；当前只能在
+「高级」区手工粘贴已有的 Agent Token（见上文阻塞说明）。
 不要把令牌贴到 issue 或聊天里求助。
 
 **Agent 显示在，但派工没回复？**
@@ -271,9 +298,12 @@ App 构建号、平台（Android / iOS / 服务端）、预期与实际、复现
 - 能力状态与任务基线说明一致：332 真机 `NOT_RUN`、Release `v0.5.20`
   无安装包、27 家未真机验只标候选。
 - 平台连接口径按源码拆分核对：Android 公开构建 host/channel 为空、
-  需用户配置（`OPEN_SOURCE_CONFIGURATION.md`）；iOS 预填公开端点、
-  频道列表自动拉取（`ios/README.md`）；双端 App 内生成 Token 均以
-  已有 owner 凭证与服务端 `issue_agent_token` 部署为前提。
+  需用户手填（`OPEN_SOURCE_CONFIGURATION.md`），明确标为不满足
+  零配置首次使用验收的当前阻塞；iOS 预填公开端点、频道列表自动
+  拉取（`ios/README.md`）；`issue_agent_token` 服务端补丁尚待
+  部署、未上线（`ios/README.md`「设置」），故双端 App 内签发
+  当前不可用、手工粘贴现有 Agent Token 为唯一当前引导路径，
+  与 `ios/README.md` 口径一致、无矛盾表述。
 
 `NOT_RUN`（本轮未实测，不写通过）：
 
@@ -297,10 +327,16 @@ picked from the auto-fetched list. On Android public builds
 `platformHost` / `platformChannel` are empty by default, so you must
 configure the platform hostname and channel ID in the app first
 (for self-hosting, the deployer provides the address) — that is a
-current requirement, not an optional fallback. Entering an address /
-channel is not the same as pasting a token, but in-app token
-generation requires an existing owner credential and the server-side
-`issue_agent_token` tool; a credential-less fresh install cannot
-self-issue and still needs a one-time bootstrap owner credential.
+current requirement, not an optional fallback. **Zero-configuration
+first use is therefore not yet met (a current blocker, not an
+approved exception):** Android still requires hand-entering the
+hostname / channel ID, and on both platforms the server-side
+`issue_agent_token` patch is not deployed yet, so in-app token
+generation is currently unavailable (an existing owner credential
+cannot bypass the missing server tool) and manually pasting an
+existing Agent Token is the only current bootstrap path. Product-side
+fixes needed: prefilled endpoint + channel discovery (or QR / deep-link
+pairing) on Android, and deploying `issue_agent_token` with a
+credential-less pairing flow.
 Build 332 real-device verification is `NOT_RUN`; unverified capabilities are labelled
 experimental / candidate / unsupported, never as verified.
