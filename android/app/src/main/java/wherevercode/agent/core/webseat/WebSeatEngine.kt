@@ -10,6 +10,8 @@
 package wherevercode.agent.core.webseat
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.os.Build
 import android.util.Log
 import android.view.KeyEvent
 import android.webkit.WebView
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
@@ -108,6 +111,10 @@ class WebSeatSession(
     // so NAV/TYPE/EXTRACT must never interleave or they would
     // overwrite each other's navigation/composer/reply.
     private val askMutex = Mutex()
+    // Ask-phase screen-off keep-alive gate (AskKeepAlivePolicy):
+    // periodic wake runs only inside an ask, never idle, and
+    // stopDuty latches it shut (see withAskKeepAlive).
+    private val askKeepAliveGate = AskKeepAliveGate()
     // 328 ownership: exact text of an ask that failed before
     // send-confirm. Only this draft may auto-clear; null =
     // unknown ownership, never clear (user draft protection).
@@ -124,7 +131,45 @@ class WebSeatSession(
             javaScriptEnabled = true
             domStorageEnabled = true
         }
-        created.webViewClient = WebViewClient()
+        // Renderer priority (API 26+; minSdk is 26, guard kept
+        // explicit): an occluded/screen-off seat renderer must
+        // not be treated as expendable while it owes a reply.
+        // waivedWhenNotVisible=false: priority is not waived
+        // just because the host container is not visible.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            created.setRendererPriorityPolicy(
+                WebView.RENDERER_PRIORITY_IMPORTANT, false)
+        }
+        // Default WebViewClient behaviour preserved (no URL
+        // interception changes); the overrides only re-apply
+        // the visibility shim, which is a defineProperty on
+        // the current document and is lost on every NAV to a
+        // new document (339: ask froze screen-off after NAV).
+        // onPageStarted covers the new document early,
+        // onPageFinished once it has settled, and
+        // doUpdateVisitedHistory covers SPA history pushes
+        // (Gemini /app, ChatGPT conversation) that swap the
+        // document state without a full page load.
+        created.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(
+                view: WebView, url: String?, favicon: Bitmap?,
+            ) {
+                super.onPageStarted(view, url, favicon)
+                wakeOnMain(view)
+            }
+
+            override fun onPageFinished(view: WebView, url: String?) {
+                super.onPageFinished(view, url)
+                wakeOnMain(view)
+            }
+
+            override fun doUpdateVisitedHistory(
+                view: WebView, url: String?, isReload: Boolean,
+            ) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                wakeOnMain(view)
+            }
+        }
         webViewRef = created
         host.attachBackground(created)
         // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
@@ -146,6 +191,72 @@ class WebSeatSession(
      *  本站页面（含 conversation）绝不导航。探测与首次加载分离。 */
     // needsInitialLoad 见下方 companion object。
 
+    /**
+     * Wake one WebView on the main thread: resume the view and
+     * its JS timers, tell it the network is available (a
+     * screen-off renderer may otherwise defer fetches), and
+     * re-apply the visibility shim to the current document.
+     * Best-effort: a destroyed/frozen renderer must not throw
+     * into callers — the eval timeouts stay the failure judge
+     * and the full error goes to the log, never truncated.
+     * Uses evaluateJavascript directly, so eval pre-wake can
+     * never recurse into itself.
+     */
+    private fun wakeOnMain(view: WebView) {
+        try {
+            view.onResume()
+            view.resumeTimers()
+            view.setNetworkAvailable(true)
+            view.evaluateJavascript(WEB_SEAT_WAKE_SCRIPT, null)
+        } catch (e: Exception) {
+            Log.w(TAG, "wakeOnMain failed: " +
+                "${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
+    /** Duty stopped: latch the ask keep-alive gate shut so a
+     *  mid-ask duty stop ends periodic waking. Never creates
+     *  a WebView and never restarts duty/poll/heartbeat. */
+    fun onDutyStopped() {
+        askKeepAliveGate.stopDuty()
+    }
+
+    /**
+     * Run one ask with periodic screen-off keep-alive
+     * (AskKeepAlivePolicy, 2 s): NAV through EXTRACT the
+     * existing WebView is re-woken so page JS keeps executing
+     * with the screen off. Both ask paths (Claude ask and
+     * site askGeneric/askSiteLocked) funnel through here
+     * inside askMutex, so there is exactly one keep-alive
+     * loop per ask. The loop is a child of this scope: ask
+     * success, failure and cancellation all end it (finally
+     * closes the gate and cancels the job; coroutineScope
+     * does not return until the child is done), so no
+     * coroutine leaks past the ask.
+     */
+    private suspend fun <T> withAskKeepAlive(
+        block: suspend () -> T,
+    ): T = coroutineScope {
+        askKeepAliveGate.beginAsk()
+        val keepAlive = launch {
+            runAskKeepAliveLoop(
+                shouldWake = {
+                    askKeepAliveGate.shouldWake(
+                        hasExistingWebView = existingWebView() != null)
+                },
+                wake = { wakeWebView() },
+                sleep = { delay(it) },
+                onDiagnostic = { Log.w(TAG, it) },
+            )
+        }
+        try {
+            block()
+        } finally {
+            askKeepAliveGate.endAsk()
+            keepAlive.cancel()
+        }
+    }
+
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
         // 永不触发：加 10 秒超时，让调用方拿到 null 走重试，而不是
@@ -153,6 +264,15 @@ class WebSeatSession(
         val raw = withTimeoutOrNull(10_000) {
             withContext(Dispatchers.Main) {
                 val view = webViewOnMain()
+                // Pre-wake every eval (insert/send/confirm/
+                // extract/health/probe alike): re-apply the
+                // visibility shim to the current document and
+                // resume timers before the script runs, so a
+                // screen-off renderer is never asked to execute
+                // while frozen. Wake script is queued first on
+                // the same JS queue; wakeOnMain evaluates
+                // directly, so this cannot recurse.
+                wakeOnMain(view)
                 suspendCancellableCoroutine<String?> { cont ->
                     view.evaluateJavascript(script) { value ->
                         if (cont.isActive) cont.resume(value)
@@ -172,6 +292,15 @@ class WebSeatSession(
         val raw = withTimeoutOrNull(10_000) {
             withContext(Dispatchers.Main) {
                 val view = webViewOnMain()
+                // Pre-wake every eval (insert/send/confirm/
+                // extract/health/probe alike): re-apply the
+                // visibility shim to the current document and
+                // resume timers before the script runs, so a
+                // screen-off renderer is never asked to execute
+                // while frozen. Wake script is queued first on
+                // the same JS queue; wakeOnMain evaluates
+                // directly, so this cannot recurse.
+                wakeOnMain(view)
                 suspendCancellableCoroutine<String?> { cont ->
                     view.evaluateJavascript(script) { value ->
                         if (cont.isActive) cont.resume(value)
@@ -234,10 +363,10 @@ class WebSeatSession(
      */
     suspend fun wakeWebView() {
         withContext(Dispatchers.Main) {
+            // Existing WebView only: waking must never create
+            // one (that would pull a resting seat back up).
             val view = existingWebView() ?: return@withContext
-            view.onResume()
-            view.resumeTimers()
-            view.evaluateJavascript(WEB_SEAT_WAKE_SCRIPT, null)
+            wakeOnMain(view)
         }
     }
 
@@ -564,6 +693,15 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): Pair<String, String> = askMutex.withLock {
+        withAskKeepAlive { askLocked(question, target, onSubmitted, marks) }
+    }
+
+    private suspend fun askLocked(
+        question: String,
+        target: String,
+        onSubmitted: (suspend () -> Unit)? = null,
+        marks: GenericAskMarks? = null,
+    ): Pair<String, String> {
         val target = WebSeatVerifyPolicy.effectiveTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
@@ -582,9 +720,7 @@ class WebSeatSession(
             // NAV：唤醒后台 WebView（渲染进程可能被系统降频/冻结），
             // 给旧文档打导航标记，再加载目标页。
             withContext(Dispatchers.Main) {
-                val view = webViewOnMain()
-                view.onResume()
-                view.resumeTimers()
+                wakeOnMain(webViewOnMain())
             }
             val navStamp = navigateForAsk(target, want)
             trace("navigation done want=$want")
@@ -806,9 +942,11 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): GenericAskOutcome = askMutex.withLock {
-        askSiteLocked(question,
-            WebSeatVerifyPolicy.effectiveTarget(target),
-            onSubmitted, marks)
+        withAskKeepAlive {
+            askSiteLocked(question,
+                WebSeatVerifyPolicy.effectiveTarget(target),
+                onSubmitted, marks)
+        }
     }
 
     private suspend fun askSiteLocked(
@@ -821,9 +959,7 @@ class WebSeatSession(
         var phase = "NAV"
         try {
             withContext(Dispatchers.Main) {
-                val view = webViewOnMain()
-                view.onResume()
-                view.resumeTimers()
+                wakeOnMain(webViewOnMain())
             }
             val navStamp = navigateForAsk(target, want)
 
@@ -1338,6 +1474,10 @@ class WebSeatEngine(
      */
     fun stopDuty() {
         dutyLifecycle.stopDuty()
+        // Latch every existing session's ask keep-alive gate
+        // shut: a mid-ask duty stop ends periodic waking and
+        // the wake loop can never pull duty back up.
+        sessions.values.forEach { it.onDutyStopped() }
         if (dutyEngine === this) dutyEngine = null
         running = false
         loops.values.forEach { it.cancel() }
