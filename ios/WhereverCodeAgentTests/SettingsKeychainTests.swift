@@ -210,11 +210,42 @@ final class SettingsKeychainTests: XCTestCase {
             XCTAssertEqual(store.items.count, 1, tool)
             XCTAssertFalse(store.auditTrail.contains { $0.contains("AUTO-APPROVED") }, tool)
         }
-        // 监督模式不回归：不自动批准、入队待确认（原语义不变）
+        // 全权模式白名单先于 requiresApproval=false：未登记/高风险/
+        // 未知工具即使被调用方标记无需审批，也一律入队人工确认，
+        // 不得绕过白名单自动放行（实际审批执行路径负向测试）。
+        for tool in ["list_github_files", "read_github_file", "ask_user",
+                     "run_command", "write_file", "file.delete",
+                     "token.issue", "unknown_extension_tool",
+                     "read_file_backup", "READ_FILE"] {
+            let store = InteractiveApprovalStore()
+            let result = await store.requestApproval(
+                action: BrainAction(tool: tool, requiresApproval: false, idempotencyKey: "k-false-\(tool)"))
+            XCTAssertFalse(result, tool)
+            XCTAssertEqual(store.items.count, 1, tool)
+            XCTAssertFalse(store.auditTrail.contains { $0.contains("AUTO-APPROVED") }, tool)
+            XCTAssertTrue(store.auditTrail.contains { $0.contains("manual-approval-required") }, tool)
+        }
+        // 全权模式白名单内工具：requiresApproval 为 true/false 均自动
+        // 批准、不入队（白名单是唯一自动放行口）。
+        for requiresApproval in [true, false] {
+            let store = InteractiveApprovalStore()
+            let result = await store.requestApproval(
+                action: BrainAction(tool: "list_tasks", requiresApproval: requiresApproval, idempotencyKey: "k-allow-\(requiresApproval)"))
+            XCTAssertTrue(result)
+            XCTAssertEqual(store.items.count, 0)
+            XCTAssertTrue(store.auditTrail.contains { $0.contains("AUTO-APPROVED") })
+        }
+        // 监督模式不回归：需审批动作不自动批准、入队待确认；
+        // 调用方标记无需审批的动作保持原语义直接放行、不入队。
         UserDefaults.standard.set(false, forKey: key)
         let supervisedAgain = InteractiveApprovalStore()
         let supervisedAgainResult = await supervisedAgain.requestApproval(action: action)
         XCTAssertFalse(supervisedAgainResult)
         XCTAssertEqual(supervisedAgain.items.count, 1)
+        let supervisedNoApproval = InteractiveApprovalStore()
+        let supervisedNoApprovalResult = await supervisedNoApproval.requestApproval(
+            action: BrainAction(tool: "unknown_extension_tool", requiresApproval: false, idempotencyKey: "k-supervised-false"))
+        XCTAssertTrue(supervisedNoApprovalResult)
+        XCTAssertEqual(supervisedNoApproval.items.count, 0)
     }
 }

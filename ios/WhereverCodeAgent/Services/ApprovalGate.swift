@@ -114,9 +114,10 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
     }
 
     public func requestApproval(action: BrainAction) async -> Bool {
-        guard action.requiresApproval else { return true }
-        // 自主度策略进入执行决策：全权模式只自动批准白名单内低风险
-        // 工具；高风险操作不可绕过，一律入队等用户确认并记审计。
+        // 自主度策略进入执行决策：全权模式下白名单是实际执行门禁，
+        // 必须先于调用方的 requiresApproval 标记判定。白名单外工具
+        // 即使被标记 requiresApproval=false，也一律入队等用户确认，
+        // 不得绕过白名单；高风险操作同样不可绕过并记审计。
         if AutonomyPolicy.shouldAutoApprove() {
             if AutonomyPolicy.isAutoApprovable(tool: action.tool) {
                 recordAudit("[AUTO-APPROVED autonomyFull] \(action.tool) (key=\(action.idempotencyKey))")
@@ -124,7 +125,12 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
             }
             let reason = AutonomyPolicy.isHighRisk(tool: action.tool) ? "HIGH-RISK" : "NOT-ALLOWLISTED"
             recordAudit("[\(reason) manual-approval-required] \(action.tool) (key=\(action.idempotencyKey))")
+            enqueue(action)
+            return false
         }
+        // 监督模式保持原语义：调用方标记无需审批的动作直接放行，
+        // 需审批的动作入队等用户确认，不自动批准。
+        guard action.requiresApproval else { return true }
         enqueue(action)
         return false
     }
