@@ -22,7 +22,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -904,12 +907,59 @@ class WebSeatEngine(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<String, WebSeatSession>()
     private val loops = mutableMapOf<String, Job>()
+    // Independent 15 s heartbeat per seat (SeatHeartbeat.kt):
+    // decoupled from the poll/answer loop so a long answering
+    // round can never starve freshness past the 45 s line.
+    private val heartbeatJobs = mutableMapOf<String, Job>()
+    val heartbeatTrackers = mutableMapOf<String, SeatHeartbeatTracker>()
+    /** Last explicit heartbeat diagnostic per seat (never silent). */
+    val heartbeatDiagnostics = mutableMapOf<String, String>()
     private val runtimes = mutableMapOf<String, SeatRuntime>()
 
     val statuses = mutableMapOf<String, WebSeatStatus>()
     /** Login health apart from duty status (needsVerify != unhealthy). */
     private val loggedInSeats = mutableSetOf<String>()
     var onStatusesChanged: (() -> Unit)? = null
+
+    /**
+     * Duty vs host-foreground lifecycle (SeatHeartbeat.kt): the
+     * heartbeat is owned by duty + the foreground service, not by
+     * the Activity. Backgrounding the host pauses only the
+     * WebView poll loop; [stopDuty] ends the heartbeat.
+     */
+    private val dutyLifecycle = SeatDutyLifecycle()
+
+    val dutyActive: Boolean get() = dutyLifecycle.dutyActive
+    val hostForeground: Boolean get() = dutyLifecycle.hostForeground
+
+    companion object {
+        /**
+         * The engine currently on duty, so the foreground service
+         * (AgentService.onDestroy) can stop duty heartbeat and
+         * report resting before releasing its wake lock, without
+         * the Activity being alive. Registered in [start],
+         * unregistered in [stopDuty].
+         */
+        @Volatile
+        private var dutyEngine: WebSeatEngine? = null
+
+        private const val FINAL_HEARTBEAT_TIMEOUT_MS = 3_000L
+
+        fun stopDutyFromService() {
+            dutyEngine?.stopDuty()
+        }
+
+        /** True only while an enabled, tokened seat is on duty. */
+        fun hasDutySeatFromService(): Boolean {
+            val engine = dutyEngine ?: return false
+            if (!engine.dutyActive) return false
+            return try {
+                engine.seats().any { it.enabled && engine.store.hasToken(it.seatId) }
+            } catch (t: Throwable) {
+                false
+            }
+        }
+    }
 
     /** 席位详情用：每个席位身份在平台登记的设备实例（按 seatId 分组缓存）。 */
     val instances = mutableMapOf<String, List<PlatformChannelMcpTransport.SeatInstanceInfo>>()
@@ -1073,6 +1123,8 @@ class WebSeatEngine(
     fun start() {
         if (running) return
         running = true
+        dutyLifecycle.onHostForeground()
+        dutyEngine = this
         refreshDriverPackage()
         // 席位是外围功能：状态刷新要碰令牌仓库（Keystore），出任何问题
         // 只降级本功能，绝不能把异常抛进宿主 Activity 的生命周期。
@@ -1105,23 +1157,82 @@ class WebSeatEngine(
         notifyChanged()
     }
 
-    fun stop() {
+    /**
+     * Host Activity went to background (screen off / onPause).
+     * Pause only the poll/answer loops: they need the Activity's
+     * WebView host. The duty heartbeat is plain HTTP transport
+     * with no WebView/main-thread dependency and the foreground
+     * service + wake lock keep process/CPU alive, so it keeps
+     * beating every 15 s and the seat stays online/accepting.
+     * No background/healthy=false report is sent here; that is
+     * [stopDuty]'s job. Resuming is [start], which restarts the
+     * poll loops without duplicating heartbeat jobs.
+     */
+    fun onHostBackground() {
+        dutyLifecycle.onHostBackground()
         running = false
         loops.values.forEach { it.cancel() }
         loops.clear()
+        if (dutyLifecycle.heartbeatShouldRun) {
+            try {
+                for (seat in seats()) {
+                    if (seat.enabled && store.hasToken(seat.seatId)) {
+                        startHeartbeatLoop(seat)
+                    }
+                }
+            } catch (t: Throwable) {
+                // Token store unavailable: heartbeat jobs already
+                // running keep beating; never throw into the host
+                // Activity lifecycle (same rule as start/stop).
+            }
+        }
+        notifyChanged()
+    }
+
+    /**
+     * Legacy host-lifecycle stop (Activity onPause). This must
+     * not end duty: it is exactly [onHostBackground]. Ending
+     * duty is [stopDuty] / [shutdown] / service destroy.
+     */
+    fun stop() {
+        onHostBackground()
+    }
+
+    /**
+     * Stop duty for real: cancel poll and heartbeat loops,
+     * report resting (background/healthy=false/accepting=false)
+     * and unregister from the service registry. The foreground
+     * service releases its wake lock after calling this via
+     * [stopDutyFromService]; per-seat stop is setEnabled(false).
+     */
+    fun stopDuty() {
+        dutyLifecycle.stopDuty()
+        if (dutyEngine === this) dutyEngine = null
+        running = false
+        loops.values.forEach { it.cancel() }
+        loops.clear()
+        heartbeatJobs.values.forEach { it.cancel() }
+        heartbeatJobs.clear()
         // 最后一跳心跳标「后台休眠」：平台在租约内显示后台休眠，
         // 过期后转离线（与 iOS 同口径，不冒充常驻）。
         try {
-            for (seat in seats()) {
-                if (seat.enabled && store.hasToken(seat.seatId)) {
-                    val transport = transportFor(seat)
-                    scope.launch {
-                        runCatching {
-                            transport.seatHeartbeat(
-                                seat.seatId, state = "background",
-                                healthy = false, accepting = false,
-                            )
-                        }
+            val resting = seats().filter { it.enabled && store.hasToken(it.seatId) }
+            if (resting.isNotEmpty()) {
+                // Final resting beat is awaited (bounded) so the
+                // service does not release its wake lock before the
+                // report has had a real chance to leave the device.
+                runBlocking {
+                    withTimeoutOrNull(FINAL_HEARTBEAT_TIMEOUT_MS) {
+                        resting.map { seat ->
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    transportFor(seat).seatHeartbeat(
+                                        seat.seatId, state = "background",
+                                        healthy = false, accepting = false,
+                                    )
+                                }
+                            }
+                        }.awaitAll()
                     }
                 }
             }
@@ -1142,7 +1253,7 @@ class WebSeatEngine(
     }
 
     fun shutdown() {
-        stop()
+        stopDuty()
         scope.cancel()
     }
 
@@ -1424,6 +1535,9 @@ class WebSeatEngine(
             }
         }
         loops.remove(seat.seatId)?.cancel()
+        heartbeatJobs.remove(seat.seatId)?.cancel()
+        heartbeatTrackers.remove(seat.seatId)
+        heartbeatDiagnostics.remove(seat.seatId)
         runtimes.remove(seat.seatId)
         sessions.remove(seat.seatId)?.existingWebView()?.let { host.detach(it) }
         statuses.remove(seat.seatId)
@@ -1438,9 +1552,18 @@ class WebSeatEngine(
         syncAgentRecord(seat)
         if (enabled) {
             refreshStatus(seat)
-            if (running && store.hasToken(seat.seatId)) startLoop(seat)
+            if (running && store.hasToken(seat.seatId)) {
+                startLoop(seat)
+            } else if (dutyLifecycle.heartbeatShouldRun &&
+                store.hasToken(seat.seatId)
+            ) {
+                // Enabled while host is backgrounded: heartbeat
+                // starts now, poll resumes on foreground start().
+                startHeartbeatLoop(seat)
+            }
         } else {
             loops.remove(seat.seatId)?.cancel()
+            heartbeatJobs.remove(seat.seatId)?.cancel()
             statuses[seat.seatId] = WebSeatStatus.OFF
             if (store.hasToken(seat.seatId)) {
                 val transport = transportFor(seat)
@@ -1510,12 +1633,66 @@ class WebSeatEngine(
     }
 
     private fun startLoop(seat: WebSeatRecord) {
+        startHeartbeatLoop(seat)
+        // Poll/answer needs the foreground WebView host; in
+        // background duty only the heartbeat runs (see
+        // onHostBackground). start() on resume re-enters here.
+        if (!dutyLifecycle.pollShouldRun) return
         if (loops.containsKey(seat.seatId)) return
         val runtime = runtimes.getOrPut(seat.seatId) { SeatRuntime() }
         if (runtime.threads.isEmpty()) {
             runtime.threads.putAll(freshSeat(seat).providerThreads)
         }
         loops[seat.seatId] = scope.launch { runSeat(seat, runtime) }
+    }
+
+    private fun heartbeatTracker(seat: WebSeatRecord): SeatHeartbeatTracker =
+        heartbeatTrackers.getOrPut(seat.seatId) { SeatHeartbeatTracker() }
+
+    private suspend fun beatOnce(seat: WebSeatRecord) {
+        val fresh = freshSeat(seat)
+        val healthy = DirectDmPolicy.heartbeatHealthy(
+            loggedInSeats.contains(seat.seatId))
+        transportFor(seat).seatHeartbeat(
+            seat.seatId, state = "online",
+            healthy = healthy,
+            accepting = fresh.verificationReady && healthy,
+        )
+        // Recovered: a stale failure diagnostic must not linger.
+        if (heartbeatDiagnostics.remove(seat.seatId) != null) {
+            notifyChanged()
+        }
+    }
+
+    private fun noteHeartbeatDiagnostic(seat: WebSeatRecord, diagnostic: String) {
+        heartbeatDiagnostics[seat.seatId] = diagnostic
+        Log.w("WebSeatEngine", "seat=${seat.seatId} $diagnostic")
+        notifyChanged()
+    }
+
+    /** Own 15 s loop; failures diagnose + retry, never silent. */
+    private fun startHeartbeatLoop(seat: WebSeatRecord) {
+        if (heartbeatJobs.containsKey(seat.seatId)) return
+        heartbeatJobs[seat.seatId] = scope.launch {
+            runSeatHeartbeatLoop(
+                tracker = heartbeatTracker(seat),
+                nowMs = { System.currentTimeMillis() },
+                sleep = { delay(it) },
+                beat = { beatOnce(seat) },
+                onDiagnostic = { noteHeartbeatDiagnostic(seat, it) },
+            )
+        }
+    }
+
+    /** One extra beat immediately before posting a reply. */
+    private suspend fun beatBeforeReply(seat: WebSeatRecord) {
+        heartbeatBeforeReply(
+            tracker = heartbeatTracker(seat),
+            nowMs = { System.currentTimeMillis() },
+            sleep = { delay(it) },
+            beat = { beatOnce(seat) },
+            onDiagnostic = { noteHeartbeatDiagnostic(seat, it) },
+        )
     }
 
     /**
@@ -1689,19 +1866,9 @@ class WebSeatEngine(
                     }
                 }
             }
-            if (cycle % 8 == 0) {
-                val fresh = freshSeat(seat)
-                val acceptingNow = fresh.verificationReady
-                val healthy = DirectDmPolicy.heartbeatHealthy(
-                    loggedInSeats.contains(seat.seatId))
-                runCatching {
-                    transport.seatHeartbeat(
-                        seat.seatId, state = "online",
-                        healthy = healthy,
-                        accepting = acceptingNow && healthy,
-                    )
-                }
-            }
+            // Heartbeat lives on its own 15 s loop (startHeartbeatLoop);
+            // it must not ride this poll/answer cycle, whose length
+            // varies with channel count and answering time.
             delay(DirectDmPolicy.POLL_INTERVAL_MS)
         }
     }
@@ -1838,6 +2005,7 @@ class WebSeatEngine(
                 }
             },
             postFailure = { index, chunk ->
+                if (index == 0) beatBeforeReply(seat)
                 transport.postMessageEx(
                     channelId = channelId, text = chunk,
                     replyTo = message.id,
@@ -1846,6 +2014,7 @@ class WebSeatEngine(
                 )
             },
             postReply = { index, chunk ->
+                if (index == 0) beatBeforeReply(seat)
                 transport.postMessageEx(
                     channelId = channelId, text = chunk,
                     replyTo = message.id,
@@ -1921,6 +2090,7 @@ class WebSeatEngine(
         // failed retries only the post (same effectKeys, claim
         // fields on chunk 0); the page is never re-asked (326).
         runtime.pendingChannel[message.id]?.let { pending ->
+            beatBeforeReply(seat)
             return try {
                 pending.chunks.forEachIndexed { index, chunk ->
                     val postedId = transport.postMessageEx(
@@ -2082,6 +2252,7 @@ class WebSeatEngine(
             runtime.pendingChannel[message.id] = PendingChannelReply(
                 chunks = chunks, claimVersion = claimVersion,
                 href = href, effectiveRoot = effectiveRoot)
+            beatBeforeReply(seat)
             try {
                 chunks.forEachIndexed { index, chunk ->
                     val postedId = transport.postMessageEx(

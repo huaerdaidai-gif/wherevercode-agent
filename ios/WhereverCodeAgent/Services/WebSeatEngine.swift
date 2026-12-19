@@ -7,6 +7,130 @@
 
 import Foundation
 
+/// Seat heartbeat freshness policy (mirror of Android
+/// SeatHeartbeatPolicy). Root cause of the 2026-12-18 stale-duty
+/// incident: the heartbeat rode the poll loop every 8 cycles, but a
+/// cycle also polls channels and handles messages inline, so one
+/// answering round stretched the gap past the platform's 45 s
+/// freshness line (observed age 54 s, fresh=false) and failures were
+/// swallowed by try?. The heartbeat therefore runs on its own 15 s
+/// task, beats once more immediately before a reply is posted, and
+/// every failure is an explicit diagnostic with a bounded retry.
+/// Screen-off: iOS has no official always-on background mode for
+/// this; when the app is backgrounded/suspended the seat honestly
+/// rests (background heartbeat, then offline) — pending official
+/// policy allowance, never claimed as screen-off standby.
+public enum SeatHeartbeatPolicy {
+    public static let intervalMs: UInt64 = 15_000
+    public static let freshWindowMs: Int64 = 45_000
+    public static let preReplyRetryMs: UInt64 = 1_000
+
+    public static func nextDelayMs(consecutiveFailures: Int) -> UInt64 {
+        switch consecutiveFailures {
+        case ...0: return intervalMs
+        case 1: return 3_000
+        case 2: return 6_000
+        case 3: return 12_000
+        default: return intervalMs
+        }
+    }
+
+    public static func isFresh(lastSuccessMs: Int64, nowMs: Int64) -> Bool {
+        lastSuccessMs > 0 && nowMs - lastSuccessMs <= freshWindowMs
+    }
+}
+
+public final class SeatHeartbeatTracker {
+    public private(set) var lastSuccessMs: Int64 = 0
+    public private(set) var consecutiveFailures = 0
+    public private(set) var lastError: String?
+
+    public init() {}
+
+    public func recordSuccess(nowMs: Int64) {
+        lastSuccessMs = nowMs
+        consecutiveFailures = 0
+        lastError = nil
+    }
+
+    @discardableResult
+    public func recordFailure(nowMs: Int64, error: String?) -> String {
+        consecutiveFailures += 1
+        lastError = (error?.isEmpty == false) ? error : "unknown error"
+        let age = ageMs(nowMs: nowMs)
+        return "heartbeat failed (#\(consecutiveFailures)): \(lastError ?? ""); "
+            + "last success age=\(age < 0 ? "never" : "\(age)ms"); "
+            + "retry in \(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: consecutiveFailures))ms"
+    }
+
+    public func ageMs(nowMs: Int64) -> Int64 {
+        lastSuccessMs <= 0 ? -1 : nowMs - lastSuccessMs
+    }
+
+    public func isFresh(nowMs: Int64) -> Bool {
+        SeatHeartbeatPolicy.isFresh(lastSuccessMs: lastSuccessMs, nowMs: nowMs)
+    }
+}
+
+/// Independent heartbeat loop: immediate first beat, then every 15 s
+/// on success or after the bounded failure-retry delay. `maxBeats`
+/// bounds the loop for tests; nil runs until cancelled.
+public func runSeatHeartbeatLoop(
+    tracker: SeatHeartbeatTracker,
+    nowMs: () -> Int64,
+    sleep: (UInt64) async -> Void,
+    beat: () async throws -> Void,
+    onDiagnostic: (String) -> Void = { _ in },
+    maxBeats: Int? = nil
+) async {
+    var beats = 0
+    while maxBeats == nil || beats < (maxBeats ?? 0) {
+        if Task.isCancelled { return }
+        beats += 1
+        do {
+            try await beat()
+            tracker.recordSuccess(nowMs: nowMs())
+        } catch is CancellationError {
+            return
+        } catch {
+            onDiagnostic(tracker.recordFailure(
+                nowMs: nowMs(), error: error.localizedDescription))
+        }
+        if let maxBeats, beats >= maxBeats { break }
+        await sleep(SeatHeartbeatPolicy.nextDelayMs(
+            consecutiveFailures: tracker.consecutiveFailures))
+    }
+}
+
+/// Pre-reply heartbeat: one beat before posting, exactly one
+/// explicit retry on failure; double failure is diagnosed, not
+/// silent, and the caller still posts.
+@discardableResult
+public func heartbeatBeforeReply(
+    tracker: SeatHeartbeatTracker,
+    nowMs: () -> Int64,
+    sleep: (UInt64) async -> Void,
+    beat: () async throws -> Void,
+    onDiagnostic: (String) -> Void = { _ in }
+) async -> Bool {
+    for attempt in 0..<2 {
+        do {
+            try await beat()
+            tracker.recordSuccess(nowMs: nowMs())
+            return true
+        } catch is CancellationError {
+            return false
+        } catch {
+            onDiagnostic("pre-reply " + tracker.recordFailure(
+                nowMs: nowMs(), error: error.localizedDescription))
+            if attempt == 0 {
+                await sleep(SeatHeartbeatPolicy.preReplyRetryMs)
+            }
+        }
+    }
+    return false
+}
+
 /// Mutable submitted flag shared with the ask onSubmitted
 /// callback (reference box: the callback is escaping and the
 /// catch side must read what it set).
@@ -61,6 +185,12 @@ public final class WebSeatEngine: ObservableObject {
     private var loggedInSeats: Set<String> = []
     private var sessions: [String: WebSeatSession] = [:]
     private var loops: [String: Task<Void, Never>] = [:]
+    // Independent 15 s heartbeat per seat, decoupled from the
+    // poll/answer loop so answering can never starve freshness.
+    private var heartbeatTasks: [String: Task<Void, Never>] = [:]
+    public private(set) var heartbeatTrackers: [String: SeatHeartbeatTracker] = [:]
+    /// Last explicit heartbeat diagnostic per seat (never silent).
+    @Published public private(set) var heartbeatDiagnostics: [String: String] = [:]
     private var runtimes: [String: SeatRuntime] = [:]
     public private(set) var running = false
 
@@ -149,6 +279,8 @@ public final class WebSeatEngine: ObservableObject {
         running = false
         for (_, task) in loops { task.cancel() }
         loops.removeAll()
+        for (_, task) in heartbeatTasks { task.cancel() }
+        heartbeatTasks.removeAll()
         let seats = (try? store.listSeats()) ?? []
         for seat in seats where seat.enabled {
             statuses[seat.seatId] = store.hasToken(seatId: seat.seatId) ? .resting : .needsToken
@@ -484,6 +616,10 @@ public final class WebSeatEngine: ObservableObject {
         }
         loops[seat.seatId]?.cancel()
         loops.removeValue(forKey: seat.seatId)
+        heartbeatTasks[seat.seatId]?.cancel()
+        heartbeatTasks.removeValue(forKey: seat.seatId)
+        heartbeatTrackers.removeValue(forKey: seat.seatId)
+        heartbeatDiagnostics.removeValue(forKey: seat.seatId)
         runtimes.removeValue(forKey: seat.seatId)
         sessions.removeValue(forKey: seat.seatId)
         statuses.removeValue(forKey: seat.seatId)
@@ -502,6 +638,8 @@ public final class WebSeatEngine: ObservableObject {
         } else {
             loops[seat.seatId]?.cancel()
             loops.removeValue(forKey: seat.seatId)
+            heartbeatTasks[seat.seatId]?.cancel()
+            heartbeatTasks.removeValue(forKey: seat.seatId)
             statuses[seat.seatId] = .off
             if store.hasToken(seatId: seat.seatId) {
                 let transport = self.transport(for: seat)
@@ -583,7 +721,67 @@ public final class WebSeatEngine: ObservableObject {
         }
     }
 
+    private func heartbeatTracker(_ seat: WebSeatRecord) -> SeatHeartbeatTracker {
+        if let existing = heartbeatTrackers[seat.seatId] { return existing }
+        let created = SeatHeartbeatTracker()
+        heartbeatTrackers[seat.seatId] = created
+        return created
+    }
+
+    private func beatOnce(_ seat: WebSeatRecord) async throws {
+        let fresh = freshSeat(seat)
+        let healthy = DirectDmPolicy.heartbeatHealthy(
+            loggedIn: loggedInSeats.contains(seat.seatId))
+        try await transport(for: seat).seatHeartbeat(
+            instance: seat.seatId, state: "online",
+            healthy: healthy,
+            accepting: fresh.verificationReady && healthy)
+        // Recovered: a stale failure diagnostic must not linger.
+        heartbeatDiagnostics.removeValue(forKey: seat.seatId)
+    }
+
+    private func noteHeartbeatDiagnostic(_ seat: WebSeatRecord, _ diagnostic: String) {
+        heartbeatDiagnostics[seat.seatId] = diagnostic
+        NSLog("WebSeatEngine: seat=%@ %@", seat.seatId, diagnostic)
+    }
+
+    /// Own 15 s task; failures diagnose + retry, never silent.
+    private func startHeartbeatLoop(_ seat: WebSeatRecord) {
+        guard heartbeatTasks[seat.seatId] == nil else { return }
+        let tracker = heartbeatTracker(seat)
+        heartbeatTasks[seat.seatId] = Task { [weak self] in
+            await runSeatHeartbeatLoop(
+                tracker: tracker,
+                nowMs: { Int64(Date().timeIntervalSince1970 * 1000) },
+                sleep: { ms in
+                    try? await Task.sleep(nanoseconds: ms * 1_000_000)
+                },
+                beat: {
+                    guard let self else { throw CancellationError() }
+                    try await self.beatOnce(seat)
+                },
+                onDiagnostic: { diagnostic in
+                    Task { @MainActor [weak self] in
+                        self?.noteHeartbeatDiagnostic(seat, diagnostic)
+                    }
+                })
+        }
+    }
+
+    /// One extra beat immediately before posting a reply.
+    private func beatBeforeReply(_ seat: WebSeatRecord) async {
+        await heartbeatBeforeReply(
+            tracker: heartbeatTracker(seat),
+            nowMs: { Int64(Date().timeIntervalSince1970 * 1000) },
+            sleep: { ms in
+                try? await Task.sleep(nanoseconds: ms * 1_000_000)
+            },
+            beat: { try await self.beatOnce(seat) },
+            onDiagnostic: { self.noteHeartbeatDiagnostic(seat, $0) })
+    }
+
     private func startLoop(_ seat: WebSeatRecord) {
+        startHeartbeatLoop(seat)
         guard loops[seat.seatId] == nil else { return }
         let runtime = runtimes[seat.seatId] ?? SeatRuntime()
         if runtime.threads.isEmpty {
@@ -749,16 +947,10 @@ public final class WebSeatEngine: ObservableObject {
                     }
                 }
             }
-            if cycle % 8 == 0 {
-                let fresh = freshSeat(seat)
-                let acceptingNow = fresh.verificationReady
-                let healthy = DirectDmPolicy.heartbeatHealthy(
-                    loggedIn: loggedInSeats.contains(seat.seatId))
-                try? await transport.seatHeartbeat(
-                    instance: seat.seatId, state: "online",
-                    healthy: healthy,
-                    accepting: acceptingNow && healthy)
-            }
+            // Heartbeat lives on its own 15 s task
+            // (startHeartbeatLoop); it must not ride this
+            // poll/answer cycle, whose length varies with channel
+            // count and answering time.
             try? await Task.sleep(nanoseconds: DirectDmPolicy.pollIntervalMs * 1_000_000)
         }
     }
@@ -822,6 +1014,7 @@ public final class WebSeatEngine: ObservableObject {
         // chunk carries claim_message_id + claim_version +
         // instance. Never re-ask, never re-claim.
         if let pending = runtime.pendingChannelReplies[message.id] {
+            await beatBeforeReply(seat)
             do {
                 for (index, chunk) in pending.chunks.enumerated() {
                     let postedId = try await transport.postMessageEx(
@@ -1006,6 +1199,7 @@ public final class WebSeatEngine: ObservableObject {
         runtime.pendingChannelReplies[message.id] = (
             chunks: chunks, claimVersion: claimVersion,
             href: askOutcome.href, effectiveRoot: effectiveRoot)
+        await beatBeforeReply(seat)
         do {
             for (index, chunk) in chunks.enumerated() {
                 let postedId = try await transport.postMessageEx(
@@ -1159,14 +1353,16 @@ public final class WebSeatEngine: ObservableObject {
                 }
                 return .answer(answer)
             },
-            postFailure: { index, chunk in
+            postFailure: { [weak self] index, chunk in
+                if index == 0 { await self?.beatBeforeReply(seat) }
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk,
                     replyTo: message.id,
                     effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-fail-\(index)",
                     threadKey: message.threadKey)
             },
-            postReply: { index, chunk in
+            postReply: { [weak self] index, chunk in
+                if index == 0 { await self?.beatBeforeReply(seat) }
                 _ = try await transport.postMessageEx(
                     channelID: channelId, text: chunk,
                     replyTo: message.id,

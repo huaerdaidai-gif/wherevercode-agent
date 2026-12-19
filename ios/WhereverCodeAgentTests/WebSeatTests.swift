@@ -2337,4 +2337,97 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertEqual(claude.extract, ClaudeSeatScripts.extractLast)
         XCTAssertEqual(claude.confirm, ClaudeSeatScripts.confirm)
     }
+
+    // MARK: Seat heartbeat freshness (2026-12-18, mirror of Android)
+
+    func testSeatHeartbeatIntervalInsideFreshWindow() {
+        XCTAssertEqual(SeatHeartbeatPolicy.intervalMs, 15_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.freshWindowMs, 45_000)
+        XCTAssertTrue(SeatHeartbeatPolicy.isFresh(lastSuccessMs: 1_000, nowMs: 46_000))
+        XCTAssertFalse(SeatHeartbeatPolicy.isFresh(lastSuccessMs: 1_000, nowMs: 46_001))
+        XCTAssertFalse(SeatHeartbeatPolicy.isFresh(lastSuccessMs: 0, nowMs: 1_000))
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 0), 15_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 1), 3_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 2), 6_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 3), 12_000)
+        XCTAssertEqual(SeatHeartbeatPolicy.nextDelayMs(consecutiveFailures: 99), 15_000)
+    }
+
+    func testSeatHeartbeatLoopBeatsEvery15s() async {
+        let tracker = SeatHeartbeatTracker()
+        var now: Int64 = 0
+        var beatTimes: [Int64] = []
+        var sleeps: [UInt64] = []
+        await runSeatHeartbeatLoop(
+            tracker: tracker,
+            nowMs: { now },
+            sleep: { ms in sleeps.append(ms); now += Int64(ms) },
+            beat: { beatTimes.append(now) },
+            maxBeats: 4)
+        XCTAssertEqual(beatTimes, [0, 15_000, 30_000, 45_000])
+        XCTAssertEqual(sleeps, [15_000, 15_000, 15_000])
+        XCTAssertTrue(tracker.isFresh(nowMs: now))
+    }
+
+    func testSeatHeartbeatLoopFailureDiagnosedAndRetried() async {
+        struct Boom: Error {}
+        let tracker = SeatHeartbeatTracker()
+        var now: Int64 = 0
+        var attempts = 0
+        var diagnostics: [String] = []
+        var sleeps: [UInt64] = []
+        await runSeatHeartbeatLoop(
+            tracker: tracker,
+            nowMs: { now },
+            sleep: { ms in sleeps.append(ms); now += Int64(ms) },
+            beat: {
+                attempts += 1
+                if attempts <= 2 { throw Boom() }
+            },
+            onDiagnostic: { diagnostics.append($0) },
+            maxBeats: 3)
+        XCTAssertEqual(diagnostics.count, 2)
+        XCTAssertTrue(diagnostics[0].contains("heartbeat failed (#1)"))
+        XCTAssertTrue(diagnostics[1].contains("heartbeat failed (#2)"))
+        XCTAssertEqual(sleeps, [3_000, 6_000])
+        XCTAssertEqual(tracker.consecutiveFailures, 0)
+        XCTAssertTrue(tracker.isFresh(nowMs: now))
+    }
+
+    func testSeatHeartbeatBeforeReplyRetriesOnce() async {
+        struct Boom: Error {}
+        let tracker = SeatHeartbeatTracker()
+        var attempts = 0
+        var diagnostics: [String] = []
+        let ok = await heartbeatBeforeReply(
+            tracker: tracker,
+            nowMs: { 100_000 },
+            sleep: { _ in },
+            beat: {
+                attempts += 1
+                if attempts == 1 { throw Boom() }
+            },
+            onDiagnostic: { diagnostics.append($0) })
+        XCTAssertTrue(ok)
+        XCTAssertEqual(attempts, 2)
+        XCTAssertEqual(diagnostics.count, 1)
+        XCTAssertTrue(diagnostics[0].hasPrefix("pre-reply heartbeat failed"))
+        XCTAssertTrue(tracker.isFresh(nowMs: 100_000))
+    }
+
+    func testSeatHeartbeatBeforeReplyDoubleFailureDiagnosed() async {
+        struct Boom: Error {}
+        let tracker = SeatHeartbeatTracker()
+        var diagnostics: [String] = []
+        let ok = await heartbeatBeforeReply(
+            tracker: tracker,
+            nowMs: { 200_000 },
+            sleep: { _ in },
+            beat: { throw Boom() },
+            onDiagnostic: { diagnostics.append($0) })
+        XCTAssertFalse(ok)
+        XCTAssertEqual(diagnostics.count, 2)
+        XCTAssertEqual(tracker.consecutiveFailures, 2)
+        XCTAssertFalse(tracker.isFresh(nowMs: 200_000))
+    }
 }
