@@ -80,6 +80,12 @@ internal fun dispatchEnterWithoutFocus(view: WebView) {
 internal const val WEB_SEAT_BLUR_SCRIPT: String =
     "(() => { const ae = document.activeElement; if (ae && ae.blur) ae.blur(); return document.activeElement === document.body ? 'blurred' : 'still-focused'; })()"
 
+/** Screen-off keep-alive visibility shim: report visible so
+ * visibility-driven page throttling (Gemini/Angular) does not
+ * freeze the seat renderer while the host screen is off. */
+internal const val WEB_SEAT_WAKE_SCRIPT: String =
+    "(() => { try { Object.defineProperty(document, 'hidden', {get: () => false, configurable: true}); Object.defineProperty(document, 'visibilityState', {get: () => 'visible', configurable: true}); document.dispatchEvent(new Event('visibilitychange')); } catch (e) {} return 'woke'; })()"
+
 /**
  * 一个席位的浏览器会话：持有它的 WebView，提问流程与 Mac 桥已
  * 验证的 v2.2 纪律一致——打字前先校验页面确实是目标对话（新对
@@ -212,7 +218,31 @@ class WebSeatSession(
         val innerHeight: Int = 0,
     )
 
+    /**
+     * Screen-off keep-alive wake (Funk 2026-12-19: only Gemini
+     * lacked it, the other three seats answered screen-off).
+     * The ask paths already wake the WebView at NAV
+     * (onResume + resumeTimers), but the pre-claim health gate
+     * probed a possibly frozen renderer: Gemini's Angular page
+     * is throttled/frozen when occluded or screen-off, the
+     * probe eval timed out, health read SOFT and no claim was
+     * ever made, while GPT/Claude/Doubao probes still answered.
+     * Wake before every probe and on every duty heartbeat beat
+     * so all seats share the same screen-off liveness. The
+     * visibility shim stops visibility-driven throttling in
+     * the page itself; it is best-effort and never throws.
+     */
+    suspend fun wakeWebView() {
+        withContext(Dispatchers.Main) {
+            val view = existingWebView() ?: return@withContext
+            view.onResume()
+            view.resumeTimers()
+            view.evaluateJavascript(WEB_SEAT_WAKE_SCRIPT, null)
+        }
+    }
+
     suspend fun probe(): Probe? {
+        wakeWebView()
         val raw = evalString(scripts.probe) ?: return null
         val obj = try {
             JSONObject(raw)
@@ -1754,6 +1784,11 @@ class WebSeatEngine(
         heartbeatTrackers.getOrPut(seat.seatId) { SeatHeartbeatTracker() }
 
     private suspend fun beatOnce(seat: WebSeatRecord) {
+        // Screen-off keep-alive: every duty beat also wakes the
+        // seat WebView renderer (all seats, Gemini included),
+        // so a frozen page is revived within one heartbeat
+        // instead of failing the next pre-claim health probe.
+        runCatching { sessionFor(seat).wakeWebView() }
         val fresh = freshSeat(seat)
         val healthy = DirectDmPolicy.heartbeatHealthy(
             loggedInSeats.contains(seat.seatId))
