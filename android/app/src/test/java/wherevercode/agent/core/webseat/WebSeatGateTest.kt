@@ -690,6 +690,36 @@ class WebSeatGateTest {
             it.providerId !in setOf("claude", "gemini", "gpt")
         }.all { it.verificationLevel != "verified" })
     }
+    @Test
+    fun `local pseudo conversation target verifies as new`() {
+        val pseudo = "https://chatgpt.com/c/local-chatgpt%3A" +
+            "0d0191a8-a03f-49ba-900d-8f79df9f4803"
+        assertTrue(WebSeatVerifyPolicy.isLocalPseudoTarget(pseudo))
+        assertEquals("new", WebSeatVerifyPolicy.effectiveTarget(pseudo))
+        // 333 live evidence: fresh home, msgs=0, composer visible.
+        assertTrue(WebSeatVerifyPolicy.targetOk(
+            driverId = "gpt-web", usesClaudeDriver = false,
+            target = pseudo, path = "/", messageCount = 0,
+            sameSite = true, composer = true,
+            href = "https://chatgpt.com/"))
+        assertTrue(WebSeatVerifyPolicy.canSkipNavigation(
+            target = pseudo, targetOk = true,
+            messageCount = 0, visibleComposer = true))
+        // Negative: pseudo target on an old conversation page
+        // must not pass as fresh.
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            driverId = "gpt-web", usesClaudeDriver = false,
+            target = pseudo, path = "/c/real-thread",
+            messageCount = 3, sameSite = true, composer = true,
+            href = "https://chatgpt.com/c/real-thread"))
+        // Negative: a real continuation target is untouched.
+        val real = "https://chatgpt.com/c/real-thread"
+        assertFalse(WebSeatVerifyPolicy.isLocalPseudoTarget(real))
+        assertEquals(real, WebSeatVerifyPolicy.effectiveTarget(real))
+        assertFalse(WebSeatVerifyPolicy.targetOk(
+            driverId = "gpt-web", usesClaudeDriver = false,
+            target = real, path = "/", messageCount = 0,
+            sameSite = true, composer = true,
+            href = "https://chatgpt.com/"))
+    }
 }
-
-// CI 触发用空行（上一提交误带 [skip ci]，本提交补跑安卓 CI）。

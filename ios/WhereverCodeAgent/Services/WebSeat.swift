@@ -497,13 +497,28 @@ public enum WebSeatAskFlow: Equatable, Sendable {
 /// count must not gate it). Continuing a conversation always
 /// requires the target href.
 public enum WebSeatVerifyPolicy {
+    /// ChatGPT mints a local pseudo-conversation URL
+    /// (/c/local-chatgpt:<uuid>) for an unsent draft; loading it
+    /// lands on the fresh home page (/), so it must verify as a
+    /// new conversation, never as a continuation href (333:
+    /// stored pseudo target + path=/ refused all 30+30 polls).
+    /// Mirror of Android WebSeatVerifyPolicy.
+    public static func isLocalPseudoTarget(_ target: String) -> Bool {
+        let decoded = target.removingPercentEncoding ?? target
+        return decoded.contains("/c/local-")
+    }
+
+    public static func effectiveTarget(_ target: String) -> String {
+        isLocalPseudoTarget(target) ? "new" : target
+    }
+
     public static func targetOk(
         driverId: String = "",
         usesClaudeDriver: Bool, target: String, path: String,
         messageCount: Int, sameSite: Bool, composer: Bool,
         href: String
     ) -> Bool {
-        if target == "new" {
+        if target == "new" || isLocalPseudoTarget(target) {
             let driver = driverId.lowercased()
             if usesClaudeDriver || driver == "claude-web" || driver == "claude" {
                 return path == "/new" && messageCount == 0
@@ -530,7 +545,7 @@ public enum WebSeatVerifyPolicy {
         target: String, targetOk: Bool,
         messageCount: Int, visibleComposer: Bool
     ) -> Bool {
-        target == "new" && targetOk
+        (target == "new" || isLocalPseudoTarget(target)) && targetOk
             && messageCount == 0 && visibleComposer
     }
 
@@ -670,6 +685,10 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     /// Persisted so reopening an App conversation continues the
     /// same provider thread; a new App conversation starts fresh.
     public var providerThreads: [String: String] = [:]
+    /// Exact failed-ask draft ownership, persisted so startup
+    /// can clear the residual after an App restart (333).
+    /// Empty = no owned draft. Mirror of Android record field.
+    public var failedAskDraft: String = ""
 
     public init(seatId: String, site: WebSeatSite, dataStoreId: String) {
         self.seatId = seatId
@@ -834,6 +853,7 @@ extension WebSeatRecord {
         dutyErrorAtEpochSeconds = try c.decodeIfPresent(
             Int64.self, forKey: .dutyErrorAtEpochSeconds) ?? 0
         providerThreads = try c.decodeIfPresent([String: String].self, forKey: .providerThreads) ?? [:]
+        failedAskDraft = try c.decodeIfPresent(String.self, forKey: .failedAskDraft) ?? ""
     }
 }
 
@@ -1816,6 +1836,16 @@ public enum WebSeatDraftScripts {
         return clearTemplate.replacingOccurrences(
             of: "__OWNED__", with: quoted)
     }
+    /// Funk 2026-12-19: residual draft in the seat composer is
+    /// cleared at startup, before typing a fresh ask, and on
+    /// ask failure. The seat page is the agent workspace; a
+    /// leftover draft otherwise appends to the next question
+    /// and breaks exact-insert verification. A focused composer
+    /// is blurred first, then cleared (unlike clearIfOwned,
+    /// which keeps a focused draft). Mirror of Android
+    /// WebSeatDraftScripts.CLEAR_ANY.
+    public static let clearAny = "(() => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer', before: 0, after: 0}); const txt = () => ((ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')) || '').trim(); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (document.activeElement === ce && ce.blur) ce.blur(); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'any', before: before, after: after}); })()"
+
     private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
 }
 
@@ -2391,8 +2421,13 @@ public final class WebSeatSession {
     /// One ask at a time per seat session (see gate docs).
     private let askGate = DirectDmSerialGate()
     /// 328 ownership: exact failed-ask text; nil = unknown,
-    /// never clear (user draft protection).
+    /// never clear (user draft protection). Seeded from the
+    /// persisted record field so a residual survives restart
+    /// until startup clears it (333).
     private var failedAskDraft: String?
+    /// Persist every marker change on the seat record; injected
+    /// by the engine in session(for:). Nil in tests/headless.
+    public let onFailedAskDraftChanged: (@MainActor (String?) -> Void)?
     public let seat: WebSeatRecord
     public let webView: WebSeatWebView
     /// The site this session points at (built-in or custom).
@@ -2401,8 +2436,11 @@ public final class WebSeatSession {
     /// plus any installed driver package overrides).
     public let scripts: WebSeatScriptSet
 
-    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil) {
+    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil) {
         self.seat = seat
+        self.failedAskDraft = seat.failedAskDraft.isEmpty
+            ? nil : seat.failedAskDraft
+        self.onFailedAskDraftChanged = onFailedAskDraftChanged
         self.resolved = resolved
             ?? (["gpt", "gemini", "claude", "grok", "muse", "doubao", "deepseek", "qwen", "kimi"].contains(seat.effectiveProviderId.lowercased())
                 ? nil : seat.site.map { WebSeatResolvedSite(builtin: $0) })
@@ -2525,8 +2563,11 @@ public final class WebSeatSession {
         return dict["text"] as? String ?? ""
     }
 
-    /// True when the seat's browser profile is logged in at
-    /// claude.ai (composer reachable on /new, no login bounce).
+    private func setFailedAskDraft(_ value: String?) {
+        failedAskDraft = value
+        onFailedAskDraftChanged?(value)
+    }
+
     /// 328: clear only app-recorded failed-ask draft.
     public func clearResidualDraft() async {
         guard let owned = failedAskDraft else { return }
@@ -2538,7 +2579,48 @@ public final class WebSeatSession {
         if WebSeatDraftScripts.shouldDestroyMarker(
             reason: dict["reason"] as? String,
             cleared: (dict["cleared"] as? Bool) == true) {
-            failedAskDraft = nil
+            setFailedAskDraft(nil)
+        }
+    }
+
+    /// Clear any residual composer draft (startup / pre-type /
+    /// ask failure, Funk 2026-12-19) and drop the marker.
+    /// Returns true when a composer was found and is now empty
+    /// (cleared or already empty); false when there is no
+    /// composer yet (page still loading) or clearing failed.
+    @discardableResult
+    public func clearAnyResidualDraft() async -> Bool {
+        var done = false
+        if let raw = await evalString(WebSeatDraftScripts.clearAny),
+           let data = raw.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data),
+           let dict = obj as? [String: Any] {
+            let before = (dict["before"] as? NSNumber)?.intValue ?? 0
+            let after = (dict["after"] as? NSNumber)?.intValue ?? 0
+            let cleared = (dict["cleared"] as? Bool) == true
+            if before > 0 {
+                NSLog("WebSeatAsk: clearAnyResidualDraft: before=\(before) after=\(after) cleared=\(cleared)")
+            }
+            done = cleared || (dict["reason"] as? String) == "empty"
+        }
+        if failedAskDraft != nil { setFailedAskDraft(nil) }
+        return done
+    }
+
+    /// Startup residual clear, once per seat per engine start:
+    /// the home page may still be loading when the engine
+    /// starts, so retry until a composer answers (bounded,
+    /// ~10 s like probeLogin). Serialized on the ask gate so it
+    /// can never eat a question a first ask just typed.
+    public func clearResidualDraftAtStartup() async {
+        try? await askGate.run {
+            for attempt in 0..<20 {
+                if attempt > 0 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    if Task.isCancelled { return }
+                }
+                if await self.clearAnyResidualDraft() { return }
+            }
         }
     }
 
@@ -2650,7 +2732,8 @@ public final class WebSeatSession {
     /// means skip the token + load entirely (see
     /// WebSeatVerifyPolicy.canSkipNavigation).
     private func alreadyOnFreshTarget(target: String) async -> Bool {
-        guard target == "new", let st = await probe() else { return false }
+        guard WebSeatVerifyPolicy.effectiveTarget(target) == "new",
+              let st = await probe() else { return false }
         return WebSeatVerifyPolicy.canSkipNavigation(
             target: target,
             targetOk: targetOkFor(st, target: target),
@@ -2760,10 +2843,30 @@ public final class WebSeatSession {
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
         try await askGate.run {
-            try await self.askLocked(
-                question: question, target: target,
-                onSubmitted: onSubmitted, marks: marks)
+            do {
+                return try await self.askLocked(
+                    question: question, target: target,
+                    onSubmitted: onSubmitted, marks: marks)
+            } catch {
+                await self.clearDraftAfterFailedAsk(error)
+                throw error
+            }
         }
+    }
+
+    /// Ask-failure draft clear (Funk 2026-12-19), mirror of
+    /// Android: cancellation never clears, and a CONFIRM/EXTRACT
+    /// failure may already have submitted — the composer state
+    /// is then the page's, not a residual to wipe. Every other
+    /// phase failure clears any residual draft + marker.
+    private func clearDraftAfterFailedAsk(_ error: Error) async {
+        if error is CancellationError { return }
+        if let seatError = error as? WebSeatError,
+           case .phaseFailed(let phase, _, _) = seatError,
+           phase == "CONFIRM" || phase == "EXTRACT" {
+            return
+        }
+        await clearAnyResidualDraft()
     }
 
     private func askLocked(
@@ -2771,6 +2874,9 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
+        // A stored local pseudo-conversation target is a fresh
+        // conversation, never a continuation href (333).
+        let target = WebSeatVerifyPolicy.effectiveTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
@@ -2799,6 +2905,9 @@ public final class WebSeatSession {
             }
         }
         trace("READY", "page verified")
+        // Residual draft from a failed ask must not append to
+        // this question (Funk 2026-12-19).
+        await clearAnyResidualDraft()
         let beforeCount = await assistantCount()
         // Snapshot of the last reply before sending: the new reply
         // is recognised by "the last row changed", not by index —
@@ -2822,7 +2931,7 @@ public final class WebSeatSession {
         }
         // Register ownership only after insert readback ok:
         // a failed insert leaves no marker (GPT 328 re-review).
-        failedAskDraft = question
+        setFailedAskDraft(question)
         trace("TYPE", "typed \(question.count) chars")
         // SEND — poll for an enabled send button; the synthetic
         // Enter event is only the fallback (iOS has no native key
@@ -2862,7 +2971,7 @@ public final class WebSeatSession {
                 phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
                 health: await healthSummary())
         }
-        failedAskDraft = nil
+        setFailedAskDraft(nil)
         trace("CONFIRM", "send confirmed")
         await blurAfterSend()
         // Send is confirmed: tell the platform right away, so the
@@ -2918,9 +3027,14 @@ public final class WebSeatSession {
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
         try await askGate.run {
-            try await self.askSiteLocked(
-                question: question, target: target,
-                onSubmitted: onSubmitted, marks: marks)
+            do {
+                return try await self.askSiteLocked(
+                    question: question, target: target,
+                    onSubmitted: onSubmitted, marks: marks)
+            } catch {
+                await self.clearDraftAfterFailedAsk(error)
+                throw error
+            }
         }
     }
 
@@ -2929,6 +3043,9 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
+        // A stored local pseudo-conversation target is a fresh
+        // conversation, never a continuation href (333).
+        let target = WebSeatVerifyPolicy.effectiveTarget(target)
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
         let stamp = await navigateForAsk(target: target, want: want)
         // READY
@@ -2940,6 +3057,9 @@ public final class WebSeatSession {
                     health: await healthSummary())
             }
         }
+        // Residual draft from a failed ask must not append to
+        // this question (Funk 2026-12-19).
+        await clearAnyResidualDraft()
         let beforeSnap = await extractCandidates()
         let before = beforeSnap?.candidates ?? []
         let beforeRows = beforeSnap?.rows ?? 0
@@ -2963,7 +3083,7 @@ public final class WebSeatSession {
         }
         // Register ownership only after insert readback ok:
         // a failed insert leaves no marker (GPT 328 re-review).
-        failedAskDraft = question
+        setFailedAskDraft(question)
         // SEND
         var clicked = false
         for _ in 0..<10 {
@@ -3003,7 +3123,7 @@ public final class WebSeatSession {
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
                 health: await healthSummary())
         }
-        failedAskDraft = nil
+        setFailedAskDraft(nil)
         marks?.sendConfirmed = true
         await blurAfterSend()
         await onSubmitted?()

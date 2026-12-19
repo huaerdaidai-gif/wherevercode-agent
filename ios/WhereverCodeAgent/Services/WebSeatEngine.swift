@@ -239,12 +239,31 @@ public final class WebSeatEngine: ObservableObject {
 
     public func session(for seat: WebSeatRecord) -> WebSeatSession {
         if let existing = sessions[seat.seatId] { return existing }
+        let seatId = seat.seatId
         let created = WebSeatSession(
             seat: seat,
             resolved: store.resolvedSite(for: seat),
-            scripts: store.scriptSet(driverId: store.resolvedSite(for: seat)?.driverId ?? seat.effectiveDriverId))
+            scripts: store.scriptSet(driverId: store.resolvedSite(for: seat)?.driverId ?? seat.effectiveDriverId),
+            onFailedAskDraftChanged: { [weak self] draft in
+                self?.persistFailedAskDraft(seatId: seatId, draft: draft)
+            })
         sessions[seat.seatId] = created
         return created
+    }
+
+    /// Persist the session's failed-ask draft marker on the seat
+    /// record (333: the residual must still be clearable after
+    /// an App restart). No-op when the stored value already
+    /// matches, so TYPE/CONFIRM marker flips do not churn saves.
+    private func persistFailedAskDraft(seatId: String, draft: String?) {
+        guard let record = (try? store.listSeats())?
+            .first(where: { $0.seatId == seatId }) else { return }
+        let value = draft ?? ""
+        guard record.failedAskDraft != value else { return }
+        var updated = record
+        updated.failedAskDraft = value
+        try? store.saveSeat(updated)
+        reloadSeats()
     }
 
     // MARK: - Lifecycle
@@ -263,6 +282,15 @@ public final class WebSeatEngine: ObservableObject {
         let seats = self.seats
         for seat in seats {
             refreshStatus(seat)
+            if seat.enabled {
+                // Startup residual-draft clear, once per seat per
+                // engine start (Funk 2026-12-19); serialized on
+                // the session ask gate, retries while the home
+                // page loads. Disabled seats do not start, so
+                // their page is not woken just to clear a draft.
+                let seatSession = session(for: seat)
+                Task { await seatSession.clearResidualDraftAtStartup() }
+            }
             if seat.enabled && store.hasToken(seatId: seat.seatId) {
                 startLoop(seat)
             } else if seat.enabled {
@@ -689,7 +717,11 @@ public final class WebSeatEngine: ObservableObject {
         _ seat: WebSeatRecord, runtime: SeatRuntime,
         root: String, href: String
     ) {
-        guard !href.isEmpty else { return }
+        // A local pseudo-conversation href is not a real thread:
+        // storing it made the next ask verify as a continuation
+        // against the fresh home page and refuse every poll (333).
+        guard !href.isEmpty,
+              !WebSeatVerifyPolicy.isLocalPseudoTarget(href) else { return }
         runtime.threads[root] = href
         mutateSeat(seat) { record in
             record.providerThreads[root] = href
@@ -785,7 +817,12 @@ public final class WebSeatEngine: ObservableObject {
         guard loops[seat.seatId] == nil else { return }
         let runtime = runtimes[seat.seatId] ?? SeatRuntime()
         if runtime.threads.isEmpty {
-            runtime.threads = freshSeat(seat).providerThreads
+            // Drop stored local pseudo-conversation targets on
+            // load: they are fresh conversations, not threads
+            // to continue (333).
+            runtime.threads = freshSeat(seat).providerThreads.filter {
+                !WebSeatVerifyPolicy.isLocalPseudoTarget($0.value)
+            }
         }
         runtimes[seat.seatId] = runtime
         loops[seat.seatId] = Task { [weak self] in
@@ -1303,8 +1340,10 @@ public final class WebSeatEngine: ObservableObject {
                             started: started,
                             offsetMs: DirectDmPolicy.healthBudgetMs
                                 + DirectDmPolicy.askBudgetMs)
-                        let target = runtime.threads[root]
-                            ?? freshSeat(seat).providerThreads[root] ?? "new"
+                        let target = WebSeatVerifyPolicy.effectiveTarget(
+                            runtime.threads[root]
+                                ?? freshSeat(seat).providerThreads[root]
+                                ?? "new")
                         let outcome = try await withDirectDmTimeout(
                             ms: askRemaining
                         ) { () async throws -> [String] in
