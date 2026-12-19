@@ -505,7 +505,7 @@ public enum WebSeatVerifyPolicy {
     /// Mirror of Android WebSeatVerifyPolicy.
     public static func isLocalPseudoTarget(_ target: String) -> Bool {
         let decoded = target.removingPercentEncoding ?? target
-        return decoded.contains("/c/local-")
+        return decoded.contains("/c/local-") || decoded.contains("/chat/local_")
     }
 
     public static func effectiveTarget(_ target: String) -> String {
@@ -528,11 +528,21 @@ public enum WebSeatVerifyPolicy {
             if usesClaudeDriver || driver == "claude-web" || driver == "claude" {
                 return path == "/new" && messageCount == 0
             }
+            // 334: home path alone is not fresh; new topic
+            // must prove an empty conversation (GPT/Doubao
+            // replied in the same conversation).
             if driver == "gpt-web" || driver == "gpt" {
-                return sameSite && composer && (path == "/" || path == "")
+                return sameSite && composer && messageCount == 0
+                    && (path == "/" || path == "")
             }
             if driver == "gemini-web" || driver == "gemini" {
-                return sameSite && composer && (path == "/app" || path == "/app/")
+                return sameSite && composer && messageCount == 0
+                    && (path == "/app" || path == "/app/")
+            }
+            if driver == "doubao-web" || driver == "doubao" {
+                return sameSite && composer && messageCount == 0
+                    && (path == "/chat" || path == "/chat/"
+                        || path.hasPrefix("/chat/local_"))
             }
             return sameSite && composer
         }
@@ -1977,7 +1987,7 @@ public enum SiteSeatScripts {
         if providerId == "gemini" {
             return Spec(
             composer: ["rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"],
-            send: ["button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
+            send: ["button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
             stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
             replies: "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini: true)
@@ -2027,6 +2037,9 @@ public enum SiteSeatScripts {
         const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q); \
         const editorOk = !ce.classList.contains('ql-blank') && quillOk;
         """ : "const editorOk = true;"
+        let geminiInsert = spec.gemini ? """
+        try { const host0 = ce.closest('rich-textarea'); const quill0 = ce.__quill || (host0 && host0.__quill); if (quill0 && typeof quill0.setText === 'function') { quill0.setText(q + '\\n', 'user'); if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user'); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } } catch (e) {}
+        """ : ""
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
@@ -2035,8 +2048,9 @@ public enum SiteSeatScripts {
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
             const q = __WC_QUESTION_JSON__; ce.focus(); \
             const exact = () => wcText(ce) === wcNorm(q); \
+            \(geminiInsert) \
             const selectAll = () => { const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); }; \
-            if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { \
+            if (exact()) { } else if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { \
             const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; \
             setter.call(ce, q); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); \
             } else { selectAll(); \

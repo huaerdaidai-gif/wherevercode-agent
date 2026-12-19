@@ -2245,11 +2245,17 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(ok("gpt-web", path: "/"))
         XCTAssertTrue(ok("gpt-web", path: ""))
         XCTAssertFalse(ok("gpt-web", path: "/c/abc"))
+        XCTAssertFalse(ok("gpt-web", path: "/", messageCount: 2))
         XCTAssertFalse(ok("gpt-web", path: "/", sameSite: false))
         XCTAssertFalse(ok("gpt-web", path: "/", composer: false))
         // Gemini fresh page lives under /app.
         XCTAssertTrue(ok("gemini-web", path: "/app"))
         XCTAssertFalse(ok("gemini-web", path: "/app/abc"))
+        XCTAssertFalse(ok("gemini-web", path: "/app", messageCount: 2))
+        // Doubao fresh page is /chat/ and must be empty.
+        XCTAssertTrue(ok("doubao-web", path: "/chat/"))
+        XCTAssertFalse(ok("doubao-web", path: "/chat/", messageCount: 1))
+        XCTAssertFalse(ok("doubao-web", path: "/chat/3846"))
         XCTAssertFalse(ok("gemini-web", path: "/"))
         XCTAssertFalse(ok("gemini-web", path: "/app", composer: false))
         // Claude keeps the empty-/new rule.

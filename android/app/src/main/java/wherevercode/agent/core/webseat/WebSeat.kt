@@ -921,26 +921,35 @@ object ClaudeSeatScripts {
      * insertText 不生效时降级为 paste 事件（ProseMirror 有明确处理），
      * 最后读回编辑器文本核对，宁可判失败也不假装打进去了。
      */
-    fun insert(question: String): String {
-        val json = JSONArray(listOf(question)).toString()
-        val literal = json.substring(1, json.length - 1)
-        return """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
+    /** Insert script as data (mirror iOS insertTemplate): the
+     * placeholder sits BARE where a JSON string literal belongs.
+     * Building the template via insert(placeholder) quotes the
+     * placeholder, then WebSeatScriptSet.insert substitutes a
+     * quoted literal inside those quotes: JS SyntaxError,
+     * evaluateJavascript returns null instantly (334 device
+     * TYPE no-return). */
+    const val INSERT_TEMPLATE: String =
+        """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
             """const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; """ +
             """if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); """ +
             """ce.focus(); """ +
             """const sel = window.getSelection(); const range = document.createRange(); """ +
             """range.selectNodeContents(ce); range.collapse(false); """ +
             """sel.removeAllRanges(); sel.addRange(range); """ +
-            """let ok = false; try { ok = document.execCommand('insertText', false, $literal); } catch (e) { ok = false; } """ +
+            """let ok = false; try { ok = document.execCommand('insertText', false, __WC_QUESTION_JSON__); } catch (e) { ok = false; } """ +
             """let got = (ce.innerText || ''); """ +
             """if (!ok || got.trim().length === 0) { """ +
-            """try { const dt = new DataTransfer(); dt.setData('text/plain', $literal); """ +
+            """try { const dt = new DataTransfer(); dt.setData('text/plain', __WC_QUESTION_JSON__); """ +
             """ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} """ +
             """got = (ce.innerText || ''); } """ +
-            """const q = $literal; """ +
+            """const q = __WC_QUESTION_JSON__; """ +
             """const hit = got.indexOf(q.slice(0, 20)) >= 0 || got.trim().length >= q.trim().length; """ +
             """return JSON.stringify({ok: hit && got.trim().length > 0, typed: got.length}); })()"""
-    }
+
+    fun insert(question: String): String = INSERT_TEMPLATE.replace(
+        WebSeatScriptSet.QUESTION_PLACEHOLDER,
+        WebSeatScriptSet.jsonStringLiteral(question),
+    )
 
     /** 回车兜底发送（与 iOS ClaudeSeatScripts.sendByEnter 同一份脚本）。 */
     const val SEND_BY_ENTER: String =
@@ -1135,7 +1144,7 @@ object WebSeatVerifyPolicy {
         val decoded = try {
             java.net.URLDecoder.decode(target, "UTF-8")
         } catch (_: Exception) { target }
-        return decoded.contains("/c/local-")
+        return decoded.contains("/c/local-") || decoded.contains("/chat/local_")
     }
 
     fun effectiveTarget(target: String): String =
@@ -1159,10 +1168,21 @@ object WebSeatVerifyPolicy {
             // GPT fresh conversation lives at /; landing on /c/…
             // means the old conversation is still open and the
             // question would be appended to it (326).
+            // 334: home path alone is not fresh evidence; the
+            // SPA can sit on home while old rows still render
+            // and a new topic then appends to the old thread
+            // (GPT and Doubao both replied in the same
+            // conversation). New topic must prove empty.
             driverId == WebSeatDriverKind.GPT ->
-                sameSite && composer && (path == "/" || path.isEmpty())
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/" || path.isEmpty())
             driverId == WebSeatDriverKind.GEMINI ->
-                sameSite && composer && (path == "/app" || path == "/app/")
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/app" || path == "/app/")
+            driverId == WebSeatDriverKind.DOUBAO ->
+                sameSite && composer && messageCount == 0 &&
+                    (path == "/chat" || path == "/chat/" ||
+                        path.startsWith("/chat/local_"))
             else -> sameSite && composer
         }
     } else {
@@ -1777,7 +1797,7 @@ object SiteSeatScripts {
         )
         "gemini" -> Spec(
             composer = listOf("rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"),
-            send = listOf("button[aria-label=\"Send message\"]", "button.send-button", "button[data-test-id=\"send-button\"]"),
+            send = listOf("button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"),
             stop = listOf("button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"),
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini = true,
@@ -1915,13 +1935,30 @@ object SiteSeatScripts {
             const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q);
             const editorOk = !ce.classList.contains('ql-blank') && quillOk;
         """ else "const editorOk = true;"
+        val geminiInsert = if (spec.gemini) """
+            /* 334 device: DOM text exact but Quill model blank
+               (editorOk/sendReady false, draft never sends).
+               Drive Quill itself first so its model, ql-blank
+               class and the send button all agree. */
+            try { const host0 = ce.closest('rich-textarea');
+              const quill0 = ce.__quill || (host0 && host0.__quill);
+              if (quill0 && typeof quill0.setText === 'function') {
+                quill0.setText(q + '\n', 'user');
+                if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user');
+                ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true}));
+              } } catch (e) {}
+        """ else ""
         val insert = """(() => { $pre const ce = wcComposer();
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});
             const q = __WC_QUESTION_JSON__; ce.focus();
+            $geminiInsert
             const exact = () => wcText(ce) === wcNorm(q);
             const selectAll = () => { const sel = window.getSelection(); const range = document.createRange();
               range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); };
-            if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {
+            if (exact()) {
+              /* Quill-first insert already landed; do not let the
+                 generic fallbacks re-type over it. */
+            } else if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {
               const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set;
               setter.call(ce, q); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true}));
             } else {
@@ -2156,7 +2193,7 @@ object WebSeatScriptLibrary {
         WebSeatDriverKind.CLAUDE -> WebSeatScriptSet(
             probe = ClaudeSeatScripts.PROBE,
             focusProbe = ClaudeSeatScripts.FOCUS_PROBE,
-            insertTemplate = ClaudeSeatScripts.insert(WebSeatScriptSet.QUESTION_PLACEHOLDER),
+            insertTemplate = ClaudeSeatScripts.INSERT_TEMPLATE,
             send = ClaudeSeatScripts.SEND,
             sendEnter = ClaudeSeatScripts.SEND_BY_ENTER,
             confirm = ClaudeSeatScripts.CONFIRM,
