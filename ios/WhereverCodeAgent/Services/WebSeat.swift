@@ -541,7 +541,7 @@ public enum WebSeatIsolationDescriptors {
     ]
     public static let all: [WebSeatIsolationDescriptor] = [
         .init(providerId: "claude", freshPaths: ["/new", "/new/"], userRowSelector: "[data-testid=\"user-message\"]", assistantRowSelector: "[data-testid=\"assistant-message\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
-        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "user-query", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
+        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
         .init(providerId: "gpt", freshPaths: ["/"], userRowSelector: "[data-message-author-role=\"user\"]", assistantRowSelector: "[data-message-author-role=\"assistant\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
         .init(providerId: "meta", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
         .init(providerId: "grok", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: ".message-bubble", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "prosemirror", countReliable: false),
@@ -1765,7 +1765,7 @@ public enum ClaudeSeatScripts {
         let last = ''; \
         if (asst.length > 0) { const row = asst[asst.length - 1]; \
         const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); \
-        last = ((md ? (md.innerText || md.textContent) : '') || '').trim(); } \
+        last = ((md ? md.innerText : '') || '').trim(); } \
         return JSON.stringify({stop: stop, count: asst.length, text: last, href: location.href}); })()
         """
 
@@ -1797,7 +1797,7 @@ public enum GenericSeatScripts {
         const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; \
         const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text'); \
         if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } \
-        var sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
+        const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
         document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); }); \
         if (out.length === 0) { const main = document.querySelector('main') || document.body; \
         if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } } \
@@ -1986,11 +1986,6 @@ public enum SiteSeatScripts {
         /// Thinking/tool text never becomes a candidate.
         var strictRowText: Bool = false
         var countReliable: Bool = false
-        // 343 per-seat screen-off opt-ins, mirror of Android:
-        // default false keeps the 340 sized-element picks for
-        // every other seat.
-        var sendAny: Bool = false
-        var stopAny: Bool = false
         let gemini: Bool
     }
 
@@ -1999,14 +1994,13 @@ public enum SiteSeatScripts {
             return Spec(
                 composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
-                stop: ["button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"],
+                stop: ["button[data-testid=\"stop-button\"]"],
                 // 327: .markdown preferred; row visible-text
                 // fallback when absent (see wcRowText).
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
                 countReliable: true,
-                stopAny: true,
                 gemini: false)
         }
         // Claude channel spec (332, mirror of Android): same
@@ -2026,8 +2020,6 @@ public enum SiteSeatScripts {
                 rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
                 strictRowText: true,
                 countReliable: true,
-                sendAny: true,
-                stopAny: true,
                 gemini: false)
         }
         if providerId == "grok" {
@@ -2067,7 +2059,6 @@ public enum SiteSeatScripts {
                 rowText: "[data-testid=\"message_text_content\"]",
                 strictRowText: true,
                 countReliable: true,
-                sendAny: true,
                 gemini: false)
         }
         if providerId == "deepseek" {
@@ -2100,16 +2091,7 @@ public enum SiteSeatScripts {
             send: ["button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
             stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
             replies: "model-response message-content, model-response .model-response-text, .model-response-text",
-            // 341 mirror of Android: row-first strict extraction
-            // (textContent fallback) so screen-off probe counting
-            // and extraction agree; empty candidates made an old
-            // conversation look fresh and EXTRACT never picked.
-            users: "user-query",
-            rows: "model-response",
-            rowText: "message-content, .model-response-text",
-            strictRowText: true,
             countReliable: true,
-            sendAny: true,
                 gemini: true)
         }
         // Unknown provider: never silently run another site's
@@ -2128,18 +2110,12 @@ public enum SiteSeatScripts {
         guard let spec = spec(providerId) else {
             return WebSeatScriptLibrary.genericSet()
         }
-        let sendBtnJs = spec.sendAny
-            ? "() => { var sels = \(jsList(spec.send)); for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var e = els[j]; if (!e.disabled && !e.readOnly && e.getAttribute('aria-disabled') !== 'true') return e; } } return null; }"
-            : "() => wcPick(\(jsList(spec.send)))"
-        let stopJs = spec.stopAny
-            ? "() => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => { if (!e || e.disabled) return false; try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (err) {} return true; }))"
-            : "() => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown))"
         let pre = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
-        const wcPick = sels => { for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
+        const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
         const wcComposer = () => wcPick(\(jsList(spec.composer))); \
         const wcAnyComposer = () => { const sels = \(jsList(spec.composer)); for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
-        const wcSendBtn = \(sendBtnJs); \
+        const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
@@ -2155,7 +2131,7 @@ public enum SiteSeatScripts {
         const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
-        const wcStop = \(stopJs);
+        const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown));
         """
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
@@ -2273,16 +2249,9 @@ public enum WebSeatAskPolicy {
 
     public static func decide(
         pickEmpty: Bool, stop: Bool, stableCount: Int,
-        emptyStreak: Int, poll: Int, maxPolls: Int,
-        stopStuckSettle: Bool = false
+        emptyStreak: Int, poll: Int, maxPolls: Int
     ) -> ExtractDecision {
         if !pickEmpty && !stop && stableCount >= 2 { return .settled }
-        // 341 Gemini only: stop stuck visible (screen-off
-        // frozen page) with the pick unchanged ~12 s settles
-        // as final. Other seats keep the 340 settle rule.
-        if stopStuckSettle && !pickEmpty && stableCount >= 15 {
-            return .settled
-        }
         if pickEmpty && !stop && emptyStreak >= 20 {
             return .structureChanged
         }
@@ -3309,13 +3278,7 @@ public final class WebSeatSession {
             if let pick {
                 marks?.replyExtracted = true
                 emptyStreak = 0
-                // 340 settle counting except Gemini, which
-                // also counts while its stop control is stuck
-                // visible (341 scoped 2026-12-20).
-                let geminiSeat =
-                    seat.effectiveProviderId.lowercased() == "gemini"
-                if pick == lastPick && !pick.isEmpty
-                    && (!stop || geminiSeat) {
+                if pick == lastPick && !stop {
                     stable += 1
                 } else {
                     stable = 0
@@ -3335,9 +3298,7 @@ public final class WebSeatSession {
             let decision = WebSeatAskPolicy.decide(
                 pickEmpty: pick == nil, stop: stop,
                 stableCount: stable, emptyStreak: emptyStreak,
-                poll: poll, maxPolls: maxPolls,
-                stopStuckSettle:
-                    seat.effectiveProviderId.lowercased() == "gemini")
+                poll: poll, maxPolls: maxPolls)
             NSLog("WebSeatAsk: %@", WebSeatAskPolicy.extractDiag(
                 poll: poll, rows: snap?.rows ?? -1,
                 candidates: snap?.candidates.count ?? -1,

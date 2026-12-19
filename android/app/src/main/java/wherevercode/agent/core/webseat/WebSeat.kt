@@ -974,7 +974,7 @@ object ClaudeSeatScripts {
             """let last = ''; """ +
             """if (asst.length > 0) { const row = asst[asst.length - 1]; """ +
             """const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); """ +
-            """last = ((md ? (md.innerText || md.textContent) : '') || '').trim(); } """ +
+            """last = ((md ? md.innerText : '') || '').trim(); } """ +
             """return JSON.stringify({stop: stop, count: asst.length, text: last, href: location.href}); })()"""
 
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
@@ -1169,7 +1169,7 @@ object WebSeatIsolationDescriptors {
     )
     val ALL: List<WebSeatIsolationDescriptor> = listOf(
         WebSeatIsolationDescriptor("claude", listOf("/new", "/new/"), "[data-testid=\"user-message\"]", "[data-testid=\"assistant-message\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
-        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "user-query", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
+        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
         WebSeatIsolationDescriptor("gpt", listOf("/"), "[data-message-author-role=\"user\"]", "[data-message-author-role=\"assistant\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
         WebSeatIsolationDescriptor("meta", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
         WebSeatIsolationDescriptor("grok", listOf("/"), "", ".message-bubble", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "prosemirror", false),
@@ -1307,13 +1307,6 @@ object WebSeatAskPolicy {
     const val EXTRACT_MAX_POLLS = 300
     const val EXTRACT_POLL_MS = 800L
     const val STRUCTURE_EMPTY_POLLS = 20
-    /** Stop control stuck visible (screen-off frozen page)
-     * with the pick unchanged this many polls (~12 s) settles:
-     * generation text that has not moved for 12 s is final
-     * even if the stop button never cleared. Gemini only
-     * (341); every other seat keeps the 340 settle rule
-     * (Funk 2026-12-20: Doubao/GPT working paths unchanged). */
-    const val STOP_STUCK_STABLE_POLLS = 15
 
     fun confirmOk(
         beforeBlocks: Int,
@@ -1334,12 +1327,8 @@ object WebSeatAskPolicy {
         emptyStreak: Int,
         poll: Int,
         maxPolls: Int = EXTRACT_MAX_POLLS,
-        stopStuckSettle: Boolean = false,
     ): ExtractDecision = when {
         !pickEmpty && !stopVisible && stableCount >= 2 ->
-            ExtractDecision.SETTLED
-        stopStuckSettle && !pickEmpty &&
-            stableCount >= STOP_STUCK_STABLE_POLLS ->
             ExtractDecision.SETTLED
         pickEmpty && !stopVisible && emptyStreak >= STRUCTURE_EMPTY_POLLS ->
             ExtractDecision.STRUCTURE_CHANGED
@@ -1759,9 +1748,9 @@ object GenericSeatScripts {
 
     const val SEND_BY_ENTER: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return 'no-composer'; ce.focus();  ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));  return 'enter'; })()"""
 
-    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  var sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
+    const val CONFIRM: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };         const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const ce = wcComposer();  const txt = ce ? ((ce.value !== undefined ? ce.value : ce.innerText) || '').trim() : '';  return JSON.stringify({path: location.pathname, blocks: wcCands().length, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
 
-    const val EXTRACT: String = """(() => {         const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  var sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };  const stop = Array.from(document.querySelectorAll('button[data-testid="stop-button"], button, [role="button"]'))  .some(x => wcStopVis(x) && /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.getAttribute('data-testid') || '')));  const wcCs = wcCands();  return JSON.stringify({stop: stop, candidates: wcCs, users: 0, rows: wcCs.length, path: location.pathname, href: location.href}); })()"""
+    const val EXTRACT: String = """(() => {         const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = [];  const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text');  if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; }  const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]';  document.querySelectorAll(sels).forEach(el => { const t = (el.innerText || '').trim(); if (t) out.push(t); });  if (out.length === 0) { const main = document.querySelector('main') || document.body;  if (main) { main.querySelectorAll('p, li, pre, blockquote').forEach(el => { const t = (el.innerText || '').trim(); if (t.length > 1) out.push(t); }); } }  return out; };  const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };  const stop = Array.from(document.querySelectorAll('button[data-testid="stop-button"], button, [role="button"]'))  .some(x => wcStopVis(x) && /stop|停止生成|停止/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.getAttribute('data-testid') || '')));  const wcCs = wcCands();  return JSON.stringify({stop: stop, candidates: wcCs, users: 0, rows: wcCs.length, path: location.pathname, href: location.href}); })()"""
 
     const val HEALTH: String = """(() => { try { return JSON.stringify({href: location.href, title: document.title,  vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight,  eds: document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""]').length,  body: (document.body ? document.body.innerText : '').slice(0, 200)}); }  catch (e) { return JSON.stringify({err: '' + e}); } })()"""
 
@@ -1805,28 +1794,16 @@ object SiteSeatScripts {
         // Thinking/tool text never becomes a candidate.
         val strictRowText: Boolean = false,
         val countReliable: Boolean = false,
-        // 343 per-seat screen-off opt-ins (Funk: fix each seat
-        // in its own spec, never the shared engine). Default
-        // false keeps every other seat on the 340 behaviour:
-        // send/stop picks require a sized (visible) element.
-        // Opted-in seats pick the control by selector alone
-        // (still never disabled / display:none), because
-        // screen-off layout can report 0 size for a live
-        // control: 342 Gemini/Doubao draft never sent, GPT
-        // generating stop never seen -> STRUCTURE_CHANGED.
-        val sendAny: Boolean = false,
-        val stopAny: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
         "gpt" -> Spec(
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"),
-            stop = listOf("button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"),
+            stop = listOf("button[data-testid=\"stop-button\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown",
             gemini = false,
             countReliable = true,
-            stopAny = true,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -1847,8 +1824,6 @@ object SiteSeatScripts {
             rows = "[data-testid=\"assistant-message\"]",
             rowText = "[class*=\"standard-markdown\"], .markdown, .prose",
             strictRowText = true,
-            sendAny = true,
-            stopAny = true,
         )
         "grok" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
@@ -1885,7 +1860,6 @@ object SiteSeatScripts {
             rows = "[data-testid=\"receive_message\"]",
             rowText = "[data-testid=\"message_text_content\"]",
             strictRowText = true,
-            sendAny = true,
         )
         "deepseek" -> Spec(
             composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
@@ -1915,20 +1889,6 @@ object SiteSeatScripts {
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini = true,
             countReliable = true,
-            // 341: row-first strict extraction. Screen-off the
-            // reply is in the DOM (Funk photo: GEMINI340C-OFF-OK
-            // generated) but non-strict wcRowText relied on
-            // innerText/layout and a visibility-skipping walker,
-            // so candidates read empty: probe msgs=0 made an old
-            // conversation look fresh (navigation skipped, no new
-            // conversation opened) and EXTRACT never picked.
-            // Strict rows use textContent fallback, so probe
-            // counting and extraction agree screen-off.
-            users = "user-query",
-            rows = "model-response",
-            rowText = "message-content, .model-response-text",
-            strictRowText = true,
-            sendAny = true,
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -1940,10 +1900,10 @@ object SiteSeatScripts {
 
     private fun prelude(spec: Spec): String = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
-        const wcPick = sels => { for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };
+        const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };
         const wcComposer = () => wcPick(${jsList(spec.composer)});
         const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; };
-        const wcSendBtn = ${if (spec.sendAny) "() => { var sels = " + jsList(spec.send) + "; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var e = els[j]; if (!e.disabled && !e.readOnly && e.getAttribute('aria-disabled') !== 'true') return e; } } return null; }" else "() => wcPick(" + jsList(spec.send) + ")"};
+        const wcSendBtn = () => wcPick(${jsList(spec.send)});
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
         const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
@@ -2046,7 +2006,7 @@ object SiteSeatScripts {
           if (out.length) wcLevel = 'sr';
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
-        const wcStop = ${if (spec.stopAny) "() => " + jsList(spec.stop) + ".some(sel => Array.from(document.querySelectorAll(sel)).some(e => { if (!e || e.disabled) return false; try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (err) {} return true; }))" else "() => " + jsList(spec.stop) + ".some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis))"};
+        const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
         const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
