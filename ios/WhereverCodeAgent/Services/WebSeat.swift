@@ -518,6 +518,38 @@ public enum WebSeatVerifyPolicy {
         }
         return href.hasPrefix(target)
     }
+
+    /// Already sitting on the fresh target page: navigation must
+    /// be skipped entirely. Planting the nav token and loading
+    /// the same home URL does not swap the document, so
+    /// verifyPage would reject every poll on tok == stamp (332
+    /// GPT regression: 30 + 30 polls all refused). Skipping keeps
+    /// verifyPage's other gates: targetOk twice in a row plus a
+    /// real focus probe, against a stamp that was never planted.
+    public static func canSkipNavigation(
+        target: String, targetOk: Bool,
+        messageCount: Int, visibleComposer: Bool
+    ) -> Bool {
+        target == "new" && targetOk
+            && messageCount == 0 && visibleComposer
+    }
+
+    /// Verify-retry navigation choice: when the current URL is
+    /// already the wanted one, load(same) may keep the same
+    /// document (and its planted nav token) alive forever, so
+    /// the retry must reload() to force a fresh document.
+    /// Trailing slashes are ignored (home URL vs location.href).
+    public static func shouldReloadInsteadOfLoad(
+        currentURL: String?, want: String
+    ) -> Bool {
+        guard let currentURL, !currentURL.isEmpty else { return false }
+        func norm(_ u: String) -> String {
+            var s = u
+            while s.hasSuffix("/") { s.removeLast() }
+            return s
+        }
+        return norm(currentURL) == norm(want)
+    }
 }
 
 /// What a seat actually points at — built-in or custom. The
@@ -1523,7 +1555,7 @@ public enum ClaudeSeatScripts {
         const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
         if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
         ce.focus(); \
-        return JSON.stringify({ok: document.activeElement === ce}); })()
+        return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()
         """
 
     /// Send confirmation: path moved / user rows grew / composer
@@ -1660,7 +1692,7 @@ public enum GenericSeatScripts {
         const ce = wcComposer(); \
         if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
         ce.focus(); \
-        return JSON.stringify({ok: document.activeElement === ce}); })()
+        return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()
         """
 
     public static let insertTemplate = """
@@ -1962,7 +1994,7 @@ public enum SiteSeatScripts {
         """ : "const editorOk = true;"
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
-            focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()",
+            focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
             insertTemplate: """
             (() => { \(pre) const ce = wcComposer(); \
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
@@ -2603,6 +2635,63 @@ public final class WebSeatSession {
         }
     }
 
+    private func targetOkFor(_ st: WebSeatProbe, target: String) -> Bool {
+        WebSeatVerifyPolicy.targetOk(
+            driverId: resolved.driverId,
+            usesClaudeDriver: resolved.usesClaudeDriver,
+            target: target, path: st.path,
+            messageCount: st.messageCount,
+            sameSite: WebSeatHostPolicy.isSameSite(
+                homeURL: resolved.homeURL, href: st.href),
+            composer: st.composer, href: st.href)
+    }
+
+    /// Probe before navigating: already on the fresh target page
+    /// means skip the token + load entirely (see
+    /// WebSeatVerifyPolicy.canSkipNavigation).
+    private func alreadyOnFreshTarget(target: String) async -> Bool {
+        guard target == "new", let st = await probe() else { return false }
+        return WebSeatVerifyPolicy.canSkipNavigation(
+            target: target,
+            targetOk: targetOkFor(st, target: target),
+            messageCount: st.messageCount,
+            visibleComposer: st.visibleComposer)
+    }
+
+    /// NAV step shared by the Claude and site flows. Returns the
+    /// stamp verifyPage checks against: planted on the old
+    /// document when we really navigate, or a never-planted unique
+    /// stamp when already on the fresh target page (so the token
+    /// gate passes while target/focus gates still run).
+    private func navigateForAsk(target: String, want: String) async -> String {
+        if await alreadyOnFreshTarget(target: target) {
+            NSLog("WebSeatAsk: ask NAV: already on fresh target, "
+                + "skip navigation driverId=\(resolved.driverId)")
+            return "skip-\(UUID().uuidString)"
+        }
+        let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)"
+        _ = await evalString(WebSeatNavToken.script(stamp: stamp))
+        load(want)
+        return stamp
+    }
+
+    /// READY retry: reload() when already on the wanted URL so
+    /// the document (and any planted nav token) is really
+    /// replaced; load(want) otherwise.
+    private func reloadOrLoad(want: String) async {
+        let probed = await probe()?.href
+        let current = (probed?.isEmpty == false)
+            ? probed : webView.url?.absoluteString
+        if WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            currentURL: current, want: want) {
+            NSLog("WebSeatAsk: ask READY retry: reload same URL "
+                + "driverId=\(resolved.driverId)")
+            webView.reload()
+        } else {
+            load(want)
+        }
+    }
+
     /// Verify the page really is the intended conversation — same
     /// contract as Android: the navigation stamp must be gone (we
     /// are looking at the NEW document), identity must match twice
@@ -2616,7 +2705,12 @@ public final class WebSeatSession {
         for attempt in 0..<30 {
             if Task.isCancelled { return false }
             if attempt > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
-            guard let st = await probe(), st.composer else { streak = 0; continue }
+            guard let st = await probe(), st.composer else {
+                if attempt % 5 == 4 {
+                    NSLog("WebSeatAsk: verifyPage poll \(attempt): no probe/composer target=\(target) driverId=\(resolved.driverId)")
+                }
+                streak = 0; continue
+            }
             if st.innerWidth == 0 || st.innerHeight == 0 {
                 zeroSizePolls += 1
                 if zeroSizePolls >= 3 {
@@ -2628,25 +2722,20 @@ public final class WebSeatSession {
             }
             zeroSizePolls = 0
             if attempt % 5 == 4 {
-                NSLog("WebSeatAsk: verifyPage poll \(attempt): path=\(st.path) msgs=\(st.messageCount) visComposer=\(st.visibleComposer) iw=\(st.innerWidth) ih=\(st.innerHeight)")
+                NSLog("WebSeatAsk: verifyPage poll \(attempt): path=\(st.path) msgs=\(st.messageCount) visComposer=\(st.visibleComposer) iw=\(st.innerWidth) ih=\(st.innerHeight) tokMatch=\(st.navTok == navStamp) target=\(target) driverId=\(resolved.driverId)")
             }
             if st.navTok == navStamp { streak = 0; continue }
             // Only Claude's fresh conversation is an empty /new;
             // dedicated site drivers (ChatGPT /, Gemini /app, …)
             // verify same-site + composer like generic. Demanding
             // /new from them made every channel @ die at READY.
-            let ok = WebSeatVerifyPolicy.targetOk(
-                driverId: resolved.driverId,
-                usesClaudeDriver: resolved.usesClaudeDriver,
-                target: target, path: st.path,
-                messageCount: st.messageCount,
-                sameSite: WebSeatHostPolicy.isSameSite(
-                    homeURL: resolved.homeURL, href: st.href),
-                composer: st.composer, href: st.href)
+            let ok = targetOkFor(st, target: target)
             if ok {
                 streak += 1
                 if streak >= 2 {
-                    if await focusOK() { return true }
+                    let focusOk = await focusOK()
+                    NSLog("WebSeatAsk: verifyPage focus ok=\(focusOk) target=\(target) driverId=\(resolved.driverId)")
+                    if focusOk { return true }
                     streak = 0
                 }
             } else {
@@ -2695,14 +2784,14 @@ public final class WebSeatSession {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             NSLog("WebSeatAsk: ask[\(phase)] \(what) (+\(ms)ms)")
         }
-        // NAV — stamp the old document, then load.
-        let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))"
-        _ = await evalString(WebSeatNavToken.script(stamp: stamp))
-        load(want)
-        trace("NAV", "loaded \(want)")
+        // NAV — probe first; skip token + load when already on
+        // the fresh target page, else stamp the old document
+        // and load.
+        let stamp = await navigateForAsk(target: target, want: want)
+        trace("NAV", "navigation done want=\(want)")
         // READY — one reload-and-retry, then give up with health.
         if await verifyPage(target: target, navStamp: stamp) == false {
-            load(want)
+            await reloadOrLoad(want: want)
             if await verifyPage(target: target, navStamp: stamp) == false {
                 throw WebSeatError.phaseFailed(
                     phase: "READY", reason: "页面未就绪（新文档/目标页/焦点校验未通过）。",
@@ -2841,12 +2930,10 @@ public final class WebSeatSession {
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
-        let stamp = "n\(Int(Date().timeIntervalSince1970 * 1000))"
-        _ = await evalString(WebSeatNavToken.script(stamp: stamp))
-        load(want)
+        let stamp = await navigateForAsk(target: target, want: want)
         // READY
         if await verifyPage(target: target, navStamp: stamp) == false {
-            load(want)
+            await reloadOrLoad(want: want)
             if await verifyPage(target: target, navStamp: stamp) == false {
                 throw WebSeatError.phaseFailed(
                     phase: "READY", reason: "页面未就绪（新文档/目标页/焦点校验未通过）。",
