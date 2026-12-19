@@ -16,9 +16,15 @@ Open source · Native Android / iOS · Local-first · Free first, paid optional
 
 </div>
 
+| Home | Control | Channel | Supervision |
+| --- | --- | --- | --- |
+| ![Home](docs/images/home.png) | ![Control](docs/images/control.png) | ![Channel](docs/images/channel.png) | ![Supervision](docs/images/supervision.png) |
+
+> These are existing repository screenshots illustrating the information architecture. They are **not build-332 on-device screenshots**; build-332 device screenshots will be added after on-device verification, and older images are not presented as the new build.
+
 ## Download & Quick Start
 
-Downloads, when published, will be listed on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest). As of 2026-12-17, the latest public release, v0.5.20, has no binary assets attached, so there is currently no Android APK or unsigned iOS IPA available to download directly; check the Releases page for the actual attachments. The "Current status" section below records the capabilities and verification state of build 318 (2026-12-17); it does not mean every build has been publicly released.
+Downloads, when published, will be listed on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest). As of 2026-12-19, the latest public release, v0.5.20, has no binary assets attached, so there is currently no Android APK or unsigned iOS IPA available to download directly; check the Releases page for the actual attachments. The "Current status" section below records the capabilities and verification state of build 332 (2026-12-19); it does not mean every build has been publicly released, nor that build 332 is downloadable.
 
 1. Install the app, then sign in inside the app with the AI platform accounts you already have, or configure the models and Agents you need.
 2. On each device that will run tasks, complete pairing and authorization through the Hand flow provided by the app; CLI Agents must already be installed and signed in. You can also use the phone itself as the host (see the verified vs. not-yet-done split under "Current status").
@@ -32,9 +38,9 @@ You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your 
 
 Our division of labor: **the user owns the goals, direction, decisions and approvals; professional AI handles planning, coding, testing, review and delivery.** The platform only dispatches, schedules and coordinates; it provides no compute and does not pretend to be an Agent. No fixed vendor or permanent role is baked in; devices, Agents and models are managed strictly separately, and code and workspaces stay preferentially on devices you control. When cloud AI is invoked, the context you authorize is still processed by that service.
 
-## Current Status (build 318 · 2026-12-17)
+## Current Status (build 332 · 2026-12-19)
 
-Status is labeled by verification state: only what has been verified on a real device is described as working; anything unverified is explicitly marked as unverified or `NOT_RUN`. "Code written" is never presented as "already usable".
+Status uses three tiers: **verified** (real-device or equivalent evidence), **experimental** (integrated but not yet device-verified, marked `NOT_RUN`), and **not supported** (not implemented or not opened yet). Only what has been verified on a real device is described as working; "code written / CI green" is never presented as "already usable". Build 332's new four-provider channels, settings, opencode and screen-off related features are still `NOT_RUN` on real devices (verification runs in parallel); among the 27 web seats, any not yet device-verified is a candidate only, with no availability promise.
 
 ### Implemented and verified
 
@@ -57,6 +63,7 @@ Status is labeled by verification state: only what has been verified on a real d
 
 | Item | Status |
 | --- | --- |
+| Build 332 additions | Four-provider channels, settings, opencode and screen-off features are integrated; on-device verification is `NOT_RUN`; unverified web seats among the 27 are candidates only |
 | GPT / Gemini DM replies | Still `NOT_RUN`; they take no tasks until all four gates — sign-in, send, extract, complete — have passed |
 | opencode live reply through the relay | Not verified; the injection fix has passed independent final review and is pending merge into a build, after which it still needs on-device re-verification |
 | NAT hole punching | Has not succeeded on a real device |
