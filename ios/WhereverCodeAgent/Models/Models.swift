@@ -940,17 +940,6 @@ public enum ChannelExtras {
             let name = participant.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !name.isEmpty, name.lowercased() != "all", name != "所有人" {
                 candidates.append("@\(name)")
-                // Short-name alias: 豆包（网页版） must also answer
-                // to @豆包 (Funk 2026-12-20; mentions stayed nil).
-                var short = name
-                for suffix in ["（网页版）", "(网页版)"] where short.hasSuffix(suffix) {
-                    short = String(short.dropLast(suffix.count))
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                if !short.isEmpty, short != name,
-                   short.lowercased() != "all", short != "所有人" {
-                    candidates.append("@\(short)")
-                }
             }
             if id.lowercased() != "all", id != "所有人" {
                 let idHandle = "@\(id)"

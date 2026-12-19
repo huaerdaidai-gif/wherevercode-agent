@@ -778,12 +778,20 @@ class WebSeatSelfServiceTest {
             WebSeatAskPolicy.extractDecision(false, true, 2, 0, 5))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, false, 2, 0, 5))
-        // 341: stop stuck visible but pick unchanged for the
-        // full stuck window settles; just below it still waits.
+        // 341 Gemini-only: stop stuck visible but pick
+        // unchanged for the full stuck window settles when
+        // opted in; just below it still waits, and without
+        // the opt-in (Doubao/GPT, 340 rule) it never settles
+        // while stop is visible.
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(false, true,
-                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS - 1, 0, 100))
+                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS - 1, 0, 100,
+                stopStuckSettle = true))
         assertEquals(WebSeatAskPolicy.ExtractDecision.SETTLED,
+            WebSeatAskPolicy.extractDecision(false, true,
+                WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS, 0, 100,
+                stopStuckSettle = true))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(false, true,
                 WebSeatAskPolicy.STOP_STUCK_STABLE_POLLS, 0, 100))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,

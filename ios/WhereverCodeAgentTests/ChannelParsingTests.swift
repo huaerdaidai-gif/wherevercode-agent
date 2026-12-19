@@ -391,11 +391,11 @@ final class ChannelParsingTests: XCTestCase {
         XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@Muse2 别误命中", participants: participants))
         // Empty participant list -> nil (legacy text track)
         XCTAssertNil(ChannelExtras.resolveStructuredMentions(text: "@Muse 请审查", participants: []))
-        // 341: short-name alias for （网页版） seats.
+        // Doubao restored to 340: only the full seat name
+        // resolves; the short name must not.
         let web = [ChannelParticipant(id: "doubao-web", name: "豆包（网页版）", role: nil, isAgent: true, isSelf: false)]
-        XCTAssertEqual(
-            ChannelExtras.resolveStructuredMentions(text: "@豆包 在吗", participants: web),
-            ["doubao-web"])
+        XCTAssertNil(
+            ChannelExtras.resolveStructuredMentions(text: "@豆包 在吗", participants: web))
         XCTAssertEqual(
             ChannelExtras.resolveStructuredMentions(text: "@豆包（网页版） 在吗", participants: web),
             ["doubao-web"])

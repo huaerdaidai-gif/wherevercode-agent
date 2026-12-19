@@ -2257,12 +2257,16 @@ public enum WebSeatAskPolicy {
 
     public static func decide(
         pickEmpty: Bool, stop: Bool, stableCount: Int,
-        emptyStreak: Int, poll: Int, maxPolls: Int
+        emptyStreak: Int, poll: Int, maxPolls: Int,
+        stopStuckSettle: Bool = false
     ) -> ExtractDecision {
         if !pickEmpty && !stop && stableCount >= 2 { return .settled }
-        // 341: stop stuck visible (screen-off frozen page) with
-        // the pick unchanged ~12 s settles as final.
-        if !pickEmpty && stableCount >= 15 { return .settled }
+        // 341 Gemini only: stop stuck visible (screen-off
+        // frozen page) with the pick unchanged ~12 s settles
+        // as final. Other seats keep the 340 settle rule.
+        if stopStuckSettle && !pickEmpty && stableCount >= 15 {
+            return .settled
+        }
         if pickEmpty && !stop && emptyStreak >= 20 {
             return .structureChanged
         }
@@ -3289,9 +3293,13 @@ public final class WebSeatSession {
             if let pick {
                 marks?.replyExtracted = true
                 emptyStreak = 0
-                // Count unchanged picks even while stop visible;
-                // decide() gates settling (341).
-                if pick == lastPick && !pick.isEmpty {
+                // 340 settle counting except Gemini, which
+                // also counts while its stop control is stuck
+                // visible (341 scoped 2026-12-20).
+                let geminiSeat =
+                    seat.effectiveProviderId.lowercased() == "gemini"
+                if pick == lastPick && !pick.isEmpty
+                    && (!stop || geminiSeat) {
                     stable += 1
                 } else {
                     stable = 0
@@ -3311,7 +3319,9 @@ public final class WebSeatSession {
             let decision = WebSeatAskPolicy.decide(
                 pickEmpty: pick == nil, stop: stop,
                 stableCount: stable, emptyStreak: emptyStreak,
-                poll: poll, maxPolls: maxPolls)
+                poll: poll, maxPolls: maxPolls,
+                stopStuckSettle:
+                    seat.effectiveProviderId.lowercased() == "gemini")
             NSLog("WebSeatAsk: %@", WebSeatAskPolicy.extractDiag(
                 poll: poll, rows: snap?.rows ?? -1,
                 candidates: snap?.candidates.count ?? -1,
