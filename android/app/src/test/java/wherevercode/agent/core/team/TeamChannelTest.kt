@@ -54,7 +54,7 @@ class TeamChannelTest {
         assertNull(TeamChatRules.validatePost("x".repeat(3000), 0))
         assertNull(TeamChatRules.validatePost("x".repeat(20000), 0))
         assertTrue(
-            TeamChatRules.validatePost("x".repeat(4001), 0)!!.contains("消息太长"),
+            TeamChatRules.validatePost("x".repeat(20001), 0)!!.contains("消息太长"),
         )
     }
 
