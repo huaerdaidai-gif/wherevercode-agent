@@ -901,6 +901,7 @@ class WebSeatSession(
         val path: String = "",
         val level: String = "",
         val anchors: String = "",
+        val emptyPolls: Int = WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
     )
 
     /** 抽取当前页面的候选消息块（通用驱动）。 */
@@ -925,6 +926,10 @@ class WebSeatSession(
             path = obj.optString("path", ""),
             level = obj.optString("level", ""),
             anchors = obj.optJSONObject("anchors")?.toString() ?: "",
+            emptyPolls = obj.optInt(
+                "emptyPolls", WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS)
+                .takeIf { it > 0 }
+                ?: WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
         )
     }
 
@@ -1077,6 +1082,8 @@ class WebSeatSession(
                     stableCount = stable,
                     emptyStreak = emptyStreak,
                     poll = poll,
+                    structureEmptyPolls = snap?.emptyPolls
+                        ?: WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
                 )
                 Log.i(TAG, WebSeatAskPolicy.extractDiag(
                     poll = poll,

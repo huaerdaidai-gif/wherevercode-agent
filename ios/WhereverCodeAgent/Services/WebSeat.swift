@@ -1987,6 +1987,11 @@ public enum SiteSeatScripts {
         var strictRowText: Bool = false
         var countReliable: Bool = false
         let gemini: Bool
+        // GPT-only opt-ins (344, mirror of Android): defaults
+        // keep every other seat's stop/structure behaviour.
+        var stopAnySize: Bool = false
+        var generatingSr: Bool = false
+        var structureEmptyPolls: Int = 20
     }
 
     private static func spec(_ providerId: String) -> Spec? {
@@ -1994,14 +1999,17 @@ public enum SiteSeatScripts {
             return Spec(
                 composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
-                stop: ["button[data-testid=\"stop-button\"]"],
+                stop: ["button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]"],
                 // 327: .markdown preferred; row visible-text
                 // fallback when absent (see wcRowText).
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
                 countReliable: true,
-                gemini: false)
+                gemini: false,
+                stopAnySize: true,
+                generatingSr: true,
+                structureEmptyPolls: 150)
         }
         // Claude channel spec (332, mirror of Android): same
         // frozen extract contract as GPT (rows|replies|turn|
@@ -2131,7 +2139,11 @@ public enum SiteSeatScripts {
         const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
-        const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown));
+        const wcStopAnySize = \(spec.stopAnySize); \
+        const wcGeneratingSr = \(spec.generatingSr); \
+        const wcStopAny = e => { if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
+        const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); }); \
+        const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)) || wcGenerating();
         """
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
@@ -2169,7 +2181,7 @@ public enum SiteSeatScripts {
             send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
             sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
             confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
@@ -2249,10 +2261,13 @@ public enum WebSeatAskPolicy {
 
     public static func decide(
         pickEmpty: Bool, stop: Bool, stableCount: Int,
-        emptyStreak: Int, poll: Int, maxPolls: Int
+        emptyStreak: Int, poll: Int, maxPolls: Int,
+        // Provider opt-in only (GPT slow generation, 344).
+        structureEmptyPolls: Int = 20
     ) -> ExtractDecision {
         if !pickEmpty && !stop && stableCount >= 2 { return .settled }
-        if pickEmpty && !stop && emptyStreak >= 20 {
+        if pickEmpty && !stop
+            && emptyStreak >= max(1, structureEmptyPolls) {
             return .structureChanged
         }
         if poll >= maxPolls { return .timeoutUnknown }
@@ -3298,7 +3313,8 @@ public final class WebSeatSession {
             let decision = WebSeatAskPolicy.decide(
                 pickEmpty: pick == nil, stop: stop,
                 stableCount: stable, emptyStreak: emptyStreak,
-                poll: poll, maxPolls: maxPolls)
+                poll: poll, maxPolls: maxPolls,
+                structureEmptyPolls: snap?.emptyPolls ?? 20)
             NSLog("WebSeatAsk: %@", WebSeatAskPolicy.extractDiag(
                 poll: poll, rows: snap?.rows ?? -1,
                 candidates: snap?.candidates.count ?? -1,
@@ -3345,7 +3361,7 @@ public final class WebSeatSession {
     }
 
     private func extractCandidates() async
-        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String)? {
+        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, emptyPolls: Int)? {
         guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
@@ -3357,7 +3373,11 @@ public final class WebSeatSession {
             users: (dict["users"] as? NSNumber)?.intValue ?? 0,
             href: dict["href"] as? String ?? "",
             level: dict["level"] as? String ?? "",
-            anchors: (dict["anchors"] as? [String: Any]).map { "\($0)" } ?? "")
+            anchors: (dict["anchors"] as? [String: Any]).map { "\($0)" } ?? "",
+            emptyPolls: {
+                let v = (dict["emptyPolls"] as? NSNumber)?.intValue ?? 20
+                return v > 0 ? v : 20
+            }())
     }
 }
 

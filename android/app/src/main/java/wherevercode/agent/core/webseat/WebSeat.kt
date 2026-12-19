@@ -1327,10 +1327,14 @@ object WebSeatAskPolicy {
         emptyStreak: Int,
         poll: Int,
         maxPolls: Int = EXTRACT_MAX_POLLS,
+        // Provider opt-in only (GPT slow generation, 344):
+        // other seats keep the 20-poll structure verdict.
+        structureEmptyPolls: Int = STRUCTURE_EMPTY_POLLS,
     ): ExtractDecision = when {
         !pickEmpty && !stopVisible && stableCount >= 2 ->
             ExtractDecision.SETTLED
-        pickEmpty && !stopVisible && emptyStreak >= STRUCTURE_EMPTY_POLLS ->
+        pickEmpty && !stopVisible &&
+            emptyStreak >= maxOf(1, structureEmptyPolls) ->
             ExtractDecision.STRUCTURE_CHANGED
         poll >= maxPolls -> ExtractDecision.TIMEOUT_UNKNOWN
         else -> ExtractDecision.WAIT
@@ -1794,16 +1798,26 @@ object SiteSeatScripts {
         // Thinking/tool text never becomes a candidate.
         val strictRowText: Boolean = false,
         val countReliable: Boolean = false,
+        // GPT-only opt-ins (344): screen-off stop control may
+        // be zero-size and the generating indicator may be the
+        // only positive evidence while no assistant row exists.
+        // Defaults keep every other seat byte-behavioural.
+        val stopAnySize: Boolean = false,
+        val generatingSr: Boolean = false,
+        val structureEmptyPolls: Int = 20,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
         "gpt" -> Spec(
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"),
-            stop = listOf("button[data-testid=\"stop-button\"]"),
+            stop = listOf("button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown",
             gemini = false,
             countReliable = true,
+            stopAnySize = true,
+            generatingSr = true,
+            structureEmptyPolls = 150,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -2006,7 +2020,16 @@ object SiteSeatScripts {
           if (out.length) wcLevel = 'sr';
           return out; };
         const wcStopVis = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return ((e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0)) && (!cs || (cs.display !== 'none' && cs.visibility !== 'hidden')); };
-        const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopVis));
+        const wcStopAnySize = ${spec.stopAnySize};
+        const wcGeneratingSr = ${spec.generatingSr};
+        /* GPT opt-in: zero-size stop still counts when enabled
+           and not display/visibility hidden; disabled, hidden
+           and aria-hidden controls never count. */
+        const wcStopAny = e => { if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden'); };
+        /* GPT opt-in generating evidence: sr/live/status text
+           only, short status strings, never reply candidates. */
+        const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); });
+        const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcStopVis)) || wcGenerating();
         const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
@@ -2070,7 +2093,7 @@ object SiteSeatScripts {
         val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         val enter = "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
-        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()"
+        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }
