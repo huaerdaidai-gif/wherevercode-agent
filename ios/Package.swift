@@ -49,3 +49,10 @@ let package = Package(
         )
     ]
 )
+// Claude round2 strictRowText fixtures are covered in WebSeatTests.
+// Generated seat scripts avoid for-of (Rhino fixture compat).
+// Seat script for-of sweep complete (round2).
+// Rhino const-loop fix round2.
+// Retrigger after SPM queue cancellation.
+// Retrigger 2 after iOS queue cancellation.
+// 332r4 Gemini/Grok no-rows fixtures: dual CI retrigger (comment only).

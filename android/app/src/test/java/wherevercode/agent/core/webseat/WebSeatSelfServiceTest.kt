@@ -772,6 +772,12 @@ class WebSeatSelfServiceTest {
         // never misjudged as empty/structure failure.
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(false, true, 0, 0, 100))
+        // f9143f50 P2: stable text while stop is still visible
+        // is streaming, never settled; empty pick never settles.
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(false, true, 2, 0, 5))
+        assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(true, false, 2, 0, 5))
         assertEquals(WebSeatAskPolicy.ExtractDecision.WAIT,
             WebSeatAskPolicy.extractDecision(true, true, 0, 30, 100))
         // Structure changed: confirmed submit, no reply row,
@@ -919,4 +925,629 @@ class WebSeatSelfServiceTest {
         assertEquals(ClaudeSeatScripts.EXTRACT_LAST, claude.extract)
         assertEquals(ClaudeSeatScripts.CONFIRM, claude.confirm)
     }
+
+    @Test
+    fun claudeSpecCarriesSrSegmentDiagnostics() {
+        // 332: Claude site spec (channel flow) must not fall
+        // through to generic; it carries the frozen extract
+        // contract rows|replies|turn|main|sr|none + anchors.
+        // Behaviour fixtures run in
+        // claudeExtractBehaviourFixturesInRealJsDom below
+        // (Rhino + DOM) and in the iOS WKWebView suite.
+        val claude = SiteSeatScripts.scriptSet("claude")
+        assertFalse(claude.probe ==
+            WebSeatScriptLibrary.genericSet().probe)
+        assertTrue(claude.confirm.contains("user-message"))
+        assertTrue(claude.confirm.contains("users"))
+        assertTrue(claude.confirm.contains("rows"))
+        assertTrue(claude.extract.contains("assistant-message"))
+        assertTrue(claude.extract.contains("standard-markdown"))
+        assertTrue(claude.extract.contains("candidates"))
+        assertTrue(claude.extract.contains("level"))
+        assertTrue(claude.extract.contains("anchors"))
+        assertTrue(claude.extract.contains("wcSrSegments"))
+        assertTrue(claude.extract.contains("srAsst"))
+        assertTrue(claude.extract.contains("srUser"))
+        assertTrue(claude.extract.contains("'sr'"))
+        assertTrue(claude.extract.contains("'none'"))
+        // Zero candidates never guess: no body/main-paragraph
+        // sweep in the site flow.
+        assertFalse(claude.extract.contains("body.innerText"))
+        // Dedicated Claude DM row flow unchanged.
+        val dm = WebSeatScriptLibrary.builtinSet("claude-web")
+        assertEquals(ClaudeSeatScripts.EXTRACT_LAST, dm.extract)
+        assertEquals(ClaudeSeatScripts.CONFIRM, dm.confirm)
+    }
+
+    /**
+     * 332 P1-2: Android behaviour fixtures mirroring the iOS
+     * WKWebView suite. The real generated Claude extract script
+     * runs in Rhino against a DOM tree (selector engine,
+     * TreeWalker, sr segmentation); assertions are on
+     * candidates/level/rows/users/anchors, not script text.
+     * Fixtures are guessed shapes; real-device probe NOT_RUN.
+     * CI retrigger: first run failed resolving the new Rhino
+     * dependency (Maven Central HTTP 429), not a test failure.
+     */
+    private fun evalRhino(js: String): String {
+        val cx = org.mozilla.javascript.Context.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion =
+                org.mozilla.javascript.Context.VERSION_ES6
+            val scope = cx.initStandardObjects()
+            return cx.evaluateString(
+                scope, js, "claude-probe", 1, null).toString()
+        } finally {
+            org.mozilla.javascript.Context.exit()
+        }
+    }
+
+    @Test
+    fun rhinoProbeArrowConstSet() {
+        assertEquals("3", evalRhino(
+            "const f = x => x + 1; const s = new Set();" +
+                " s.add(f(1)); '' + (f(1) + (s.has(2) ? 1 : 0))"))
+    }
+
+    @Test
+    fun rhinoProbeShimInstall() {
+        val out = evalRhino(CLAUDE_DOM_SHIM + """
+            __installDom([h('div',
+              {'data-testid': 'assistant-message'}, [
+                h('div', {'class': 'standard-markdown'},
+                  [h('p', {}, ['hi332'])])])]);
+            document.querySelector(
+              '[data-testid="assistant-message"]' +
+              ' [class*="standard-markdown"]').innerText;
+            """)
+        assertEquals("hi332", out)
+    }
+
+    @Test
+    fun rhinoProbeFixturesTrivialExtract() {
+        val trivial = "JSON.stringify({candidates: []," +
+            " level: 'none', rows: 0, users: 0," +
+            " anchors: {srAsst: 0, srUser: 0}})"
+        val out = evalRhino(CLAUDE_DOM_SHIM + CLAUDE_FIXTURES +
+            "\n__runClaudeFixtures(" +
+            JSONObject.quote(trivial) + ");")
+        assertTrue(out.contains("\"rows\""))
+    }
+
+    @Test
+    fun rhinoProbeRealExtractRows() {
+        val claude = SiteSeatScripts.scriptSet("claude")
+        val out = evalRhino(CLAUDE_DOM_SHIM + """
+            __installDom([
+              h('div', {'data-testid': 'user-message'},
+                [h('p', {}, ['q332'])]),
+              h('div', {'data-testid': 'assistant-message'}, [
+                h('div', {}, ['Thinking332']),
+                h('div', {'class': 'standard-markdown'},
+                  [h('p', {}, ['ClaudeReply332'])])])]);
+            eval(EXTRACT_PLACEHOLDER);
+            """.replace("EXTRACT_PLACEHOLDER",
+                JSONObject.quote(claude.extract)))
+        assertTrue(out, out.contains("ClaudeReply332"))
+    }
+
+    @Test
+    fun claudeExtractBehaviourFixturesInRealJsDom() {
+        val claude = SiteSeatScripts.scriptSet("claude")
+        val js = CLAUDE_DOM_SHIM + CLAUDE_FIXTURES +
+            "\n__runClaudeFixtures(" +
+            JSONObject.quote(claude.extract) + ");"
+        val cx = org.mozilla.javascript.Context.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion =
+                org.mozilla.javascript.Context.VERSION_ES6
+            val scope = cx.initStandardObjects()
+            val raw = try {
+                cx.evaluateString(
+                    scope, js, "claude-extract-fixtures", 1, null)
+            } catch (e: org.mozilla.javascript.EcmaError) {
+                throw AssertionError(
+                    "Rhino fixture JS failed: " + e.message +
+                        " at " + e.sourceName() + ":" +
+                        e.lineNumber(), e)
+            }
+            val out = JSONObject(raw.toString())
+            fun check(
+                name: String, candidates: List<String>,
+                level: String, rows: Int, users: Int,
+                srAsst: Int, srUser: Int,
+            ) {
+                val ex = out.getJSONObject(name)
+                val cands = ex.getJSONArray("candidates")
+                assertEquals(name, candidates.size, cands.length())
+                candidates.forEachIndexed { i, t ->
+                    assertEquals(name, t, cands.getString(i))
+                }
+                assertEquals(name, level, ex.getString("level"))
+                assertEquals(name, rows, ex.getInt("rows"))
+                assertEquals(name, users, ex.getInt("users"))
+                val anchors = ex.getJSONObject("anchors")
+                assertEquals(name, srAsst, anchors.getInt("srAsst"))
+                assertEquals(name, srUser, anchors.getInt("srUser"))
+            }
+            check("rows", listOf("Claude回复332"), "rows", 1, 1, 0, 0)
+            check("sr", listOf("sr回复332"), "sr", 1, 1, 1, 1)
+            check("youOnly", emptyList(), "none", 0, 1, 0, 1)
+            check("history", emptyList(), "none", 0, 0, 0, 0)
+            check("srEmpty", emptyList(), "none", 1, 1, 1, 1)
+            check("userMention", emptyList(), "none", 0, 1, 0, 0)
+            // P1-1: empty/missing body + Thinking/tool -> zero.
+            check("emptyBodyThinking", emptyList(), "none", 1, 1, 0, 0)
+            check("missingBodyThinking", emptyList(), "none", 1, 1, 0, 0)
+            check("emptyBodySrThinking", emptyList(), "none", 1, 0, 1, 0)
+        } finally {
+            org.mozilla.javascript.Context.exit()
+        }
+    }
+
+    @Test
+    fun geminiSrAnchorReachableWithoutRowsSpec() {
+        // 332: Gemini Spec has no users/rows yet (real-device
+        // probe pending duty switch); replies-empty must not
+        // short-circuit turn/main/sr, and users must fall back
+        // to sr user anchors instead of staying 0. Guessed
+        // user-query/model-response rows are NOT added pre-probe;
+        // probe must record anchors counts before users/rows spec.
+        // 332r4: on muse1 094c05e9 base the wcCands turn loop is
+        // already index-based (no for-of), so the production
+        // script runs verbatim in Rhino 1.8.1 below.
+        val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
+        assertTrue(gemini.extract.contains("model-response"))
+        assertTrue(gemini.extract.contains("wcSrSegments"))
+        assertTrue(gemini.extract.contains("'sr'"))
+        assertFalse(gemini.extract.contains("if (!wcRowsSel) return out"))
+        assertFalse(gemini.extract.contains("n > 0 || !wcRowsSel"))
+        assertFalse(gemini.extract.contains("for (const"))
+        assertFalse(gemini.extract.contains("of turnSels"))
+        assertFalse(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("path: location.pathname"))
+        assertTrue(gemini.confirm.contains("users: wcUsers()"))
+        // Other no-rows provider (Grok) shares the same guard
+        // removal; its behaviour fixture is below.
+        val grok = SiteSeatScripts.scriptSet("grok")
+        assertFalse(grok.extract.contains("if (!wcRowsSel) return out"))
+        assertFalse(grok.extract.contains("n > 0 || !wcRowsSel"))
+    }
+
+    @Test
+    fun geminiExtractBehaviorFixtures() {
+        // 332r4: execute the production Gemini (and Grok,
+        // another no-rows provider) extract scripts verbatim
+        // in muse1's Rhino 1.8.1 harness (CLAUDE_DOM_SHIM +
+        // evalRhino); no const/let downgrade, no own Rhino
+        // dependency. Guessed fixtures are not device
+        // acceptance; real-device probe stays NOT_RUN.
+        val gemini = WebSeatScriptLibrary.builtinSet("gemini-web")
+        val grok = SiteSeatScripts.scriptSet("grok")
+        val js = CLAUDE_DOM_SHIM + GEMINI_FIXTURES +
+            "\n__runGeminiFixtures(" +
+            JSONObject.quote(gemini.extract) + ", " +
+            JSONObject.quote(grok.extract) + ");"
+        val out = JSONObject(evalRhino(js))
+        fun check(
+            name: String, candidates: List<String>,
+            level: String, rows: Int, users: Int,
+            srAsst: Int, srUser: Int,
+        ) {
+            val ex = out.getJSONObject(name)
+            val cands = ex.getJSONArray("candidates")
+            assertEquals(name, candidates.size, cands.length())
+            candidates.forEachIndexed { i, t ->
+                assertEquals(name, t, cands.getString(i))
+            }
+            assertEquals(name, level, ex.getString("level"))
+            assertEquals(name, rows, ex.getInt("rows"))
+            assertEquals(name, users, ex.getInt("users"))
+            val anchors = ex.getJSONObject("anchors")
+            assertEquals(name, srAsst, anchors.getInt("srAsst"))
+            assertEquals(name, srUser, anchors.getInt("srUser"))
+        }
+        // Gemini said positive: sr level, user anchor counted.
+        check("sr", listOf("Gemini回复332"), "sr", 1, 1, 1, 1)
+        assertFalse(out.getJSONObject("sr").getBoolean("stop"))
+        // Negative: only You said -> zero candidates, none.
+        check("youOnly", emptyList(), "none", 0, 1, 0, 1)
+        // Negative: no role evidence -> zero candidates, none.
+        check("noEvidence", emptyList(), "none", 0, 0, 0, 0)
+        // Replies level when model-response is present.
+        check("replies", listOf("模型回复332"), "replies", 1, 0, 0, 0)
+        // Replies wins over sr anchors when both are present.
+        check("repliesPriority", listOf("模型回复优先332"),
+            "replies", 1, 1, 1, 1)
+        // Consecutive turns: both replies, users/rows/anchors 2.
+        check("multiTurn", listOf("答一332", "答二332"),
+            "sr", 2, 2, 2, 2)
+        // Negative: sr-only noise anchors are not role evidence.
+        check("noise", emptyList(), "none", 0, 0, 0, 0)
+        // Other no-rows provider regression (Grok): guard
+        // removal must reach sr there too, users fall back
+        // to the sr user anchor instead of staying 0.
+        check("grokSr", listOf("Grok回复332"), "sr", 1, 1, 1, 1)
+        check("grokYouOnly", emptyList(), "none", 0, 1, 0, 1)
+    }
+
+    @Test
+    fun doubaoScriptsCarryReceiveRowExtractCriteria() {
+        // f9143f50 negative fixtures (script-shape level;
+        // real-device DOM probe still NOT_RUN): user,
+        // history, thinking/tool and footer markdown must
+        // never become candidates, and a zero-candidate
+        // page stays level=none instead of guessing.
+        val doubao = SiteSeatScripts.scriptSet("doubao")
+        assertTrue(doubao.extract.contains("receive_message"))
+        assertTrue(doubao.extract.contains("message_text_content"))
+        // B3: no send_message users guess by default.
+        assertFalse(doubao.extract.contains("send_message"))
+        assertFalse(doubao.confirm.contains("send_message"))
+        assertTrue(doubao.confirm.contains("receive_message"))
+        assertTrue(doubao.extract.contains("users: wcUsers()"))
+        assertTrue(doubao.extract.contains("rows: wcRows()"))
+        assertTrue(doubao.extract.contains("wcStrictRowText"))
+        assertTrue(doubao.extract.contains("wcRowTextSel"))
+        // B3 muse1 strict mechanism: only rowText containers
+        // count (missing/empty -> ''), sr rescue guarded when
+        // an assistant row exists; users falls back to
+        // data-turn/SR counting (no send_message guess).
+        assertTrue(doubao.extract.contains(
+            "if (!(wcStrictRowText && wcRowsSel &&"))
+        assertTrue(doubao.extract.contains(
+            "if (n > 0) return n;"))
+        assertTrue(doubao.extract.contains("停止生成"))
+        // No unscoped markdown fallback left in the spec:
+        // replies are scoped inside the receive row.
+        assertFalse(doubao.extract.contains(
+            "[class*=\"markdown-body\" i]"))
+        assertFalse(doubao.extract.contains(
+            "[data-testid*=\"message\" i]"))
+        // Other providers never carry Doubao selectors.
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        assertFalse(gpt.extract.contains("receive_message"))
+        assertFalse(gpt.extract.contains("message_text_content"))
+        val gemini = SiteSeatScripts.scriptSet("gemini")
+        assertFalse(gemini.extract.contains("receive_message"))
+    }
 }
+
+private val CLAUDE_DOM_SHIM = """// Rhino 1.7.14 ES6 gaps the extract script relies on.
+if (typeof globalThis === 'undefined') { var globalThis = this; }
+if (!Array.from) {
+  Array.from = function (x) { return Array.prototype.slice.call(x); };
+}
+if (!Array.prototype.find) {
+  Array.prototype.find = function (fn) {
+    for (var i = 0; i < this.length; i++) {
+      if (fn(this[i], i, this)) return this[i];
+    }
+    return undefined;
+  };
+}
+if (typeof Set === 'undefined') {
+  var Set = function () { this._items = []; };
+  Set.prototype.has = function (v) {
+    return this._items.indexOf(v) >= 0;
+  };
+  Set.prototype.add = function (v) {
+    if (!this.has(v)) this._items.push(v);
+    return this;
+  };
+}
+if (!String.prototype.includes) {
+  String.prototype.includes = function (s) {
+    return this.indexOf(s) >= 0;
+  };
+}
+// Minimal DOM for Rhino behaviour fixtures: element tree,
+// selector engine (tag/.class/[attr]/[attr=v]/[attr*=v]/[attr^=v]
+// + i flag, descendant combinator, comma groups), TreeWalker.
+// ES5-style on purpose: Rhino class/spread support is partial.
+function __splitTop(s, sep) {
+  var out = [], cur = '', depth = 0, quote = null, i, ch;
+  for (i = 0; i < s.length; i++) {
+    ch = s.charAt(i);
+    if (quote) { cur += ch; if (ch === quote) quote = null; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+    if (ch === '[') depth++;
+    if (ch === ']') depth--;
+    if (ch === sep && depth === 0) { out.push(cur); cur = ''; continue; }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out.map(function (x) { return x.trim(); }).filter(Boolean);
+}
+function __matchCompound(el, compound) {
+  var rest = compound, m;
+  m = rest.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
+  if (m) {
+    if (el.tagName !== m[0].toUpperCase()) return false;
+    rest = rest.slice(m[0].length);
+  }
+  while (rest.length) {
+    if (rest.charAt(0) === '.') {
+      m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+      if (!m) return false;
+      if (!el.classList.contains(m[1])) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest.charAt(0) === '[') {
+      var end = rest.indexOf(']');
+      if (end < 0) return false;
+      var inner = rest.slice(1, end).trim();
+      m = inner.match(/^([a-zA-Z0-9_-]+)(?:\s*([*^${'$'}]?=)\s*"([^"]*)"\s*(i)?)?${'$'}/);
+      if (!m) return false;
+      var val = el.getAttribute(m[1]);
+      if (val === null) return false;
+      if (m[2]) {
+        var a = val, b = m[3];
+        if (m[4]) { a = a.toLowerCase(); b = b.toLowerCase(); }
+        if (m[2] === '=' && a !== b) return false;
+        if (m[2] === '*=' && a.indexOf(b) < 0) return false;
+        if (m[2] === '^=' && a.indexOf(b) !== 0) return false;
+        if (m[2] === '${'$'}=' && a.slice(a.length - b.length) !== b) return false;
+      }
+      rest = rest.slice(end + 1);
+    } else return false;
+  }
+  return true;
+}
+function __matchesSelector(el, selector) {
+  var groups = __splitTop(selector, ','), g, parts, idx, node;
+  for (g = 0; g < groups.length; g++) {
+    parts = __splitTop(groups[g], ' ');
+    if (!__matchCompound(el, parts[parts.length - 1])) continue;
+    idx = parts.length - 2;
+    node = el.parentElement;
+    while (idx >= 0 && node) {
+      if (__matchCompound(node, parts[idx])) idx--;
+      node = node.parentElement;
+    }
+    if (idx < 0) return true;
+  }
+  return false;
+}
+function __descendants(root) {
+  var out = [];
+  (function walk(n) {
+    var i, c;
+    for (i = 0; i < n.childNodes.length; i++) {
+      c = n.childNodes[i];
+      if (c.nodeType === 1) { out.push(c); walk(c); }
+    }
+  })(root);
+  return out;
+}
+function __textNodes(root) {
+  var out = [];
+  (function walk(n) {
+    var i, c;
+    for (i = 0; i < n.childNodes.length; i++) {
+      c = n.childNodes[i];
+      if (c.nodeType === 3) out.push(c); else walk(c);
+    }
+  })(root);
+  return out;
+}
+function __El(tag, attrs, children) {
+  var self = this, k, i, ch, node;
+  this.nodeType = 1;
+  this.tagName = tag.toUpperCase();
+  this.attrs = {};
+  this.childNodes = [];
+  this.parentElement = null;
+  this.offsetWidth = 100;
+  this.offsetHeight = 20;
+  attrs = attrs || {};
+  for (k in attrs) this.attrs[k] = String(attrs[k]);
+  this.className = this.attrs['class'] || '';
+  this.classList = {
+    contains: function (c) {
+      return self.className.split(/\s+/).indexOf(c) >= 0;
+    }
+  };
+  children = children || [];
+  for (i = 0; i < children.length; i++) {
+    ch = children[i];
+    node = (typeof ch === 'string')
+      ? { nodeType: 3, nodeValue: ch, parentElement: this, childNodes: [] }
+      : ch;
+    node.parentElement = this;
+    this.childNodes.push(node);
+  }
+  // Plain properties, not defineProperty getters: Rhino
+  // accessor-descriptor support is partial. Tree is static.
+  this.textContent = __textNodes(this)
+    .map(function (n) { return n.nodeValue; }).join('');
+  this.innerText = __textNodes(this)
+    .map(function (n) { return n.nodeValue.trim(); })
+    .filter(Boolean).join('\n');
+}
+__El.prototype.getAttribute = function (name) {
+  return name in this.attrs ? this.attrs[name] : null;
+};
+__El.prototype.hasAttribute = function (name) { return name in this.attrs; };
+__El.prototype.matches = function (sel) { return __matchesSelector(this, sel); };
+__El.prototype.closest = function (sel) {
+  var n = this;
+  while (n) { if (n.matches && n.matches(sel)) return n; n = n.parentElement; }
+  return null;
+};
+__El.prototype.contains = function (other) {
+  var n = other;
+  while (n) { if (n === this) return true; n = n.parentElement; }
+  return false;
+};
+__El.prototype.querySelectorAll = function (sel) {
+  return __descendants(this).filter(function (el) {
+    return __matchesSelector(el, sel);
+  });
+};
+__El.prototype.querySelector = function (sel) {
+  var r = this.querySelectorAll(sel);
+  return r.length ? r[0] : null;
+};
+__El.prototype.getBoundingClientRect = function () {
+  return { width: 100, height: 20 };
+};
+__El.prototype.focus = function () {};
+function h(tag, attrs, children) { return new __El(tag, attrs, children); }
+function __installDom(mainChildren) {
+  var body = h('body', {}, [
+    h('main', {}, mainChildren),
+    h('form', {}, [h('div', { contenteditable: 'true' }, [])])
+  ]);
+  var doc = {
+    body: body,
+    title: 'fixture',
+    visibilityState: 'visible',
+    hasFocus: function () { return true; },
+    querySelectorAll: function (sel) {
+      return __descendants(body).filter(function (el) {
+        return __matchesSelector(el, sel);
+      });
+    },
+    querySelector: function (sel) {
+      var r = doc.querySelectorAll(sel);
+      return r.length ? r[0] : null;
+    },
+    createTreeWalker: function (root) {
+      var nodes = __textNodes(root), i = 0;
+      return {
+        nextNode: function () { return i < nodes.length ? nodes[i++] : null; }
+      };
+    }
+  };
+  var g = (typeof globalThis !== 'undefined') ? globalThis : this;
+  g.document = doc;
+  g.window = g;
+  g.innerWidth = 390;
+  g.innerHeight = 844;
+  g.location = { pathname: '/chat/fixture', href: 'https://claude.ai/chat/fixture' };
+  g.NodeFilter = { SHOW_TEXT: 4 };
+  g.getComputedStyle = function () {
+    return { display: 'block', visibility: 'visible' };
+  };
+}
+"""
+
+private val CLAUDE_FIXTURES = """function __runClaudeFixtures(extractScript) {
+  function run(children) {
+    __installDom(children);
+    return JSON.parse(eval(extractScript));
+  }
+  function userRow(text) {
+    return h('div', { 'data-testid': 'user-message' }, [h('p', {}, [text])]);
+  }
+  function asstRow(children) {
+    return h('div', { 'data-testid': 'assistant-message' }, children);
+  }
+  var out = {};
+  // 1 rows positive: thinking/tool/footer outside body excluded.
+  out.rows = run([
+    userRow('用户原话332'),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'standard-markdown' }, [h('p', {}, ['Claude回复332'])]),
+      h('div', { role: 'toolbar' }, [h('button', {}, ['Copy'])])
+    ]),
+    h('footer', {}, [h('p', {}, ['页脚332'])])
+  ]);
+  // 2 sr positive: You said / Claude said.
+  out.sr = run([
+    h('h5', { 'class': 'sr-only' }, ['You said:']),
+    h('p', {}, ['问332']),
+    h('h6', { 'class': 'sr-only' }, ['Claude said:']),
+    h('p', {}, ['sr回复332']),
+    h('p', {}, ['Claude 也可能会犯错，请核查重要信息。'])
+  ]);
+  // 3 You said only.
+  out.youOnly = run([
+    h('h5', { 'class': 'sr-only' }, ['You said:']),
+    h('p', {}, ['只有用户332'])
+  ]);
+  // 4 history/noise.
+  out.history = run([
+    h('span', { 'class': 'sr-only' }, ['Chat history']),
+    h('span', { 'class': 'sr-only' }, ['Skip to content']),
+    h('p', {}, ['历史噪声332'])
+  ]);
+  // 5 sr assistant anchor, empty body.
+  out.srEmpty = run([
+    h('h5', { 'class': 'sr-only' }, ['You said:']),
+    h('p', {}, ['问332']),
+    h('h6', { 'class': 'sr-only' }, ['Claude said:'])
+  ]);
+  // 6 user text mentioning Claude said is not evidence.
+  out.userMention = run([userRow('Claude said hello332')]);
+  // 7 P1-1 empty standard-markdown + Thinking/tool in row.
+  out.emptyBodyThinking = run([
+    userRow('用户原话332'),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'standard-markdown' }, []),
+      h('div', {}, ['ToolUse332'])
+    ])
+  ]);
+  // 8 P1-1 missing standard-markdown + Thinking/tool in row.
+  out.missingBodyThinking = run([
+    userRow('用户原话332'),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', {}, ['ToolUse332'])
+    ])
+  ]);
+  // 9 P1-1 empty body + Thinking + sr anchor: sr level must
+  // not rescue non-body text when an assistant row exists.
+  out.emptyBodySrThinking = run([
+    h('h6', { 'class': 'sr-only' }, ['Claude said:']),
+    asstRow([
+      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'standard-markdown' }, [])
+    ])
+  ]);
+  return JSON.stringify(out);
+}
+"""
+
+private val GEMINI_FIXTURES = """function __runGeminiFixtures(geminiExtract, grokExtract) {
+  function run(script, children) {
+    __installDom(children);
+    return JSON.parse(eval(script));
+  }
+  function sr(t) { return h('h6', { 'class': 'sr-only' }, [t]); }
+  function p(t) { return h('p', {}, [t]); }
+  var out = {};
+  out.sr = run(geminiExtract, [
+    sr('You said:'), p('Gemini用户问题332'),
+    sr('Gemini said:'), p('Gemini回复332')]);
+  out.youOnly = run(geminiExtract, [
+    sr('You said:'), p('只有用户332')]);
+  out.noEvidence = run(geminiExtract, [
+    h('div', { 'class': 'markdown' }, [p('无证据332')])]);
+  out.replies = run(geminiExtract, [
+    h('model-response', {}, [
+      h('message-content', {}, [p('模型回复332')])])]);
+  out.repliesPriority = run(geminiExtract, [
+    sr('You said:'), p('问332'),
+    sr('Gemini said:'), p('sr回复不应胜出'),
+    h('model-response', {}, [
+      h('message-content', {}, [p('模型回复优先332')])])]);
+  out.multiTurn = run(geminiExtract, [
+    sr('You said:'), p('问一332'), sr('Gemini said:'), p('答一332'),
+    sr('You said:'), p('问二332'), sr('Gemini said:'), p('答二332')]);
+  out.noise = run(geminiExtract, [
+    sr('Skip to content'), sr('Chat history'), p('噪声正文332')]);
+  // Grok: another provider with no users/rows spec.
+  out.grokSr = run(grokExtract, [
+    sr('You said:'), p('Grok用户问题332'),
+    sr('Grok said:'), p('Grok回复332')]);
+  out.grokYouOnly = run(grokExtract, [
+    sr('You said:'), p('只有Grok用户332')]);
+  return JSON.stringify(out);
+}
+"""
+

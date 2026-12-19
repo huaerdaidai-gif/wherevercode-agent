@@ -352,7 +352,7 @@ public enum WebSeatPresets {
               mentionHandles: ["@Sakana Chat（网页版）", "@sakana-web", "@Sakana Chat"],
               connectorVerified: false, region: "日本", verificationLevel: "first_batch_unverified"),
         .init(providerId: "zhipu", name: "智谱清言",
-              hosts: ["chatglm.cn", "www.chatglm.cn", "z.ai"],
+              hosts: ["chatglm.cn", "www.chatglm.cn"],
               entryURL: URL(string: "https://chatglm.cn/")!,
               seatId: "zhipu-web",
               mentionHandles: ["@智谱清言（网页版）", "@zhipu-web", "@智谱清言"],
@@ -416,6 +416,18 @@ public enum WebSeatPresets {
         "doubao", "deepseek", "qwen", "kimi",
     ]
 
+    /// The other 18 presets run the generic driver. Verification
+    /// status (real-device login/send/extract/complete gates):
+    /// dedicated 9 — claude/gemini/gpt verified; grok/muse/doubao/
+    /// deepseek/qwen/kimi NOT_RUN. Generic 18 — meta/copilot/
+    /// perplexity/poe/mistral/huggingchat/falcon/sarvam/sakana/
+    /// zhipu/wenxin/yuanbao/minimax/xinghuo/stepfun/qwen-global/
+    /// kimi-global/zhipu-global, all NOT_RUN. Catalog presence is
+    /// never proof of a working seat.
+    public static var genericProviderIds: Set<String> {
+        Set(all.map(\.providerId)).subtracting(dedicatedProviderIds)
+    }
+
     public static func canonicalName(providerId: String) -> String? {
         switch providerId.lowercased() {
         case "claude": return "Claude"
@@ -433,9 +445,14 @@ public enum WebSeatPresets {
 
     public static func identify(_ url: URL) -> WebSeatPreset? {
         guard let host = url.host?.lowercased() else { return nil }
-        return all.first { preset in
-            preset.hosts.contains { host == $0 || host.hasSuffix("." + $0) }
-        }
+        // Longest declared host wins, so an overlapping subdomain
+        // (chat.z.ai) resolves to its own preset, never to the
+        // preset that merely declares the parent domain (z.ai).
+        return all.flatMap { preset in
+            preset.hosts
+                .filter { host == $0 || host.hasSuffix("." + $0) }
+                .map { (preset, $0.count) }
+        }.max { $0.1 < $1.1 }?.0
     }
 
     public static func stableSeatId(url: URL, accountLabel: String) -> String {
@@ -1614,7 +1631,7 @@ public enum GenericSeatScripts {
     /// Candidate message blocks, in document order. Broad
     /// selectors first; a leaf-block sweep of <main> as fallback.
     private static let candidatesFn = """
-        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { const p = n.parentElement; if (!p) continue; const a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} const t = (n.nodeValue || '').trim(); if (/^(ChatGPT|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; \
+        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; \
         const asst = document.querySelectorAll('[data-message-author-role="assistant"] .markdown, [data-message-author-role="assistant"], model-response message-content, model-response .model-response-text, .model-response-text'); \
         if (asst.length) { const seen = new Set(); asst.forEach(el => { const t = (el.innerText || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }); return out; } \
         const sels = '[data-testid*="message" i], [data-message], [class*="message" i], [class*="markdown" i], [class*="prose" i]'; \
@@ -1628,7 +1645,7 @@ public enum GenericSeatScripts {
         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly; \
         const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]')); \
         const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]']; \
-        for (const sel of pri) { const el = document.querySelector(sel); if (wcVis(el)) return el; } \
+        for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; } \
         const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };
         """
 
@@ -1684,7 +1701,7 @@ public enum GenericSeatScripts {
     public static let send = """
         (() => { const vis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && e.getAttribute('aria-disabled') !== 'true'; \
         const pri = ['button[data-testid="send-button"]', '#composer-submit-button', 'button[aria-label="Send message"]', 'button[aria-label*="Send prompt" i]', 'button.send-button', 'button[data-test-id="send-button"]']; \
-        for (const sel of pri) { const el = document.querySelector(sel); if (vis(el)) { el.click(); return 'clicked'; } } \
+        for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (vis(el)) { el.click(); return 'clicked'; } } \
         const btns = Array.from(document.querySelectorAll('button, [role="button"], input[type="submit"]')); \
         const b = btns.find(x => vis(x) && /send|发送|提交|submit/i.test((x.getAttribute('aria-label') || '') + ' ' + (x.textContent || '') + ' ' + (x.value || '')) && !/stop|voice|dictat|停止|语音/i.test(x.getAttribute('aria-label') || '')); \
         if (b) { b.click(); return 'clicked'; } return 'no-send-btn'; })()
@@ -1767,7 +1784,7 @@ public enum WebSeatDraftScripts {
         return clearTemplate.replacingOccurrences(
             of: "__OWNED__", with: quoted)
     }
-    private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (const sel of pri) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
+    private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
 }
 
 /// Provider-specific GPT/Gemini drivers (mirror of Android
@@ -1787,6 +1804,14 @@ public enum SiteSeatScripts {
         /// side falls back to block counts).
         var users: String = ""
         var rows: String = ""
+        /// Row body selector for wcRowText; provider-scoped so
+        /// Claude-only blocks never leak into other seats.
+        var rowText: String = ".markdown, .prose"
+        /// Strict body extraction (Claude): only the configured
+        /// rowText containers count; missing/empty returns empty
+        /// instead of TreeWalker-sweeping the whole row, so
+        /// Thinking/tool text never becomes a candidate.
+        var strictRowText: Bool = false
         let gemini: Bool
     }
 
@@ -1801,6 +1826,24 @@ public enum SiteSeatScripts {
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
                 users: "[data-message-author-role=\"user\"]",
                 rows: "[data-message-author-role=\"assistant\"]",
+                gemini: false)
+        }
+        // Claude channel spec (332, mirror of Android): same
+        // frozen extract contract as GPT (rows|replies|turn|
+        // main|sr|none + anchors counts). The dedicated Claude
+        // row flow (ClaudeSeatScripts, DM verified) is unchanged;
+        // this spec only gives the site flow Claude selectors +
+        // sr segmentation instead of the generic heuristic.
+        if providerId == "claude" {
+            return Spec(
+                composer: ["div[contenteditable=\"true\"]"],
+                send: ["button[aria-label*=\"发送消息\"]", "button[aria-label*=\"Send message\" i]"],
+                stop: ["button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"],
+                replies: "[data-testid=\"assistant-message\"] [class*=\"standard-markdown\"], [data-testid=\"assistant-message\"] .prose",
+                users: "[data-testid=\"user-message\"]",
+                rows: "[data-testid=\"assistant-message\"]",
+                rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
+                strictRowText: true,
                 gemini: false)
         }
         if providerId == "grok" {
@@ -1822,11 +1865,22 @@ public enum SiteSeatScripts {
                 gemini: false)
         }
         if providerId == "doubao" {
+            // f9143f50 + B3 (4bf3312d): known Doubao structure
+            // union_message > receive_message > message_content >
+            // message_text_content (flow-markdown-body). Strict
+            // rowText (muse1 mechanism): only message_text_content
+            // inside the receive row counts. No send_message
+            // users guess (no desensitised real-DOM evidence);
+            // users falls back to data-turn/SR counting only.
+            // replies/stop fallback selectors kept as-is.
             return Spec(
                 composer: [".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"],
                 send: ["button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"],
-                stop: ["button[aria-label*=\"停止\"]"],
-                replies: "[data-testid*=\"message\" i] [class*=\"markdown\" i], [class*=\"assistant\" i] [class*=\"markdown\" i], [class*=\"markdown-body\" i]",
+                stop: ["button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止\"]", "[role=\"button\"][aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]"],
+                replies: "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
+                rows: "[data-testid=\"receive_message\"]",
+                rowText: "[data-testid=\"message_text_content\"]",
+                strictRowText: true,
                 gemini: false)
         }
         if providerId == "deepseek" {
@@ -1879,21 +1933,23 @@ public enum SiteSeatScripts {
         }
         let pre = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
-        const wcPick = sels => { for (const sel of sels) { for (const el of document.querySelectorAll(sel)) { if (wcVis(el)) return el; } } return null; }; \
+        const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
         const wcComposer = () => wcPick(\(jsList(spec.composer))); \
-        const wcAnyComposer = () => { for (const sel of \(jsList(spec.composer))) { const el = document.querySelector(sel); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
+        const wcAnyComposer = () => { const sels = \(jsList(spec.composer)); for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
         const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
         const wcRowsSel = \(jsList([spec.rows]))[0]; \
-        const wcRowText = row => { const md = row.querySelector('.markdown'); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } const t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
+        const wcRowTextSel = \(jsList([spec.rowText]))[0]; \
+        const wcStrictRowText = \(spec.strictRowText); \
+        const wcRowText = row => { if (wcStrictRowText) { const boxes = []; if (row.matches && row.matches(wcRowTextSel)) boxes.push(row); row.querySelectorAll(wcRowTextSel).forEach(el => { if (!boxes.some(b => b.contains(el))) boxes.push(el); }); return boxes.map(el => (el.innerText || el.textContent || '').trim()).filter(t => t).join('\\n').trim(); } const md = row.querySelector(wcRowTextSel); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } let t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
         const wcRepliesSel = \(jsList([spec.replies]))[0]; \
         const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
-        const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"]'; \
+        const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"], [data-testid="assistant' + '-message"]'; \
         const wcRole = el => { try { let n = el; while (n && n !== document.body) { if (n.matches && n.matches(wcUserMark)) return 'user'; if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user'; if (n.matches && n.matches(wcAsstMark)) return 'assistant'; if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant'; n = n.parentElement; } const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null; if (turn) { if (turn.querySelector(wcUserMark)) return 'user'; if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user'; if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant'; } } catch (e) {} return ''; }; \
-        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { const p = n.parentElement; if (!p) continue; const a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} const t = (n.nodeValue || '').trim(); if (/^(ChatGPT|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } if (!wcRowsSel) return out; const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (const sel of turnSels) { try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); if (out.length) wcLevel = 'sr'; return out; }; \
-        const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0 || !wcRowsSel) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
+        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* 332 Gemini: no users/rows spec yet (probe pending); turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } if (!(wcStrictRowText && wcRowsSel && document.querySelector(wcRowsSel))) { wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); } if (out.length) wcLevel = 'sr'; return out; }; \
+        const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
         const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcShown));
@@ -1930,7 +1986,7 @@ public enum SiteSeatScripts {
             send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
             sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
             confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), href: location.href}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
