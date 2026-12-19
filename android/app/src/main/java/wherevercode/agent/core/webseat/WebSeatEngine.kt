@@ -93,6 +93,7 @@ class WebSeatSession(
     val resolved: ResolvedWebSeatSite,
     /** 当前生效的驱动脚本集（内置或脚本包覆盖后）。 */
     private val scripts: WebSeatScriptSet,
+    private val onFailedAskDraftChanged: (String?) -> Unit = {},
 ) {
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
@@ -104,7 +105,8 @@ class WebSeatSession(
     // 328 ownership: exact text of an ask that failed before
     // send-confirm. Only this draft may auto-clear; null =
     // unknown ownership, never clear (user draft protection).
-    private var failedAskDraft: String? = null
+    private var failedAskDraft: String? =
+        seat.failedAskDraft.takeIf { it.isNotEmpty() }
 
     /** 必须在主线程调用：取（或建）本席位的 WebView。 */
     @SuppressLint("SetJavaScriptEnabled")
@@ -243,13 +245,36 @@ class WebSeatSession(
             val cleared = obj.optBoolean("cleared", false)
             if (WebSeatDraftScripts.shouldDestroyMarker(
                     obj.optString("reason", ""), cleared)) {
-                failedAskDraft = null
+                setFailedAskDraft(null)
             }
             if (cleared) {
                 Log.i(TAG, "clearResidualDraft: cleared owned " +
                     obj.optInt("before", 0) + " chars")
             }
         } catch (_: Exception) { }
+    }
+
+    private fun setFailedAskDraft(value: String?) {
+        failedAskDraft = value
+        onFailedAskDraftChanged(value)
+    }
+
+    /** Clear any residual composer draft (startup / pre-type /
+     * ask failure, Funk 2026-12-19) and drop the marker. */
+    suspend fun clearAnyResidualDraft() {
+        val raw = evalString(WebSeatDraftScripts.CLEAR_ANY)
+        if (raw != null) {
+            try {
+                val obj = JSONObject(raw)
+                if (obj.optInt("before", 0) > 0) {
+                    Log.i(TAG, "clearAnyResidualDraft: before=" +
+                        obj.optInt("before", 0) + " after=" +
+                        obj.optInt("after", 0) + " cleared=" +
+                        obj.optBoolean("cleared", false))
+                }
+            } catch (_: Exception) { }
+        }
+        if (failedAskDraft != null) setFailedAskDraft(null)
     }
 
     /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
@@ -372,7 +397,7 @@ class WebSeatSession(
      * means skip the token + load entirely (see
      * [WebSeatVerifyPolicy.canSkipNavigation]). */
     private suspend fun alreadyOnFreshTarget(target: String): Boolean {
-        if (WebSeatVerifyPolicy.normalizedTarget(target) != "new") return false
+        if (WebSeatVerifyPolicy.effectiveTarget(target) != "new") return false
         val st = probe() ?: return false
         return WebSeatVerifyPolicy.canSkipNavigation(
             target = target,
@@ -505,7 +530,7 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): Pair<String, String> = askMutex.withLock {
-        val target = WebSeatVerifyPolicy.normalizedTarget(target)
+        val target = WebSeatVerifyPolicy.effectiveTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
@@ -540,6 +565,7 @@ class WebSeatSession(
             }
             trace("page verified")
 
+            clearAnyResidualDraft()
             val beforeUsers = evalInt(ClaudeSeatScripts.USER_COUNT)
             val beforeCount = evalInt(ClaudeSeatScripts.ASSISTANT_COUNT)
             // 发送前最后一行回复的快照：新回复的判定以「最后一行变了」
@@ -563,7 +589,7 @@ class WebSeatSession(
             // (exact when the driver reports it): a failed insert
             // must leave no marker behind (GPT 328 re-review).
             if (!ins.has("exact") || ins.optBoolean("exact", false)) {
-                failedAskDraft = question
+                setFailedAskDraft(question)
             }
             trace("typed ${ins.optInt("typed", 0)} chars")
 
@@ -608,7 +634,7 @@ class WebSeatSession(
                     throw WebSeatException("发送未确认（网址未变、用户消息未增加、输入框未清空）。")
                 }
             }
-            failedAskDraft = null
+            setFailedAskDraft(null)
             trace("send confirmed")
             blurAfterSend()
             // 已确认提交：立刻通知平台落「已提交」标记——之后本机
@@ -650,6 +676,9 @@ class WebSeatSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (phase != "CONFIRM" && phase != "EXTRACT") {
+                clearAnyResidualDraft()
+            }
             val health = healthSummary()
             Log.e(TAG, "ask failed phase=$phase health=$health", e)
             if (e is WebSeatException) {
@@ -743,7 +772,9 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): GenericAskOutcome = askMutex.withLock {
-        askSiteLocked(question, target, onSubmitted, marks)
+        askSiteLocked(question,
+            WebSeatVerifyPolicy.effectiveTarget(target),
+            onSubmitted, marks)
     }
 
     private suspend fun askSiteLocked(
@@ -752,7 +783,6 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
     ): GenericAskOutcome {
-        val target = WebSeatVerifyPolicy.normalizedTarget(target)
         val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
         try {
@@ -770,6 +800,7 @@ class WebSeatSession(
                     throw WebSeatException("页面未就绪（新文档/目标页/焦点校验未通过）。")
                 }
             }
+            clearAnyResidualDraft()
             val beforeSnap = extractCandidates()
             val before = beforeSnap?.candidates ?: emptyList()
             val beforeUsers = beforeSnap?.users ?: 0
@@ -791,7 +822,7 @@ class WebSeatSession(
             // (exact when the driver reports it): a failed insert
             // must leave no marker behind (GPT 328 re-review).
             if (!ins.has("exact") || ins.optBoolean("exact", false)) {
-                failedAskDraft = question
+                setFailedAskDraft(question)
             }
 
             phase = "SEND"
@@ -836,7 +867,7 @@ class WebSeatSession(
             if (!confirmed) {
                 throw WebSeatException("发送未确认（无新用户行、网址未变、无新消息块、输入框未清空）。")
             }
-            failedAskDraft = null
+            setFailedAskDraft(null)
             marks?.sendConfirmed = true
             blurAfterSend()
             onSubmitted?.invoke()
@@ -912,6 +943,9 @@ class WebSeatSession(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (phase != "CONFIRM" && phase != "EXTRACT") {
+                clearAnyResidualDraft()
+            }
             val health = healthSummary()
             Log.e(TAG, "askSite failed phase=$phase health=$health", e)
             if (e is WebSeatException) {
@@ -1132,7 +1166,12 @@ class WebSeatEngine(
                 platformAgentId = seat.effectivePlatformAgentId,
                 isCustom = seat.customSiteId != null,
             )
-            WebSeatSession(seat, host, resolved, store.scriptSet(resolved.driverId))
+            WebSeatSession(seat, host, resolved,
+                store.scriptSet(resolved.driverId)) { draft ->
+                val fresh = freshSeat(seat)
+                fresh.failedAskDraft = draft ?: ""
+                store.saveSeat(fresh)
+            }
         }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
@@ -1199,6 +1238,11 @@ class WebSeatEngine(
                 refreshStatus(seat)
                 if (seat.enabled && store.hasToken(seat.seatId)) {
                     startLoop(seat)
+                    // Startup clears residual composer draft
+                    // (Funk 2026-12-19): a leftover from a failed
+                    // ask must not append to the next question.
+                    val startupSession = sessionFor(seat)
+                    scope.launch { startupSession.clearAnyResidualDraft() }
                 } else if (seat.enabled) {
                     // 首次签发失败的席位（平台还不认识它的自定义
                     // 站点身份）每次引擎启动自动重试，不用删掉重加。
@@ -1656,8 +1700,8 @@ class WebSeatEngine(
         root: String,
         href: String,
     ) {
-        if (href.isEmpty()) return
-        if (WebSeatVerifyPolicy.normalizedTarget(href) == "new" && href != "new") return
+        if (href.isEmpty() ||
+            WebSeatVerifyPolicy.isLocalPseudoTarget(href)) return
         runtime.threads[root] = href
         val fresh = freshSeat(seat)
         fresh.providerThreads[root] = href
@@ -1696,7 +1740,8 @@ class WebSeatEngine(
         if (loops.containsKey(seat.seatId)) return
         val runtime = runtimes.getOrPut(seat.seatId) { SeatRuntime() }
         if (runtime.threads.isEmpty()) {
-            runtime.threads.putAll(freshSeat(seat).providerThreads)
+            runtime.threads.putAll(freshSeat(seat).providerThreads
+                .filterValues { !WebSeatVerifyPolicy.isLocalPseudoTarget(it) })
         }
         loops[seat.seatId] = scope.launch { runSeat(seat, runtime) }
     }
