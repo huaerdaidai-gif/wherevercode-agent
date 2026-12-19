@@ -109,7 +109,7 @@ Open source and free does not mean third-party AI services are infinitely free; 
 
 This repository is an independent app project. Android uses Kotlin/Gradle, iOS uses Swift/SwiftUI, and the platform server lives in `server/`.
 
-Android (requires JDK 17, Android SDK 34 and Gradle 8.2.1, with `JAVA_HOME` and `ANDROID_HOME` set):
+Android (requires JDK 17, Android SDK 34 and Gradle 8.0, with `JAVA_HOME` and `ANDROID_HOME` set):
 
 ```sh
 ./scripts/build-android-p0.sh
