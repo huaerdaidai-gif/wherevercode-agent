@@ -16,11 +16,15 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 </div>
 
-![首页](docs/images/home.png) ![控制](docs/images/control.png) ![频道](docs/images/channel.png) ![席位监督](docs/images/supervision.png)
+| 首页 | 控制 | 频道 | 席位监督 |
+| --- | --- | --- | --- |
+| ![首页](docs/images/home.png) | ![控制](docs/images/control.png) | ![频道](docs/images/channel.png) | ![席位监督](docs/images/supervision.png) |
+
+> 上图为仓库现有界面截图，用于说明信息架构，**不是 333 包真机截图**；333 真机效果图待真机验证后补充，补充前不以旧图冒充新版效果。
 
 ## 下载与快速开始
 
-下载入口见 [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)。截至 2026-12-17，最新公开 release v0.5.20 未附带二进制附件，目前尚无可直接下载的 Android APK 或 iOS 未签名 IPA；请以 Releases 页面的实际附件为准。下文「现状」记录的是 318 包（2026-12-17）的能力与验证状态，不等同于每个构建都已公开发行。
+下载见 [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)：v0.5.8-333 附 Android 签名 APK 与 iOS 未签名 IPA（须自行侧载签名）。下文「现状」记录 333 包（2026-12-19）的能力与验证状态；标 `NOT_RUN` 的功能尚未真机验证，不承诺可用。
 
 1. 安装 App，在 App 内登录你已有的 AI 平台账号，或配置所需的模型与 Agent。
 2. 在要执行任务的设备上，按 App 提供的 Hand 流程完成配对与授权；已有 CLI Agent 需要预先安装并登录。也可以直接用本机当主机（见「现状」中已验证与未完成项的区分）。
@@ -34,9 +38,9 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 我们的分工是：**用户负责目标、方向、决策和审批，专业 AI 负责规划、编码、测试、审查与交付。** 平台只做派单、调度与协作，不提供算力，也不冒充 Agent。不绑定固定厂商或永久角色；设备、Agent 与模型严格分离管理，代码和工作区优先保留在用户控制的设备上。调用云端 AI 时，授权发送的上下文仍会由对应服务处理。
 
-## 现状（318 包 · 2026-12-17）
+## 现状（333 包 · 2026-12-19）
 
-以下按验证状态如实标注：已真机验证的才写已通；未验证的明确写未验或 `NOT_RUN`，不把「代码已写」写成「已经能用」。
+以下按验证状态如实标注，分三档：**已验证**（有真机或等价实测证据）、**实验中**（代码已集成但真机未验，标 `NOT_RUN`）、**未支持**（尚未实现或未开放）。已真机验证的才写已通；不把「代码已写 / CI 绿」写成「已经能用」。333 新增的四家频道、设置、opencode 与熄屏相关功能真机验证仍为 `NOT_RUN`（与本线并行验证中）；27 家网页席位中未真机验证者只标候选，不承诺可用。
 
 ### 已实现并已验证
 
@@ -59,6 +63,7 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 | 事项 | 状态 |
 | --- | --- |
+| 333 新增功能 | 四家频道、设置、opencode、熄屏相关功能已集成，真机验证 `NOT_RUN`；27 家网页席位未真机验证者为候选 |
 | GPT / Gemini 单聊回复 | 仍为 `NOT_RUN`；登录、发送、抽取、完成四道门未全部通过之前不接单 |
 | opencode 经中继真活回复 | 未验证；注入修复已通过独立终审，待合入打包，合入后仍需真机复验 |
 | NAT 打洞 | 未在真机上成功过 |
@@ -88,15 +93,7 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 ## 路线图
 
-- [ ] GPT / Gemini 单聊依次通过登录、发送、抽取、完成四道门后，再开放接单。
-- [ ] opencode 注入修复合入打包后，完成经中继真活回复的真机复验。
-- [ ] NAT 打洞真机验证；iOS 前台主机。
-- [ ] 平台后端进 App，或给出等价的一键自托管路径（初始化、升级、备份恢复各至多一行命令）。
-- [x] 原生 Hand 服务端进 App（去 Chaquopy）、本机当主机、屏幕腿自家 App 全按钮直点真机验证。
-- [x] 频道实时（WebSocket 推送 + 零额度本地监听）与监督看板上线。
-- [x] 平台服务端源码随仓发布（`server/`，可自托管）。
-- [ ] 完善推送优先的协作信令与自主执行、审查、重试、恢复闭环（含 24 小时无人值守验收）。
-- [ ] 实现额度感知、恢复时间报告与任务轮换；模型路由优先使用可用免费资源。
+路线图以 [ROADMAP.md](ROADMAP.md) 为唯一事实源（已完成 / 进行中 `NOT_RUN` / 计划中 / 非目标），本段不再复制条目，避免双处漂移。
 
 开源免费不等于第三方 AI 服务无限免费；免费优先、付费可选，API 仅备用。信令无需模型推理，不等于任务执行不消耗 token。
 
@@ -104,7 +101,7 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 本仓库是独立 App 项目。Android 使用 Kotlin/Gradle，iOS 使用 Swift/SwiftUI，平台服务端在 `server/`。
 
-Android（需 JDK 17、Android SDK 34、Gradle 8.2.1，并设置 `JAVA_HOME` 与 `ANDROID_HOME`）：
+Android（需 JDK 17、Android SDK 34、Gradle 8.0，并设置 `JAVA_HOME` 与 `ANDROID_HOME`）：
 
 ```sh
 ./scripts/build-android-p0.sh

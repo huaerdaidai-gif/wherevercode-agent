@@ -2254,6 +2254,54 @@ final class WebSeat326Tests: XCTestCase {
             href: "https://chatgpt.com/"))
     }
 
+    func testSkipNavigationOnlyWhenAlreadyOnFreshTarget() {
+        // 332 regression: already on the fresh home page, the
+        // nav token + same-URL load never swapped the document
+        // and verifyPage refused all 30 + 30 polls. Skip only
+        // when every fresh-target signal holds.
+        XCTAssertTrue(WebSeatVerifyPolicy.canSkipNavigation(
+            target: "new", targetOk: true,
+            messageCount: 0, visibleComposer: true))
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: "new", targetOk: true,
+            messageCount: 1, visibleComposer: true))
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: "new", targetOk: true,
+            messageCount: 0, visibleComposer: false))
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: "new", targetOk: false,
+            messageCount: 0, visibleComposer: true))
+        // Continuing a conversation never skips navigation.
+        XCTAssertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target: "https://chatgpt.com/c/abc", targetOk: true,
+            messageCount: 0, visibleComposer: true))
+        // Verify retry on the same URL must reload, not re-load.
+        XCTAssertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            currentURL: "https://chatgpt.com/",
+            want: "https://chatgpt.com/"))
+        XCTAssertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            currentURL: "https://chatgpt.com",
+            want: "https://chatgpt.com/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            currentURL: "https://chatgpt.com/c/abc",
+            want: "https://chatgpt.com/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            currentURL: nil, want: "https://chatgpt.com/"))
+        XCTAssertFalse(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            currentURL: "", want: "https://chatgpt.com/"))
+        // Focus probe accepts focus landing on a descendant of
+        // the composer element (Claude / site / generic alike).
+        for set in [
+            WebSeatScriptLibrary.builtinSet(driverId: "claude-web"),
+            WebSeatScriptLibrary.builtinSet(driverId: "gpt-web"),
+            WebSeatScriptLibrary.builtinSet(driverId: "gemini-web"),
+            WebSeatScriptLibrary.genericSet(),
+        ] {
+            XCTAssertTrue(set.focusProbe.contains(
+                "ce.contains(document.activeElement)"))
+        }
+    }
+
     func testGptScriptsRowSelectorsAndStopVisibility() {
         let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
         XCTAssertTrue(gpt.confirm.contains("data-message-author-role"))

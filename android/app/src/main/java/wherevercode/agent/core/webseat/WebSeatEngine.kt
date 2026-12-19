@@ -355,6 +355,66 @@ class WebSeatSession(
         return ha.isNotEmpty() && ha == hostOf(b)
     }
 
+    private fun targetOkFor(st: Probe, target: String): Boolean =
+        WebSeatVerifyPolicy.targetOk(
+            usesClaudeDriver = resolved.usesClaudeDriver,
+            target = target,
+            path = st.path,
+            messageCount = st.messageCount,
+            sameSite = WebSeatHostPolicy.isSameSite(
+                resolved.homeUrl, st.href),
+            composer = st.composer,
+            href = st.href,
+            driverId = resolved.driverId,
+        )
+
+    /** Probe before navigating: already on the fresh target page
+     * means skip the token + load entirely (see
+     * [WebSeatVerifyPolicy.canSkipNavigation]). */
+    private suspend fun alreadyOnFreshTarget(target: String): Boolean {
+        if (target != "new") return false
+        val st = probe() ?: return false
+        return WebSeatVerifyPolicy.canSkipNavigation(
+            target = target,
+            targetOk = targetOkFor(st, target),
+            messageCount = st.messageCount,
+            visibleComposer = st.visibleComposer,
+        )
+    }
+
+    /** NAV step shared by the Claude and site flows. Returns the
+     * stamp verifyPage checks against: planted on the old
+     * document when we really navigate, or a never-planted unique
+     * stamp when already on the fresh target page (so the token
+     * gate passes while target/focus gates still run). */
+    private suspend fun navigateForAsk(target: String, want: String): String {
+        if (alreadyOnFreshTarget(target)) {
+            Log.i(TAG, "ask NAV: already on fresh target, " +
+                "skip navigation driverId=${resolved.driverId}")
+            return "skip-" + java.util.UUID.randomUUID()
+        }
+        val stamp = "n" + System.currentTimeMillis() + "-" +
+            java.util.UUID.randomUUID()
+        evalString(WebSeatNavToken.script(stamp))
+        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+        return stamp
+    }
+
+    /** READY retry: reload() when already on the wanted URL so
+     * the document (and any planted nav token) is really
+     * replaced; loadUrl(want) otherwise. */
+    private suspend fun reloadOrLoad(want: String) {
+        val current = probe()?.href?.takeIf { it.isNotEmpty() }
+            ?: withContext(Dispatchers.Main) { webViewOnMain().url }
+        if (WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(current, want)) {
+            Log.i(TAG, "ask READY retry: reload same URL " +
+                "driverId=${resolved.driverId}")
+            withContext(Dispatchers.Main) { webViewOnMain().reload() }
+        } else {
+            withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+        }
+    }
+
     /**
      * 页面校验（三重判据，缺一不可）：
      * 1. 导航标记已消失——探到的确实是 loadUrl 之后的新文档，
@@ -374,6 +434,10 @@ class WebSeatSession(
             if (attempt > 0) delay(400)
             val st = probe()
             if (st == null || !st.composer) {
+                if (attempt % 5 == 4) {
+                    Log.i(TAG, "verifyPage poll $attempt: no probe/composer " +
+                        "target=$target driverId=${resolved.driverId}")
+                }
                 streak = 0
                 return@repeat
             }
@@ -392,7 +456,7 @@ class WebSeatSession(
             }
             zeroSizePolls = 0
             if (attempt % 5 == 4) {
-                Log.i(TAG, "verifyPage poll $attempt: path=${st.path} msgs=${st.messageCount} visComposer=${st.visibleComposer} iw=${st.innerWidth} ih=${st.innerHeight}")
+                Log.i(TAG, "verifyPage poll $attempt: path=${st.path} msgs=${st.messageCount} visComposer=${st.visibleComposer} iw=${st.innerWidth} ih=${st.innerHeight} tokMatch=${st.navTok == navStamp} target=$target driverId=${resolved.driverId}")
             }
             if (st.navTok == navStamp) {
                 streak = 0
@@ -402,17 +466,7 @@ class WebSeatSession(
             // dedicated site drivers (ChatGPT /, Gemini /app, …)
             // verify same-site + composer like generic. Demanding
             // /new from them made every channel @ die at READY.
-            val ok = WebSeatVerifyPolicy.targetOk(
-                usesClaudeDriver = resolved.usesClaudeDriver,
-                target = target,
-                path = st.path,
-                messageCount = st.messageCount,
-                sameSite = WebSeatHostPolicy.isSameSite(
-                    resolved.homeUrl, st.href),
-                composer = st.composer,
-                href = st.href,
-                driverId = resolved.driverId,
-            )
+            val ok = targetOkFor(st, target)
             if (ok) {
                 streak += 1
                 if (streak >= 2) {
@@ -422,6 +476,8 @@ class WebSeatSession(
                     } catch (e: Exception) {
                         false
                     }
+                    Log.i(TAG, "verifyPage focus ok=$focusOk " +
+                        "target=$target driverId=${resolved.driverId}")
                     if (focusOk) return true
                     streak = 0
                 }
@@ -470,15 +526,13 @@ class WebSeatSession(
                 view.onResume()
                 view.resumeTimers()
             }
-            val navStamp = "n" + System.currentTimeMillis()
-            evalString(WebSeatNavToken.script(navStamp))
-            withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
-            trace("loaded $want")
+            val navStamp = navigateForAsk(target, want)
+            trace("navigation done want=$want")
 
             // READY：新文档 + 目标页特征 + 输入框真能拿到焦点。
             phase = "READY"
             if (!verifyPage(target, navStamp)) {
-                withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+                reloadOrLoad(want)
                 if (!verifyPage(target, navStamp)) {
                     throw WebSeatException("页面未就绪（新文档/目标页/焦点校验未通过）。")
                 }
@@ -705,13 +759,11 @@ class WebSeatSession(
                 view.onResume()
                 view.resumeTimers()
             }
-            val navStamp = "n" + System.currentTimeMillis()
-            evalString(WebSeatNavToken.script(navStamp))
-            withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+            val navStamp = navigateForAsk(target, want)
 
             phase = "READY"
             if (!verifyPage(target, navStamp)) {
-                withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+                reloadOrLoad(want)
                 if (!verifyPage(target, navStamp)) {
                     throw WebSeatException("页面未就绪（新文档/目标页/焦点校验未通过）。")
                 }

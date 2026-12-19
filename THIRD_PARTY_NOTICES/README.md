@@ -39,7 +39,10 @@ License families and included applicable notices:
 - AndroidX, Kotlin, kotlinx.coroutines, Google libraries, Android Gradle Plugin,
   Kotlin Gradle Plugin, and Apache Commons Compress: Apache-2.0 (full text in
   the repository `LICENSE`).
-- Chaquopy Gradle plugin 15.0.1: MIT (`android/Chaquopy-MIT.txt`). Its bundled
+- Chaquopy Gradle plugin 15.0.1 (historical: no longer declared in the current
+  Android build files since the native Hand server removed the Chaquopy
+  dependency; notices retained for older builds): MIT
+  (`android/Chaquopy-MIT.txt`). Its bundled
   CPython 3.11.6 and CA bundle notices are included as
   `android/CPython-3.11.6-PSF-License.txt` and
   `android/certifi-2023.11.17-ca-bundle-notice.txt`; the MPL-2.0 text is
@@ -67,3 +70,28 @@ Direct application dependency coordinates are declared in
 `android/build.gradle.kts` and `android/settings.gradle.kts`. The dependency
 reports and downloaded package artifacts used for this review are kept outside
 the repository in the audit evidence directory.
+
+Additional direct dependencies declared in `android/app/build.gradle.kts` /
+`android/build.gradle.kts` (checked 2026-12-19 against main
+`fa67cd826278e5ea28e11ad2172ca6c041535d15`):
+
+- ZXing core 3.5.3 (`com.google.zxing:core`, QR pairing scan): Apache-2.0
+  (full text in the repository `LICENSE`).
+- Mozilla Rhino 1.8.1 (`org.mozilla:rhino`, **test-only**
+  `testImplementation`, not packaged in the APK): MPL-2.0
+  (`android/MPL-2.0.txt`).
+- KSP Gradle plugin (`com.google.devtools.ksp`): Apache-2.0.
+
+## iOS dependencies
+
+`ios/Package.swift` declares no external Swift Package dependencies; the app
+links only the system `sqlite3` library. There are no third-party iOS
+components to notice at this revision.
+
+## Server dependencies
+
+The `server/` Python code ships without a `requirements.txt`/`pyproject.toml`
+and uses the Python standard library; no third-party server dependency was
+found in the 2026-12-19 spot check (common web/HTTP client libraries absent).
+A full import audit was not run; see
+`docs/compliance-checklist-20261219.md`.

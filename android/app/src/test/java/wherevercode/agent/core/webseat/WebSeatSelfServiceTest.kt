@@ -855,6 +855,52 @@ class WebSeatSelfServiceTest {
     }
 
     @Test
+    fun skipNavigationOnlyWhenAlreadyOnFreshTarget() {
+        // 332 regression: already on the fresh home page, the
+        // nav token + same-URL load never swapped the document
+        // and verifyPage refused all 30 + 30 polls. Skip only
+        // when every fresh-target signal holds.
+        assertTrue(WebSeatVerifyPolicy.canSkipNavigation(
+            target = "new", targetOk = true,
+            messageCount = 0, visibleComposer = true))
+        assertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target = "new", targetOk = true,
+            messageCount = 1, visibleComposer = true))
+        assertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target = "new", targetOk = true,
+            messageCount = 0, visibleComposer = false))
+        assertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target = "new", targetOk = false,
+            messageCount = 0, visibleComposer = true))
+        // Continuing a conversation never skips navigation.
+        assertFalse(WebSeatVerifyPolicy.canSkipNavigation(
+            target = "https://chatgpt.com/c/abc", targetOk = true,
+            messageCount = 0, visibleComposer = true))
+        // Verify retry on the same URL must reload, not re-load.
+        assertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            "https://chatgpt.com/", "https://chatgpt.com/"))
+        assertTrue(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            "https://chatgpt.com", "https://chatgpt.com/"))
+        assertFalse(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            "https://chatgpt.com/c/abc", "https://chatgpt.com/"))
+        assertFalse(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            null, "https://chatgpt.com/"))
+        assertFalse(WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(
+            "", "https://chatgpt.com/"))
+        // Focus probe accepts focus landing on a descendant of
+        // the composer element (Claude / site / generic alike).
+        for (set in listOf(
+            WebSeatScriptLibrary.builtinSet("claude-web"),
+            WebSeatScriptLibrary.builtinSet("gpt-web"),
+            WebSeatScriptLibrary.builtinSet("gemini-web"),
+            WebSeatScriptLibrary.genericSet(),
+        )) {
+            assertTrue(set.focusProbe.contains(
+                "ce.contains(document.activeElement)"))
+        }
+    }
+
+    @Test
     fun gptScriptsCarryOwnConfirmExtractCriteria() {
         val gpt = WebSeatScriptLibrary.builtinSet("gpt-web")
         assertTrue(gpt.confirm.contains("data-message-author-role"))

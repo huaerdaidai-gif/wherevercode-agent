@@ -892,7 +892,7 @@ object ClaudeSeatScripts {
             """const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; """ +
             """if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); """ +
             """ce.focus(); """ +
-            """return JSON.stringify({ok: document.activeElement === ce}); })()"""
+            """return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"""
 
     /** 发送确认探针：网址 / 用户消息数 / 输入框是否已清空，三者居一即算发出。 */
     const val CONFIRM: String =
@@ -1144,6 +1144,36 @@ object WebSeatVerifyPolicy {
         }
     } else {
         href.startsWith(target)
+    }
+
+    /** Already sitting on the fresh target page: navigation must
+     * be skipped entirely. Planting the nav token and loading the
+     * same home URL does not swap the document, so verifyPage
+     * would reject every poll on tok == stamp (332 GPT
+     * regression: 30 + 30 polls all refused). Skipping keeps
+     * verifyPage's other gates: targetOk twice in a row plus a
+     * real focus probe, against a stamp that was never planted. */
+    fun canSkipNavigation(
+        target: String,
+        targetOk: Boolean,
+        messageCount: Int,
+        visibleComposer: Boolean,
+    ): Boolean = target == "new" && targetOk &&
+        messageCount == 0 && visibleComposer
+
+    /** Verify-retry navigation choice: when the current URL is
+     * already the wanted one, loadUrl(same) may keep the same
+     * document (and its planted nav token) alive forever, so the
+     * retry must reload() to force a fresh document. Trailing
+     * slashes are ignored (home URL vs location.href). */
+    fun shouldReloadInsteadOfLoad(
+        currentUrl: String?,
+        want: String,
+    ): Boolean {
+        val current = currentUrl?.takeIf { it.isNotBlank() }
+            ?: return false
+        fun norm(u: String): String = u.trim().trimEnd('/')
+        return norm(current) == norm(want)
     }
 }
 
@@ -1578,7 +1608,7 @@ object WebSeatDraftScripts {
 object GenericSeatScripts {
     const val PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), msgs: document.querySelectorAll('[data-testid*="message" i], [data-message]').length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
-    const val FOCUS_PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});  ce.focus();  return JSON.stringify({ok: document.activeElement === ce}); })()"""
+    const val FOCUS_PROBE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});  ce.focus();  return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"""
 
     const val INSERT_TEMPLATE: String = """(() => {         const wcVis = e => !!e && e.offsetWidth > 0 && e.offsetHeight > 0 && !e.disabled && !e.readOnly;  const wcEds = () => Array.from(document.querySelectorAll('textarea, input[type="text"], [contenteditable="true"], [contenteditable=""]'));  const wcComposer = () => { const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable="true"]', 'div[contenteditable="true"][aria-label*="prompt" i]', 'textarea[data-testid="prompt-textarea"]'];  for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (wcVis(el)) return el; }  const eds = wcEds(); return eds.find(wcVis) || eds[0] || null; };  const ce = wcComposer();  if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});  const q = __WC_QUESTION_JSON__;  ce.focus();  let ok = false;  if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') {  const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set;  setter.call(ce, q);  ce.dispatchEvent(new Event('input', {bubbles: true}));  ok = ce.value === q;  } else {  const sel = window.getSelection(); const range = document.createRange();  range.selectNodeContents(ce); range.collapse(false);  sel.removeAllRanges(); sel.addRange(range);  try { ok = document.execCommand('insertText', false, q); } catch (e) { ok = false; }  if (!ok || (ce.innerText || '').trim().length === 0) {  try { const dt = new DataTransfer(); dt.setData('text/plain', q);  ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} }  if ((ce.innerText || '').replace(/\s+/g, ' ').trim() !== q.replace(/\s+/g, ' ').trim()) {  try { ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} }  if ((ce.innerText || '').replace(/\s+/g, ' ').trim() !== q.replace(/\s+/g, ' ').trim()) {  const esc = q.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');  ce.innerHTML = '<p>' + esc + '</p>';  ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); }  ok = (ce.innerText || '').replace(/\s+/g, ' ').trim() === q.replace(/\s+/g, ' ').trim(); }  return JSON.stringify({ok: ok, typed: q.length}); })()"""
 
@@ -1848,7 +1878,7 @@ object SiteSeatScripts {
             ?: return WebSeatScriptLibrary.genericSet()
         val pre = prelude(spec)
         val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
-        val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce}); })()"
+        val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');
             const quill = ce.__quill || (host && host.__quill);
