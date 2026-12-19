@@ -58,7 +58,8 @@ class SettingsHomeController(
     private sealed interface Dest {
         data class Section(val section: SettingsSections.Section) : Dest
         data class Screen(val entryId: String) : Dest
-        data class Todo(val title: String) : Dest
+        /** 待开发行：message 逐行写清尚未开发什么、不会发生什么，不伪装可用。 */
+        data class Todo(val title: String, val message: String) : Dest
         object Theme : Dest
     }
 
@@ -80,7 +81,13 @@ class SettingsHomeController(
                 Row("仓库授权", Dest.Section(SettingsSections.Section.REPOS)),
                 Row("隐私与安全", Dest.Screen("settings_privacy")),
                 Row("跨端同步", Dest.Section(SettingsSections.Section.HAND)),
-                Row("备份与恢复", Dest.Todo("备份与恢复")),
+                Row(
+                    "备份与恢复",
+                    Dest.Todo(
+                        "备份与恢复",
+                        "【待开发】备份与恢复尚未开发：当前不会备份或恢复任何数据，请勿依赖此入口保存资料。",
+                    ),
+                ),
                 Row("用量与预算", Dest.Screen("settings_usage")),
             ),
         ),
@@ -93,10 +100,28 @@ class SettingsHomeController(
                 Row("Webhook 唤醒与自动触发", Dest.Screen("settings_webhook")),
                 Row("语音与多模态", Dest.Screen("settings_voice")),
                 Row("消息与通知", Dest.Screen("notifications")),
-                Row("长期记忆", Dest.Todo("长期记忆")),
-                Row("项目上下文规则", Dest.Todo("项目上下文规则")),
+                Row(
+                    "长期记忆",
+                    Dest.Todo(
+                        "长期记忆",
+                        "【待开发】长期记忆尚未开发：当前不会在此保存或读取长期记忆。",
+                    ),
+                ),
+                Row(
+                    "项目上下文规则",
+                    Dest.Todo(
+                        "项目上下文规则",
+                        "【待开发】项目上下文规则尚未开发：当前不会在此设置任何规则，也不会对项目生效。",
+                    ),
+                ),
                 Row("工作区", Dest.Section(SettingsSections.Section.WORKSPACE)),
-                Row("Agent 偏好与技能", Dest.Todo("Agent 偏好与技能")),
+                Row(
+                    "Agent 偏好与技能",
+                    Dest.Todo(
+                        "Agent 偏好与技能",
+                        "【待开发】Agent 偏好与技能尚未开发：当前不会在此保存偏好，也不会启用任何技能。",
+                    ),
+                ),
                 Row("切换深色模式", Dest.Theme),
                 Row("首次使用指南", Dest.Screen(DrawerController.ID_HELP)),
                 Row("自主度", Dest.Section(SettingsSections.Section.AUTONOMY)),
@@ -245,7 +270,7 @@ class SettingsHomeController(
                 when (val dest = row.dest) {
                     is Dest.Section -> onOpenSection(dest.section)
                     is Dest.Screen -> onOpenScreen(dest.entryId)
-                    is Dest.Todo -> onTodo(dest.title)
+                    is Dest.Todo -> onTodo(dest.message)
                     Dest.Theme -> onCycleTheme()
                 }
             }
