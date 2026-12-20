@@ -479,7 +479,7 @@ object SoftRetryPolicy {
  * are enforced by the ask deadline, not by loop counts alone:
  * e.g. Claude EXTRACT 80x3 s and verifyPage 30 probes must
  * stop at the deadline instead of running past the window. */
-/** Poll rate-limit policy (349, mirror iOS): 3 s base,
+/** Poll rate-limit policy (349, mirror iOS; Android CI rerun): 3 s base,
  * discover every 20 cycles (~60 s), exponential backoff on
  * poll/discover failure, HTTP 429 honours Retry-After. */
 object WebSeatPollPolicy {
