@@ -18,8 +18,9 @@ jobs:
         with: {run-id: "${{ inputs.ios_run }}", name: WhereverCodeAgent-unsigned-ipa, path: ios, github-token: "${{ secrets.GITHUB_TOKEN }}"}
       - run: |
           set -euo pipefail
-          APK=$(find android -name '*.apk' | head -1); cp "$APK" WhereverCodeAgent-334.apk
-          IPA=$(find ios -name '*.ipa' | head -1); cp "$IPA" WhereverCodeAgent-334-unsigned.ipa
-          sha256sum WhereverCodeAgent-334.apk WhereverCodeAgent-334-unsigned.ipa
-          gh release upload "${{ inputs.tag }}" WhereverCodeAgent-334.apk WhereverCodeAgent-334-unsigned.ipa --clobber --repo "$GITHUB_REPOSITORY"
+          BUILD="${{ inputs.tag }}"; BUILD="${BUILD##*-}"
+          APK=$(find android -name '*.apk' | head -1); cp "$APK" "WhereverCodeAgent-${BUILD}.apk"
+          IPA=$(find ios -name '*.ipa' | head -1); cp "$IPA" "WhereverCodeAgent-${BUILD}-unsigned.ipa"
+          sha256sum "WhereverCodeAgent-${BUILD}.apk" "WhereverCodeAgent-${BUILD}-unsigned.ipa"
+          gh release upload "${{ inputs.tag }}" "WhereverCodeAgent-${BUILD}.apk" "WhereverCodeAgent-${BUILD}-unsigned.ipa" --clobber --repo "$GITHUB_REPOSITORY"
         env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
