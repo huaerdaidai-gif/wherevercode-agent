@@ -915,6 +915,107 @@ class WebSeatGateTest {
             "doubao", "https://chatgpt.com/c/abc123"))
         assertFalse(WebSeatAskPolicy.stallRefreshAllowed(
             "gpt", "not a url"))
+        // 354r2 GPT B1: null baseline at count 0 is
+        // unconditionally uncertain, never resend.
+        val nullZero = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 0, beforeStreamGenerate = null)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN, nullZero)
+        assertFalse(GeminiConfirmPolicy.mayResend(nullZero))
+        // 354r2 Claude B1: counter regression (document
+        // replaced) is uncertain, never resend.
+        val regressed = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 0, beforeStreamGenerate = 5)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            regressed)
+        assertFalse(GeminiConfirmPolicy.mayResend(regressed))
+        // 354r2 probe liveness + POST/prepare split in
+        // generated scripts; confirm carries hook fields.
+        assertTrue(gpt.contains("hook: window.fetch"))
+        assertTrue(gpt.contains("__wcWrapped"))
+        assertTrue(gpt.contains("xhrNative"))
+        assertTrue(gpt.contains("m === 'POST'"))
+        assertTrue(gpt.contains("convPrepareBytes"))
+        assertTrue(gem.contains("hook: wcNetDiag().hook"))
+        assertTrue(gem.contains("xhr: wcNetDiag().xhr"))
+        // 354r2 signature strips srOnly, keeps the rest;
+        // sortedJson is insertion-order stable.
+        assertEquals(
+            WebSeatAskPolicy.progressSignature(
+                rows = 0, users = 1,
+                anchors = "{\"srOnly\":5,\"turns\":1}",
+                candidateLengths = emptyList(),
+                convBytes = 10, convHeaders = 1),
+            WebSeatAskPolicy.progressSignature(
+                rows = 0, users = 1,
+                anchors = "{\"srOnly\":9,\"turns\":1}",
+                candidateLengths = emptyList(),
+                convBytes = 10, convHeaders = 1))
+        assertTrue(
+            WebSeatAskPolicy.signatureAnchors(
+                "{\"srOnly\":5,\"turns\":1}")
+                .contains("turns"))
+        assertFalse(
+            WebSeatAskPolicy.signatureAnchors(
+                "{\"srOnly\":5,\"turns\":1}")
+                .contains("srOnly"))
+        assertEquals(
+            WebSeatAskPolicy.sortedJson(
+                org.json.JSONObject(
+                    "{\"b\":1,\"a\":{\"d\":4,\"c\":3}}")),
+            WebSeatAskPolicy.sortedJson(
+                org.json.JSONObject(
+                    "{\"a\":{\"c\":3,\"d\":4},\"b\":1}")))
+        // 354r2 stall gate as an engine-loop sequence:
+        // refresh once, second stall terminal; changed
+        // URL terminal; failed navigation terminal.
+        val gate = WebSeatAskPolicy.StallRefreshGate()
+        gate.observe("gpt", "https://chatgpt.com/c/abc")
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .REFRESH_ONCE,
+            gate.onStalled(
+                "gpt", "https://chatgpt.com/c/abc"))
+        assertTrue(gate.refreshed)
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            gate.onStalled(
+                "gpt", "https://chatgpt.com/c/abc"))
+        val changed = WebSeatAskPolicy.StallRefreshGate()
+        changed.observe("gpt", "https://chatgpt.com/c/abc")
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            changed.onStalled(
+                "gpt", "https://chatgpt.com/c/other"))
+        assertFalse(changed.refreshed)
+        val navFailed = WebSeatAskPolicy.StallRefreshGate()
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .REFRESH_ONCE,
+            navFailed.onStalled(
+                "gemini",
+                "https://gemini.google.com/app/abc"))
+        navFailed.markNavigationFailed()
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            navFailed.onStalled(
+                "gemini",
+                "https://gemini.google.com/app/abc"))
+        val invalid = WebSeatAskPolicy.StallRefreshGate()
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            invalid.onStalled("gpt", "https://chatgpt.com/"))
     }
     @Test
     fun claudeInsertTemplatePlaceholderIsBareNotQuoted() {

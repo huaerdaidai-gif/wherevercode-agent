@@ -1274,23 +1274,9 @@ class WebSeatSession(
         val streamGenerate: Int = 0,
     )
 
-    /** 354r N3: sorted-key JSON so net/sample/anchors
-     * diagnostics are stable across polls and mirror iOS
-     * JSONSerialization .sortedKeys output. */
-    private fun sortedJson(value: Any?): String = when (value) {
-        null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().toList()
-            .sorted().joinToString(",", "{", "}") { k ->
-                JSONObject.quote(k) + ":" +
-                    sortedJson(value.opt(k))
-            }
-        is org.json.JSONArray -> (0 until value.length())
-            .joinToString(",", "[", "]") {
-                sortedJson(value.opt(it))
-            }
-        is String -> JSONObject.quote(value)
-        else -> value.toString()
-    }
+    /** 354r N3: sorted-key JSON (policy, unit-tested). */
+    private fun sortedJson(value: Any?): String =
+        WebSeatAskPolicy.sortedJson(value)
 
     /** 抽取当前页面的候选消息块（通用驱动）。 */
     private suspend fun extractCandidates(): ExtractSnapshot? {
@@ -1515,6 +1501,9 @@ class WebSeatSession(
             var lastQlBlank = false
             var lastStreamGenerate = 0
             var lastComposerLen = -1
+            var lastHook = -1
+            var lastXhr = -1
+            var lastXhrNative = -1
             var lastConfirmFresh = false
             var lastConfirmState =
                 GeminiConfirmPolicy.State.SUBMITTING
@@ -1567,6 +1556,9 @@ class WebSeatSession(
                 lastStreamGenerate =
                     outcome.snapshot.streamGenerate
                 lastComposerLen = outcome.snapshot.composerLen
+                lastHook = outcome.snapshot.hook
+                lastXhr = outcome.snapshot.xhr
+                lastXhrNative = outcome.snapshot.xhrNative
                 lastConfirmFresh = outcome.fresh
                 retryAttempts = outcome.resends
             } else {
@@ -1643,6 +1635,9 @@ class WebSeatSession(
                         "snapshot_fresh" to
                             if (lastConfirmFresh) 1 else 0,
                         "send_tries" to sendTries,
+                        "hook" to lastHook,
+                        "xhr" to lastXhr,
+                        "xhr_native" to lastXhrNative,
                     ),
                     errorCode = "confirm_unproven",
                 )
@@ -1659,6 +1654,11 @@ class WebSeatSession(
                     "generating" to if (lastGenerating) 1 else 0,
                     "ql_blank" to if (lastQlBlank) 1 else 0,
                     "stream_generate" to lastStreamGenerate,
+                    "composer_len" to lastComposerLen,
+                    "send_tries" to sendTries,
+                    "hook" to lastHook,
+                    "xhr" to lastXhr,
+                    "xhr_native" to lastXhrNative,
                 ),
             )
             setFailedAskDraft(null)
@@ -1674,7 +1674,8 @@ class WebSeatSession(
             var lastSnapRows = -1
             var noProgressPolls = 0
             var lastProgressSig = ""
-            var stallRefreshed = false
+            val stallGate =
+                WebSeatAskPolicy.StallRefreshGate()
             var href = want
             // Slow generation waits (stop visible); a partial
             // reply is never returned as final (326).
@@ -1684,6 +1685,7 @@ class WebSeatSession(
                 lastStopVisible = snap?.stop ?: false
                 lastSnapRows = snap?.rows ?: -1
                 if (snap != null && snap.href.isNotEmpty()) href = snap.href
+                stallGate.observe(resolved.providerId, href)
                 val pick = snap?.let {
                     GenericReplyPicker.pickReply(
                         before, it.candidates, question, beforeRows, it.rows)
@@ -1773,17 +1775,38 @@ class WebSeatSession(
                         )
                     }
                     WebSeatAskPolicy.ExtractDecision.STALLED_NO_ASSISTANT -> {
-                        // 354: one soft refresh of the same
-                        // conversation URL, never a re-send.
-                        if (!stallRefreshed &&
-                            WebSeatAskPolicy.stallRefreshAllowed(
-                                resolved.providerId, href)) {
-                            stallRefreshed = true
+                        // 354r2: gate allows one soft
+                        // refresh of the same conversation
+                        // URL, never a re-send; a failed
+                        // refresh navigation is terminal-
+                        // unknown (submitted state kept).
+                        if (stallGate.onStalled(
+                                resolved.providerId, href) ==
+                            WebSeatAskPolicy.StallRefreshGate
+                                .Action.REFRESH_ONCE) {
                             noProgressPolls = 0
                             lastProgressSig = ""
                             emptyStreak = 0
                             Log.i(TAG, "extract stalled_no_assistant: soft refresh once href=$href")
-                            reloadOrLoad(href)
+                            try {
+                                reloadOrLoad(href)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                stallGate.markNavigationFailed()
+                                diagTerminal(
+                                    WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
+                                    mapOf(
+                                        "polls" to poll,
+                                        "rows" to (snap?.rows ?: -1),
+                                        "no_progress_polls" to noProgressPolls,
+                                        "refresh_nav_failed" to 1,
+                                    ),
+                                    errorCode = "stalled_no_assistant",
+                                )
+                                throw WebSeatException(
+                                    "回复流未起来：软刷新导航失败（stalled_no_assistant，结果未知）。")
+                            }
                         } else {
                             diagTerminal(
                                 WebSeatDiagEventType.EXTRACT_RESULT, "unknown",

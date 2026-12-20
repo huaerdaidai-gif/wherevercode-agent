@@ -2212,20 +2212,23 @@ public enum GeminiConfirmPolicy {
         composerEmptyNorm: Bool,
         pollsExhausted: Bool,
         streamGenerate: Int = 0,
-        // 354r mirror Android: cumulative count, only the
-        // delta over the pre-send baseline proves this
-        // round; nil baseline stays fail-closed. Fetch-hook
-        // visibility of StreamGenerate is NOT yet
-        // device-verified; a 0 delta proves nothing.
+        // 354r2 mirror Android: cumulative count, only
+        // the delta over the pre-send baseline proves
+        // this round; nil baseline is unconditionally
+        // fail-closed (even count 0), a count below the
+        // baseline (document replaced, counter reset)
+        // is also uncertain. Fetch-hook visibility of
+        // StreamGenerate is NOT yet device-verified; a
+        // non-growing count is NOT evidence the ask
+        // never left and never alone authorises resend.
         beforeStreamGenerate: Int? = 0
     ) -> State {
         if userMatch && users > beforeUsers {
             return .sentConfirmed
         }
         // 354 anti-duplicate (mirror Android).
-        if (beforeStreamGenerate == nil && streamGenerate > 0)
-            || (beforeStreamGenerate != nil
-                && streamGenerate > beforeStreamGenerate!) {
+        if beforeStreamGenerate == nil
+            || streamGenerate != beforeStreamGenerate! {
             return .sentUncertain
         }
         // Auxiliary signals never confirm alone.
@@ -2259,11 +2262,19 @@ public enum GeminiConfirmLoop {
         public var composerEmpty: Bool
         public var qlBlank: Bool
         public var streamGenerate: Int
+        public var composerLen: Int
+        // 354r2 probe liveness (mirror Android).
+        public var hook: Int
+        public var xhr: Int
+        public var xhrNative: Int
         public init(
             users: Int, userMatch: Bool, generating: Bool,
             composerPresent: Bool, composerEmpty: Bool,
             qlBlank: Bool = false,
-            streamGenerate: Int = 0
+            streamGenerate: Int = 0,
+            composerLen: Int = -1,
+            hook: Int = -1, xhr: Int = -1,
+            xhrNative: Int = -1
         ) {
             self.users = users
             self.userMatch = userMatch
@@ -2272,6 +2283,10 @@ public enum GeminiConfirmLoop {
             self.composerEmpty = composerEmpty
             self.qlBlank = qlBlank
             self.streamGenerate = streamGenerate
+            self.composerLen = composerLen
+            self.hook = hook
+            self.xhr = xhr
+            self.xhrNative = xhrNative
         }
     }
 
@@ -2304,7 +2319,14 @@ public enum GeminiConfirmLoop {
             qlBlank: dict["qlBlank"] as? Bool ?? false,
             streamGenerate:
                 (dict["streamGenerate"] as? NSNumber)?
-                    .intValue ?? 0)
+                    .intValue ?? 0,
+            composerLen:
+                (dict["composerLenNorm"] as? NSNumber)?
+                    .intValue ?? -1,
+            hook: (dict["hook"] as? NSNumber)?.intValue ?? -1,
+            xhr: (dict["xhr"] as? NSNumber)?.intValue ?? -1,
+            xhrNative:
+                (dict["xhrNative"] as? NSNumber)?.intValue ?? -1)
     }
 
     private static func decide(
@@ -2800,13 +2822,18 @@ public enum SiteSeatScripts {
             : "const wcSendBtn = () => wcPick(\(jsList(spec.send)));"
         // 354r mirror Android: strong-stop grading GPT-only,
         // net probe GPT/Gemini only; other seats keep
-        // pre-354 scripts (no __wcNet, stopStrong == stop).
+        // pre-354 behaviour (behaviour-equivalent, not
+        // byte-identical). Probe removal/downgrade plan:
+        // diagnostic only -- once device logs settle
+        // GPT/Gemini, flip Spec netProbe off per provider;
+        // or downgrade to fetch counting without resident
+        // rAF/interval. Probe on/off A/B on device first.
         let stopStrongLine = spec.stallPolls != Int.max
             ? "const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));"
             : "const wcStopStrong = wcStop;"
         let netLine = spec.netProbe
-            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); "
-                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState}); "
+            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isConvPost = m === 'POST' && u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isPrepare = isConvPost && u.indexOf('prepare') >= 0; const isConv = isConvPost && !isPrepare; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); "
+                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); "
                 + "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; \(jsList(spec.stop)).forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
             : ""
         let extractNetJs = spec.netProbe
@@ -2873,7 +2900,7 @@ public enum SiteSeatScripts {
                 + "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); "
                 + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
                 + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
-                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate}; "
+                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative}; "
             : "const wcGeminiConfirm = {}; "
         let confirmEmptyJs = spec.gemini
             ? "wcGeminiConfirm.composerEmpty"
@@ -3018,8 +3045,77 @@ public enum WebSeatAskPolicy {
         candidateLengths: [Int],
         convBytes: Int, convHeaders: Int
     ) -> String {
-        "\(rows)|\(users)|\(anchors)|\(candidateLengths)|"
-            + "\(convBytes)|\(convHeaders)"
+        "\(rows)|\(users)|\(signatureAnchors(anchors))|"
+            + "\(candidateLengths)|\(convBytes)|\(convHeaders)"
+    }
+
+    /// 354r2: anchors minus srOnly for the signature
+    /// (unrelated sr-only UI must not reset watchdog);
+    /// full anchors stay in diag. Mirror Android.
+    public static func signatureAnchors(
+        _ anchors: String
+    ) -> String {
+        guard !anchors.isEmpty,
+              let data = anchors.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(
+                with: data),
+              var dict = obj as? [String: Any]
+        else { return anchors }
+        dict.removeValue(forKey: "srOnly")
+        return sortedJson(dict)
+    }
+
+    /// Sorted-key JSON: stable diagnostics, mirror
+    /// Android WebSeatAskPolicy.sortedJson.
+    public static func sortedJson(_ value: Any?) -> String {
+        guard let value,
+              JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(
+                withJSONObject: value,
+                options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8)
+        else { return "" }
+        return text
+    }
+
+    /// 354r2 soft-refresh gate (mirror Android): one
+    /// refresh of the first recognised same-conversation
+    /// URL; changed/invalid URL, second stall or failed
+    /// refresh navigation is terminal-unknown. Never
+    /// authorises a re-send.
+    public struct StallRefreshGate {
+        public enum Action {
+            case refreshOnce, terminalUnknown
+        }
+        public private(set) var refreshed = false
+        private var conversationHref = ""
+        private var navigationFailed = false
+        public init() {}
+        public mutating func observe(
+            providerId: String, href: String
+        ) {
+            if conversationHref.isEmpty,
+               stallRefreshAllowed(
+                providerId: providerId, href: href) {
+                conversationHref = href
+            }
+        }
+        public mutating func onStalled(
+            providerId: String, href: String
+        ) -> Action {
+            observe(providerId: providerId, href: href)
+            if refreshed || navigationFailed
+                || href != conversationHref
+                || !stallRefreshAllowed(
+                    providerId: providerId, href: href) {
+                return .terminalUnknown
+            }
+            refreshed = true
+            return .refreshOnce
+        }
+        public mutating func markNavigationFailed() {
+            navigationFailed = true
+        }
     }
 
     /// 354r soft-refresh identity (mirror Android): only
@@ -4485,6 +4581,11 @@ public final class WebSeatSession {
         var lastGenerating = false
         var lastQlBlank = false
         var lastStreamGenerate = 0
+        var lastComposerLen = -1
+        var lastHook = -1
+        var lastXhr = -1
+        var lastXhrNative = -1
+        var retryAttempts = 0
         var lastConfirmState = GeminiConfirmPolicy.State.submitting
         var lastConfirmFresh = false
         if resolved.providerId == "gemini" {
@@ -4530,7 +4631,12 @@ public final class WebSeatSession {
                 lastGenerating = snapshot.generating
                 lastQlBlank = snapshot.qlBlank
                 lastStreamGenerate = snapshot.streamGenerate
+                lastComposerLen = snapshot.composerLen
+                lastHook = snapshot.hook
+                lastXhr = snapshot.xhr
+                lastXhrNative = snapshot.xhrNative
             }
+            retryAttempts = outcome.retries
             NSLog("WebSeatAsk: confirmLoop confirmed=%@ state=%d retries=%d users=%d beforeUsers=%d present=%@ empty=%@ userMatch=%@ generating=%@ fresh=%@",
                   confirmed ? "true" : "false",
                   lastConfirmState.rawValue, outcome.retries,
@@ -4596,14 +4702,15 @@ public final class WebSeatSession {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
                  submitted: true,
-                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) stream_generate_before=\(beforeStreamGenerate ?? -1) stream_generate_delta=\(beforeStreamGenerate.map { lastStreamGenerate - $0 } ?? -1) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0)")
+                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) stream_generate_before=\(beforeStreamGenerate ?? -1) stream_generate_delta=\(beforeStreamGenerate.map { lastStreamGenerate - $0 } ?? -1) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0) composer_len=\(lastComposerLen) send_tries=\(sendTries) retry_attempts=\(retryAttempts) hook=\(lastHook) xhr=\(lastXhr) xhr_native=\(lastXhrNative)")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
                 health: await healthSummary())
         }
         diag(phase: "CONFIRM", event: "phase_succeeded",
-             status: "OK", submitted: true)
+             status: "OK", submitted: true,
+             detail: "stream_generate=\(lastStreamGenerate) composer_len=\(lastComposerLen) send_tries=\(sendTries) retry_attempts=\(retryAttempts) hook=\(lastHook) xhr=\(lastXhr) xhr_native=\(lastXhrNative)")
         setFailedAskDraft(nil)
         marks?.sendConfirmed = true
         await blurAfterSend()
@@ -4620,13 +4727,15 @@ public final class WebSeatSession {
         var emptyStreak = 0
         var noProgressPolls = 0
         var lastProgressSig = ""
-        var stallRefreshed = false
+        var stallGate = WebSeatAskPolicy.StallRefreshGate()
         var href = want
         for poll in 1...maxPolls {
             if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 800_000_000)
             let snap = await extractCandidates()
             if let snap, !snap.href.isEmpty { href = snap.href }
+            stallGate.observe(
+                providerId: resolved.providerId, href: href)
             let pick = snap.flatMap {
                 GenericReplyPicker.pickReply(
                     before: before, after: $0.candidates,
@@ -4712,11 +4821,13 @@ public final class WebSeatSession {
                     sendConfirmed: true, extractOk: true,
                     completionOk: true)
             case .stalledNoAssistant:
-                if !stallRefreshed,
-                   WebSeatAskPolicy.stallRefreshAllowed(
+                // 354r2 gate: one refresh, never re-send;
+                // reloadOrLoad cannot throw here, a failed
+                // navigation surfaces as changed/invalid
+                // href or a second stall -> terminal.
+                if stallGate.onStalled(
                     providerId: resolved.providerId,
-                    href: href) {
-                    stallRefreshed = true
+                    href: href) == .refreshOnce {
                     noProgressPolls = 0
                     lastProgressSig = ""
                     emptyStreak = 0
@@ -4764,17 +4875,9 @@ public final class WebSeatSession {
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
-        // 354r N3: sorted-key JSON, mirror Android.
+        // 354r N3: sorted-key JSON (policy, tested).
         func sortedJson(_ value: Any?) -> String {
-            guard let value,
-                  JSONSerialization.isValidJSONObject(value),
-                  let data = try? JSONSerialization.data(
-                    withJSONObject: value,
-                    options: [.sortedKeys]),
-                  let text = String(data: data,
-                                    encoding: .utf8)
-            else { return "" }
-            return text
+            WebSeatAskPolicy.sortedJson(value)
         }
         let netDict = dict["net"] as? [String: Any]
         return (

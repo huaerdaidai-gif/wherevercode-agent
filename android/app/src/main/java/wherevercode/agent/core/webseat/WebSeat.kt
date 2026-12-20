@@ -1791,15 +1791,20 @@ object GeminiConfirmPolicy {
         composerEmptyNorm: Boolean,
         pollsExhausted: Boolean,
         streamGenerate: Int = 0,
-        // 354r: page-lifetime cumulative count; only the
+        // 354r2: page-lifetime cumulative count; only the
         // delta over the pre-send baseline proves this
         // round reached the network. Null baseline (the
-        // pre-send snapshot failed) stays fail-closed:
-        // any observed count is uncertain, never resend.
+        // pre-send snapshot failed) is unconditionally
+        // fail-closed (GPT B1): SENT_UNCERTAIN even at
+        // count 0, never resend. A count below the
+        // baseline means the document was replaced and
+        // the counter reset (Claude B1): also uncertain.
         // NOTE: fetch-hook visibility of StreamGenerate
         // itself is NOT yet device-verified (the page may
-        // cache fetch or use XHR); a 0 delta proves
-        // nothing and is never claimed as verified.
+        // cache fetch or use XHR); a non-growing count is
+        // NOT evidence the ask never left and never alone
+        // authorises a resend -- SUBMIT_FAILED below
+        // rests on the draft-provably-present evidence.
         beforeStreamGenerate: Int? = 0,
     ): State = when {
         // Strong confirmation only: this attempt's user
@@ -1810,9 +1815,8 @@ object GeminiConfirmPolicy {
         // 354 anti-duplicate: a StreamGenerate request
         // already left the page, so the ask may exist
         // server-side even if the DOM never updated.
-        (beforeStreamGenerate == null && streamGenerate > 0) ||
-            (beforeStreamGenerate != null &&
-                streamGenerate > beforeStreamGenerate) ->
+        beforeStreamGenerate == null ||
+            streamGenerate != beforeStreamGenerate ->
             State.SENT_UNCERTAIN
         !pollsExhausted -> State.SENT_UNCERTAIN
         composerPresent && !composerEmptyNorm &&
@@ -1844,6 +1848,13 @@ data class GeminiConfirmSnapshot(
     // proves this round reached the network.
     val streamGenerate: Int = 0,
     val composerLen: Int = -1,
+    // 354r2 probe liveness: hook=fetch wrapper still
+    // installed, xhr=XMLHttpRequest.open wrapped by us
+    // (always 0 today), xhrNative=open still native.
+    // delta=0 with hook=0 is unreadable, not "unsent".
+    val hook: Int = -1,
+    val xhr: Int = -1,
+    val xhrNative: Int = -1,
 )
 
 data class GeminiConfirmOutcome(
@@ -1905,6 +1916,9 @@ suspend fun runGeminiConfirmLoop(
             streamGenerate =
                 obj.optInt("streamGenerate", 0),
             composerLen = obj.optInt("composerLenNorm", -1),
+            hook = obj.optInt("hook", -1),
+            xhr = obj.optInt("xhr", -1),
+            xhrNative = obj.optInt("xhrNative", -1),
         )
     }
 
@@ -2348,8 +2362,79 @@ object WebSeatAskPolicy {
         candidateLengths: List<Int>,
         convBytes: Int, convHeaders: Int,
     ): String =
-        "$rows|$users|$anchors|$candidateLengths|" +
-            "$convBytes|$convHeaders"
+        "$rows|$users|${signatureAnchors(anchors)}|" +
+            "$candidateLengths|$convBytes|$convHeaders"
+
+    /** 354r2: anchors for the signature with srOnly
+     * removed -- unrelated sr-only UI (toasts) must not
+     * reset the watchdog. Full anchors stay in diag.
+     * Unparseable input is returned unchanged. */
+    fun signatureAnchors(anchors: String): String {
+        if (anchors.isEmpty()) return anchors
+        return try {
+            val obj = JSONObject(anchors)
+            obj.remove("srOnly")
+            sortedJson(obj)
+        } catch (_: Exception) {
+            anchors
+        }
+    }
+
+    /** Sorted-key JSON: stable diagnostics across polls,
+     * mirror iOS JSONSerialization .sortedKeys. */
+    fun sortedJson(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> value.keys().asSequence().toList()
+            .sorted().joinToString(",", "{", "}") { k ->
+                JSONObject.quote(k) + ":" +
+                    sortedJson(value.opt(k))
+            }
+        is JSONArray -> (0 until value.length())
+            .joinToString(",", "[", "]") {
+                sortedJson(value.opt(it))
+            }
+        is String -> JSONObject.quote(value)
+        else -> value.toString()
+    }
+
+    /** 354r2 soft-refresh gate (engine-loop state,
+     * unit-tested as a sequence): at most one refresh
+     * per ask, only of the first recognised same-
+     * conversation URL observed; a changed/invalid URL,
+     * a second stall, or a failed refresh navigation
+     * is terminal-unknown. Never authorises a re-send;
+     * the submitted state is preserved by the caller. */
+    class StallRefreshGate {
+        enum class Action { REFRESH_ONCE, TERMINAL_UNKNOWN }
+        var refreshed: Boolean = false
+            private set
+        private var conversationHref: String = ""
+        private var navigationFailed: Boolean = false
+
+        fun observe(providerId: String, href: String) {
+            if (conversationHref.isEmpty() &&
+                stallRefreshAllowed(providerId, href)) {
+                conversationHref = href
+            }
+        }
+
+        fun onStalled(
+            providerId: String, href: String,
+        ): Action {
+            observe(providerId, href)
+            if (refreshed || navigationFailed ||
+                href != conversationHref ||
+                !stallRefreshAllowed(providerId, href)) {
+                return Action.TERMINAL_UNKNOWN
+            }
+            refreshed = true
+            return Action.REFRESH_ONCE
+        }
+
+        fun markNavigationFailed() {
+            navigationFailed = true
+        }
+    }
 
     /** 354r soft-refresh identity: only a recognised
      * same-conversation URL for this provider may be
@@ -2906,7 +2991,7 @@ object SiteSeatScripts {
         // GPT-only opt-ins (344): screen-off stop control may
         // be zero-size and the generating indicator may be the
         // only positive evidence while no assistant row exists.
-        // Defaults keep every other seat byte-behavioural.
+        // Defaults keep every other seat behaviour-equivalent.
         val stopAnySize: Boolean = false,
         val generatingSr: Boolean = false,
         val structureEmptyPolls: Int = 20,
@@ -2922,9 +3007,18 @@ object SiteSeatScripts {
         val rowVisibleFallback: Boolean = false,
         // 354r opt-ins: net probe (fetch hook + rAF/interval
         // diagnostics) and no-progress watchdog default OFF
-        // so non-opt-in seats keep pre-354 scripts and
-        // behaviour byte-for-byte (Claude B2). GPT: probe +
+        // so non-opt-in seats keep pre-354 behaviour
+        // (behaviour-equivalent, not byte-identical:
+        // extract gains inert fields). GPT: probe +
         // watchdog. Gemini: probe only (StreamGenerate).
+        // Probe removal/downgrade plan: this is a
+        // diagnostic, not a feature. Once device logs
+        // settle GPT EXTRACT / Gemini CONFIRM, flip
+        // netProbe off per provider (Spec opt-in, no
+        // engine change); if counters must stay, downgrade
+        // to fetch counting only and drop the resident
+        // rAF/interval. Device A/B (probe on/off) before
+        // any claim the probe does not alter behaviour.
         val netProbe: Boolean = false,
         val stallPolls: Int = Int.MAX_VALUE,
     )
@@ -3051,7 +3145,7 @@ object SiteSeatScripts {
         // disabled/readOnly/aria-disabled (no size/display
         // check; 343 Doubao device-proven shape). Loop vars
         // are var for Rhino. Non-opt-in seats keep the
-        // previous wcPick/wcSendBtn text byte-for-byte.
+        // previous wcPick/wcSendBtn behaviour.
         val wcPickJs = if (spec.sendAnySize) {
             "const wcPick = sels => { for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
         } else {
@@ -3074,8 +3168,8 @@ object SiteSeatScripts {
         // netProbe opt-in seats (GPT/Gemini); other seats'
         // scripts contain no __wcNet at all.
         val wcNetJs = if (spec.netProbe) {
-            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); " +
-            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState}); " +
+            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isConvPost = m === 'POST' && u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isPrepare = isConvPost && u.indexOf('prepare') >= 0; const isConv = isConvPost && !isPrepare; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); " +
+            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); " +
             "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; ${jsList(spec.stop)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
         } else {
             ""
@@ -3367,7 +3461,7 @@ object SiteSeatScripts {
                 "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); " +
                 "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); " +
                 "const wcGeneratingNow = ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); " +
-                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate}; "
+                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative}; "
         } else {
             "const wcGeminiConfirm = {}; "
         }

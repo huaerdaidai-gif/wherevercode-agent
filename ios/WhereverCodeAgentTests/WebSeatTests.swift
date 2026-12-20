@@ -3328,6 +3328,103 @@ final class WebSeat326Tests: XCTestCase {
             href: "https://chatgpt.com/c/abc123"))
         XCTAssertFalse(WebSeatAskPolicy.stallRefreshAllowed(
             providerId: "gpt", href: "not a url"))
+        // 354r2 GPT B1: nil baseline at count 0.
+        let nilZero = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 0, beforeStreamGenerate: nil)
+        XCTAssertEqual(nilZero, .sentUncertain)
+        XCTAssertFalse(GeminiConfirmPolicy.mayResend(nilZero))
+        // 354r2 Claude B1: counter regression.
+        let regressed = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 0, beforeStreamGenerate: 5)
+        XCTAssertEqual(regressed, .sentUncertain)
+        XCTAssertFalse(
+            GeminiConfirmPolicy.mayResend(regressed))
+        // 354r2 probe liveness + POST/prepare split.
+        XCTAssertTrue(gpt.extract.contains("hook: window.fetch"))
+        XCTAssertTrue(gpt.extract.contains("__wcWrapped"))
+        XCTAssertTrue(gpt.extract.contains("xhrNative"))
+        XCTAssertTrue(gpt.extract.contains("m === 'POST'"))
+        XCTAssertTrue(gpt.extract.contains("convPrepareBytes"))
+        XCTAssertTrue(gem.confirm.contains(
+            "hook: wcNetDiag().hook"))
+        XCTAssertTrue(gem.confirm.contains(
+            "xhr: wcNetDiag().xhr"))
+        // 354r2 signature strips srOnly; sortedJson stable.
+        XCTAssertEqual(
+            WebSeatAskPolicy.progressSignature(
+                rows: 0, users: 1,
+                anchors: "{\"srOnly\":5,\"turns\":1}",
+                candidateLengths: [], convBytes: 10,
+                convHeaders: 1),
+            WebSeatAskPolicy.progressSignature(
+                rows: 0, users: 1,
+                anchors: "{\"srOnly\":9,\"turns\":1}",
+                candidateLengths: [], convBytes: 10,
+                convHeaders: 1))
+        XCTAssertFalse(WebSeatAskPolicy.signatureAnchors(
+            "{\"srOnly\":5,\"turns\":1}").contains("srOnly"))
+        XCTAssertEqual(
+            WebSeatAskPolicy.sortedJson(
+                ["b": 1, "a": ["d": 4, "c": 3]]),
+            WebSeatAskPolicy.sortedJson(
+                ["a": ["c": 3, "d": 4], "b": 1]))
+        XCTAssertEqual(
+            WebSeatAskPolicy.sortedJson(
+                ["b": 1, "a": ["d": 4, "c": 3]]),
+            "{\"a\":{\"c\":3,\"d\":4},\"b\":1}")
+        // 354r2 stall gate sequence (mirror Android).
+        var gate = WebSeatAskPolicy.StallRefreshGate()
+        gate.observe(providerId: "gpt",
+                     href: "https://chatgpt.com/c/abc")
+        XCTAssertEqual(
+            gate.onStalled(providerId: "gpt",
+                           href: "https://chatgpt.com/c/abc"),
+            .refreshOnce)
+        XCTAssertTrue(gate.refreshed)
+        XCTAssertEqual(
+            gate.onStalled(providerId: "gpt",
+                           href: "https://chatgpt.com/c/abc"),
+            .terminalUnknown)
+        var changed = WebSeatAskPolicy.StallRefreshGate()
+        changed.observe(providerId: "gpt",
+                        href: "https://chatgpt.com/c/abc")
+        XCTAssertEqual(
+            changed.onStalled(
+                providerId: "gpt",
+                href: "https://chatgpt.com/c/other"),
+            .terminalUnknown)
+        XCTAssertFalse(changed.refreshed)
+        var navFailed = WebSeatAskPolicy.StallRefreshGate()
+        XCTAssertEqual(
+            navFailed.onStalled(
+                providerId: "gemini",
+                href: "https://gemini.google.com/app/abc"),
+            .refreshOnce)
+        navFailed.markNavigationFailed()
+        XCTAssertEqual(
+            navFailed.onStalled(
+                providerId: "gemini",
+                href: "https://gemini.google.com/app/abc"),
+            .terminalUnknown)
+        var invalid = WebSeatAskPolicy.StallRefreshGate()
+        XCTAssertEqual(
+            invalid.onStalled(providerId: "gpt",
+                              href: "https://chatgpt.com/"),
+            .terminalUnknown)
+        // 354r2 iOS confirm snapshot parity fields parse.
+        let snap = GeminiConfirmLoop.parseSnapshot(
+            "{\"users\":1,\"composerLenNorm\":7,"
+                + "\"streamGenerate\":2,\"hook\":1,"
+                + "\"xhr\":0,\"xhrNative\":1}")
+        XCTAssertEqual(snap?.composerLen, 7)
+        XCTAssertEqual(snap?.hook, 1)
+        XCTAssertEqual(snap?.xhrNative, 1)
     }
 
     func testExtractDiagFieldsNoText() {
