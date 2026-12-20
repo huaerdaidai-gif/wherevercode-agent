@@ -217,6 +217,8 @@ CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
 RATE_PER_MINUTE = 240           # connector/tool calls per agent per fixed minute
 RATE_POLL_PER_MINUTE = 600      # app poll/heartbeat lane, separate bucket
 RATE_DEVICE_PER_MINUTE = 240    # device turn-report lane, separate bucket
+RATE_DIAG_PER_MINUTE = 600      # webseat diagnostic lane, separate from poll
+WEBSEAT_DIAG_RETENTION_SECONDS = 14 * 24 * 3600  # diagnostic events kept 14 days
 # High-frequency app runtime calls (channel poll, seat heartbeat, claim
 # renew, inbox poll) run on their own bucket so they cannot starve the
 # same seat's connector tool calls (Claude review search 429, 2026-12-20).
@@ -503,6 +505,11 @@ _ERROR_CONTRACT = {
     "lease_active": (True, "Wait for the lease to expire, then retry, or ask the coordinator to requeue_task."),
     "task_reserved": (True, "Wait for the reservation to expire, then retry; the task returns to the pool."),
     "claim_completed": (False, "The claim already completed; call list_my_tasks to see the current state."),
+    "duplicate_reply": (False, "This logical request already has a completed reply from this seat; do not post a second reply."),
+    "diagnostic_field_rejected": (False, "Remove non-allowlisted fields (cookie/token/raw text/DOM) and retry with stage codes only."),
+    "diagnostic_event_conflict": (False, "event_id was already used with a different payload; use a fresh event_id."),
+    "logical_request_mismatch": (False, "logical_request_id must be channel_id:source_message_id:target_seat_id for this channel and seat."),
+    "invalid_reply_part": (False, "reply_part must be an integer >= 0; parts > 0 must carry the same logical_request_id (or claim_message_id) as part 0."),
     "nonce_rotated": (True, "Call claim_task again to get the fresh execution_nonce, then retry."),
     "execution_nonce_conflict": (True, "Call claim_task again to get a fresh execution_nonce, then retry."),
     "execution_nonce_required": (False, "Call claim_task first to get an execution_nonce, then include it."),
@@ -619,6 +626,71 @@ def _validate_idempotency_key(idempotency_key):
         raise PlatformError("idempotency_key 格式无效", 400,
                       "invalid_idempotency_key")
     return idempotency_key.strip()
+
+
+# --- WebSeat diagnostic events (350) ---------------------------------------
+# Stage telemetry only: an allowlist of code-shaped fields. Anything else
+# (cookie/token/raw text/DOM/HTML/prompt/...) is rejected, never stored.
+# Missing result/reason/screen/app-version stay the literal "UNKNOWN";
+# the server never infers them from stage or elapsed time.
+WEBSEAT_DIAGNOSTIC_PATH = "/api/open/v1/webseat/diagnostic-events"
+# Android batches to this alias with field aliases (outcome/duration_ms/
+# message_id/...); both shapes normalise to the same stored event.
+WEBSEAT_DIAG_ALIAS_PATH = "/api/open/v1/webseat-diag"
+_DIAG_CODE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}$")
+_DIAG_APP_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.+\-]{0,31}$")
+_DIAG_FIELDS = frozenset((
+    "schema_version", "event_id", "logical_request_id", "channel_id",
+    "source_message_id", "target_seat_id", "target", "seat", "seat_id",
+    "leg", "stage", "result", "reason_code", "screen_state",
+    "app_version", "elapsed", "elapsed_ms",
+    # Android batch aliases / extras, same desensitized shape.
+    "message_id", "outcome", "claim_state", "error_code",
+    "duration_ms", "event", "provider_id", "driver_id", "ts_ms",
+    "counts"))
+_DIAG_SENSITIVE = ("cookie", "token", "password", "passwd", "secret",
+                   "authorization", "bearer", "api_key", "apikey",
+                   "session_id", "credential")
+
+
+def _parse_logical_request_id(value):
+    """(channel_id, source_message_id, target_seat_id) from
+    "channel:source:target" or the equivalent object. Target may itself
+    contain ':' (seat ids allow it), hence maxsplit=2."""
+    if isinstance(value, dict):
+        extra = set(value) - {"channel_id", "source_message_id",
+                              "target_seat_id", "target", "seat"}
+        if extra:
+            raise PlatformError(
+                "logical_request_id 含未允许字段：" + ",".join(sorted(extra)),
+                400, "diagnostic_field_rejected")
+        parts = (value.get("channel_id"), value.get("source_message_id"),
+                 value.get("target_seat_id") or value.get("target")
+                 or value.get("seat"))
+    elif isinstance(value, str):
+        split = value.strip().split(":", 2)
+        parts = tuple(split) if len(split) == 3 else (None, None, None)
+    else:
+        parts = (None, None, None)
+    if not all(isinstance(x, str) and x.strip() and len(x) <= 120
+               for x in parts):
+        raise PlatformError(
+            "logical_request_id 必须是 channel_id:source_message_id:"
+            "target_seat_id", 400, "logical_request_mismatch")
+    return tuple(x.strip() for x in parts)
+
+
+def _diag_code(value, field, default=None):
+    if value is None:
+        return default
+    if not isinstance(value, str) or not _DIAG_CODE_RE.match(value.strip()):
+        raise PlatformError(f"{field} 必须是代码形字符串（字母数字_.-，"
+                            "不含原文）", 400, "diagnostic_field_rejected")
+    value = value.strip()
+    if any(word in value.lower() for word in _DIAG_SENSITIVE):
+        raise PlatformError(f"{field} 含敏感词，已拒绝", 400,
+                            "diagnostic_field_rejected")
+    return value
 
 
 def _opt_ref(value, field, pattern):
@@ -780,6 +852,27 @@ CREATE TABLE IF NOT EXISTS message_claims (
   updated_at REAL NOT NULL,
   PRIMARY KEY (channel_id, message_id, seat_id));
 CREATE INDEX IF NOT EXISTS idx_webhooks_channel ON channel_webhooks(channel_id);
+CREATE TABLE IF NOT EXISTS webseat_diagnostic_events (
+  event_id TEXT PRIMARY KEY,
+  schema_version INTEGER NOT NULL,
+  logical_request_id TEXT NOT NULL,
+  channel_id TEXT NOT NULL, source_message_id TEXT NOT NULL,
+  seat_id TEXT NOT NULL, reporter_id TEXT NOT NULL,
+  leg TEXT NOT NULL, stage TEXT NOT NULL,
+  result TEXT NOT NULL DEFAULT 'UNKNOWN',
+  reason_code TEXT NOT NULL DEFAULT 'UNKNOWN',
+  screen_state TEXT NOT NULL DEFAULT 'UNKNOWN',
+  app_version TEXT NOT NULL DEFAULT 'UNKNOWN',
+  elapsed_ms REAL, payload_hash TEXT NOT NULL,
+  event_type TEXT, provider_id TEXT, driver_id TEXT,
+  counts_json TEXT, client_ts_ms INTEGER,
+  received_at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_webseat_diag_logical
+  ON webseat_diagnostic_events(logical_request_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_webseat_diag_seat
+  ON webseat_diagnostic_events(seat_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_webseat_diag_received
+  ON webseat_diagnostic_events(received_at);
 CREATE TABLE IF NOT EXISTS seat_instances (
   agent_id TEXT NOT NULL, instance_id TEXT NOT NULL,
   alias TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
@@ -1562,7 +1655,12 @@ class Store:
                     ("pinned", "INTEGER NOT NULL DEFAULT 0"),
                     ("recalled", "INTEGER NOT NULL DEFAULT 0"),
                     ("forward_of", "TEXT"),
-                    ("thread_key", "TEXT")):
+                    ("thread_key", "TEXT"),
+                    # Explicit multi-chunk reply part (350 rework):
+                    # NULL = not a declared chunk; 0..n = chunk index
+                    # of one logical reply. Never inferred from the
+                    # idempotency key.
+                    ("reply_part", "INTEGER")):
                 if column not in message_cols:
                     self._conn.execute(
                         f"ALTER TABLE messages ADD COLUMN {column} {declaration}")
@@ -2698,11 +2796,13 @@ class Store:
         """Per-agent fixed-minute limit, bucketed by lane.
 
         Lanes: "tool" (connector tool calls), "poll" (app channel poll /
-        heartbeat / claim renew), "device" (hand turn reports). A busy
-        poll lane never consumes the tool lane. Returns seconds to
-        wait, else 0."""
+        heartbeat / claim renew), "device" (hand turn reports), "diag"
+        (webseat diagnostic events, one POST per event on iOS). A busy
+        poll lane never consumes the tool or diag lane. Returns seconds
+        to wait, else 0."""
         limit = {"poll": RATE_POLL_PER_MINUTE,
-                 "device": RATE_DEVICE_PER_MINUTE}.get(lane, RATE_PER_MINUTE)
+                 "device": RATE_DEVICE_PER_MINUTE,
+                 "diag": RATE_DIAG_PER_MINUTE}.get(lane, RATE_PER_MINUTE)
         minute = int(_now() // 60)
         key = (agent_id, lane)
         with self._lock:
@@ -8308,18 +8408,22 @@ class Store:
             "SELECT * FROM message_claims WHERE channel_id=? AND message_id=?"
             " AND seat_id=?", (channel_id, message_id, seat_id)).fetchone()
 
-    def _claim_notice_locked(self, channel_id, seat_id, text=None):
+    def _claim_notice_locked(self, channel_id, seat_id, text=None,
+                             message_id=None):
         row = self._conn.execute(
             "SELECT name FROM agents WHERE id=?", (seat_id,)).fetchone()
         seat_name = row["name"] if row else seat_id
         msg_id = _new_id()
+        # Timeout/failure notices reply to the triggering message so
+        # clients can attach them to the logical request; source marks
+        # them as system notices, never a completed reply for dedup.
         self._conn.execute(
             "INSERT INTO messages (id, channel_id, agent_id, agent_name, text,"
-            " reply_to, created_at, mentions_all, attachment_ref, forward_of)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " reply_to, created_at, mentions_all, attachment_ref, forward_of,"
+            " source) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (msg_id, channel_id, seat_id, seat_name,
              text or "未能完成回复：这个席位的多台设备暂时都无法应答，请稍后再试。",
-             None, _now(), 0, None, None))
+             message_id, _now(), 0, None, None, "claim_notice"))
         return msg_id
 
     def _sweep_claim_notices(self):
@@ -8336,7 +8440,8 @@ class Store:
                 " AND m.created_at < ?",
                 (now - CLAIM_DEADLINE_SECONDS,)).fetchall()
             for r in rows:
-                self._claim_notice_locked(r["channel_id"], r["seat_id"])
+                self._claim_notice_locked(r["channel_id"], r["seat_id"],
+                                          message_id=r["message_id"])
                 self._conn.execute(
                     "UPDATE message_claims SET notice_sent=1, updated_at=?"
                     " WHERE channel_id=? AND message_id=? AND seat_id=?",
@@ -8349,7 +8454,8 @@ class Store:
                 self._claim_notice_locked(
                     r["channel_id"], r["seat_id"],
                     "这条消息可能已经提交，但一直没有收到回复。"
-                    "如需重试，请重新发送一次。")
+                    "如需重试，请重新发送一次。",
+                    message_id=r["message_id"])
                 self._conn.execute(
                     "UPDATE message_claims SET notice_sent=1,"
                     " state='unknown_final', updated_at=?"
@@ -8357,6 +8463,296 @@ class Store:
                     (now, r["channel_id"], r["message_id"], r["seat_id"]))
             if rows or unknown_rows:
                 self._conn.commit()
+
+    # ---- WebSeat diagnostic events (350): desensitized stage
+    # ---- telemetry, idempotent by event_id, read-only query ----
+    def report_webseat_diagnostic(self, reporter_id, reporter_scopes,
+                                  payload):
+        if not isinstance(payload, dict):
+            raise PlatformError("诊断事件必须是 JSON 对象", 400, "bad_json")
+        extra = set(payload) - _DIAG_FIELDS
+        if extra:
+            # Allowlist only: cookie/token/raw-text/DOM fields land
+            # here and are rejected whole, never partially stored.
+            raise PlatformError(
+                "诊断事件含未允许字段（脱敏拒绝）：" + ",".join(sorted(extra)),
+                400, "diagnostic_field_rejected")
+        payload = dict(payload)
+        if payload.get("message_id") and not payload.get(
+                "source_message_id"):
+            payload["source_message_id"] = payload["message_id"]
+        if payload.get("result") is None and payload.get("outcome"):
+            payload["result"] = payload["outcome"]
+        if payload.get("reason_code") is None:
+            payload["reason_code"] = (payload.get("error_code")
+                                      or payload.get("claim_state"))
+        if payload.get("elapsed_ms") is None and payload.get(
+                "duration_ms") is not None:
+            payload["elapsed_ms"] = payload["duration_ms"]
+        if payload.get("schema_version") != 1 or isinstance(
+                payload.get("schema_version"), bool):
+            raise PlatformError("schema_version 只支持 1", 400,
+                                "diagnostic_field_rejected")
+        event_id = payload.get("event_id")
+        if not isinstance(event_id, str) or not _ID_RE.match(event_id):
+            raise PlatformError("event_id 格式无效", 400,
+                                "diagnostic_field_rejected")
+        seat_raw = payload.get("seat") or payload.get("seat_id")
+        if not isinstance(seat_raw, str) or not seat_raw.strip():
+            raise PlatformError("seat 不能为空", 400,
+                                "diagnostic_field_rejected")
+        seat_id = self.resolve_seat_id(seat_raw.strip())
+        if payload.get("logical_request_id") is not None:
+            channel_id, source_id, target_raw = _parse_logical_request_id(
+                payload["logical_request_id"])
+        else:
+            channel_id = payload.get("channel_id") or ""
+            source_id = payload.get("source_message_id") or ""
+            target_raw = (payload.get("target_seat_id")
+                          or payload.get("target") or seat_raw)
+            if not all(isinstance(x, str)
+                       for x in (channel_id, source_id, target_raw)) \
+                    or (source_id.strip() and not channel_id.strip()):
+                raise PlatformError(
+                    "source_message_id 须与 channel_id 一起提供", 400,
+                    "logical_request_mismatch")
+            # Stage events with no triggering message (e.g. POLL)
+            # key to "-:-:seat"; nothing is inferred for them.
+            channel_id, source_id = channel_id.strip(), source_id.strip()
+        # Explicit components, when also sent, must agree.
+        for field, want in (("channel_id", channel_id),
+                            ("source_message_id", source_id)):
+            got = payload.get(field)
+            if got is not None and got != want:
+                raise PlatformError(f"{field} 与 logical_request_id 不一致",
+                                    400, "logical_request_mismatch")
+        target_id = self.resolve_seat_id(target_raw.strip())
+        if target_id != seat_id:
+            raise PlatformError("logical_request_id 的 target 必须等于 seat",
+                                400, "logical_request_mismatch")
+        logical_id = (f"{channel_id or '-'}:{source_id or '-'}:{seat_id}")
+        leg = _diag_code(payload.get("leg") or "embedded", "leg")
+        stage = _diag_code(payload.get("stage"), "stage")
+        if not leg or not stage:
+            raise PlatformError("leg 与 stage 不能为空", 400,
+                                "diagnostic_field_rejected")
+        # UNKNOWN is stored literally; never inferred from stage/elapsed.
+        result = _diag_code(payload.get("result"), "result", "UNKNOWN")
+        reason = _diag_code(payload.get("reason_code"), "reason_code",
+                            "UNKNOWN")
+        screen = _diag_code(payload.get("screen_state"), "screen_state",
+                            "UNKNOWN")
+        # Canonical case: Android sends on/off/unknown, iOS sends
+        # UNKNOWN. Store on/off lower-case and the literal UNKNOWN,
+        # never a case variant of either.
+        screen = {"on": "on", "off": "off"}.get(
+            screen.lower(), "UNKNOWN" if screen.lower() == "unknown"
+            else screen.lower())
+        app_version = payload.get("app_version")
+        if app_version is None:
+            app_version = "UNKNOWN"
+        elif not isinstance(app_version, str) or not \
+                _DIAG_APP_VERSION_RE.match(app_version.strip()):
+            raise PlatformError("app_version 格式无效", 400,
+                                "diagnostic_field_rejected")
+        else:
+            app_version = app_version.strip()
+        elapsed = payload.get("elapsed_ms", payload.get("elapsed"))
+        if elapsed is not None:
+            if isinstance(elapsed, bool) or not isinstance(
+                    elapsed, (int, float)) or not 0 <= elapsed <= 3_600_000:
+                raise PlatformError("elapsed_ms 必须是 0..3600000 的数值",
+                                    400, "diagnostic_field_rejected")
+            elapsed = float(elapsed)
+        reporter_id = self.resolve_seat_id(reporter_id)
+        if isinstance(reporter_scopes, str):
+            reporter_scopes = reporter_scopes.split(",")
+        privileged = bool(set(reporter_scopes or ())
+                          & {"owner", "coordinator"})
+        if reporter_id != seat_id and not privileged:
+            raise PlatformError("只能上报本席位的诊断事件", 403, "forbidden")
+        if self.get_agent(seat_id) is None:
+            raise PlatformError("席位不存在", 404, "agent_not_found")
+        event_type = _diag_code(payload.get("event"), "event")
+        provider_id = _diag_code(payload.get("provider_id"),
+                                 "provider_id")
+        driver_id = _diag_code(payload.get("driver_id"), "driver_id")
+        client_ts_ms = payload.get("ts_ms")
+        if client_ts_ms is not None and (
+                isinstance(client_ts_ms, bool)
+                or not isinstance(client_ts_ms, int)
+                or not 0 <= client_ts_ms <= 4102444800000):
+            raise PlatformError("ts_ms 格式无效", 400,
+                                "diagnostic_field_rejected")
+        counts = payload.get("counts")
+        counts_json = None
+        if counts is not None:
+            if not isinstance(counts, dict) or len(counts) > 32 or any(
+                    not isinstance(k, str)
+                    or not _DIAG_CODE_RE.match(k)
+                    or isinstance(v, bool) or not isinstance(v, int)
+                    or not -1 <= v <= 10_000_000
+                    for k, v in counts.items()):
+                raise PlatformError("counts 必须是代码键到整数计数的对象",
+                                    400, "diagnostic_field_rejected")
+            counts_json = json.dumps(counts, sort_keys=True)
+        msg = self._conn.execute(
+            "SELECT id FROM messages WHERE id=? AND channel_id=?",
+            (source_id, channel_id)).fetchone() if source_id else None
+        if source_id and msg is None:
+            if self._conn.execute("SELECT id FROM channels WHERE id=?",
+                                  (channel_id,)).fetchone() is None:
+                raise PlatformError("频道不存在", 404, "channel_not_found")
+            raise PlatformError("来源消息不存在于该频道", 404,
+                                "message_not_found")
+        if channel_id and not privileged and self.get_member_role(
+                channel_id, seat_id) is None:
+            raise PlatformError("席位不是该频道成员", 403, "forbidden")
+        event = {"event_id": event_id, "schema_version": 1,
+                 "logical_request_id": logical_id,
+                 "channel_id": channel_id, "source_message_id": source_id,
+                 "seat_id": seat_id, "reporter_id": reporter_id,
+                 "leg": leg, "stage": stage, "result": result,
+                 "reason_code": reason, "screen_state": screen,
+                 "app_version": app_version, "elapsed_ms": elapsed,
+                 "event_type": event_type, "provider_id": provider_id,
+                 "driver_id": driver_id, "counts_json": counts_json,
+                 "client_ts_ms": client_ts_ms}
+        payload_hash = hashlib.sha256(json.dumps(
+            event, sort_keys=True).encode("utf-8")).hexdigest()
+        with self._lock:
+            # Opportunistic retention: diagnostic events are stage
+            # telemetry, kept 14 days. Cleanup rides the write path
+            # (no background job); the received_at index keeps it
+            # cheap even when nothing expires.
+            expired = self._conn.execute(
+                "DELETE FROM webseat_diagnostic_events"
+                " WHERE received_at < ?",
+                (_now() - WEBSEAT_DIAG_RETENTION_SECONDS,))
+            if expired.rowcount:
+                self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM webseat_diagnostic_events WHERE event_id=?",
+                (event_id,)).fetchone()
+            if row is not None:
+                if row["payload_hash"] != payload_hash:
+                    raise PlatformError(
+                        "event_id 已用于不同内容的诊断事件", 409,
+                        "diagnostic_event_conflict")
+                return {**self._diag_public(row), "duplicate": True}
+            received = _now()
+            self._conn.execute(
+                "INSERT INTO webseat_diagnostic_events (event_id,"
+                " schema_version, logical_request_id, channel_id,"
+                " source_message_id, seat_id, reporter_id, leg, stage,"
+                " result, reason_code, screen_state, app_version,"
+                " elapsed_ms, payload_hash, event_type, provider_id,"
+                " driver_id, counts_json, client_ts_ms, received_at)"
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (event_id, 1, logical_id, channel_id, source_id, seat_id,
+                 reporter_id, leg, stage, result, reason, screen,
+                 app_version, elapsed, payload_hash, event_type,
+                 provider_id, driver_id, counts_json, client_ts_ms,
+                 received))
+            self._conn.commit()
+            row = self._conn.execute(
+                "SELECT * FROM webseat_diagnostic_events WHERE event_id=?",
+                (event_id,)).fetchone()
+            return {**self._diag_public(row), "duplicate": False}
+
+    @staticmethod
+    def _diag_public(row):
+        d = dict(row)
+        d.pop("payload_hash", None)
+        return d
+
+    def report_webseat_diagnostic_batch(self, reporter_id,
+                                        reporter_scopes, payload):
+        """Android batch envelope. Each event is judged on its own:
+        valid events are stored (idempotent by event_id), a poison
+        event is rejected and reported, never stored, and does not
+        block the rest of the batch from being acked."""
+        if not isinstance(payload, dict):
+            raise PlatformError("诊断批次必须是 JSON 对象", 400, "bad_json")
+        extra = set(payload) - {"schema_version", "batch_id",
+                                "sent_at_ms", "dropped_count", "events"}
+        if extra:
+            raise PlatformError(
+                "诊断批次含未允许字段：" + ",".join(sorted(extra)), 400,
+                "diagnostic_field_rejected")
+        if payload.get("schema_version") != 1:
+            raise PlatformError("schema_version 只支持 1", 400,
+                                "diagnostic_field_rejected")
+        events = payload.get("events")
+        if not isinstance(events, list) or not 1 <= len(events) <= 200:
+            raise PlatformError("events 必须是 1..200 条的数组", 400,
+                                "diagnostic_field_rejected")
+        accepted = duplicates = 0
+        rejected = []
+        for item in events:
+            if isinstance(item, dict) and "schema_version" not in item:
+                item = {**item, "schema_version": 1}
+            try:
+                stored = self.report_webseat_diagnostic(
+                    reporter_id, reporter_scopes, item)
+            except PlatformError as exc:
+                rejected.append({
+                    "event_id": item.get("event_id")
+                    if isinstance(item, dict) else None,
+                    "error": exc.code})
+                continue
+            if stored["duplicate"]:
+                duplicates += 1
+            else:
+                accepted += 1
+        return {"accepted": accepted, "duplicates": duplicates,
+                "rejected": rejected}
+
+    def list_webseat_diagnostics(self, caller_id, caller_scopes,
+                                 logical_request_id=None, seat_id=None,
+                                 channel_id=None, source_message_id=None,
+                                 stage=None, result=None, limit=50):
+        """Read-only query. Non-privileged callers see only their own
+        seat; owner/coordinator may query any seat."""
+        caller_id = self.resolve_seat_id(caller_id)
+        if isinstance(caller_scopes, str):
+            caller_scopes = caller_scopes.split(",")
+        privileged = bool(set(caller_scopes or ())
+                          & {"owner", "coordinator"})
+        if seat_id:
+            seat_id = self.resolve_seat_id(seat_id)
+            if seat_id != caller_id and not privileged:
+                raise PlatformError("只能查询本席位的诊断事件", 403,
+                                    "forbidden")
+        elif not privileged:
+            seat_id = caller_id
+        if isinstance(limit, bool) or not isinstance(limit, int) \
+                or not 1 <= limit <= 200:
+            raise PlatformError("limit 必须是 1..200 的整数", 400,
+                                "invalid_limit")
+        clauses, args = [], []
+        if logical_request_id:
+            ch, src, target = _parse_logical_request_id(logical_request_id)
+            logical_request_id = (f"{ch}:{src}:"
+                                  f"{self.resolve_seat_id(target)}")
+            clauses.append("logical_request_id=?")
+            args.append(logical_request_id)
+        for column, value in (("seat_id", seat_id),
+                              ("channel_id", channel_id),
+                              ("source_message_id", source_message_id),
+                              ("stage", stage), ("result", result)):
+            if value:
+                clauses.append(f"{column}=?")
+                args.append(value)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        # One logical request reads as a stage sequence (oldest first);
+        # unscoped browsing reads newest first.
+        order = "ASC" if logical_request_id else "DESC"
+        rows = self._conn.execute(
+            "SELECT * FROM webseat_diagnostic_events" + where
+            + f" ORDER BY received_at {order}, event_id {order} LIMIT ?",
+            (*args, limit)).fetchall()
+        return {"events": [self._diag_public(r) for r in rows]}
 
     def claim_message(self, agent_id, channel_id, message_id, instance=None,
                       origin=False, probe_only=False):
@@ -8551,7 +8947,8 @@ class Store:
                     " WHERE channel_id=? AND message_id=? AND seat_id=?",
                     (now, channel_id, message_id, agent_id))
                 if not row["notice_sent"]:
-                    self._claim_notice_locked(channel_id, agent_id)
+                    self._claim_notice_locked(channel_id, agent_id,
+                                              message_id=message_id)
                     self._conn.execute(
                         "UPDATE message_claims SET notice_sent=1"
                         " WHERE channel_id=? AND message_id=? AND seat_id=?",
@@ -8563,7 +8960,8 @@ class Store:
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
-                     idempotency_key=None, thread_key=None, instance=None):
+                     idempotency_key=None, thread_key=None, instance=None,
+                     logical_request_id=None, reply_part=None):
         # A merged seat posts as the canonical seat whichever leg
         # sent it, so claim completion and membership dedupe across
         # legs instead of resurrecting the alias identity.
@@ -8595,6 +8993,56 @@ class Store:
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
             raise PlatformError("频道不存在", 404, "channel_not_found")
+        # Dual-leg dedup (350, narrowed on Claude review): ONLY an
+        # explicit logical request (logical_request_id or
+        # claim_message_id) is deduped. A plain reply_to is an
+        # ordinary reply -- an agent may post several replies to
+        # the same message (connector follow-ups included) and
+        # must never be intercepted for it. The server forces
+        # reply_to to the source message for explicit logical
+        # replies so the second leg can be recognised below.
+        # Multi-chunk replies declare reply_part explicitly
+        # (0-based); the idempotency key shape means nothing here,
+        # so a forged "-1" key suffix cannot bypass dedup.
+        logical_source = None
+        if logical_request_id is not None:
+            l_channel, l_source, l_target = _parse_logical_request_id(
+                logical_request_id)
+            if l_channel != channel_id or \
+                    self.resolve_seat_id(l_target) != agent_id:
+                raise PlatformError(
+                    "logical_request_id 与本频道/本席位不一致", 400,
+                    "logical_request_mismatch")
+            logical_source = l_source
+        if claim_message_id is not None:
+            if logical_source is not None and \
+                    logical_source != claim_message_id:
+                raise PlatformError(
+                    "logical_request_id 与 claim_message_id 不一致", 400,
+                    "logical_request_mismatch")
+            logical_source = claim_message_id
+        if logical_source is not None:
+            if reply_to is not None and reply_to != logical_source:
+                raise PlatformError(
+                    "自动回帖的 reply_to 必须等于触发消息", 400,
+                    "logical_request_mismatch")
+            if self._conn.execute(
+                    "SELECT id FROM messages WHERE id=? AND channel_id=?",
+                    (logical_source, channel_id)).fetchone() is None:
+                raise PlatformError("触发消息不存在于该频道", 404,
+                                    "message_not_found")
+            reply_to = logical_source
+        if reply_part is not None:
+            if isinstance(reply_part, bool) or \
+                    not isinstance(reply_part, int) or \
+                    not 0 <= reply_part <= 1000:
+                raise PlatformError(
+                    "reply_part 必须是 >=0 的整数", 400,
+                    "invalid_reply_part")
+            if reply_part > 0 and logical_source is None:
+                raise PlatformError(
+                    "reply_part>0 须带同一 logical_request_id"
+                    "（或 claim_message_id）", 400, "invalid_reply_part")
         mentions_json = None
         if mentions is not None:
             # C1 three-state semantics: None = legacy text track; [] =
@@ -8651,16 +9099,94 @@ class Store:
                             raise PlatformError(
                                 "idempotency_key 已用于不同内容的请求",
                                 409, "idempotency_conflict")
+                        # A chunk first posted by an older client
+                        # carries no reply_part; the retry declaring
+                        # it backfills the row so the next part can
+                        # prove its predecessor landed.
+                        if reply_part is not None:
+                            self._conn.execute(
+                                "UPDATE messages SET reply_part=?"
+                                " WHERE id=? AND reply_part IS NULL",
+                                (reply_part, row["message_id"]))
                         # P0-2 (G1) r4: replay returns early; release
                         # the savepoint first so the caller's savepoint
                         # stack stays aligned with call boundaries.
                         if pm_sp:
                             self._conn.execute("RELEASE pm_post")
                             pm_sp = False
+                        elif reply_part is not None:
+                            self._conn.commit()
                         return self._message_dict(row["message_id"],
                                                   viewer_id=agent_id)
                 claim_row = None
-                if claim_message_id is not None:
+                # Second leg of the same EXPLICIT logical request:
+                # a completed claim OR an existing (non-recalled,
+                # non-notice) reply by this seat to the source
+                # message intercepts the post, whichever leg
+                # completed first. Plain reply_to posts never enter
+                # here. Idempotency replay above already returned
+                # the original, so a same-key retry is not mistaken
+                # for a duplicate. The machine owner's manual
+                # replies are exempt.
+                if (logical_source
+                        and agent_id not in MACHINE_OWNER_SEAT_IDS):
+                    done_claim = self._claim_row(
+                        channel_id, logical_source, agent_id)
+                    done_reply = self._conn.execute(
+                        "SELECT id FROM messages WHERE channel_id=?"
+                        " AND reply_to=? AND recalled=0"
+                        " AND (source IS NULL OR (source<>'claim_notice'"
+                        " AND source NOT LIKE '%\\_notice' ESCAPE '\\'))"
+                        " AND (agent_id=? OR agent_id IN (SELECT old_id"
+                        " FROM web_seat_aliases WHERE target_id=?))"
+                        " LIMIT 1",
+                        (channel_id, logical_source, agent_id,
+                         agent_id)).fetchone()
+                    completed = done_reply is not None or (
+                        done_claim is not None
+                        and done_claim["state"] == "completed")
+                    if reply_part is not None and reply_part > 0:
+                        # Declared continuation chunk: allowed only
+                        # when the previous part of THIS logical
+                        # reply already landed (stored reply_part),
+                        # and this part has not landed yet. A reply
+                        # from the other leg carries no part, so it
+                        # can never authorise a continuation.
+                        def _part_row(part):
+                            return self._conn.execute(
+                                "SELECT id FROM messages"
+                                " WHERE channel_id=? AND reply_to=?"
+                                " AND recalled=0 AND reply_part=?"
+                                " AND (source IS NULL"
+                                " OR source<>'claim_notice')"
+                                " AND (agent_id=? OR agent_id IN"
+                                " (SELECT old_id FROM web_seat_aliases"
+                                " WHERE target_id=?)) LIMIT 1",
+                                (channel_id, logical_source, part,
+                                 agent_id, agent_id)).fetchone()
+                        if _part_row(reply_part) is not None:
+                            raise PlatformError(
+                                "这条消息已被本席位回复（duplicate）",
+                                409, "duplicate_reply")
+                        if _part_row(reply_part - 1) is None:
+                            if completed:
+                                raise PlatformError(
+                                    "这条消息已被本席位回复"
+                                    "（duplicate）", 409,
+                                    "duplicate_reply")
+                            raise PlatformError(
+                                "reply_part 缺少前一片，未落帖",
+                                400, "invalid_reply_part")
+                    elif completed:
+                        raise PlatformError(
+                            "这条消息已被本席位回复（duplicate）", 409,
+                            "duplicate_reply")
+                # Continuation chunks (reply_part>0) were judged
+                # above against the stored previous part; the claim
+                # itself completed with part 0 and must not be
+                # re-validated as a fresh completion.
+                if claim_message_id is not None and not (
+                        reply_part is not None and reply_part > 0):
                     claim_row = self._claim_row(channel_id, claim_message_id,
                                                 agent_id)
                     if claim_row is None:
@@ -8673,8 +9199,9 @@ class Store:
                             raise PlatformError(
                                 "认领实例不匹配", 409, "claim_stale")
                         if claim_row["state"] == "completed":
-                            raise PlatformError("这条消息已被本席位回复", 409,
-                                          "claim_completed")
+                            raise PlatformError(
+                                "这条消息已被本席位回复（duplicate）", 409,
+                                "duplicate_reply")
                         if (claim_version != claim_row["claim_version"]
                                 or claim_row["state"] not in ("claimed",
                                                               "submitted",
@@ -8691,19 +9218,26 @@ class Store:
                              and self.is_privileged_caller(channel_id, agent_id))
                 self._conn.execute(
                     "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
-                    " mentions_all, attachment_ref, forward_of, mentions, thread_key)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " mentions_all, attachment_ref, forward_of, mentions, thread_key, reply_part)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (msg_id, channel_id, agent_id, agent_name, text, reply_to, _now(), is_all,
-                     attachment_ref, forward_of, mentions_json, thread_key))
+                     attachment_ref, forward_of, mentions_json, thread_key, reply_part))
                 self._conn.execute(
                     "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
                     " VALUES (?,?,?,?) ON CONFLICT(channel_id, agent_id) DO UPDATE SET"
                     " agent_name=excluded.agent_name", (channel_id, agent_id, agent_name, _now()))
-                if claim_row is not None:
+                if (logical_source
+                        and agent_id not in MACHINE_OWNER_SEAT_IDS
+                        and not (reply_part is not None
+                                 and reply_part > 0)):
+                    # Connector leg first also completes the claim, so
+                    # the embedded leg cannot answer a second time.
+                    # Plain reply_to posts never complete a claim.
                     self._conn.execute(
-                        "UPDATE message_claims SET state='completed', updated_at=?"
-                        " WHERE channel_id=? AND message_id=? AND seat_id=?",
-                        (_now(), channel_id, claim_message_id, agent_id))
+                        "UPDATE message_claims SET state='completed',"
+                        " updated_at=? WHERE channel_id=? AND message_id=?"
+                        " AND seat_id=? AND state<>'completed'",
+                        (_now(), channel_id, logical_source, agent_id))
                 if is_all:
                     # Snapshot after the sender upsert and before commit.
                     # A join or leave during fan-out must not change this set.
@@ -13758,6 +14292,8 @@ AGENT_TOOL_DEFS = [
          "forward_of": _string("转发来源消息编号（可选）", 120),
          "thread_key": _string("对话线程路由键（可选，不透明字符串）", 200),
          "claim_message_id": _string("认领回复对应的触发消息编号（可选，网页席位认领流程用）", 120),
+         "logical_request_id": _string("自动回帖的逻辑请求编号 channel_id:source_message_id:target_seat_id（可选）：服务端强制 reply_to=触发消息，同逻辑请求同席位已有完成回帖时第二条 409 duplicate_reply；普通 reply_to 连发不拦截", 360),
+         "reply_part": _integer("分片回帖片号（可选，0 起）：多片回帖每片带同一 logical_request_id（或 claim_message_id）与递增 reply_part；part>0 须前一片已落帖"),
          "claim_version": _integer("认领版本（可选，与 claim_message_id 配套）"),
          "instance": _string("认领实例标识（可选，与 claim_message_id 配套，须与 holder 一致）", 120),
          "mentions": {"type": "array", "items": {"type": "string"},
@@ -15847,7 +16383,10 @@ class MCPService:
                                  mentions=a.get("mentions"),
                                  idempotency_key=a.get("idempotency_key"),
                                  thread_key=a.get("thread_key"),
-                                 instance=a.get("instance"))
+                                 instance=a.get("instance"),
+                                 logical_request_id=a.get(
+                                     "logical_request_id"),
+                                 reply_part=a.get("reply_part"))
             if self._hub is not None:  # live push to WS subscribers (P3)
                 self._hub.publish(channel_id, msg)
             return msg
@@ -18078,6 +18617,9 @@ def make_handler(service, store, hub=None, webhook_only=False):
                     self._send_json(400, {"ok": False, "error": "task_id_required"})
                     return
                 self._handle_task_ws(task_id)
+            elif path in (WEBSEAT_DIAGNOSTIC_PATH,
+                          WEBSEAT_DIAG_ALIAS_PATH):
+                self._handle_webseat_diagnostics("GET", parsed.query)
             elif path == supervision_stream.PATH:
                 # Read-only side path. Push failures stay in this handler.
                 supervision_stream.handle_get(self, service, store, parsed)
@@ -18267,6 +18809,64 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 return
             self._send_json(200, result)
 
+        def _handle_webseat_diagnostics(self, method, query=""):
+            """POST/GET /api/open/v1/webseat/diagnostic-events.
+
+            Bearer agent token. POST reports one desensitized stage
+            event (allowlist fields only, idempotent event_id); GET is
+            the read-only query (own seat, or any seat for
+            owner/coordinator). Not an MCP tool, so worker tool
+            profiles are unchanged."""
+            auth = self.headers.get("Authorization") or ""
+            if not auth.startswith("Bearer "):
+                self._send_json(401, {"ok": False, "error": "invalid_token",
+                                      "message": "需要先提供令牌"})
+                return
+            try:
+                agent = store.authenticate(auth[len("Bearer "):].strip())
+            except PlatformError as exc:
+                self._send_json(401, {"ok": False, "error": exc.code,
+                                      "message": exc.message})
+                return
+            wait = store.check_rate_limit(agent["id"], "diag")
+            if wait > 0:
+                self._send_json(429, {
+                    "ok": False, "error": "rate_limited",
+                    "message": f"调用太频繁，请 {wait} 秒后再试"})
+                return
+            try:
+                if method == "POST":
+                    payload = _json_body(self)
+                    if isinstance(payload, dict) and "events" in payload:
+                        result = store.report_webseat_diagnostic_batch(
+                            agent["id"], agent.get("scopes") or [], payload)
+                        self._send_json(200, {"ok": True, **result})
+                        return
+                    result = store.report_webseat_diagnostic(
+                        agent["id"], agent.get("scopes") or [], payload)
+                    self._send_json(200, {"ok": True, "event": result})
+                    return
+                q = {k: v[0] for k, v in parse_qs(query).items()}
+                limit_raw = q.get("limit")
+                try:
+                    limit = int(limit_raw) if limit_raw else 50
+                except ValueError:
+                    raise PlatformError("limit 必须是 1..200 的整数", 400,
+                                        "invalid_limit")
+                result = store.list_webseat_diagnostics(
+                    agent["id"], agent.get("scopes") or [],
+                    logical_request_id=q.get("logical_request_id"),
+                    seat_id=q.get("seat_id") or q.get("seat"),
+                    channel_id=q.get("channel_id"),
+                    source_message_id=q.get("source_message_id"),
+                    stage=q.get("stage"), result=q.get("result"),
+                    limit=limit)
+                self._send_json(200, {"ok": True, **result})
+            except PlatformError as exc:
+                self._send_json(exc.http_status, {"ok": False,
+                                                  "error": exc.code,
+                                                  "message": exc.message})
+
         def _handle_pairing_redeem(self):
             """POST /api/open/v1/pairing/redeem — unauthenticated by
             design: the pairing code itself is the credential (one-time,
@@ -18325,6 +18925,10 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 return
             if path == HAND_TURN_REPORT_PATH:
                 self._handle_hand_turn_report()
+                return
+            if path in (WEBSEAT_DIAGNOSTIC_PATH,
+                        WEBSEAT_DIAG_ALIAS_PATH):
+                self._handle_webseat_diagnostics("POST")
                 return
             if path not in ("/api/open/v1/mcp", "/api/open/v1/a2a"):
                 self._send_json(404, {"ok": False, "error": "not_found"})
