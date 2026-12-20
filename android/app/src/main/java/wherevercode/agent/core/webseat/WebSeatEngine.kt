@@ -1262,6 +1262,10 @@ class WebSeatSession(
         val level: String = "",
         val anchors: String = "",
         val diag: String = "",
+        val stopStrong: Boolean = false,
+        val stopBtn: Boolean = false,
+        val generatingSr: Boolean = false,
+        val net: String = "",
         val emptyPolls: Int = WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
     )
 
@@ -1288,6 +1292,10 @@ class WebSeatSession(
             level = obj.optString("level", ""),
             anchors = obj.optJSONObject("anchors")?.toString() ?: "",
             diag = obj.optJSONObject("diag")?.toString() ?: "",
+            stopStrong = obj.optBoolean("stopStrong", false),
+            stopBtn = obj.optBoolean("stopBtn", false),
+            generatingSr = obj.optBoolean("generatingSr", false),
+            net = obj.optJSONObject("net")?.toString() ?: "",
             emptyPolls = obj.optInt(
                 "emptyPolls", WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS)
                 .takeIf { it > 0 }
@@ -1464,6 +1472,7 @@ class WebSeatSession(
             var lastUserMatch = false
             var lastGenerating = false
             var lastQlBlank = false
+            var lastStreamGenerate = 0
             var lastConfirmState =
                 GeminiConfirmPolicy.State.SUBMITTING
             var retryAttempts = 0
@@ -1511,6 +1520,8 @@ class WebSeatSession(
                 lastUserMatch = outcome.snapshot.userMatch
                 lastGenerating = outcome.snapshot.generating
                 lastQlBlank = outcome.snapshot.qlBlank
+                lastStreamGenerate =
+                    outcome.snapshot.streamGenerate
                 retryAttempts = outcome.resends
             } else {
                 // Every other seat keeps the single-confirm
@@ -1574,6 +1585,7 @@ class WebSeatSession(
                         "user_match" to if (lastUserMatch) 1 else 0,
                         "generating" to if (lastGenerating) 1 else 0,
                         "ql_blank" to if (lastQlBlank) 1 else 0,
+                        "stream_generate" to lastStreamGenerate,
                     ),
                     errorCode = "confirm_unproven",
                 )
@@ -1589,6 +1601,7 @@ class WebSeatSession(
                     "user_match" to if (lastUserMatch) 1 else 0,
                     "generating" to if (lastGenerating) 1 else 0,
                     "ql_blank" to if (lastQlBlank) 1 else 0,
+                    "stream_generate" to lastStreamGenerate,
                 ),
             )
             setFailedAskDraft(null)
@@ -1602,6 +1615,9 @@ class WebSeatSession(
             var emptyStreak = 0
             var lastStopVisible = false
             var lastSnapRows = -1
+            var noProgressPolls = 0
+            var lastProgressSig = ""
+            var stallRefreshed = false
             var href = want
             // Slow generation waits (stop visible); a partial
             // reply is never returned as final (326).
@@ -1626,8 +1642,29 @@ class WebSeatSession(
                     lastPick = pick
                 } else {
                     stable = 0
-                    if (snap != null && !snap.stop) emptyStreak += 1
-                    else if (snap?.stop == true) emptyStreak = 0
+                    // 354: weak stop evidence no longer
+                    // shields the structure verdict.
+                    if (snap != null && !snap.stopStrong) {
+                        emptyStreak += 1
+                    } else if (snap?.stopStrong == true) {
+                        emptyStreak = 0
+                    }
+                }
+                // 354 no-progress signature: rows, anchors,
+                // candidate lengths and net bytes. Any
+                // change resets the watchdog.
+                val progressSig = if (snap == null) "" else
+                    "${snap.rows}|${snap.users}|${snap.anchors}|" +
+                        "${snap.candidates.map { it.length }}|${snap.net}"
+                if (pick == null && snap != null &&
+                    snap.rows == 0 && progressSig.isNotEmpty() &&
+                    progressSig == lastProgressSig) {
+                    noProgressPolls += 1
+                } else {
+                    noProgressPolls = 0
+                }
+                if (progressSig.isNotEmpty()) {
+                    lastProgressSig = progressSig
                 }
                 val decision = WebSeatAskPolicy.extractDecision(
                     pickEmpty = pick == null,
@@ -1637,6 +1674,8 @@ class WebSeatSession(
                     poll = poll,
                     structureEmptyPolls = snap?.emptyPolls
                         ?: WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
+                    stopStrong = snap?.stopStrong ?: false,
+                    noProgressPolls = noProgressPolls,
                 )
                 Log.i(TAG, WebSeatAskPolicy.extractDiag(
                     poll = poll,
@@ -1651,7 +1690,7 @@ class WebSeatSession(
                     decision = decision,
                     level = snap?.level ?: "",
                     anchors = snap?.anchors ?: "",
-                ) + " diag=${snap?.diag ?: ""}")
+                ) + " diag=${snap?.diag ?: ""} stopStrong=${snap?.stopStrong} stopBtn=${snap?.stopBtn} generatingSr=${snap?.generatingSr} noProgress=$noProgressPolls net=${snap?.net ?: ""}")
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
@@ -1668,6 +1707,35 @@ class WebSeatSession(
                             text = lastPick, href = href,
                             sendConfirmed = true, extractOk = true, completionOk = true,
                         )
+                    }
+                    WebSeatAskPolicy.ExtractDecision.STALLED_NO_ASSISTANT -> {
+                        // 354: one soft refresh of the same
+                        // conversation URL, never a re-send.
+                        if (!stallRefreshed &&
+                            href.contains("/c/")) {
+                            stallRefreshed = true
+                            noProgressPolls = 0
+                            lastProgressSig = ""
+                            emptyStreak = 0
+                            Log.i(TAG, "extract stalled_no_assistant: soft refresh once href=$href")
+                            reloadOrLoad(href)
+                        } else {
+                            diagTerminal(
+                                WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
+                                mapOf(
+                                    "polls" to poll,
+                                    "rows" to (snap?.rows ?: -1),
+                                    "no_progress_polls" to noProgressPolls,
+                                    "stop_visible" to
+                                        if (lastStopVisible) 1 else 0,
+                                    "stop_strong" to
+                                        if (snap?.stopStrong == true) 1 else 0,
+                                ),
+                                errorCode = "stalled_no_assistant",
+                            )
+                            throw WebSeatException(
+                                "回复流未起来：无 assistant 行且页面无进展（stalled_no_assistant，结果未知）。")
+                        }
                     }
                     WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED -> {
                         diagTerminal(

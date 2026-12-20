@@ -3216,6 +3216,32 @@ final class WebSeat326Tests: XCTestCase {
             decide(stableCount: 2, poll: 300), .settled)
     }
 
+    func testWeakStopAndStallWatchdog354() {
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: true, stableCount: 0,
+                emptyStreak: 20, poll: 20, maxPolls: 300,
+                stopStrong: false), .structureChanged)
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: true, stableCount: 0,
+                emptyStreak: 20, poll: 20, maxPolls: 300,
+                stopStrong: true), .wait)
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: true, stableCount: 0,
+                emptyStreak: 0, poll: 90, maxPolls: 300,
+                stopStrong: true, noProgressPolls: 90),
+            .stalledNoAssistant)
+        let st = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 1)
+        XCTAssertEqual(st, .sentUncertain)
+        XCTAssertFalse(GeminiConfirmPolicy.mayResend(st))
+    }
+
     func testExtractDiagFieldsNoText() {
         // 329 mirror of Android: all GPT fields, named
         // decision, lengths only (no reply text).

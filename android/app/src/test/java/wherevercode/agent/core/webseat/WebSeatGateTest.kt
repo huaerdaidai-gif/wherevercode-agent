@@ -789,6 +789,50 @@ class WebSeatGateTest {
         assertTrue(grok.contains("emptyPolls: 20"))
     }
     @Test
+    fun weakStopDoesNotShieldStructureAndStallWatchdogFires() {
+        // 354: weak stop (zero-size/sr) + empty streak ->
+        // structure verdict; strong stop shields it.
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 20, poll = 20,
+                stopStrong = false))
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 20, poll = 20,
+                stopStrong = true))
+        // No-progress watchdog at 90 polls even with
+        // strong stop; below threshold waits.
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 0, poll = 89,
+                stopStrong = true, noProgressPolls = 89))
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.STALLED_NO_ASSISTANT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 0, poll = 90,
+                stopStrong = true, noProgressPolls = 90))
+        val gpt = SiteSeatScripts.scriptSet("gpt").extract
+        assertTrue(gpt.contains("stopStrong: wcStopStrong()"))
+        assertTrue(gpt.contains("convBytes"))
+        val gem = SiteSeatScripts.scriptSet("gemini").confirm
+        assertTrue(gem.contains("streamGenerate: wcNet.streamGenerate"))
+        // StreamGenerate observed -> uncertain, never resend.
+        val st = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 1)
+        assertEquals(GeminiConfirmPolicy.State.SENT_UNCERTAIN, st)
+        assertFalse(GeminiConfirmPolicy.mayResend(st))
+    }
+    @Test
     fun claudeInsertTemplatePlaceholderIsBareNotQuoted() {
         // 334 device: template built via insert(placeholder)
         // quoted it; substitution then produced ""question"",
