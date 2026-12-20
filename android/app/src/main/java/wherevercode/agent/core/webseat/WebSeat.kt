@@ -1037,7 +1037,7 @@ object ClaudeSeatScripts {
             """if (asst.length > 0) { const row = asst[asst.length - 1]; """ +
             """const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); """ +
             """last = ((md ? md.innerText : '') || '').trim(); if (last) level = 'markdown'; """ +
-            """if (!last) { const parts = []; const walk = (node, skip) => { const kids = node.childNodes || []; for (let i = 0; i < kids.length; i++) { const c = kids[i]; if (c.nodeType === 3) { const t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; const tag = (c.tagName || '').toLowerCase(); const cls = (typeof c.className === 'string') ? c.className : ''; const dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; let s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { const cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); """ +
+            """if (!last) { const parts = []; const walk = (node, skip) => { var kids = node.childNodes || []; for (var i = 0; i < kids.length; i++) { var c = kids[i]; if (c.nodeType === 3) { var t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; var tag = (c.tagName || '').toLowerCase(); var cls = (typeof c.className === 'string') ? c.className : ''; var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; var s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); """ +
             """last = parts.join('\n').trim(); if (last) level = 'row-visible'; } } """ +
             """return JSON.stringify({stop: stop, count: asst.length, users: users, text: last, level: level, diag: {rows: asst.length, users: users, rowText: mdCount}, href: location.href}); })()"""
 
@@ -2052,20 +2052,20 @@ object SiteSeatScripts {
         const wcVisibleText = row => {
           const parts = [];
           const walk = (node, skip) => {
-            const kids = node.childNodes || [];
-            for (let i = 0; i < kids.length; i++) {
-              const c = kids[i];
+            var kids = node.childNodes || [];
+            for (var i = 0; i < kids.length; i++) {
+              var c = kids[i];
               if (c.nodeType === 3) {
-                const t = (c.nodeValue || '').trim();
+                var t = (c.nodeValue || '').trim();
                 if (!skip && t) parts.push(t);
                 continue;
               }
               if (c.nodeType !== 1) continue;
-              const tag = (c.tagName || '').toLowerCase();
-              const cls = (typeof c.className === 'string') ? c.className : '';
-              const dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : '';
-              let s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0;
-              try { const cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {}
+              var tag = (c.tagName || '').toLowerCase();
+              var cls = (typeof c.className === 'string') ? c.className : '';
+              var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : '';
+              var s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0;
+              try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {}
               walk(c, s2);
             }
           };
