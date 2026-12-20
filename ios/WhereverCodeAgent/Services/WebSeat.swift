@@ -1318,8 +1318,81 @@ public enum WebSeatHealthPolicy {
         if h.contains("app-unavailable-in-region") { return .hardBlocked }
         if h.isEmpty || h == "about:blank" || !sameSite { return .soft }
         if !composer { return .soft }
-        if innerWidth <= 0 || innerHeight <= 0 { return .hardBlocked }
+        // 353 mirror Android: zero viewport is a layout
+        // state, not logout/blocking proof — soft retry
+        // while geometry recovers; login/region stay hard.
+        if innerWidth <= 0 || innerHeight <= 0 { return .soft }
         return .ok
+    }
+}
+
+/// Pure geometry-recovery policy (353 B3, mirror Android):
+/// the trigger is the page viewport (inner <= 0), never
+/// native bounds alone — bounds are non-zero in the 352
+/// failure shape while inner is 0x0. Recovery size comes
+/// from the real host/screen bounds, never a fixed frame.
+public enum WebSeatGeometryPolicy {
+    public static func shouldRecover(
+        innerWidth: Int, innerHeight: Int
+    ) -> Bool { innerWidth <= 0 || innerHeight <= 0 }
+
+    /// Prefer host bounds, then window, then screen; nil
+    /// when no real size exists (caller stays soft).
+    public static func resolveSize(
+        hostWidth: Double, hostHeight: Double,
+        windowWidth: Double, windowHeight: Double,
+        screenWidth: Double, screenHeight: Double
+    ) -> (width: Double, height: Double)? {
+        if hostWidth > 0 && hostHeight > 0 {
+            return (hostWidth, hostHeight)
+        }
+        if windowWidth > 0 && windowHeight > 0 {
+            return (windowWidth, windowHeight)
+        }
+        if screenWidth > 0 && screenHeight > 0 {
+            return (screenWidth, screenHeight)
+        }
+        return nil
+    }
+
+    /// Restore the original frame only when recovery did
+    /// not heal the viewport and the original was usable;
+    /// a zero original is never restored (that was the
+    /// broken state), and a healed viewport keeps the
+    /// recovered frame.
+    public static func shouldRestore(
+        originalWidth: Double, originalHeight: Double,
+        innerWidth: Int, innerHeight: Int
+    ) -> Bool {
+        originalWidth > 0 && originalHeight > 0
+            && shouldRecover(
+                innerWidth: innerWidth,
+                innerHeight: innerHeight)
+    }
+
+    /// GPT B1: a re-probe that returns nil (timeout / no
+    /// answer) after recovery changed the frame is a
+    /// failed recovery, not a healed one — restore a
+    /// usable original frame exactly as for inner <= 0.
+    /// A zero/negative/NaN original is never restored.
+    public static func shouldRestoreOnReprobeFailure(
+        originalWidth: Double, originalHeight: Double
+    ) -> Bool {
+        originalWidth > 0 && originalHeight > 0
+            && originalWidth.isFinite
+            && originalHeight.isFinite
+    }
+
+    /// Bounds-read failure guard for diagnostics: NaN or
+    /// non-finite reads -1, negatives clamp to -1, huge
+    /// values clamp instead of trapping Int(Double).
+    /// A real 0 reads 0 (Claude B1): zero is the exact
+    /// geometry signal the four-layer diag exists to
+    /// report, and must not merge with unreadable (-1),
+    /// matching Android geometryCounts.
+    public static func diagCount(_ value: Double) -> Int {
+        guard value.isFinite, value >= 0 else { return -1 }
+        return Int(min(value, 100_000))
     }
 }
 
@@ -3572,8 +3645,170 @@ public final class WebSeatSession {
     /// message and answer with a failure. ok = site reachable,
     /// logged in, viewport has a real size; soft = transient
     /// (page not loaded yet, probe unanswered) — the caller waits
-    /// briefly and re-checks; hard* = login page / region-blocked
-    /// page / zero viewport — yield immediately.
+    /// briefly and re-checks (zero viewport included, 353);
+    /// hard* = login page / region-blocked page — yield.
+    /// 353 B3: last geometry-recovery diagnostic (bounds
+    /// and inner, counts only) for tests/diagnostics.
+    public private(set) var lastGeometryDiag: String?
+
+    /// Four-layer geometry diagnostic, same 7 keys as
+    /// Android HEALTH_RESULT geometry counts (Claude B2):
+    /// webview, container, attached, display — counts
+    /// only, real zeros reported as 0. Every iOS HEALTH
+    /// event detail carries this, not only recovery, so
+    /// probe-nil and inner-nonzero-soft gates still show
+    /// which layer is zero.
+    public func geometryDiagDetail() -> String {
+        #if os(iOS)
+        let host: CGSize =
+            webView.superview?.bounds.size ?? .zero
+        let screen: CGSize = UIScreen.main.bounds.size
+        #else
+        let host: CGSize =
+            webView.superview?.frame.size ?? .zero
+        let screen: CGSize = .zero
+        #endif
+        let dc = WebSeatGeometryPolicy.diagCount
+        let attached =
+            (webView.superview != nil
+                || webView.window != nil) ? 1 : 0
+        return "webview_w=\(dc(webView.bounds.width)) "
+            + "webview_h=\(dc(webView.bounds.height)) "
+            + "container_w=\(dc(host.width)) "
+            + "container_h=\(dc(host.height)) "
+            + "attached=\(attached) "
+            + "display_w=\(dc(screen.width)) "
+            + "display_h=\(dc(screen.height))"
+    }
+
+    /// 353 B3: recover geometry when the probe reports a
+    /// (real-device screen-off NOT_RUN; no pass claimed)
+    /// zero page viewport. Size from real host/window/
+    /// screen bounds; returns the original frame so the
+    /// caller can restore it if the re-probe still reads
+    /// inner <= 0 (see WebSeatGeometryPolicy.shouldRestore).
+    /// Nil when no real size exists — caller stays soft.
+    @discardableResult
+    public func recoverGeometry(
+        innerWidth: Int, innerHeight: Int
+    ) -> CGRect? {
+        guard WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: innerWidth, innerHeight: innerHeight)
+        else { return nil }
+        #if os(iOS)
+        let host: CGSize =
+            webView.superview?.bounds.size ?? .zero
+        let window: CGSize =
+            webView.window?.bounds.size ?? .zero
+        let screen: CGSize = UIScreen.main.bounds.size
+        #else
+        // SPM pure-logic build (macOS): no UIKit host;
+        // frame-only recovery below, size from superview.
+        let host: CGSize =
+            webView.superview?.frame.size ?? .zero
+        let window: CGSize = .zero
+        let screen: CGSize = .zero
+        #endif
+        let boundsBefore = webView.bounds.size
+        // Four-layer diagnostic, same keys as Android
+        // HEALTH_RESULT geometry counts (353): webview,
+        // container, attached, display — counts only.
+        func layerDiag() -> String {
+            geometryDiagDetail()
+        }
+        guard let size = WebSeatGeometryPolicy.resolveSize(
+            hostWidth: host.width, hostHeight: host.height,
+            windowWidth: window.width,
+            windowHeight: window.height,
+            screenWidth: screen.width,
+            screenHeight: screen.height)
+        else {
+            let bw = WebSeatGeometryPolicy.diagCount(
+                boundsBefore.width)
+            let bh = WebSeatGeometryPolicy.diagCount(
+                boundsBefore.height)
+            lastGeometryDiag =
+                "tag=geometry_recovery bounds=\(bw)x\(bh) "
+                + "inner=\(innerWidth)x\(innerHeight) "
+                + layerDiag()
+                + " recovered=0 reason=no_real_size"
+            diag(phase: "HEALTH",
+                 event: "geometry_recovery",
+                 status: "SOFT",
+                 detail: lastGeometryDiag)
+            return nil
+        }
+        let original = webView.frame
+        webView.frame = CGRect(
+            x: original.origin.x, y: original.origin.y,
+            width: size.width, height: size.height)
+        #if os(iOS)
+        webView.setNeedsLayout()
+        webView.layoutIfNeeded()
+        #endif
+        let bw = WebSeatGeometryPolicy.diagCount(
+            boundsBefore.width)
+        let bh = WebSeatGeometryPolicy.diagCount(
+            boundsBefore.height)
+        let fw = WebSeatGeometryPolicy.diagCount(size.width)
+        let fh = WebSeatGeometryPolicy.diagCount(size.height)
+        lastGeometryDiag =
+            "tag=geometry_recovery bounds=\(bw)x\(bh) "
+            + "inner=\(innerWidth)x\(innerHeight) "
+            + layerDiag()
+            + " recovered=1 frame=\(fw)x\(fh)"
+        diag(phase: "HEALTH", event: "geometry_recovery",
+             status: "SOFT", detail: lastGeometryDiag)
+        return original
+    }
+
+    /// Restore after a failed recovery re-probe when the
+    /// policy says the original frame was usable.
+    public func restoreGeometryIfNeeded(
+        original: CGRect?, innerWidth: Int, innerHeight: Int
+    ) {
+        guard let original,
+              WebSeatGeometryPolicy.shouldRestore(
+                originalWidth: original.width,
+                originalHeight: original.height,
+                innerWidth: innerWidth,
+                innerHeight: innerHeight)
+        else { return }
+        applyRestoredFrame(original, reason: "still_zero")
+    }
+
+    /// GPT B1: re-probe nil/timeout after recovery must
+    /// not leak the recovered frame — restore a usable
+    /// original on both health-gate paths.
+    public func restoreGeometryAfterReprobeFailure(
+        original: CGRect?
+    ) {
+        guard let original,
+              WebSeatGeometryPolicy
+                .shouldRestoreOnReprobeFailure(
+                    originalWidth: original.width,
+                    originalHeight: original.height)
+        else { return }
+        applyRestoredFrame(original, reason: "reprobe_nil")
+    }
+
+    private func applyRestoredFrame(
+        _ original: CGRect, reason: String
+    ) {
+        webView.frame = original
+        #if os(iOS)
+        webView.setNeedsLayout()
+        webView.layoutIfNeeded()
+        #endif
+        lastGeometryDiag =
+            "tag=geometry_recovery restored=1 "
+            + "reason=\(reason) frame="
+            + "\(WebSeatGeometryPolicy.diagCount(original.width))x"
+            + "\(WebSeatGeometryPolicy.diagCount(original.height))"
+        diag(phase: "HEALTH", event: "geometry_recovery",
+             status: "SOFT", detail: lastGeometryDiag)
+    }
+
     public func healthGate() async -> Health {
         // B1: diagnostics after this gate must describe THIS
         // gate's probe, never an older snapshot.
@@ -3589,9 +3824,24 @@ public final class WebSeatSession {
             && !st.href.contains("app-unavailable-in-region")
             && !st.href.contains("/login")
             && (st.innerWidth <= 0 || st.innerHeight <= 0) {
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let again = await probe() else { return .soft }
+            // 353 B3: self-heal on inner <= 0, then re-probe;
+            // restore the original frame if still zero.
+            let original = recoverGeometry(
+                innerWidth: st.innerWidth,
+                innerHeight: st.innerHeight)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let again = await probe() else {
+                // GPT B1: probe nil/timeout is not healed;
+                // restore the original frame before soft.
+                restoreGeometryAfterReprobeFailure(
+                    original: original)
+                return .soft
+            }
             st = again
+            restoreGeometryIfNeeded(
+                original: original,
+                innerWidth: st.innerWidth,
+                innerHeight: st.innerHeight)
         }
         let href = st.href
         if href.contains("app-unavailable-in-region") { return .hardBlocked }
@@ -3619,14 +3869,28 @@ public final class WebSeatSession {
     /// Health gate for a generic-driver seat: same host as the
     /// site's entry URL, a composer present, a real viewport, and
     /// no login bounce. Anything else is soft (page still
-    /// loading / navigated away) except the login bounce and the
-    /// zero viewport, which are hard.
+    /// loading / navigated away / zero viewport, 353) except
+    /// the login bounce and region block, which are hard.
     private func genericHealthGate() async -> Health {
         guard var st = await probe() else { return .soft }
         if (st.innerWidth <= 0 || st.innerHeight <= 0) && !st.href.contains("/login") {
+            // 353 B3: first soft round already self-heals.
+            let original = recoverGeometry(
+                innerWidth: st.innerWidth,
+                innerHeight: st.innerHeight)
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard let again = await probe() else { return .soft }
+            guard let again = await probe() else {
+                // GPT B1: probe nil/timeout is not healed;
+                // restore the original frame before soft.
+                restoreGeometryAfterReprobeFailure(
+                    original: original)
+                return .soft
+            }
             st = again
+            restoreGeometryIfNeeded(
+                original: original,
+                innerWidth: st.innerWidth,
+                innerHeight: st.innerHeight)
         }
         // R4: invisible composer / blank / login bounce / no
         // send control are never ok; healthy still does not

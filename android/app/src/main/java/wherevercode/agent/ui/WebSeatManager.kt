@@ -30,6 +30,7 @@ import wherevercode.agent.R
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.webseat.WebSeatCustomSite
 import wherevercode.agent.core.webseat.WebSeatEngine
+import wherevercode.agent.core.webseat.WebSeatGeometryPolicy
 import wherevercode.agent.core.webseat.WebSeatRecord
 import wherevercode.agent.core.webseat.WebSeatPresets
 import wherevercode.agent.core.webseat.WebSeatSite
@@ -47,6 +48,12 @@ import wherevercode.agent.core.webseat.WebSeatWebViewHost
  * App 自己的界面盖在上面，用户看不见它、不受它触摸影响。
  */
 class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
+    // One pending global-layout rescue per view: repeated
+    // probes screen-off (no global layout firing) must
+    // not accumulate listeners (Claude non-blocking).
+    private val pendingGlobalLayout: MutableSet<android.view.View> =
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap())
     private val container: FrameLayout by lazy {
         FrameLayout(activity).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -86,10 +93,175 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        // 353: layout may not have run yet (install restart);
+        // recover geometry now and again on the next frame.
+        ensureGeometry(webView)
+        webView.post { ensureGeometry(webView) }
     }
 
     override fun detach(webView: WebView) {
         (webView.parent as? ViewGroup)?.removeView(webView)
+    }
+
+    override fun geometryCounts(
+        webView: WebView,
+    ): Map<String, Int> {
+        // Bounds-read failure must degrade to -1 layers,
+        // never throw into the health gate / diagnostics.
+        return try {
+        val parent = webView.parent as? ViewGroup
+        val dm = activity.resources.displayMetrics
+        mapOf(
+            "webview_w" to webView.width,
+            "webview_h" to webView.height,
+            "container_w" to (parent?.width ?: -1),
+            "container_h" to (parent?.height ?: -1),
+            "attached" to
+                if (webView.isAttachedToWindow) 1 else 0,
+            "display_w" to dm.widthPixels,
+            "display_h" to dm.heightPixels,
+        )
+        } catch (_: Exception) {
+            mapOf(
+                "webview_w" to -1, "webview_h" to -1,
+                "container_w" to -1, "container_h" to -1,
+                "attached" to -1,
+                "display_w" to -1, "display_h" to -1,
+            )
+        }
+    }
+
+    override fun ensureGeometry(
+        webView: WebView, force: Boolean,
+    ) = ensureViewGeometry(webView, force)
+
+    /** Geometry core on a plain View so the actual-size
+     * contract is testable: Robolectric's WebView shadow
+     * resets actual frame to 0x0 even after layout()
+     * (measured/container stay real), so WebView actual
+     * width cannot be asserted there. On device this is
+     * the same code path the seat WebView runs. */
+    fun ensureViewGeometry(
+        webView: android.view.View, force: Boolean,
+    ) {
+        // 353 B1: [force] means the page probe reported
+        // inner <= 0; native size may be non-zero while the
+        // renderer viewport is zero, so recovery must run
+        // regardless of webView.width/height then.
+        if (!force && !WebSeatGeometryPolicy.needsRecovery(
+                webView.width, webView.height)) return
+        val parent = webView.parent as? ViewGroup
+        // Prefer the container's measured size, then the
+        // window visible frame (excludes system bars),
+        // then display metrics as last resort.
+        val visible = android.graphics.Rect()
+        activity.window.decorView
+            .getWindowVisibleDisplayFrame(visible)
+        val dm = activity.resources.displayMetrics
+        val (w, h) = WebSeatGeometryPolicy.resolveSize(
+            parent?.width ?: 0, parent?.height ?: 0,
+            if (visible.width() > 0) visible.width()
+            else dm.widthPixels,
+            if (visible.height() > 0) visible.height()
+            else dm.heightPixels)
+        // Container first: MATCH_PARENT against an unlaid-out
+        // decorView is how the seat ended up 0x0.
+        if (parent != null &&
+            WebSeatGeometryPolicy.needsRecovery(
+                parent.width, parent.height)) {
+            parent.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    w, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    h, android.view.View.MeasureSpec.EXACTLY))
+            parent.layout(0, 0, w, h)
+        }
+        // Layout params must survive the next system
+        // layout pass (GPT B2 device-shape test: explicit
+        // pixel params were re-zeroed by the following
+        // traversal while measured size stayed real).
+        // Claude B3 comment alignment: the container
+        // branch above already stretched a zero parent to
+        // w x h, so with any parent present this takes
+        // MATCH_PARENT and tracks the container (resize
+        // included); the explicit-size else is reachable
+        // only when parent == null (detached view), where
+        // MATCH_PARENT has nothing to track.
+        webView.layoutParams =
+            if (parent != null &&
+                !WebSeatGeometryPolicy.needsRecovery(
+                    parent.width, parent.height)) {
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT)
+            } else {
+                FrameLayout.LayoutParams(w, h)
+            }
+        webView.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(
+                w, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(
+                h, android.view.View.MeasureSpec.EXACTLY))
+        webView.layout(0, 0, w, h)
+        webView.requestLayout()
+        // Bounded next-frame re-apply as well: whichever
+        // of post/global-layout runs after the system
+        // pass that re-zeroed the seat restores it once.
+        webView.post {
+            if (WebSeatGeometryPolicy.needsRecovery(
+                    webView.width, webView.height)) {
+                webView.measure(
+                    android.view.View.MeasureSpec
+                        .makeMeasureSpec(
+                            w, android.view.View
+                                .MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec
+                        .makeMeasureSpec(
+                            h, android.view.View
+                                .MeasureSpec.EXACTLY))
+                webView.layout(0, 0, w, h)
+            }
+        }
+        // Next-pass verification (GPT B2): the following
+        // system layout pass re-zeroed the actual size
+        // while measured size stayed real. One bounded
+        // global-layout check re-applies the manual pass
+        // once if that happens; the listener removes
+        // itself first, so it cannot loop.
+        val observer = webView.viewTreeObserver
+        if (observer.isAlive &&
+            pendingGlobalLayout.add(webView)) {
+            lateinit var listener:
+                android.view.ViewTreeObserver
+                    .OnGlobalLayoutListener
+            listener = android.view.ViewTreeObserver
+                .OnGlobalLayoutListener {
+                    pendingGlobalLayout.remove(webView)
+                    if (observer.isAlive) {
+                        observer
+                            .removeOnGlobalLayoutListener(
+                                listener)
+                    }
+                    if (WebSeatGeometryPolicy
+                            .needsRecovery(
+                                webView.width,
+                                webView.height)) {
+                        webView.measure(
+                            android.view.View.MeasureSpec
+                                .makeMeasureSpec(
+                                    w,
+                                    android.view.View
+                                        .MeasureSpec.EXACTLY),
+                            android.view.View.MeasureSpec
+                                .makeMeasureSpec(
+                                    h,
+                                    android.view.View
+                                        .MeasureSpec.EXACTLY))
+                        webView.layout(0, 0, w, h)
+                    }
+                }
+            observer.addOnGlobalLayoutListener(listener)
+        }
     }
 }
 

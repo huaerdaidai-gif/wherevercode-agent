@@ -385,8 +385,82 @@ final class WebSeatTests: XCTestCase {
             c("https://chatgpt.com/", vis: false, send: false), .ok)
         XCTAssertEqual(
             c("https://chatgpt.com/", composer: false, vis: false), .soft)
-        XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .hardBlocked)
+        // 353: zero viewport + same-site composer is soft;
+        // true logout/region stay hard even at 0x0.
+        XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .soft)
+        XCTAssertEqual(
+            c("https://gemini.google.com/app", w: 0, h: 844), .soft)
+        XCTAssertEqual(
+            c("https://chatgpt.com/auth/login", w: 0, h: 0), .hardLogin)
+        XCTAssertEqual(
+            c("https://chatgpt.com/app-unavailable-in-region",
+              w: 0, h: 0), .hardBlocked)
         XCTAssertEqual(c("https://example.com/", same: false), .soft)
+        // 353 B3 geometry recovery: trigger is inner <= 0,
+        // size from real host/window/screen, restore only
+        // a usable original after a failed re-probe.
+        XCTAssertTrue(WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: 0, innerHeight: 0))
+        XCTAssertTrue(WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: 390, innerHeight: 0))
+        XCTAssertFalse(WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: 390, innerHeight: 844))
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.resolveSize(
+                hostWidth: 800, hostHeight: 600,
+                windowWidth: 390, windowHeight: 844,
+                screenWidth: 390, screenHeight: 844)?.width,
+            800)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.resolveSize(
+                hostWidth: 0, hostHeight: 0,
+                windowWidth: 0, windowHeight: 0,
+                screenWidth: 430, screenHeight: 932)?.height,
+            932)
+        XCTAssertNil(WebSeatGeometryPolicy.resolveSize(
+            hostWidth: 0, hostHeight: 0,
+            windowWidth: 0, windowHeight: 0,
+            screenWidth: 0, screenHeight: 0))
+        XCTAssertTrue(WebSeatGeometryPolicy.shouldRestore(
+            originalWidth: 390, originalHeight: 844,
+            innerWidth: 0, innerHeight: 0))
+        XCTAssertFalse(WebSeatGeometryPolicy.shouldRestore(
+            originalWidth: 0, originalHeight: 0,
+            innerWidth: 0, innerHeight: 0))
+        XCTAssertFalse(WebSeatGeometryPolicy.shouldRestore(
+            originalWidth: 390, originalHeight: 844,
+            innerWidth: 390, innerHeight: 844))
+        // GPT B1: re-probe nil/timeout restores a usable
+        // original; zero/NaN originals never restore.
+        XCTAssertTrue(WebSeatGeometryPolicy
+            .shouldRestoreOnReprobeFailure(
+                originalWidth: 390, originalHeight: 844))
+        XCTAssertFalse(WebSeatGeometryPolicy
+            .shouldRestoreOnReprobeFailure(
+                originalWidth: 0, originalHeight: 844))
+        XCTAssertFalse(WebSeatGeometryPolicy
+            .shouldRestoreOnReprobeFailure(
+                originalWidth: .nan, originalHeight: 844))
+        // Bounds-read failure: NaN/negative/infinite read
+        // -1, huge clamps, resolveSize falls through a
+        // NaN host to the real screen size.
+        // Claude B1: a real zero reads 0, not -1.
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(0), 0)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(.nan), -1)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(-5), -1)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(.infinity), -1)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(1e12), 100_000)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.resolveSize(
+                hostWidth: .nan, hostHeight: .nan,
+                windowWidth: 0, windowHeight: 0,
+                screenWidth: 430, screenHeight: 932)?.width,
+            430)
         // Site probes report send presence; generic does not.
         XCTAssertTrue(
             WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")

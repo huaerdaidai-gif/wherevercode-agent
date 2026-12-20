@@ -64,6 +64,22 @@ interface WebSeatWebViewHost {
 
     /** 把席位 WebView 从当前父容器摘下（打开登录页前调用）。 */
     fun detach(webView: WebView)
+
+    /** 353: force one measure/layout pass when the page
+     *  viewport is zero (install restart / screen-off left
+     *  innerWidth/innerHeight at 0 and the health gate
+     *  skipped every seat). [force] is set by the health
+     *  gate when the probe reports inner <= 0 even if the
+     *  native view size is non-zero (B1: view size alone
+     *  was the wrong signal). Default no-op for test hosts. */
+    fun ensureGeometry(webView: WebView, force: Boolean = false) {}
+
+    /** 353 B1: geometry layer sizes for HEALTH_RESULT
+     *  diagnostics (counts only), so a zero viewport names
+     *  which layer is zero: webview, container, attached,
+     *  display. Default empty for test hosts. */
+    fun geometryCounts(webView: WebView): Map<String, Int> =
+        emptyMap()
 }
 
 /**
@@ -260,6 +276,18 @@ class WebSeatSession(
      * never recurse into itself.
      */
     private fun wakeOnMain(view: WebView) {
+        // 353 B2: geometry recovery gets its own try/catch.
+        // A measure/layout failure (destroyed view, layout
+        // traversal in progress) must only log — never skip
+        // onResume/resumeTimers/network/wake script below,
+        // or the geometry fallback upgrades into a wake
+        // failure worse than 352.
+        try {
+            host.ensureGeometry(view)
+        } catch (e: Exception) {
+            Log.w(TAG, "tag=geometry_recovery ensureGeometry failed: " +
+                "${e.javaClass.simpleName}: ${e.message}")
+        }
         try {
             view.onResume()
             view.resumeTimers()
@@ -637,9 +665,41 @@ class WebSeatSession(
     /**
      * 健康门（接单前自检，不导航、只探当前页）：坏席位不许抢答
      * 吃消息。OK = 站点可达、已登录、视口有真实尺寸；SOFT = 暂时
-     * 态（页面未加载完、探针无回），caller 短退避后复查；HARD_* =
-     * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
+     * 态（页面未加载完、探针无回、视口为零待几何恢复），caller
+     * 短退避后复查；HARD_* = 硬伤（登录页 / 地区不可用页）。
      */
+    /** 353 B1: geometry layer counts for HEALTH_RESULT,
+     * read on the main thread from the existing WebView
+     * (never creates one). Empty when no WebView exists. */
+    suspend fun geometryDiagCounts(): Map<String, Int> =
+        try {
+            withContext(Dispatchers.Main) {
+                val view = existingWebView()
+                    ?: return@withContext emptyMap()
+                host.geometryCounts(view)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "tag=geometry_recovery geometryDiagCounts failed: " +
+                "${e.javaClass.simpleName}: ${e.message}")
+            emptyMap()
+        }
+
+    /** 353 B1: actively recover geometry on the main
+     * thread (forced: page viewport zero is the trigger,
+     * native size may be non-zero). Failure only logs. */
+    private suspend fun recoverGeometryNow() {
+        try {
+            withContext(Dispatchers.Main) {
+                val view = existingWebView()
+                    ?: return@withContext
+                host.ensureGeometry(view, force = true)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "tag=geometry_recovery recoverGeometryNow failed: " +
+                "${e.javaClass.simpleName}: ${e.message}")
+        }
+    }
+
     suspend fun healthGate(): Health {
         // B1: diagnostics after this gate must describe THIS
         // gate's probe, never an older snapshot.
@@ -654,8 +714,18 @@ class WebSeatSession(
             && !st.href.contains("/login")
             && (st.innerWidth <= 0 || st.innerHeight <= 0)
         ) {
-            delay(1500)
-            st = probe() ?: return Health.SOFT
+            // 353 B1: self-heal first (forced geometry
+            // recovery), then re-probe; passive waiting
+            // alone never rebuilt the renderer viewport.
+            val first = st
+            st = WebSeatGeometryRecovery.recoverAndReprobe(
+                first, first.innerWidth, first.innerHeight,
+                recover = { recoverGeometryNow() },
+                reprobe = {
+                    delay(600)
+                    probe()
+                },
+            ) ?: return Health.SOFT
         }
         val href = st.href
         if (href.contains("app-unavailable-in-region")) {
@@ -710,8 +780,17 @@ class WebSeatSession(
         if (!loginish(st.href) && WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) && st.composer &&
             (st.innerWidth <= 0 || st.innerHeight <= 0)
         ) {
-            delay(600)
-            st = probe() ?: return Health.SOFT
+            // 353 B1: first SOFT round already self-heals:
+            // forced geometry recovery, then re-probe.
+            val first = st
+            st = WebSeatGeometryRecovery.recoverAndReprobe(
+                first, first.innerWidth, first.innerHeight,
+                recover = { recoverGeometryNow() },
+                reprobe = {
+                    delay(600)
+                    probe()
+                },
+            ) ?: return Health.SOFT
         }
         // R4: invisible composer / blank / login bounce are
         // never OK; healthy still does not prove send ability.
@@ -3541,9 +3620,11 @@ class WebSeatEngine(
             delay(2500)
             health = session.healthGate()
         }
-        if (seat.effectiveProviderId.lowercase() == "claude") {
-            // 351 diagnosis only (no behaviour change): why
-            // healthy/accepting read false screen-off.
+        run {
+            // 351/353 diagnosis only (no behaviour change):
+            // why healthy/accepting read false screen-off,
+            // and which geometry layer is zero (B1 counts:
+            // webview/container/attached/display + inner).
             val st = session.lastProbe
             diag(
                 seat, WebSeatDiagEventType.HEALTH_RESULT,
@@ -3563,15 +3644,20 @@ class WebSeatEngine(
                     "healthy_snapshot" to
                         if (loggedInSeats.contains(seat.seatId)) 1 else 0,
                     "healthy_source_snapshot" to 1,
-                ),
+                ) + session.geometryDiagCounts(),
             )
         }
         if (health != WebSeatSession.Health.OK) {
             if (health == WebSeatSession.Health.SOFT) {
                 val rounds = (runtime.softRounds[message.id] ?: 0) + 1
                 runtime.softRounds[message.id] = rounds
-                if (SoftRetryPolicy.decide(rounds) ==
-                    SoftRetryPolicy.Decision.RETRY) return false
+                if (WebSeatGeometryRecovery
+                        .holdCursorForSoft(rounds)) {
+                    Log.w("WebSeatEngine", "tag=health_soft_retry " +
+                        "round=" + rounds + "/" +
+                        SoftRetryPolicy.MAX_ROUNDS)
+                    return false
+                }
             }
             try {
                 claimWithDiag(seat, transport, channelId, message.id, instance, probeOnly = true)
