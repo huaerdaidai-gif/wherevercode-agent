@@ -200,8 +200,12 @@ class WebSeatFourSeats346RhinoTest {
             out.getJSONArray("ceEvents").getString(0),
         )
         assertEquals(
-            "change",
+            "input",
             out.getJSONArray("hostEvents").getString(0),
+        )
+        assertEquals(
+            "change",
+            out.getJSONArray("hostEvents").getString(1),
         )
     }
 
