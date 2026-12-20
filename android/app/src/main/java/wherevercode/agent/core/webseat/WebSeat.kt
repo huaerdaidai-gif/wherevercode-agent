@@ -19,6 +19,7 @@
 
 package wherevercode.agent.core.webseat
 
+import android.app.AlarmManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.net.ConnectivityManager
@@ -455,10 +456,17 @@ class WebSeatStore(
      * SystemClock.elapsedRealtime — wall-clock jumps cannot
      * move it) and hard: the first and every renewal wake
      * acquire is capped at the time remaining to the
-     * ceiling, and a main-looper timer proactively closes
-     * the handle at the ceiling even if the keep-alive
-     * renew loop has stopped (e.g. duty stopped mid-ask),
-     * so the timeout-less wifi lock cannot outlive it.
+     * ceiling, and an ELAPSED_REALTIME_WAKEUP alarm
+     * proactively closes the handle at the ceiling even
+     * if the keep-alive renew loop has stopped (e.g. duty
+     * stopped mid-ask) or the CPU deep-slept — a
+     * Handler.postDelayed timer runs on uptimeMillis,
+     * which stalls in deep sleep, so it is only the
+     * fallback when the alarm cannot be set. The
+     * timeout-less wifi lock is only ever acquired while
+     * the wake lock is held, and renew releases it the
+     * moment the wake lock is gone, so it cannot outlive
+     * the ceiling stranded in deep sleep.
      * Close removes the timer; close/renew race discipline
      * lives in [AskWindowHandle].
      */
@@ -487,7 +495,10 @@ class WebSeatStore(
         } catch (_: Exception) {
             wake = null
         }
-        try {
+        // WifiLock has no timeout: never take it without
+        // the timeout-bounded wake lock held (see
+        // AskKeepAlivePolicy.wifiLockAction).
+        if (wake?.isHeld == true) try {
             val wifiManager = appContext.applicationContext
                 .getSystemService(Context.WIFI_SERVICE)
                 as? WifiManager
@@ -512,6 +523,12 @@ class WebSeatStore(
         val expiryHandler = Handler(Looper.getMainLooper())
         var handleRef: AskWindowHandle? = null
         val expiry = Runnable { handleRef?.close() }
+        val alarmManager = try {
+            appContext.getSystemService(
+                Context.ALARM_SERVICE) as? AlarmManager
+        } catch (_: Exception) { null }
+        val expiryAlarm =
+            AlarmManager.OnAlarmListener { handleRef?.close() }
         val handle = AskWindowHandle(
             countsProvider = {
                 // Live isHeld at call time, never an
@@ -525,6 +542,9 @@ class WebSeatStore(
             },
             closeAction = {
                 expiryHandler.removeCallbacks(expiry)
+                try {
+                    alarmManager?.cancel(expiryAlarm)
+                } catch (_: Exception) { }
                 try {
                     if (wakeLock?.isHeld == true) wakeLock.release()
                 } catch (_: Exception) { }
@@ -542,9 +562,23 @@ class WebSeatStore(
                 try {
                     wakeLock?.acquire(timeoutMs)
                 } catch (_: Exception) { }
+                // Wake lock missing/expired/released early:
+                // release the timeout-less wifi lock now
+                // instead of re-acquiring it; deep sleep
+                // must not strand it past the ceiling.
                 try {
-                    if (wifiLock?.isHeld != true) {
-                        wifiLock?.acquire()
+                    when (AskKeepAlivePolicy.wifiLockAction(
+                        wakeHeld = wakeLock?.isHeld == true,
+                        wifiHeld = wifiLock?.isHeld == true,
+                    )) {
+                        AskKeepAlivePolicy.WifiLockAction
+                            .RELEASE ->
+                            wifiLock?.release()
+                        AskKeepAlivePolicy.WifiLockAction
+                            .ACQUIRE ->
+                            wifiLock?.acquire()
+                        AskKeepAlivePolicy.WifiLockAction
+                            .NONE -> Unit
                     }
                 } catch (_: Exception) { }
             },
@@ -557,7 +591,35 @@ class WebSeatStore(
         if (remainingMs <= 0L) {
             handle.close()
         } else {
-            expiryHandler.postDelayed(expiry, remainingMs)
+            // ELAPSED_REALTIME_WAKEUP counts through deep
+            // sleep; Handler.postDelayed (uptimeMillis)
+            // does not and is only the fallback.
+            val alarmSet = try {
+                if (alarmManager != null &&
+                    Build.VERSION.SDK_INT >=
+                    Build.VERSION_CODES.N) {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                        AskKeepAlivePolicy
+                            .expiryTriggerElapsedMs(
+                                SystemClock.elapsedRealtime() -
+                                    (AskKeepAlivePolicy
+                                        .ASK_WINDOW_LOCK_MAX_MS -
+                                        remainingMs)),
+                        "wherevercode:ask-window-expiry",
+                        expiryAlarm,
+                        expiryHandler,
+                    )
+                    true
+                } else {
+                    false
+                }
+            } catch (_: Exception) {
+                false
+            }
+            if (!alarmSet) {
+                expiryHandler.postDelayed(expiry, remainingMs)
+            }
         }
         return handle
     }
@@ -1488,19 +1550,26 @@ object ClaudeLoginPolicy {
             return Verdict(
                 State.LOGGED_IN, Reason.COMPOSER_VISIBLE)
         }
+        // Visible login form beats a challenge widget and
+        // a hidden composer (mirror iOS): challenge +
+        // hidden composer + visible login form is
+        // LOGGED_OUT on both ends, never UNKNOWN merging
+        // over a stale LOGGED_IN.
+        if (loginForm) {
+            return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
+        }
         if (challenge) {
             // Challenge + a (hidden) composer coexisting is
             // not a strong negative: only a challenge with
             // no composer at all counts toward early stop.
-            // On the Claude site with no login form the
-            // hidden composer is the same LOGGED_IN evidence
-            // as without the widget; off-site, or with a
-            // login form also present, it stays UNKNOWN but
-            // still never counts as strong negative.
+            // On the Claude site the hidden composer is the
+            // same LOGGED_IN evidence as without the widget;
+            // off-site it stays UNKNOWN but still never
+            // counts as strong negative.
             if (!anyComposer) {
                 return Verdict(State.UNKNOWN, Reason.CHALLENGE)
             }
-            if (claudeSite && !loginForm) {
+            if (claudeSite) {
                 return Verdict(
                     State.LOGGED_IN,
                     if (innerWidth <= 0 || innerHeight <= 0) {
@@ -1512,9 +1581,6 @@ object ClaudeLoginPolicy {
             }
             return Verdict(
                 State.UNKNOWN, Reason.CHALLENGE_WITH_COMPOSER)
-        }
-        if (loginForm) {
-            return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
         }
         if (!claudeSite) {
             return Verdict(
@@ -1725,6 +1791,10 @@ suspend fun runGeminiConfirmLoop(
         )
 
     suspend fun confirmPoll(): Boolean {
+        // Freshness is per-round: a resend round whose
+        // evals all return null must report fresh=false,
+        // never inherit the pre-resend snapshot's fresh.
+        fresh = false
         var polls = 0
         while (polls < 12 ||
             (polls < 24 &&

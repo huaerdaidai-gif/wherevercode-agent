@@ -1769,6 +1769,41 @@ final class WebSeatTests: XCTestCase {
                 href: "https://claude.ai/new", any: true,
                 form: true, challenge: true).state,
             .loggedOut)
+        // Same input/output table as Android
+        // claudeLoginClassifyTableMirrorIos: both ends
+        // must agree row for row, reason codes included.
+        let rows: [(String?, Bool, Bool, Bool, Bool,
+                    ClaudeLoginPolicy.State,
+                    ClaudeLoginPolicy.Reason)] = [
+            ("https://claude.ai/new", true, false,
+             false, true, .loggedIn, .composerHidden),
+            ("https://claude.ai/new", false, false,
+             false, true, .unknown, .challenge),
+            ("https://claude.ai/new", true, false,
+             true, true, .loggedOut, .loginForm),
+            ("https://claude.ai/new", false, false,
+             true, true, .loggedOut, .loginForm),
+            ("https://claude.ai/new", true, true,
+             true, true, .loggedIn, .composerVisible),
+            ("https://example.com/", true, false,
+             false, true, .unknown, .challengeWithComposer),
+            ("https://claude.ai/new", true, false,
+             false, false, .loggedIn, .composerHidden),
+            (nil, false, false, false, false,
+             .unknown, .probeNull),
+        ]
+        for row in rows {
+            let v = classify(
+                href: row.0, any: row.1, visible: row.2,
+                form: row.3, challenge: row.4)
+            XCTAssertEqual(v.state, row.5, "\(row)")
+            XCTAssertEqual(v.reason, row.6, "\(row)")
+            XCTAssertEqual(v.reason.rawValue,
+                           row.6.rawValue, "\(row)")
+        }
+        XCTAssertEqual(
+            ClaudeLoginPolicy.Reason
+                .challengeWithComposer.rawValue, 11)
         for spoof in [
             "https://claude.ai.evil.com/new",
             "https://claude.ai@evil.com/new",
@@ -1955,6 +1990,15 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(outcome.retries, 2)
         XCTAssertEqual(host.resends, [0, 1])
         XCTAssertEqual(host.fetches, 8)
+        // One authorised resend, then every fetch in the
+        // next round returns nil: lastFresh must read
+        // false, not inherit the pre-resend fresh.
+        host = FakeHost(
+            [snap(), snap(), snap(), nil, nil])
+        outcome = try await run(host)
+        XCTAssertEqual(outcome.retries, 1)
+        XCTAssertFalse(outcome.lastFresh)
+        XCTAssertEqual(outcome.state, .sentUncertain)
         // Parse: nil/unparseable stay nil (no cache fill).
         XCTAssertNil(GeminiConfirmLoop.parseSnapshot(nil))
         XCTAssertNil(GeminiConfirmLoop.parseSnapshot("nope"))

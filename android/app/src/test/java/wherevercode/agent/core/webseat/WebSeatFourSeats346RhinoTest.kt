@@ -1237,6 +1237,28 @@ class WebSeatFourSeats346RhinoTest {
             assertEquals(0, outcome.resends)
         }
 
+    @Test
+    fun geminiLoopResendThenAllNullFreshFalse() = runTest {
+        // One authorised re-send, then every eval in the
+        // next round returns null: fresh must read false,
+        // not inherit the pre-resend snapshot's fresh.
+        val host = FakeConfirmHost(
+            List(12) { confirmSnap() } +
+                listOf(confirmSnap()) +
+                List(12) { null })
+        val outcome = runGeminiConfirmLoop(
+            beforeUsers = 0,
+            evalConfirm = host.evalConfirm,
+            resend = host.resend,
+            sleep = { },
+        )
+        assertEquals(1, outcome.resends)
+        assertFalse(outcome.fresh)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            outcome.state)
+    }
+
     // ---- 352 rework: Claude host / challenge / TTL ----
 
     @Test
@@ -1296,21 +1318,92 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(
             ClaudeLoginPolicy.Reason.CHALLENGE, bare.reason)
         assertTrue(bare.strongNegative)
-        // Hidden composer + login form + challenge: UNKNOWN
-        // but never strong negative.
+        // Hidden composer + visible login form + challenge:
+        // LOGGED_OUT on both ends (mirror iOS table below);
+        // never UNKNOWN merging over a stale LOGGED_IN.
         val mixed = classify(
             "https://claude.ai/new", true, loginForm = true)
         assertEquals(
-            ClaudeLoginPolicy.State.UNKNOWN, mixed.state)
+            ClaudeLoginPolicy.State.LOGGED_OUT, mixed.state)
         assertEquals(
-            ClaudeLoginPolicy.Reason.CHALLENGE_WITH_COMPOSER,
-            mixed.reason)
-        assertFalse(mixed.strongNegative)
+            ClaudeLoginPolicy.Reason.LOGIN_FORM, mixed.reason)
+        assertTrue(mixed.strongNegative)
         // Hidden composer off-site + challenge: same.
         val offSite = classify("https://example.com/", true)
         assertEquals(
             ClaudeLoginPolicy.State.UNKNOWN, offSite.state)
         assertFalse(offSite.strongNegative)
+    }
+
+    /** Same input/output table as iOS
+     *  testClaudeChallengeHiddenComposerAndHostParsing:
+     *  both ends must agree row for row. */
+    @Test
+    fun claudeLoginClassifyTableMirrorIos() {
+        data class Row(
+            val href: String?, val any: Boolean,
+            val visible: Boolean, val form: Boolean,
+            val challenge: Boolean,
+            val state: ClaudeLoginPolicy.State,
+            val reason: ClaudeLoginPolicy.Reason,
+        )
+        val rows = listOf(
+            Row("https://claude.ai/new", true, false,
+                false, true,
+                ClaudeLoginPolicy.State.LOGGED_IN,
+                ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN),
+            Row("https://claude.ai/new", false, false,
+                false, true,
+                ClaudeLoginPolicy.State.UNKNOWN,
+                ClaudeLoginPolicy.Reason.CHALLENGE),
+            Row("https://claude.ai/new", true, false,
+                true, true,
+                ClaudeLoginPolicy.State.LOGGED_OUT,
+                ClaudeLoginPolicy.Reason.LOGIN_FORM),
+            Row("https://claude.ai/new", false, false,
+                true, true,
+                ClaudeLoginPolicy.State.LOGGED_OUT,
+                ClaudeLoginPolicy.Reason.LOGIN_FORM),
+            Row("https://claude.ai/new", true, true,
+                true, true,
+                ClaudeLoginPolicy.State.LOGGED_IN,
+                ClaudeLoginPolicy.Reason.COMPOSER_VISIBLE),
+            Row("https://example.com/", true, false,
+                false, true,
+                ClaudeLoginPolicy.State.UNKNOWN,
+                ClaudeLoginPolicy.Reason
+                    .CHALLENGE_WITH_COMPOSER),
+            Row("https://claude.ai/new", true, false,
+                false, false,
+                ClaudeLoginPolicy.State.LOGGED_IN,
+                ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN),
+            Row(null, false, false, false, false,
+                ClaudeLoginPolicy.State.UNKNOWN,
+                ClaudeLoginPolicy.Reason.PROBE_NULL),
+        )
+        for (row in rows) {
+            val v = ClaudeLoginPolicy.classify(
+                href = row.href, anyComposer = row.any,
+                visibleComposer = row.visible,
+                loginForm = row.form,
+                challenge = row.challenge,
+                readyState = "complete",
+                innerWidth = 392, innerHeight = 872)
+            assertEquals(row.toString(), row.state, v.state)
+            assertEquals(row.toString(), row.reason, v.reason)
+        }
+        // Illegal URI characters: not Claude, UNKNOWN
+        // off-site, never throws or fakes logged-in.
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "https://claude.ai/new|<>"))
+        val illegal = ClaudeLoginPolicy.classify(
+            href = "https://claude.ai/new|<>",
+            anyComposer = true, visibleComposer = true,
+            loginForm = false, challenge = false,
+            readyState = "complete",
+            innerWidth = 392, innerHeight = 872)
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, illegal.state)
     }
 
     @Test

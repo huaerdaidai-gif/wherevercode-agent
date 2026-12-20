@@ -71,6 +71,33 @@ object AskKeepAlivePolicy {
     /** Periodic wake is allowed only for a live ask on an
      *  already-created WebView, and never after duty stopped
      *  mid-ask. */
+    /** WifiLock has no timeout API, so it may only be held
+     *  while the (timeout-bounded) wake lock is held: wake
+     *  missing/expired/released early means release wifi
+     *  now, never acquire it. Deep sleep cannot strand a
+     *  wifi lock whose wake lock is gone (352 rework:
+     *  Handler.postDelayed runs on uptimeMillis and stalls
+     *  in deep sleep, so the expiry path must not depend
+     *  on it alone). */
+    enum class WifiLockAction { ACQUIRE, RELEASE, NONE }
+
+    fun wifiLockAction(
+        wakeHeld: Boolean,
+        wifiHeld: Boolean,
+    ): WifiLockAction = when {
+        !wakeHeld && wifiHeld -> WifiLockAction.RELEASE
+        wakeHeld && !wifiHeld -> WifiLockAction.ACQUIRE
+        else -> WifiLockAction.NONE
+    }
+
+    /** ELAPSED_REALTIME trigger for the 900 s expiry alarm:
+     *  elapsed-realtime keeps counting through deep sleep
+     *  (unlike uptimeMillis/Handler delays), so the alarm
+     *  fires and releases both locks at the ceiling even
+     *  if the CPU slept. */
+    fun expiryTriggerElapsedMs(acquiredAtElapsedMs: Long): Long =
+        acquiredAtElapsedMs + ASK_WINDOW_LOCK_MAX_MS
+
     fun shouldWake(
         askActive: Boolean,
         dutyStopped: Boolean,

@@ -412,4 +412,35 @@ class AskKeepAlivePolicyTest {
         assertEquals(1, diagnostics.size)
         assertTrue(diagnostics[0].contains("no power service"))
     }
+
+    @Test
+    fun wifiLockOnlyHeldWhileWakeLockHeld() {
+        // Wake missing/expired/released early + wifi held:
+        // release now (deep sleep must not strand the
+        // timeout-less wifi lock past the 900 s ceiling).
+        assertEquals(
+            AskKeepAlivePolicy.WifiLockAction.RELEASE,
+            AskKeepAlivePolicy.wifiLockAction(
+                wakeHeld = false, wifiHeld = true))
+        // Wake missing + wifi not held: never acquire wifi.
+        assertEquals(
+            AskKeepAlivePolicy.WifiLockAction.NONE,
+            AskKeepAlivePolicy.wifiLockAction(
+                wakeHeld = false, wifiHeld = false))
+        // Wake held + wifi dropped: re-acquire.
+        assertEquals(
+            AskKeepAlivePolicy.WifiLockAction.ACQUIRE,
+            AskKeepAlivePolicy.wifiLockAction(
+                wakeHeld = true, wifiHeld = false))
+        assertEquals(
+            AskKeepAlivePolicy.WifiLockAction.NONE,
+            AskKeepAlivePolicy.wifiLockAction(
+                wakeHeld = true, wifiHeld = true))
+        // Expiry alarm trigger is elapsed-realtime based:
+        // acquiredAt + 900 s, counting through deep sleep.
+        assertEquals(
+            1_900_000L,
+            AskKeepAlivePolicy.expiryTriggerElapsedMs(
+                1_000_000L))
+    }
 }

@@ -1974,6 +1974,10 @@ public enum ClaudeLoginPolicy {
         case loginURL = 3, loginForm = 4, challenge = 5
         case pageLoading = 6, domNotReady = 7, layoutZero = 8
         case probeNull = 9, offSite = 10
+        /// Challenge widget coexisting with a composer:
+        /// explicitly NOT a strong negative (mirror
+        /// Android Reason.CHALLENGE_WITH_COMPOSER).
+        case challengeWithComposer = 11
     }
     public struct Verdict: Equatable, Sendable {
         public var state: State
@@ -2000,15 +2004,32 @@ public enum ClaudeLoginPolicy {
             return Verdict(
                 state: .loggedIn, reason: .composerVisible)
         }
+        // Visible login form beats a challenge widget and
+        // a hidden composer (mirror Android): challenge +
+        // hidden composer + visible login form is
+        // loggedOut on both ends, never unknown merging
+        // over a stale loggedIn.
+        if loginForm {
+            return Verdict(state: .loggedOut, reason: .loginForm)
+        }
         // Challenge is a strong negative only when no
         // composer exists at all: a resident challenge next
         // to a hidden composer is the logged-in page with a
         // widget on it, not a logout (mirror Android).
-        if challenge && !anyComposer {
-            return Verdict(state: .unknown, reason: .challenge)
-        }
-        if loginForm {
-            return Verdict(state: .loggedOut, reason: .loginForm)
+        if challenge {
+            if !anyComposer {
+                return Verdict(
+                    state: .unknown, reason: .challenge)
+            }
+            if claudeSite {
+                return Verdict(
+                    state: .loggedIn,
+                    reason: (innerWidth <= 0 || innerHeight <= 0)
+                        ? .layoutZero : .composerHidden)
+            }
+            return Verdict(
+                state: .unknown,
+                reason: .challengeWithComposer)
         }
         if !claudeSite {
             return Verdict(
@@ -2209,7 +2230,11 @@ public enum GeminiConfirmLoop {
         var lastFresh = false
         var retries = 0
         while true {
-            // One confirm round.
+            // One confirm round. Freshness is per-round: a
+            // resend round whose fetches all return nil
+            // reports lastFresh=false, never the
+            // pre-resend snapshot's fresh.
+            lastFresh = false
             var polls = 0
             while polls < basePolls
                 || (polls < extendedPolls
