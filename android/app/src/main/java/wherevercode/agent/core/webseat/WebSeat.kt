@@ -598,7 +598,7 @@ class WebSeatStore(
                 if (alarmManager != null &&
                     Build.VERSION.SDK_INT >=
                     Build.VERSION_CODES.N) {
-                    alarmManager.setAndAllowWhileIdle(
+                    alarmManager.set(
                         AlarmManager.ELAPSED_REALTIME_WAKEUP,
                         AskKeepAlivePolicy
                             .expiryTriggerElapsedMs(
