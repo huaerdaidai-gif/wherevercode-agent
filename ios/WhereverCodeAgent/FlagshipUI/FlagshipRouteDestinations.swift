@@ -6060,11 +6060,11 @@ public struct ChannelDetailWorkspaceView: View {
     private var composerSection: some View {
         DialogComposerView(
             text: $composerText,
-            placeholder: "给频道发一条短消息（≤4000 字），@名字 叫一位 Agent…",
+            placeholder: "给频道发一条消息（≤20000 字），@名字 叫一位 Agent…",
             layout: .inline,
             sendButtonStyle: .accentGlyph,
             hasAttachment: selectedAttachment != nil,
-            maxLength: 4000,
+            maxLength: 20000,
             focused: $composerFocused,
             onSend: { sendMessage() },
             inputAccessibilityID: "channel.composer.input",
@@ -6214,8 +6214,8 @@ public struct ChannelDetailWorkspaceView: View {
         } accessory: {
             EmptyView()
         } below: {
-            if composerText.count > 4000 {
-                Text("已超出 4000 字上限（当前 \(composerText.count) 字）")
+            if composerText.count > 20000 {
+                Text("已超出 20000 字上限（当前 \(composerText.count) 字）")
                     .font(.caption2)
                     .foregroundStyle(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)

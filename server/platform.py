@@ -216,7 +216,8 @@ CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
 RATE_PER_MINUTE = 60            # tool calls per agent per fixed minute
 TOKEN_TTL_SECONDS = 90 * 24 * 3600       # agent token lifetime (security upgrade)
 TOKEN_ROTATION_WINDOW_SECONDS = 14 * 24 * 3600  # rotate when this close to expiry
-MAX_BODY_BYTES = 65_536         # max JSON-RPC request body
+MAX_BODY_BYTES = 262_144        # max JSON-RPC request body (fits a 20000-char channel post in UTF-8/escaped JSON)
+CHANNEL_MAX_TEXT_CHARS = 20_000  # single channel message cap (server/Android/iOS unified)
 MAX_RESULT_CHARS = 6_000           # default tool result text cap, Unicode code points (F13)
 RESULT_BUDGET_DEFAULT_CHARS = MAX_RESULT_CHARS
 RESULT_BUDGET_READ_FILE_CHARS = 100_000
@@ -228,11 +229,13 @@ _GITHUB_READ_CACHE_LOCK = threading.RLock()
 RESULT_BUDGET_DIFF_CHARS = 50_000
 RESULT_BUDGET_SESSION_LIVE_CHARS = 50_000
 RESULT_BUDGET_SUPERVISION_CHARS = 50_000
+RESULT_BUDGET_CHANNEL_CHARS = 50_000  # channel read/post: a 20000-char post must round-trip whole
 RESULT_BUDGET_HARD_CAP_CHARS = 200_000
 _READ_FILE_RESULT_TOOLS = frozenset(("github_read_file",))
 _DIFF_RESULT_TOOLS = frozenset(("github_compare", "get_delivery_diff"))
 _SESSION_LIVE_RESULT_TOOLS = frozenset(("session_live_snapshot",))
 _SUPERVISION_RESULT_TOOLS = frozenset(("supervision_card",))
+_CHANNEL_RESULT_TOOLS = frozenset(("agent_channel_messages", "agent_channel_post"))
 MAX_GOAL_CHARS = 20_000         # start_task goal (cloud-agent tasks)
 MAX_SUMMARY_CHARS = 8_000
 MAX_PROGRESS_CHARS = 2_000
@@ -6819,7 +6822,7 @@ class Store:
     def post_webhook_message(self, webhook, text, effect_key, sender_name=None):
         """入帖：只写消息（外部来源），不触发任何 Agent 执行。
         返回 (message_dict, duplicate)。"""
-        text = _text(text, "text", 4000)
+        text = _text(text, "text", CHANNEL_MAX_TEXT_CHARS)
         if not isinstance(effect_key, str) or not _EFFECT_KEY_RE.match(effect_key):
             raise PlatformError("effect_key 必填，且为 1-120 位字母数字/._:-", 400, "bad_effect_key")
         display = sender_name if isinstance(sender_name, str) and sender_name.strip() else webhook["name"]
@@ -8546,7 +8549,7 @@ class Store:
         # sent it, so claim completion and membership dedupe across
         # legs instead of resurrecting the alias identity.
         agent_id = self.resolve_seat_id(agent_id)
-        text = _text(text, "text", 4000)
+        text = _text(text, "text", CHANNEL_MAX_TEXT_CHARS)
         if attachment_ref is not None:
             if not isinstance(attachment_ref, str):
                 raise PlatformError("attachment_ref 格式无效")
@@ -13712,10 +13715,10 @@ AGENT_TOOL_DEFS = [
                     "收件方看到的是 @<对方名字> 形式的文本；发消息就是 @ 他的方式。"
                     "不要用这个工具发需要其他 Agent 严格按格式解析的内容。"
                     "发消息时，如果对方已经在频道里并有在线的接收端，他会收到消息。"
-                    "消息内容最多 4000 个字符。",
+                    "消息内容最多 20000 个字符。",
      "inputSchema": _schema({
          "channel_id": _string("频道编号", 120),
-         "text": _string("消息内容", 4000),
+         "text": _string("消息内容", CHANNEL_MAX_TEXT_CHARS),
          "reply_to": _string("回复的消息编号（可选）", 120),
          "attachment_ref": _string("附件引用（可选，引用制：只存引用字符串）", 500),
          "forward_of": _string("转发来源消息编号（可选）", 120),
@@ -16936,6 +16939,10 @@ def _result_budget_for_tool(tool_name=None):
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_SUPERVISION_CHARS",
             RESULT_BUDGET_SUPERVISION_CHARS)
+    elif tool_name in _CHANNEL_RESULT_TOOLS:
+        budget = _env_positive_int(
+            "V5_RESULT_BUDGET_CHANNEL_CHARS",
+            RESULT_BUDGET_CHANNEL_CHARS)
     else:
         budget = _env_positive_int(
             "V5_RESULT_BUDGET_DEFAULT_CHARS", RESULT_BUDGET_DEFAULT_CHARS)

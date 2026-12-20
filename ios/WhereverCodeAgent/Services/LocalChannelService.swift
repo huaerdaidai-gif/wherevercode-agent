@@ -1531,7 +1531,7 @@ public final class LocalChannelService {
     // ---- 常量 ---------------------------------------------------------------
 
     public static let defaultChannelName = "本地频道"
-    public static let maxPostChars = 4000
+    public static let maxPostChars = 20000
     public static let webhookPathPrefix = "/api/open/v1/channel-webhooks/"
 
     private static let roles: Set<String> = ["owner", "coordinator", "member"]

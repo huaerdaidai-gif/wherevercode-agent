@@ -352,10 +352,14 @@ class TestChannels(ServerMixin, unittest.TestCase):
             {"channel_id": channel_id, "only_unread": True})
         self.assertEqual(res["messages"], [])
 
-        # 4000-char limit
+        # 20000-char channel limit: at-limit posts, over-limit refused
         status, is_error, res = self.client.tool_text(
             a_tok, "agent_channel_post",
-            {"channel_id": channel_id, "text": "x" * 4001})
+            {"channel_id": channel_id, "text": "x" * 20000})
+        self.assertFalse(is_error, res)
+        status, is_error, res = self.client.tool_text(
+            a_tok, "agent_channel_post",
+            {"channel_id": channel_id, "text": "x" * 20001})
         self.assertTrue(is_error)
 
         # unknown channel

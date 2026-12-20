@@ -218,7 +218,7 @@ class MuseSeatBrainAdapter(
         const val ADAPTER_ID = "muse-seat"
         const val BRAIN_ID = "muse-seat"
         const val LEGACY_BRAIN_ID = "muse-spark"
-        const val MAX_POST_LENGTH = 4_000
+        const val MAX_POST_LENGTH = 20_000
         const val DEFAULT_TIMEOUT_MILLIS = 180_000L
         const val DEFAULT_POLL_INTERVAL_MILLIS = 1_500L
     }

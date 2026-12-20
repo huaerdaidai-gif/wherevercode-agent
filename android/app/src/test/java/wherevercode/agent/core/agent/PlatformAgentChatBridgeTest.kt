@@ -194,7 +194,7 @@ class PlatformAgentChatBridgeTest {
     fun `over-long prompt is refused before posting`() = runBlocking {
         val transport = ScriptedTransport()
         val events = bridge(transport)
-            .runChat("conv-1", grokBotAgent(), "x".repeat(5000)).toList()
+            .runChat("conv-1", grokBotAgent(), "x".repeat(21000)).toList()
 
         assertTrue(transport.posts.isEmpty())
         val failed = events.filterIsInstance<PlatformChatEvent.Failed>().single()

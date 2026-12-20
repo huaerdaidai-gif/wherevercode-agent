@@ -6,7 +6,7 @@
 // in the marked section below. No task dispatch, no project access.
 //
 // Argument shapes aligned with server/wherevercode/src/wherevercode_server.py (C1 contract):
-// - `agent_channel_post`: `channel_id` + `text` (max 4000 chars) +
+// - `agent_channel_post`: `channel_id` + `text` (max 20000 chars) +
 //   optional `reply_to` + optional `mentions` (structured recipient Agent ID
 //   array). Three-state semantics matching `WebSeatGate.shouldRespond`:
 //   - `nil` (omitted): legacy `@<Name>` text track (used when recipient IDs
@@ -20,7 +20,7 @@
 import Foundation
 
 public struct ChannelTransport {
-    public static let maxPostLength = 4000
+    public static let maxPostLength = 20000
     public static let defaultPollLimit = 20
 
     private let client: McpClient

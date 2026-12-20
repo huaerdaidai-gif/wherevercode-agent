@@ -837,8 +837,8 @@ object WebSeatGate {
     }
 }
 
-/** 回复分片：平台单条上限 4000 字，留余量按 3900 切（与 iOS 同逻辑）。 */
-fun chunkWebSeatText(text: String, limit: Int = 3900): List<String> {
+/** 回复分片：平台单条上限 20000 字，留余量按 19900 切（与 iOS 同逻辑）。 */
+fun chunkWebSeatText(text: String, limit: Int = 19900): List<String> {
     if (text.length <= limit) return listOf(text)
     val chunks = mutableListOf<String>()
     var rest = text

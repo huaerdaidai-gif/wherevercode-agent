@@ -316,7 +316,7 @@ class WebSeatGateTest {
             // ask again: it only re-posts the stored notice
             // chunks under the same effectKeys, and pending
             // clears only after every chunk lands.
-            val longDetail = "x".repeat(4000) // real chunker: 2 chunks
+            val longDetail = "x".repeat(20000) // real chunker: 2 chunks
             for (path in listOf("health", "ask")) {
                 for (mode in listOf("hang", "throw")) {
                     val pending = DirectDmPending()
@@ -605,19 +605,19 @@ class WebSeatGateTest {
 
     @Test
     fun chunkLongTextSplitsWithinLimit() {
-        val text = "x".repeat(8000)
+        val text = "x".repeat(40000)
         val chunks = chunkWebSeatText(text)
         assertEquals(3, chunks.size)
-        assertTrue(chunks.all { it.length <= 3900 })
-        assertEquals(8000, chunks.joinToString("").length)
+        assertTrue(chunks.all { it.length <= 19900 })
+        assertEquals(40000, chunks.joinToString("").length)
     }
 
     @Test
     fun chunkPrefersNewlineBoundary() {
-        val text = "a".repeat(3890) + "\n" + "b".repeat(100)
+        val text = "a".repeat(19890) + "\n" + "b".repeat(100)
         val chunks = chunkWebSeatText(text)
         assertEquals(2, chunks.size)
-        assertEquals(3890, chunks[0].length)
+        assertEquals(19890, chunks[0].length)
     }
 
     @Test

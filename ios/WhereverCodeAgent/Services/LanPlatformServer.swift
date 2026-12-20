@@ -6,7 +6,7 @@
 // 成员，全功能不依赖公网。这里只做三件事：HTTP 上的 MCP
 // tools/call、WS 订阅推送、令牌鉴权（LanTokenRegistry）、入站
 // Webhook 入帖（HMAC 验签）；一切频道
-// 语义（成员门禁、4000 字、幂等、角色保护）仍由账本 dispatch
+// 语义（成员门禁、20000 字、幂等、角色保护）仍由账本 dispatch
 // 执行，本类不复制规则。与安卓 LanPlatformServer 同协议同口径。
 //
 // 实现用 Network.framework（NWListener/NWConnection）：HTTP 手写
