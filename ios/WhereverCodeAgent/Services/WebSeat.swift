@@ -2211,13 +2211,23 @@ public enum GeminiConfirmPolicy {
         generating: Bool, composerPresent: Bool,
         composerEmptyNorm: Bool,
         pollsExhausted: Bool,
-        streamGenerate: Int = 0
+        streamGenerate: Int = 0,
+        // 354r mirror Android: cumulative count, only the
+        // delta over the pre-send baseline proves this
+        // round; nil baseline stays fail-closed. Fetch-hook
+        // visibility of StreamGenerate is NOT yet
+        // device-verified; a 0 delta proves nothing.
+        beforeStreamGenerate: Int? = 0
     ) -> State {
         if userMatch && users > beforeUsers {
             return .sentConfirmed
         }
         // 354 anti-duplicate (mirror Android).
-        if streamGenerate > 0 { return .sentUncertain }
+        if (beforeStreamGenerate == nil && streamGenerate > 0)
+            || (beforeStreamGenerate != nil
+                && streamGenerate > beforeStreamGenerate!) {
+            return .sentUncertain
+        }
         // Auxiliary signals never confirm alone.
         if !pollsExhausted { return .sentUncertain }
         if composerPresent && !composerEmptyNorm
@@ -2299,6 +2309,7 @@ public enum GeminiConfirmLoop {
 
     private static func decide(
         _ snapshot: Snapshot, beforeUsers: Int,
+        beforeStreamGenerate: Int? = 0,
         pollsExhausted: Bool
     ) -> GeminiConfirmPolicy.State {
         GeminiConfirmPolicy.decide(
@@ -2308,7 +2319,8 @@ public enum GeminiConfirmLoop {
             composerPresent: snapshot.composerPresent,
             composerEmptyNorm: snapshot.composerEmpty,
             pollsExhausted: pollsExhausted,
-            streamGenerate: snapshot.streamGenerate)
+            streamGenerate: snapshot.streamGenerate,
+            beforeStreamGenerate: beforeStreamGenerate)
     }
 
     /// One confirm round plus up to two resends (attempt 0,
@@ -2316,6 +2328,7 @@ public enum GeminiConfirmLoop {
     /// (production: cancellation check + 500 ms).
     public static func run(
         beforeUsers: Int,
+        beforeStreamGenerate: Int? = 0,
         basePolls: Int = 12, extendedPolls: Int = 24,
         fetchSnapshot: () async -> Snapshot?,
         resend: (Int) async -> Void,
@@ -2349,6 +2362,7 @@ public enum GeminiConfirmLoop {
                 lastSnapshot = snapshot
                 state = decide(
                     snapshot, beforeUsers: beforeUsers,
+                    beforeStreamGenerate: beforeStreamGenerate,
                     pollsExhausted: false)
                 if state == .sentConfirmed {
                     confirmed = true
@@ -2363,6 +2377,7 @@ public enum GeminiConfirmLoop {
             } else if let snapshot = lastSnapshot {
                 state = decide(
                     snapshot, beforeUsers: beforeUsers,
+                    beforeStreamGenerate: beforeStreamGenerate,
                     pollsExhausted: true)
                 if state == .sentConfirmed {
                     confirmed = true
@@ -2393,6 +2408,7 @@ public enum GeminiConfirmLoop {
             lastSnapshot = fresh
             state = decide(
                 fresh, beforeUsers: beforeUsers,
+                beforeStreamGenerate: beforeStreamGenerate,
                 pollsExhausted: true)
             if state == .sentConfirmed {
                 confirmed = true
@@ -2634,6 +2650,11 @@ public enum SiteSeatScripts {
         var sendAnySize: Bool = false
         var confirmAnyComposer: Bool = false
         var rowVisibleFallback: Bool = false
+        // 354r opt-ins (mirror Android): net probe and
+        // watchdog default OFF; GPT probe+watchdog,
+        // Gemini probe only.
+        var netProbe: Bool = false
+        var stallPolls: Int = Int.max
     }
 
     private static func spec(_ providerId: String) -> Spec? {
@@ -2651,7 +2672,9 @@ public enum SiteSeatScripts {
                 gemini: false,
                 stopAnySize: true,
                 generatingSr: true,
-                structureEmptyPolls: 150)
+                structureEmptyPolls: 150,
+                netProbe: true,
+                stallPolls: 90)
         }
         // Claude channel spec (332, mirror of Android): same
         // frozen extract contract as GPT (rows|replies|turn|
@@ -2750,7 +2773,8 @@ public enum SiteSeatScripts {
             countReliable: true,
                 gemini: true,
                 sendAnySize: true,
-                confirmAnyComposer: true)
+                confirmAnyComposer: true,
+                netProbe: true)
         }
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -2774,6 +2798,19 @@ public enum SiteSeatScripts {
         let sendBtnLine = spec.sendAnySize
             ? "const wcSendBtn = () => { const v = wcPick(\(jsList(spec.send))); if (v) return v; const sels = \(jsList(spec.send)); for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
             : "const wcSendBtn = () => wcPick(\(jsList(spec.send)));"
+        // 354r mirror Android: strong-stop grading GPT-only,
+        // net probe GPT/Gemini only; other seats keep
+        // pre-354 scripts (no __wcNet, stopStrong == stop).
+        let stopStrongLine = spec.stallPolls != Int.max
+            ? "const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));"
+            : "const wcStopStrong = wcStop;"
+        let netLine = spec.netProbe
+            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); "
+                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState}); "
+                + "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; \(jsList(spec.stop)).forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
+            : ""
+        let extractNetJs = spec.netProbe
+            ? "net: wcNetDiag(), sample: wcSample(wcCs), " : ""
         let pre = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
         const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
@@ -2803,11 +2840,9 @@ public enum SiteSeatScripts {
         const wcStopAny = e => { if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
         const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); }); \
         const wcStopBtn = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)); \
-        const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true')); \
         const wcStop = () => wcStopBtn() || wcGenerating(); \
-        const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); \
-        const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState}); \
-        const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; \(jsList(spec.stop)).forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };
+        \(stopStrongLine) \
+        \(netLine)
         """
         // Gemini-only Quill lookup (351, mirror Android):
         // instance may hang on .ql-container/ancestor/subtree.
@@ -2880,7 +2915,7 @@ public enum SiteSeatScripts {
             send: sendScript,
             sendEnter: sendEnterScript,
             confirm: "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), net: wcNetDiag(), sample: wcSample(wcCs), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: \(spec.structureEmptyPolls), stallPolls: \(min(spec.stallPolls, 2147483647)), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
@@ -2972,6 +3007,48 @@ public enum WebSeatAskPolicy {
             && users <= beforeUsers && !userMatch && !generating
     }
 
+    /// 354r mirror Android: watchdog opt-in only.
+    public static let stallDisabled = Int.max
+
+    /// 354r no-progress signature: progress quantities
+    /// only; raf/driftMs/vis are diagnostics, never in
+    /// the signature (GPT/Claude B1).
+    public static func progressSignature(
+        rows: Int, users: Int, anchors: String,
+        candidateLengths: [Int],
+        convBytes: Int, convHeaders: Int
+    ) -> String {
+        "\(rows)|\(users)|\(anchors)|\(candidateLengths)|"
+            + "\(convBytes)|\(convHeaders)"
+    }
+
+    /// 354r soft-refresh identity (mirror Android): only
+    /// a recognised same-conversation URL may refresh
+    /// once, never re-send; else identity-unknown.
+    public static func stallRefreshAllowed(
+        providerId: String, href: String
+    ) -> Bool {
+        guard let url = URL(string: href),
+              url.scheme == "https", url.user == nil,
+              let host = url.host else { return false }
+        let path = url.path
+        func matches(_ pattern: String) -> Bool {
+            path.range(of: pattern,
+                       options: .regularExpression) != nil
+        }
+        switch providerId {
+        case "gpt":
+            return (host == "chatgpt.com"
+                || host == "chat.openai.com")
+                && matches("^/c/[^/]+/?$")
+        case "gemini":
+            return host == "gemini.google.com"
+                && matches("^/app/[^/]+/?$")
+        default:
+            return false
+        }
+    }
+
     public enum ExtractDecision: Equatable, Sendable {
         case wait, settled, structureChanged, stalledNoAssistant, timeoutUnknown
     }
@@ -2983,7 +3060,7 @@ public enum WebSeatAskPolicy {
         structureEmptyPolls: Int = 20,
         stopStrong: Bool? = nil,
         noProgressPolls: Int = 0,
-        stallPolls: Int = 90
+        stallPolls: Int = Int.max
     ) -> ExtractDecision {
         if !pickEmpty && !stop && stableCount >= 2 { return .settled }
         if pickEmpty && noProgressPolls >= max(1, stallPolls) {
@@ -4330,6 +4407,9 @@ public final class WebSeatSession {
         // a fresh conversation that moved off it after SEND is
         // one of the confirm signals.
         let beforePath = beforeSnap.flatMap { URL(string: $0.href)?.path } ?? ""
+        // 354r pre-send StreamGenerate baseline (nil =
+        // snapshot failed, fail-closed in policy).
+        let beforeStreamGenerate = beforeSnap?.streamGenerate
         // TYPE
         let insertRaw = await evalString(scripts.insert(question: question))
         let insertDict: [String: Any] = {
@@ -4415,6 +4495,7 @@ public final class WebSeatSession {
             // veto it, at most two resends (Enter, then send).
             let outcome = try await GeminiConfirmLoop.run(
                 beforeUsers: beforeUsers,
+                beforeStreamGenerate: beforeStreamGenerate,
                 fetchSnapshot: {
                     GeminiConfirmLoop.parseSnapshot(
                         await self.evalString(
@@ -4515,7 +4596,7 @@ public final class WebSeatSession {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
                  submitted: true,
-                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0)")
+                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) stream_generate_before=\(beforeStreamGenerate ?? -1) stream_generate_delta=\(beforeStreamGenerate.map { lastStreamGenerate - $0 } ?? -1) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0)")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
@@ -4574,8 +4655,13 @@ public final class WebSeatSession {
                 }
             }
             let progressSig = snap.map {
-                "\($0.rows)|\($0.users)|\($0.anchors)|"
-                    + "\($0.candidates.map { $0.count })|\($0.net)"
+                WebSeatAskPolicy.progressSignature(
+                    rows: $0.rows, users: $0.users,
+                    anchors: $0.anchors,
+                    candidateLengths:
+                        $0.candidates.map { $0.count },
+                    convBytes: $0.convBytes,
+                    convHeaders: $0.convHeaders)
             } ?? ""
             if pick == nil, let snap, snap.rows == 0,
                !progressSig.isEmpty,
@@ -4593,7 +4679,8 @@ public final class WebSeatSession {
                 poll: poll, maxPolls: maxPolls,
                 structureEmptyPolls: snap?.emptyPolls ?? 20,
                 stopStrong: snap?.stopStrong ?? false,
-                noProgressPolls: noProgressPolls)
+                noProgressPolls: noProgressPolls,
+                stallPolls: snap?.stallPolls ?? Int.max)
             NSLog("WebSeatAsk: %@", WebSeatAskPolicy.extractDiag(
                 poll: poll, rows: snap?.rows ?? -1,
                 candidates: snap?.candidates.count ?? -1,
@@ -4625,7 +4712,10 @@ public final class WebSeatSession {
                     sendConfirmed: true, extractOk: true,
                     completionOk: true)
             case .stalledNoAssistant:
-                if !stallRefreshed, href.contains("/c/") {
+                if !stallRefreshed,
+                   WebSeatAskPolicy.stallRefreshAllowed(
+                    providerId: resolved.providerId,
+                    href: href) {
                     stallRefreshed = true
                     noProgressPolls = 0
                     lastProgressSig = ""
@@ -4669,11 +4759,24 @@ public final class WebSeatSession {
     }
 
     private func extractCandidates() async
-        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, diag: String, emptyPolls: Int, stopStrong: Bool, stopBtn: Bool, generatingSr: Bool, net: String, sample: String)? {
+        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, diag: String, emptyPolls: Int, stopStrong: Bool, stopBtn: Bool, generatingSr: Bool, net: String, sample: String, stallPolls: Int, convBytes: Int, convHeaders: Int, streamGenerate: Int)? {
         guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
+        // 354r N3: sorted-key JSON, mirror Android.
+        func sortedJson(_ value: Any?) -> String {
+            guard let value,
+                  JSONSerialization.isValidJSONObject(value),
+                  let data = try? JSONSerialization.data(
+                    withJSONObject: value,
+                    options: [.sortedKeys]),
+                  let text = String(data: data,
+                                    encoding: .utf8)
+            else { return "" }
+            return text
+        }
+        let netDict = dict["net"] as? [String: Any]
         return (
             stop: dict["stop"] as? Bool ?? false,
             candidates: dict["candidates"] as? [String] ?? [],
@@ -4681,8 +4784,8 @@ public final class WebSeatSession {
             users: (dict["users"] as? NSNumber)?.intValue ?? 0,
             href: dict["href"] as? String ?? "",
             level: dict["level"] as? String ?? "",
-            anchors: (dict["anchors"] as? [String: Any]).map { "\($0)" } ?? "",
-            diag: (dict["diag"] as? [String: Any]).map { "\($0)" } ?? "",
+            anchors: sortedJson(dict["anchors"]),
+            diag: sortedJson(dict["diag"]),
             emptyPolls: {
                 let v = (dict["emptyPolls"] as? NSNumber)?.intValue ?? 20
                 return v > 0 ? v : 20
@@ -4690,8 +4793,20 @@ public final class WebSeatSession {
             stopStrong: dict["stopStrong"] as? Bool ?? false,
             stopBtn: dict["stopBtn"] as? Bool ?? false,
             generatingSr: dict["generatingSr"] as? Bool ?? false,
-            net: (dict["net"] as? [String: Any]).map { "\($0)" } ?? "",
-            sample: (dict["sample"] as? [String: Any]).map { "\($0)" } ?? "")
+            net: sortedJson(dict["net"]),
+            sample: sortedJson(dict["sample"]),
+            stallPolls: {
+                let v = (dict["stallPolls"] as? NSNumber)?
+                    .intValue ?? Int.max
+                return v > 0 ? v : Int.max
+            }(),
+            convBytes: (netDict?["convBytes"] as? NSNumber)?
+                .intValue ?? 0,
+            convHeaders: (netDict?["convHeaders"] as? NSNumber)?
+                .intValue ?? 0,
+            streamGenerate:
+                (netDict?["streamGenerate"] as? NSNumber)?
+                    .intValue ?? 0)
     }
 }
 

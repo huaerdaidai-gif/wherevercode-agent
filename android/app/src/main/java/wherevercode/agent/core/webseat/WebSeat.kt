@@ -1791,6 +1791,16 @@ object GeminiConfirmPolicy {
         composerEmptyNorm: Boolean,
         pollsExhausted: Boolean,
         streamGenerate: Int = 0,
+        // 354r: page-lifetime cumulative count; only the
+        // delta over the pre-send baseline proves this
+        // round reached the network. Null baseline (the
+        // pre-send snapshot failed) stays fail-closed:
+        // any observed count is uncertain, never resend.
+        // NOTE: fetch-hook visibility of StreamGenerate
+        // itself is NOT yet device-verified (the page may
+        // cache fetch or use XHR); a 0 delta proves
+        // nothing and is never claimed as verified.
+        beforeStreamGenerate: Int? = 0,
     ): State = when {
         // Strong confirmation only: this attempt's user
         // node appeared. Auxiliary signals (generating,
@@ -1800,7 +1810,10 @@ object GeminiConfirmPolicy {
         // 354 anti-duplicate: a StreamGenerate request
         // already left the page, so the ask may exist
         // server-side even if the DOM never updated.
-        streamGenerate > 0 -> State.SENT_UNCERTAIN
+        (beforeStreamGenerate == null && streamGenerate > 0) ||
+            (beforeStreamGenerate != null &&
+                streamGenerate > beforeStreamGenerate) ->
+            State.SENT_UNCERTAIN
         !pollsExhausted -> State.SENT_UNCERTAIN
         composerPresent && !composerEmptyNorm &&
             users <= beforeUsers && !userMatch &&
@@ -1826,8 +1839,9 @@ data class GeminiConfirmSnapshot(
     val userMatch: Boolean = false,
     val generating: Boolean = false,
     val qlBlank: Boolean = false,
-    // 354: StreamGenerate requests observed in-page.
-    // >0 proves a send reached the network: never re-send.
+    // 354: cumulative StreamGenerate requests observed
+    // in-page; only growth over the pre-send baseline
+    // proves this round reached the network.
     val streamGenerate: Int = 0,
     val composerLen: Int = -1,
 )
@@ -1860,6 +1874,7 @@ data class GeminiConfirmOutcome(
  */
 suspend fun runGeminiConfirmLoop(
     beforeUsers: Int,
+    beforeStreamGenerate: Int? = 0,
     evalConfirm: suspend () -> String?,
     resend: suspend (attempt: Int) -> Unit,
     sleep: suspend (Long) -> Unit = { delay(it) },
@@ -1903,6 +1918,7 @@ suspend fun runGeminiConfirmLoop(
             composerEmptyNorm = snapshot.composerEmpty,
             pollsExhausted = pollsExhausted,
             streamGenerate = snapshot.streamGenerate,
+            beforeStreamGenerate = beforeStreamGenerate,
         )
 
     suspend fun confirmPoll(): Boolean {
@@ -2318,6 +2334,48 @@ object WebSeatAskPolicy {
     const val EXTRACT_POLL_MS = 800L
     const val STRUCTURE_EMPTY_POLLS = 20
     const val STALL_EMPTY_POLLS = 90
+    // 354r: watchdog is opt-in per provider (GPT only);
+    // every other seat keeps the pre-354 behaviour.
+    const val STALL_DISABLED = Int.MAX_VALUE
+
+    /** 354r no-progress signature: only quantities that
+     * represent page progress. Dynamic diagnostics
+     * (raf/driftMs/vis) are logged but never enter the
+     * signature, or it changes every poll and the
+     * watchdog can never fire (GPT/Claude B1). */
+    fun progressSignature(
+        rows: Int, users: Int, anchors: String,
+        candidateLengths: List<Int>,
+        convBytes: Int, convHeaders: Int,
+    ): String =
+        "$rows|$users|$anchors|$candidateLengths|" +
+            "$convBytes|$convHeaders"
+
+    /** 354r soft-refresh identity: only a recognised
+     * same-conversation URL for this provider may be
+     * refreshed once (never a re-send). Anything else
+     * is identity-unknown and terminal-unknown. */
+    fun stallRefreshAllowed(
+        providerId: String, href: String,
+    ): Boolean {
+        val uri = try {
+            java.net.URI(href)
+        } catch (_: Exception) {
+            return false
+        }
+        if (uri.scheme != "https" || uri.userInfo != null) {
+            return false
+        }
+        val path = uri.path ?: return false
+        return when (providerId) {
+            "gpt" -> (uri.host == "chatgpt.com" ||
+                uri.host == "chat.openai.com") &&
+                Regex("^/c/[^/]+/?$").matches(path)
+            "gemini" -> uri.host == "gemini.google.com" &&
+                Regex("^/app/[^/]+/?$").matches(path)
+            else -> false
+        }
+    }
 
     fun confirmOk(
         beforeBlocks: Int,
@@ -2373,7 +2431,7 @@ object WebSeatAskPolicy {
         // 354 no-progress watchdog: consecutive polls with
         // rows=0 and an unchanged DOM/net signature.
         noProgressPolls: Int = 0,
-        stallPolls: Int = STALL_EMPTY_POLLS,
+        stallPolls: Int = STALL_DISABLED,
     ): ExtractDecision = when {
         !pickEmpty && !stopVisible && stableCount >= 2 ->
             ExtractDecision.SETTLED
@@ -2862,6 +2920,13 @@ object SiteSeatScripts {
         // Claude-only: strict body missing/empty falls back to
         // row visible text excluding thinking/tool/button nodes.
         val rowVisibleFallback: Boolean = false,
+        // 354r opt-ins: net probe (fetch hook + rAF/interval
+        // diagnostics) and no-progress watchdog default OFF
+        // so non-opt-in seats keep pre-354 scripts and
+        // behaviour byte-for-byte (Claude B2). GPT: probe +
+        // watchdog. Gemini: probe only (StreamGenerate).
+        val netProbe: Boolean = false,
+        val stallPolls: Int = Int.MAX_VALUE,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -2875,6 +2940,8 @@ object SiteSeatScripts {
             stopAnySize = true,
             generatingSr = true,
             structureEmptyPolls = 150,
+            netProbe = true,
+            stallPolls = 90,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -2968,6 +3035,7 @@ object SiteSeatScripts {
             countReliable = true,
             sendAnySize = true,
             confirmAnyComposer = true,
+            netProbe = true,
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -2993,6 +3061,24 @@ object SiteSeatScripts {
             "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
         } else {
             "const wcSendBtn = () => wcPick(${jsList(spec.send)});"
+        }
+        // 354r: strong-stop grading is GPT-only; every
+        // other seat's stopStrong mirrors wcStop exactly
+        // (pre-354 semantics, incl. sized disabled stop).
+        val wcStopStrongJs = if (spec.stallPolls != Int.MAX_VALUE) {
+            "const wcStopStrong = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcStopVis(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));"
+        } else {
+            "const wcStopStrong = wcStop;"
+        }
+        // 354r: fetch hook + rAF/interval probe only for
+        // netProbe opt-in seats (GPT/Gemini); other seats'
+        // scripts contain no __wcNet at all.
+        val wcNetJs = if (spec.netProbe) {
+            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); " +
+            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState}); " +
+            "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; ${jsList(spec.stop)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
+        } else {
+            ""
         }
         return """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
@@ -3123,11 +3209,9 @@ object SiteSeatScripts {
            only, short status strings, never reply candidates. */
         const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); });
         const wcStopBtn = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcStopVis));
-        const wcStopStrong = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcStopVis(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));
         const wcStop = () => wcStopBtn() || wcGenerating();
-        const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })();
-        const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState});
-        const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; ${jsList(spec.stop)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };
+        $wcStopStrongJs
+        $wcNetJs
         const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
@@ -3293,7 +3377,13 @@ object SiteSeatScripts {
             "!!ce && wcText(ce).length === 0"
         }
         val confirm = "(() => { $pre const ce = $confirmCe; $geminiConfirmJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: $confirmEmptyJs, diag: wcDiag()}, wcGeminiConfirm)); })()"
-        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), net: wcNetDiag(), sample: wcSample(wcCs), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
+        val extractNetJs = if (spec.netProbe) {
+            "net: wcNetDiag(), sample: wcSample(wcCs), "
+        } else {
+            ""
+        }
+        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), $extractNetJs" +
+            "emptyPolls: ${spec.structureEmptyPolls}, stallPolls: ${spec.stallPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }

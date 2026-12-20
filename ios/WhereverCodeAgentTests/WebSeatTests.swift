@@ -3231,7 +3231,8 @@ final class WebSeat326Tests: XCTestCase {
             WebSeatAskPolicy.decide(
                 pickEmpty: true, stop: true, stableCount: 0,
                 emptyStreak: 0, poll: 90, maxPolls: 300,
-                stopStrong: true, noProgressPolls: 90),
+                stopStrong: true, noProgressPolls: 90,
+                stallPolls: 90),
             .stalledNoAssistant)
         let st = GeminiConfirmPolicy.decide(
             beforeUsers: 1, users: 1, userMatch: false,
@@ -3240,6 +3241,93 @@ final class WebSeat326Tests: XCTestCase {
             streamGenerate: 1)
         XCTAssertEqual(st, .sentUncertain)
         XCTAssertFalse(GeminiConfirmPolicy.mayResend(st))
+        // 354r watchdog default OFF without opt-in.
+        XCTAssertEqual(
+            WebSeatAskPolicy.decide(
+                pickEmpty: true, stop: true, stableCount: 0,
+                emptyStreak: 0, poll: 200, maxPolls: 300,
+                stopStrong: true, noProgressPolls: 100000),
+            .wait)
+        // 354r B1 signature: progress quantities only.
+        let sig = WebSeatAskPolicy.progressSignature(
+            rows: 0, users: 1, anchors: "{\"turns\":1}",
+            candidateLengths: [], convBytes: 10,
+            convHeaders: 1)
+        XCTAssertEqual(sig, WebSeatAskPolicy.progressSignature(
+            rows: 0, users: 1, anchors: "{\"turns\":1}",
+            candidateLengths: [], convBytes: 10,
+            convHeaders: 1))
+        XCTAssertNotEqual(
+            sig, WebSeatAskPolicy.progressSignature(
+                rows: 0, users: 1, anchors: "{\"turns\":1}",
+                candidateLengths: [], convBytes: 11,
+                convHeaders: 1))
+        // 354r B2/N2 script-content assertions: probe is
+        // opt-in only, stopStrong mirrors wcStop elsewhere.
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        XCTAssertTrue(gpt.extract.contains(
+            "stopStrong: wcStopStrong()"))
+        XCTAssertTrue(gpt.extract.contains("__wcNet"))
+        XCTAssertTrue(gpt.extract.contains("stallPolls: 90"))
+        let gem = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        XCTAssertTrue(gem.confirm.contains(
+            "streamGenerate: wcNet.streamGenerate"))
+        XCTAssertTrue(gem.extract.contains(
+            "stallPolls: 2147483647"))
+        for provider in ["doubao", "claude", "grok"] {
+            let set = SiteSeatScripts.scriptSet(
+                providerId: provider)
+            XCTAssertFalse(set.extract.contains("__wcNet"),
+                           provider)
+            XCTAssertFalse(set.confirm.contains("__wcNet"),
+                           provider)
+            XCTAssertTrue(set.extract.contains(
+                "const wcStopStrong = wcStop;"), provider)
+            XCTAssertTrue(set.extract.contains(
+                "stallPolls: 2147483647"), provider)
+        }
+        // 354r B3 cumulative baseline delta.
+        let oldRound = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 5, beforeStreamGenerate: 5)
+        XCTAssertEqual(oldRound, .submitFailed)
+        XCTAssertTrue(GeminiConfirmPolicy.mayResend(oldRound))
+        let grew = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 6, beforeStreamGenerate: 5)
+        XCTAssertEqual(grew, .sentUncertain)
+        XCTAssertFalse(GeminiConfirmPolicy.mayResend(grew))
+        let noBaseline = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 5, beforeStreamGenerate: nil)
+        XCTAssertEqual(noBaseline, .sentUncertain)
+        // 354r soft-refresh identity per site.
+        XCTAssertTrue(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "gpt",
+            href: "https://chatgpt.com/c/abc123"))
+        XCTAssertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "gpt", href: "https://chatgpt.com/"))
+        XCTAssertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "gpt",
+            href: "https://evil.example/c/abc123"))
+        XCTAssertTrue(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "gemini",
+            href: "https://gemini.google.com/app/abc123"))
+        XCTAssertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "gemini",
+            href: "https://gemini.google.com/app"))
+        XCTAssertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "doubao",
+            href: "https://chatgpt.com/c/abc123"))
+        XCTAssertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            providerId: "gpt", href: "not a url"))
     }
 
     func testExtractDiagFieldsNoText() {

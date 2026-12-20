@@ -1268,7 +1268,29 @@ class WebSeatSession(
         val net: String = "",
         val sample: String = "",
         val emptyPolls: Int = WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
+        val stallPolls: Int = WebSeatAskPolicy.STALL_DISABLED,
+        val convBytes: Int = 0,
+        val convHeaders: Int = 0,
+        val streamGenerate: Int = 0,
     )
+
+    /** 354r N3: sorted-key JSON so net/sample/anchors
+     * diagnostics are stable across polls and mirror iOS
+     * JSONSerialization .sortedKeys output. */
+    private fun sortedJson(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> value.keys().asSequence().toList()
+            .sorted().joinToString(",", "{", "}") { k ->
+                JSONObject.quote(k) + ":" +
+                    sortedJson(value.opt(k))
+            }
+        is org.json.JSONArray -> (0 until value.length())
+            .joinToString(",", "[", "]") {
+                sortedJson(value.opt(it))
+            }
+        is String -> JSONObject.quote(value)
+        else -> value.toString()
+    }
 
     /** 抽取当前页面的候选消息块（通用驱动）。 */
     private suspend fun extractCandidates(): ExtractSnapshot? {
@@ -1291,17 +1313,31 @@ class WebSeatSession(
             rows = obj.optInt("rows", list.size),
             path = obj.optString("path", ""),
             level = obj.optString("level", ""),
-            anchors = obj.optJSONObject("anchors")?.toString() ?: "",
-            diag = obj.optJSONObject("diag")?.toString() ?: "",
+            anchors = obj.optJSONObject("anchors")
+                ?.let { sortedJson(it) } ?: "",
+            diag = obj.optJSONObject("diag")
+                ?.let { sortedJson(it) } ?: "",
             stopStrong = obj.optBoolean("stopStrong", false),
             stopBtn = obj.optBoolean("stopBtn", false),
             generatingSr = obj.optBoolean("generatingSr", false),
-            net = obj.optJSONObject("net")?.toString() ?: "",
-            sample = obj.optJSONObject("sample")?.toString() ?: "",
+            net = obj.optJSONObject("net")
+                ?.let { sortedJson(it) } ?: "",
+            sample = obj.optJSONObject("sample")
+                ?.let { sortedJson(it) } ?: "",
             emptyPolls = obj.optInt(
                 "emptyPolls", WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS)
                 .takeIf { it > 0 }
                 ?: WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
+            stallPolls = obj.optInt(
+                "stallPolls", WebSeatAskPolicy.STALL_DISABLED)
+                .takeIf { it > 0 }
+                ?: WebSeatAskPolicy.STALL_DISABLED,
+            convBytes = obj.optJSONObject("net")
+                ?.optInt("convBytes", 0) ?: 0,
+            convHeaders = obj.optJSONObject("net")
+                ?.optInt("convHeaders", 0) ?: 0,
+            streamGenerate = obj.optJSONObject("net")
+                ?.optInt("streamGenerate", 0) ?: 0,
         )
     }
 
@@ -1372,6 +1408,9 @@ class WebSeatSession(
             val beforeUsers = beforeSnap?.users ?: 0
             val beforeRows = beforeSnap?.rows ?: before.size
             val beforePath = beforeSnap?.path ?: ""
+            // 354r: pre-send StreamGenerate baseline (null
+            // when the snapshot failed -> fail-closed).
+            val beforeStreamGenerate = beforeSnap?.streamGenerate
 
             markPhase("TYPE")
             val insRaw = evalString(scripts.insert(question))
@@ -1491,6 +1530,7 @@ class WebSeatSession(
                 // re-send click vetoes stale-cache retries.
                 val outcome = runGeminiConfirmLoop(
                     beforeUsers = beforeUsers,
+                    beforeStreamGenerate = beforeStreamGenerate,
                     evalConfirm = {
                         evalString(scripts.confirmFor(
                             question, beforeUsers))
@@ -1592,13 +1632,16 @@ class WebSeatSession(
                         "generating" to if (lastGenerating) 1 else 0,
                         "ql_blank" to if (lastQlBlank) 1 else 0,
                         "stream_generate" to lastStreamGenerate,
-                    "users_delta" to (lastUsers - beforeUsers),
-                    "composer_len" to lastComposerLen,
-                    "snapshot_fresh" to if (lastConfirmFresh) 1 else 0,
-                    "send_tries" to sendTries,
+                        "stream_generate_before" to
+                            (beforeStreamGenerate ?: -1),
+                        "stream_generate_delta" to
+                            if (beforeStreamGenerate == null) -1
+                            else lastStreamGenerate -
+                                beforeStreamGenerate,
                         "users_delta" to (lastUsers - beforeUsers),
                         "composer_len" to lastComposerLen,
-                        "snapshot_fresh" to if (lastConfirmFresh) 1 else 0,
+                        "snapshot_fresh" to
+                            if (lastConfirmFresh) 1 else 0,
                         "send_tries" to sendTries,
                     ),
                     errorCode = "confirm_unproven",
@@ -1668,8 +1711,13 @@ class WebSeatSession(
                 // candidate lengths and net bytes. Any
                 // change resets the watchdog.
                 val progressSig = if (snap == null) "" else
-                    "${snap.rows}|${snap.users}|${snap.anchors}|" +
-                        "${snap.candidates.map { it.length }}|${snap.net}"
+                    WebSeatAskPolicy.progressSignature(
+                        rows = snap.rows, users = snap.users,
+                        anchors = snap.anchors,
+                        candidateLengths =
+                            snap.candidates.map { it.length },
+                        convBytes = snap.convBytes,
+                        convHeaders = snap.convHeaders)
                 if (pick == null && snap != null &&
                     snap.rows == 0 && progressSig.isNotEmpty() &&
                     progressSig == lastProgressSig) {
@@ -1690,6 +1738,8 @@ class WebSeatSession(
                         ?: WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
                     stopStrong = snap?.stopStrong ?: false,
                     noProgressPolls = noProgressPolls,
+                    stallPolls = snap?.stallPolls
+                        ?: WebSeatAskPolicy.STALL_DISABLED,
                 )
                 Log.i(TAG, WebSeatAskPolicy.extractDiag(
                     poll = poll,
@@ -1726,7 +1776,8 @@ class WebSeatSession(
                         // 354: one soft refresh of the same
                         // conversation URL, never a re-send.
                         if (!stallRefreshed &&
-                            href.contains("/c/")) {
+                            WebSeatAskPolicy.stallRefreshAllowed(
+                                resolved.providerId, href)) {
                             stallRefreshed = true
                             noProgressPolls = 0
                             lastProgressSig = ""
