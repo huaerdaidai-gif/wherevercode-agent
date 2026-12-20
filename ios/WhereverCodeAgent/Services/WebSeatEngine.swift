@@ -233,6 +233,9 @@ public final class WebSeatEngine: ObservableObject {
                 diagnosticQueue: WebSeatDiagnosticQueue = WebSeatDiagnosticQueue()) {
         self.store = store
         self.endpoint = endpoint
+        self.ownerAgentId = OwnerIdentity.normalize(ownerAgentId)
+        self.appClient = appClient
+        self.agentRegistry = agentRegistry
         self.diagnostics = WebSeatDiagnosticReporter(
             queue: diagnosticQueue,
             sender: { event in
