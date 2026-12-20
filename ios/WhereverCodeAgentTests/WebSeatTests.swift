@@ -1377,7 +1377,7 @@ final class WebSeatTests: XCTestCase {
         var ex = try await evalJSON(web, gpt.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
-        XCTAssertEqual(ex["emptyPolls"] as? Int, 150, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 270, "\(ex)")
         let grok = SiteSeatScripts.scriptSet(providerId: "grok")
         try await load(
             "<html><body>"
@@ -1388,6 +1388,260 @@ final class WebSeatTests: XCTestCase {
         ex = try await evalJSON(web, grok.extract)
         XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
         XCTAssertEqual(ex["emptyPolls"] as? Int, 20, "\(ex)")
+    }
+
+
+    /// 346 screen-off: Doubao/Gemini send+confirm accept
+    /// zero-size controls; Grok negative keeps visible-only.
+    /// Gemini send resyncs Quill + host change; Enter is the
+    /// keydown/keypress/keyup triple with keyCode 13.
+    @MainActor
+    func testScreenOffSendAnyConfirmAnyAndGeminiResync() async throws {
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
+        for set in [doubao, gemini] {
+            XCTAssertTrue(set.send.contains("for (var i"), set.send)
+            XCTAssertTrue(set.confirm.contains(
+                "const ce = wcComposer() || wcAnyComposer();"))
+        }
+        XCTAssertTrue(gemini.send.contains("quill.setText(wcText(ce)"))
+        XCTAssertTrue(gemini.send.contains("closest('rich-textarea')"))
+        XCTAssertTrue(gemini.send.contains("new Event('change'"))
+        XCTAssertTrue(gemini.sendEnter.contains("'keypress'"))
+        XCTAssertTrue(gemini.sendEnter.contains("'keyup'"))
+        XCTAssertTrue(gemini.sendEnter.contains(
+            "Object.defineProperty(ev, 'keyCode', {value: 13})"))
+        XCTAssertFalse(grok.send.contains("for (var i"))
+        XCTAssertFalse(grok.confirm.contains("|| wcAnyComposer()"))
+        XCTAssertFalse(grok.sendEnter.contains("keypress"))
+
+        // Doubao zero-size composer + send button.
+        let web = try await loadedWebView(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "style='width:0;height:0'>豆包草稿</div>"
+            + "<button class='bg-dbx-fill-highlight' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "<script>document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__sent='dbx';});"
+            + "</script></body></html>")
+        var cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerPresent"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        var raw = try await web.evaluateJavaScript(doubao.send) as? String
+        XCTAssertEqual(raw, "clicked")
+        raw = try await web.evaluateJavaScript("window.__sent") as? String
+        XCTAssertEqual(raw, "dbx")
+
+        // Gemini zero-size Quill composer: stale model resyncs,
+        // host sees change, zero-size send still clicks.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true' "
+            + "style='width:0;height:0'><p>Gemini草稿</p></div>"
+            + "</rich-textarea>"
+            + "<button aria-label='Send message' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "const host=document.querySelector('rich-textarea');"
+            + "ce.__quill={getText:()=>'stale\\n',"
+            + "setText:(t,src)=>{window.__quillSet=t+'|'+src;}};"
+            + "host.addEventListener('change',"
+            + "()=>{window.__hostChange='yes';});"
+            + "document.querySelector('button').addEventListener("
+            + "'click',()=>{window.__sent='gem';});"
+            + "window.__keys=[];"
+            + "['keydown','keypress','keyup'].forEach(t=>"
+            + "ce.addEventListener(t,e=>window.__keys.push("
+            + "t+':'+e.key+':'+e.keyCode+':'+e.which)));"
+            + "</script></body></html>", into: web)
+        cf = try await evalJSON(web, gemini.confirm)
+        XCTAssertEqual(cf["composerPresent"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        raw = try await web.evaluateJavaScript(gemini.sendEnter) as? String
+        XCTAssertEqual(raw, "enter")
+        raw = try await web.evaluateJavaScript(
+            "window.__keys.join(',')") as? String
+        XCTAssertEqual(
+            raw,
+            "keydown:Enter:13:13,keypress:Enter:13:13,keyup:Enter:13:13")
+        raw = try await web.evaluateJavaScript(gemini.send) as? String
+        XCTAssertEqual(raw, "clicked")
+        raw = try await web.evaluateJavaScript(
+            "window.__quillSet") as? String
+        XCTAssertEqual(raw, "Gemini草稿\n|user")
+        raw = try await web.evaluateJavaScript(
+            "window.__hostChange") as? String
+        XCTAssertEqual(raw, "yes")
+        raw = try await web.evaluateJavaScript("window.__sent") as? String
+        XCTAssertEqual(raw, "gem")
+
+        // Grok negative: zero-size send/composer stay invisible.
+        try await load(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "style='width:0;height:0'>grok草稿</div>"
+            + "<button aria-label='Submit' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "</body></html>", into: web)
+        cf = try await evalJSON(web, grok.confirm)
+        XCTAssertEqual(cf["composerPresent"] as? Bool, false, "\(cf)")
+        raw = try await web.evaluateJavaScript(grok.send) as? String
+        XCTAssertEqual(raw, "no-send-btn")
+    }
+
+    /// 346 GPT: widened stop selectors + generating regex,
+    /// anchors diagnostics only under generatingSr.
+    @MainActor
+    func testGptStopWidenedAnchorsDiagAndGrokNegative() async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        for marker in [
+            "停止流式传输", "Stop streaming", "停止回答",
+            "正在思考", "正在回答", "流式传输", "生成中",
+            "streaming", "stopRaw", "segLensRaw", "genSr",
+            "ignoreAriaHidden",
+        ] {
+            XCTAssertTrue(gpt.extract.contains(marker), marker)
+        }
+        let web = try await loadedWebView(
+            "<html><body><main>"
+            + "<div aria-hidden='true'>"
+            + "<div class='sr-only'>ChatGPT 说</div><p>rawreply</p></div>"
+            + "<div class='sr-only'>ChatGPT 正在思考</div>"
+            + "<button aria-label='停止流式传输' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "</main></body></html>")
+        let ex = try await evalJSON(web, gpt.extract)
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 270, "\(ex)")
+        let anchors = ex["anchors"] as? [String: Any] ?? [:]
+        XCTAssertEqual(anchors["genSr"] as? Bool, true, "\(anchors)")
+        XCTAssertGreaterThanOrEqual(
+            (anchors["stopRaw"] as? NSNumber)?.intValue ?? 0, 1)
+        let segLens = (anchors["segLens"] as? [NSNumber] ?? [])
+            .map { $0.intValue }
+        let segLensRaw = (anchors["segLensRaw"] as? [NSNumber] ?? [])
+            .map { $0.intValue }
+        XCTAssertEqual(segLens.first, 0, "\(anchors)")
+        XCTAssertEqual(segLensRaw.first, "rawreply".count, "\(anchors)")
+
+        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
+        let gex = try await evalJSON(web, grok.extract)
+        let ganchors = gex["anchors"] as? [String: Any] ?? [:]
+        XCTAssertNil(ganchors["stopRaw"], "\(ganchors)")
+        XCTAssertNil(ganchors["genSr"], "\(ganchors)")
+    }
+
+    /// 346 Gemini CONFIRM retry policy: only Gemini, only
+    /// evidence-free with a present non-empty composer, max 2.
+    func testGeminiConfirmRetryPolicy() {
+        func retry(
+            _ provider: String, confirmed: Bool = false,
+            present: Bool = true, empty: Bool = false,
+            attempt: Int = 0
+        ) -> Bool {
+            WebSeatAskPolicy.geminiConfirmRetry(
+                providerId: provider, confirmed: confirmed,
+                composerPresent: present, composerEmpty: empty,
+                attempt: attempt)
+        }
+        XCTAssertTrue(retry("gemini"))
+        XCTAssertTrue(retry("gemini", attempt: 1))
+        XCTAssertFalse(retry("gemini", attempt: 2))
+        XCTAssertFalse(retry("doubao"))
+        XCTAssertFalse(retry("gpt"))
+        XCTAssertFalse(retry("gemini", confirmed: true))
+        XCTAssertFalse(retry("gemini", present: false))
+        XCTAssertFalse(retry("gemini", empty: true))
+    }
+
+    /// 346 Claude wcClaudePick: hidden-first skipped, zero-size
+    /// degraded accepted, bright-screen non-stick judged dead,
+    /// only-hidden judged dead with no-usable-ce.
+    @MainActor
+    func testClaudePickFocusScreenOffCases() async throws {
+        for script in [
+            ClaudeSeatScripts.probe, ClaudeSeatScripts.focusProbe,
+            ClaudeSeatScripts.insertTemplate,
+        ] {
+            XCTAssertTrue(script.contains("wcClaudePick"), script)
+        }
+        XCTAssertTrue(ClaudeSeatScripts.focusProbe.contains("no-usable-ce"))
+        XCTAssertTrue(ClaudeSeatScripts.focusProbe.contains(
+            "stuck || !document.hasFocus()"))
+
+        // Hidden editor first, usable ProseMirror second.
+        let web = try await loadedWebView(
+            "<html><body>"
+            + "<div id='hidden' contenteditable='true' "
+            + "style='display:none'></div>"
+            + "<div id='real' class='ProseMirror' "
+            + "contenteditable='true' aria-label='Write prompt to Claude' "
+            + "style='width:300px;height:60px'></div>"
+            + "</body></html>")
+        var probe = try await evalJSON(web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true, "\(probe)")
+        XCTAssertEqual(probe["visComposer"] as? Bool, true, "\(probe)")
+        var focus = try await evalJSON(web, ClaudeSeatScripts.focusProbe)
+        XCTAssertEqual(focus["ok"] as? Bool, true, "\(focus)")
+        var raw = try await web.evaluateJavaScript(
+            "document.activeElement.id") as? String
+        XCTAssertEqual(raw, "real")
+        let insert = try await evalJSON(
+            web, ClaudeSeatScripts.insert(question: "Claude问题"))
+        XCTAssertEqual(insert["ok"] as? Bool, true, "\(insert)")
+        raw = try await web.evaluateJavaScript(
+            "document.getElementById('real').innerText") as? String
+        XCTAssertTrue((raw ?? "").contains("Claude问题"), raw ?? "nil")
+        raw = try await web.evaluateJavaScript(
+            "document.getElementById('hidden').innerText") as? String
+        XCTAssertEqual(raw ?? "", "")
+
+        // Zero-size degraded: present but not visible, focus ok.
+        try await load(
+            "<html><body><div class='ProseMirror' "
+            + "contenteditable='true' aria-label='Prompt' "
+            + "style='width:0;height:0'></div></body></html>",
+            into: web)
+        probe = try await evalJSON(web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true, "\(probe)")
+        XCTAssertEqual(probe["visComposer"] as? Bool, false, "\(probe)")
+        focus = try await evalJSON(web, ClaudeSeatScripts.focusProbe)
+        XCTAssertEqual(focus["ok"] as? Bool, true, "\(focus)")
+
+        // Bright screen (hasFocus) but focus does not stick: dead.
+        try await load(
+            "<html><body><div class='ProseMirror' "
+            + "contenteditable='true' style='width:300px;height:60px'>"
+            + "</div><script>"
+            + "Object.defineProperty(document,'hasFocus',"
+            + "{value:()=>true});"
+            + "document.querySelector('.ProseMirror').focus=()=>{};"
+            + "</script></body></html>", into: web)
+        focus = try await evalJSON(web, ClaudeSeatScripts.focusProbe)
+        XCTAssertEqual(focus["ok"] as? Bool, false, "\(focus)")
+        XCTAssertEqual(focus["stuck"] as? Bool, false, "\(focus)")
+        XCTAssertEqual(focus["hasFocus"] as? Bool, true, "\(focus)")
+
+        // Only hidden/unusable editors: dead, no-usable-ce.
+        try await load(
+            "<html><body>"
+            + "<div contenteditable='true' style='display:none'></div>"
+            + "<div contenteditable='true' aria-hidden='true' "
+            + "style='width:300px;height:60px'></div>"
+            + "<div contenteditable='true' aria-disabled='true' "
+            + "style='width:300px;height:60px'></div>"
+            + "<div contenteditable='true' inert "
+            + "style='width:300px;height:60px'></div>"
+            + "</body></html>", into: web)
+        probe = try await evalJSON(web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false, "\(probe)")
+        XCTAssertEqual(probe["visComposer"] as? Bool, false, "\(probe)")
+        focus = try await evalJSON(web, ClaudeSeatScripts.focusProbe)
+        XCTAssertEqual(focus["ok"] as? Bool, false, "\(focus)")
+        XCTAssertEqual(focus["err"] as? String, "no-usable-ce", "\(focus)")
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the

@@ -875,12 +875,43 @@ object WebSeatNavToken {
  * assistant 行的 `.standard-markdown` 块里。
  */
 object ClaudeSeatScripts {
+    /** Shared composer pick (346 screen-off): the page may
+     * carry hidden contenteditables (inert / aria-hidden /
+     * display:none / aria-disabled) ahead of the real
+     * composer; picking eds[0] or the first sized one typed
+     * into / focused the wrong node. Usable = none of those
+     * hidden marks; score prefers geometry, then the
+     * ProseMirror class, then a prompt/claude aria-label.
+     * Zero-size usable composers still pick (screen-off),
+     * they just score below any sized one. Returns the pick
+     * plus raw eds count and usable-geometry count. */
+    const val PICK_JS: String =
+        """const wcClaudePick = () => { """ +
+            """const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
+            """const usable = eds.filter(e => { """ +
+            """if (e.getAttribute('aria-disabled') === 'true') return false; """ +
+            """if (e.closest && e.closest('[inert],[aria-hidden="true"]')) return false; """ +
+            """try { const cs = getComputedStyle(e); """ +
+            """if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} """ +
+            """return true; }); """ +
+            """const geom = e => { const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; """ +
+            """return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; """ +
+            """const scored = usable.map((e, i) => { """ +
+            """const label = (e.getAttribute('aria-label') || '').toLowerCase(); """ +
+            """const score = (geom(e) ? 4 : 0) + """ +
+            """(String(e.className || '').indexOf('ProseMirror') >= 0 ? 2 : 0) + """ +
+            """((label.indexOf('prompt') >= 0 || label.indexOf('claude') >= 0) ? 1 : 0); """ +
+            """return {e: e, score: score, i: i}; }); """ +
+            """scored.sort((a, b) => (b.score - a.score) || (a.i - b.i)); """ +
+            """return {ce: scored.length ? scored[0].e : null, eds: eds.length, """ +
+            """vis: usable.filter(geom).length}; }; """
+
     const val PROBE: String =
-        """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
-            """const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); """ +
+        """(() => { """ + PICK_JS +
+            """const pick = wcClaudePick(); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
             """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, visComposer: pick.vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -891,13 +922,23 @@ object ClaudeSeatScripts {
     /** 导航标记：加载目标页之前先打在旧文档上；新文档里没有它，探针据此识别「探到的还是旧页面」。 */
     fun navToken(stamp: String): String = WebSeatNavToken.script(stamp)
 
-    /** 能力探针：输入框必须能真正拿到焦点，否则后面的打字必然失败——在校验阶段就判死。 */
+    /** 能力探针：输入框必须能真正拿到焦点，否则后面的打字必然失败——在校验阶段就判死。
+     * 346: screen-off the document itself has no focus, so
+     * activeElement never sticks even on the right composer;
+     * that is degraded-ok (typing still lands), not a dead
+     * page. Only a focused document where focus does not
+     * stick, or no usable composer at all, fails. */
     const val FOCUS_PROBE: String =
-        """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
-            """const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; """ +
-            """if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); """ +
+        """(() => { """ + PICK_JS +
+            """const pick = wcClaudePick(); const ce = pick.ce; """ +
+            """if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', eds: pick.eds, vis: pick.vis}); """ +
             """ce.focus(); """ +
-            """return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"""
+            """const stuck = document.activeElement === ce || """ +
+            """(!!ce.contains && ce.contains(document.activeElement)); """ +
+            """const docFocus = document.hasFocus ? document.hasFocus() : true; """ +
+            """return JSON.stringify({ok: stuck || !docFocus, stuck: stuck, """ +
+            """degraded: !stuck && !docFocus, docFocus: docFocus, """ +
+            """eds: pick.eds, vis: pick.vis}); })()"""
 
     /** 发送确认探针：网址 / 用户消息数 / 输入框是否已清空，三者居一即算发出。 */
     const val CONFIRM: String =
@@ -929,9 +970,9 @@ object ClaudeSeatScripts {
      * evaluateJavascript returns null instantly (334 device
      * TYPE no-return). */
     const val INSERT_TEMPLATE: String =
-        """(() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
-            """const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; """ +
-            """if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); """ +
+        """(() => { """ + PICK_JS +
+            """const ce = wcClaudePick().ce; """ +
+            """if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce'}); """ +
             """ce.focus(); """ +
             """const sel = window.getSelection(); const range = document.createRange(); """ +
             """range.selectNodeContents(ce); range.collapse(false); """ +
@@ -1317,6 +1358,23 @@ object WebSeatAskPolicy {
         pathChanged: Boolean,
     ): Boolean = users > beforeUsers || pathChanged ||
         composerEmpty || blocks > beforeBlocks
+
+    /** Gemini-only CONFIRM retry (346 screen-off): no confirm
+     * evidence at all while the last confirm still sees a
+     * non-empty composer means the draft provably never left,
+     * so re-sending cannot duplicate the ask. An empty
+     * composer may already have submitted — never retry.
+     * [attempt] is the 1-based retry about to run; at most 2
+     * (enter first, then the send button). Every other seat
+     * keeps the single-confirm behaviour. */
+    fun geminiConfirmRetry(
+        providerId: String,
+        confirmed: Boolean,
+        composerPresent: Boolean,
+        composerEmpty: Boolean,
+        attempt: Int,
+    ): Boolean = providerId == "gemini" && !confirmed &&
+        composerPresent && !composerEmpty && attempt in 1..2
 
     enum class ExtractDecision { WAIT, SETTLED, STRUCTURE_CHANGED, TIMEOUT_UNKNOWN }
 
@@ -1805,19 +1863,26 @@ object SiteSeatScripts {
         val stopAnySize: Boolean = false,
         val generatingSr: Boolean = false,
         val structureEmptyPolls: Int = 20,
+        // Doubao/Gemini opt-ins (346 screen-off): the send
+        // button and composer may be zero-size with the
+        // screen off, so wcSendBtn falls back to any-size
+        // matches and confirm reads the any-size composer.
+        // Defaults keep every other seat's pick unchanged.
+        val sendAnySize: Boolean = false,
+        val confirmAnyComposer: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
         "gpt" -> Spec(
             composer = listOf("#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"),
             send = listOf("button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"),
-            stop = listOf("button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]"),
+            stop = listOf("button[data-testid=\"stop-button\"]", "button[data-testid*=\"stop\" i]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止流式传输\"]", "button[aria-label*=\"Stop streaming\" i]", "button[aria-label*=\"停止回答\"]"),
             replies = "[data-message-author-role=\"assistant\"] .markdown",
             gemini = false,
             countReliable = true,
             stopAnySize = true,
             generatingSr = true,
-            structureEmptyPolls = 150,
+            structureEmptyPolls = 270,
             users = "[data-message-author-role=\"user\"]",
             rows = "[data-message-author-role=\"assistant\"]",
         )
@@ -1874,6 +1939,8 @@ object SiteSeatScripts {
             rows = "[data-testid=\"receive_message\"]",
             rowText = "[data-testid=\"message_text_content\"]",
             strictRowText = true,
+            sendAnySize = true,
+            confirmAnyComposer = true,
         )
         "deepseek" -> Spec(
             composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
@@ -1903,6 +1970,8 @@ object SiteSeatScripts {
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
             gemini = true,
             countReliable = true,
+            sendAnySize = true,
+            confirmAnyComposer = true,
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -1912,12 +1981,29 @@ object SiteSeatScripts {
     private fun jsList(values: List<String>): String =
         values.joinToString(",", "[", "]") { "\"" + it.replace("\\", "\\\\").replace("\"", "\\\"") + "\"" }
 
-    private fun prelude(spec: Spec): String = """
+    private fun prelude(spec: Spec): String {
+        // 346 screen-off opt-in only (Doubao/Gemini): visible
+        // send button first, then any-size fallback skipping
+        // disabled/readOnly/aria-disabled (no size/display
+        // check; 343 Doubao device-proven shape). Loop vars
+        // are var for Rhino. Non-opt-in seats keep the
+        // previous wcPick/wcSendBtn text byte-for-byte.
+        val wcPickJs = if (spec.sendAnySize) {
+            "const wcPick = sels => { for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
+        } else {
+            "const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
+        }
+        val wcSendBtnJs = if (spec.sendAnySize) {
+            "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
+        } else {
+            "const wcSendBtn = () => wcPick(${jsList(spec.send)});"
+        }
+        return """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); };
-        const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };
+        $wcPickJs
         const wcComposer = () => wcPick(${jsList(spec.composer)});
         const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; };
-        const wcSendBtn = () => wcPick(${jsList(spec.send)});
+        $wcSendBtnJs
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || ''));
         const wcRowsSel = ${jsList(listOf(spec.rows))}[0];
@@ -1993,7 +2079,7 @@ object SiteSeatScripts {
             if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant';
           }
         } catch (e) {} return ''; };
-        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
+        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = ignoreAriaHidden => { const wcSkipSel = 'form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], ' + (ignoreAriaHidden ? '' : '[aria-hidden="true"], ') + '.sr-only, .visually-hidden'; const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest(wcSkipSel)) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); const out = {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; if (wcGeneratingSr) { out.stopRaw = ${jsList(spec.stop)}.reduce((a, sel) => a + Math.max(0, q(sel)), 0); out.segLensRaw = wcSrSegments(true).map(x => x.text.length); out.genSr = wcGenerating() ? 1 : 0; } return out; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
           const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
           const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
           if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
@@ -2028,11 +2114,12 @@ object SiteSeatScripts {
         const wcStopAny = e => { if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; const cs = window.getComputedStyle ? getComputedStyle(e) : null; return !cs || (cs.display !== 'none' && cs.visibility !== 'hidden'); };
         /* GPT opt-in generating evidence: sr/live/status text
            only, short status strings, never reply candidates. */
-        const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); });
+        const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|正在思考|思考中|正在回答|流式传输|生成中)|ChatGPT is (responding|generating|thinking|streaming))/i.test(t); });
         const wcStop = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcStopVis)) || wcGenerating();
         const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
+    }
 
     fun scriptSet(providerId: String): WebSeatScriptSet {
         val spec = spec(providerId)
@@ -2090,9 +2177,53 @@ object SiteSeatScripts {
             const ok = exact() && editorOk;
             return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length});
           })()""".replace("\n", " ")
-        val send = "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
-        val enter = "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
-        val confirm = "(() => { $pre const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
+        // Gemini-only send (346 screen-off): the draft may sit
+        // in a zero-size composer with Quill's model out of
+        // sync, so the click alone never submits. Re-sync
+        // Quill from the DOM draft, focus, fire input/change,
+        // then the same send-button click as every seat.
+        // Non-Gemini send keeps the previous click text.
+        val send = if (spec.gemini) {
+            "(() => { $pre const ce = wcComposer() || wcAnyComposer(); " +
+                "if (ce) { const host = ce.closest ? ce.closest('rich-textarea') : null; " +
+                "if (wcText(ce).length > 0) { try { " +
+                "const quill = ce.__quill || (host && host.__quill); " +
+                "if (quill && typeof quill.getText === 'function' && " +
+                "typeof quill.setText === 'function' && " +
+                "wcNorm(quill.getText()) !== wcText(ce)) " +
+                "quill.setText(wcText(ce) + '\\n', 'user'); } catch (e) {} } " +
+                "ce.focus(); " +
+                "try { ce.dispatchEvent(new InputEvent('input', {bubbles: true})); } catch (e) {} " +
+                "if (host) { try { host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} } } " +
+                "const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+        } else {
+            "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+        }
+        // Gemini-only enter (346): any-size composer plus the
+        // full keydown/keypress/keyup sequence with legacy
+        // keyCode/which pinned to 13 (Quill/Angular handlers
+        // key off different fields). Non-Gemini enter keeps
+        // the previous single-keydown text.
+        val enter = if (spec.gemini) {
+            "(() => { $pre const ce = wcComposer() || wcAnyComposer(); " +
+                "if (!ce) return 'no-composer'; ce.focus(); " +
+                "['keydown', 'keypress', 'keyup'].forEach(function (t) { " +
+                "var ev = new KeyboardEvent(t, {key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}); " +
+                "try { Object.defineProperty(ev, 'keyCode', {value: 13}); } catch (e) {} " +
+                "try { Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} " +
+                "ce.dispatchEvent(ev); }); return 'enter'; })()"
+        } else {
+            "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
+        }
+        // confirmAnyComposer opt-in (Doubao/Gemini): a
+        // zero-size composer still proves present/empty.
+        // Non-opt-in confirm keeps wcComposer() only.
+        val confirmCe = if (spec.confirmAnyComposer) {
+            "wcComposer() || wcAnyComposer()"
+        } else {
+            "wcComposer()"
+        }
+        val confirm = "(() => { $pre const ce = $confirmCe; return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
         val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)

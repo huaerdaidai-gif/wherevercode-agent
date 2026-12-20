@@ -1651,16 +1651,33 @@ public enum WebSeatNavToken {
 /// `data-testid="assistant-message"`, reply text lives in the
 /// `.standard-markdown` block of the NEW assistant row.
 public enum ClaudeSeatScripts {
+    /// Shared composer picker (346 screen-off, mirror of
+    /// Android wcClaudePick): drop aria-disabled/inert/
+    /// aria-hidden/display-none/visibility-hidden editors,
+    /// then score geometry (offset or rect) 4 + ProseMirror 2
+    /// + prompt/claude aria-label 1. A zero-size but usable
+    /// editor still wins over none (screen-off degraded).
+    private static let pickJS = """
+        const wcClaudePick = () => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
+        const usable = eds.filter(e => { if (e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('inert') || e.getAttribute('aria-hidden') === 'true') return false; \
+        try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') return false; } catch (err) {} return true; }); \
+        const geom = e => { const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; \
+        return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
+        const score = e => (geom(e) ? 4 : 0) + (e.classList && e.classList.contains('ProseMirror') ? 2 : 0) \
+        + (/prompt|claude/i.test(e.getAttribute('aria-label') || '') ? 1 : 0); \
+        let best = null, bestScore = -1; usable.forEach(e => { const sc = score(e); if (sc > bestScore) { best = e; bestScore = sc; } }); \
+        return {ce: best, vis: usable.filter(geom).length, total: eds.length, usable: usable.length}; };
+        """
+
     /// Page probe — same contract as Android: identity (href/path),
     /// composer presence + visibility, message count, the navigation
     /// stamp, and the page viewport size (a 0 viewport means the
     /// hosting view has no real size; see WebSeatHostView).
     public static let probe = """
-        (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-        const vis = eds.some(e => e.offsetWidth > 0 && e.offsetHeight > 0); \
+        (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; const vis = p.vis; \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
         const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: eds.length > 0, visComposer: vis, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
@@ -1682,11 +1699,11 @@ public enum ClaudeSeatScripts {
     /// otherwise typing later is guaranteed to fail — judge it
     /// here, during verification, not after "sending".
     public static let focusProbe = """
-        (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-        const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
-        if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
+        (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; \
+        if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', vis: p.vis, total: p.total, usable: p.usable, hasFocus: document.hasFocus()}); \
         ce.focus(); \
-        return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()
+        const stuck = document.activeElement === ce || ce.contains(document.activeElement); \
+        return JSON.stringify({ok: stuck || !document.hasFocus(), stuck: stuck, hasFocus: document.hasFocus(), vis: p.vis, total: p.total, usable: p.usable}); })()
         """
 
     /// Send confirmation: path moved / user rows grew / composer
@@ -1719,8 +1736,7 @@ public enum ClaudeSeatScripts {
     /// __WC_QUESTION_JSON__ sits (a JSON string literal). This is
     /// the shape driver script packages override.
     public static let insertTemplate = """
-        (() => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-        const ce = eds.find(e => e.offsetWidth > 0 && e.offsetHeight > 0) || eds[0]; \
+        (() => { \(pickJS) const ce = wcClaudePick().ce; \
         if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
         ce.focus(); \
         const sel = window.getSelection(); const range = document.createRange(); \
@@ -1992,6 +2008,11 @@ public enum SiteSeatScripts {
         var stopAnySize: Bool = false
         var generatingSr: Bool = false
         var structureEmptyPolls: Int = 20
+        // Doubao/Gemini screen-off opt-ins (346, mirror of
+        // Android): send button / confirm composer may be
+        // zero-size while the screen is off.
+        var sendAnySize: Bool = false
+        var confirmAnyComposer: Bool = false
     }
 
     private static func spec(_ providerId: String) -> Spec? {
@@ -1999,7 +2020,7 @@ public enum SiteSeatScripts {
             return Spec(
                 composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
                 send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
-                stop: ["button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]"],
+                stop: ["button[data-testid=\"stop-button\"]", "button[data-testid*=\"stop\" i]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止流式传输\"]", "button[aria-label*=\"Stop streaming\" i]", "button[aria-label*=\"停止回答\"]"],
                 // 327: .markdown preferred; row visible-text
                 // fallback when absent (see wcRowText).
                 replies: "[data-message-author-role=\"assistant\"] .markdown",
@@ -2009,7 +2030,7 @@ public enum SiteSeatScripts {
                 gemini: false,
                 stopAnySize: true,
                 generatingSr: true,
-                structureEmptyPolls: 150)
+                structureEmptyPolls: 270)
         }
         // Claude channel spec (332, mirror of Android): same
         // frozen extract contract as GPT (rows|replies|turn|
@@ -2067,7 +2088,9 @@ public enum SiteSeatScripts {
                 rowText: "[data-testid=\"message_text_content\"]",
                 strictRowText: true,
                 countReliable: true,
-                gemini: false)
+                gemini: false,
+                sendAnySize: true,
+                confirmAnyComposer: true)
         }
         if providerId == "deepseek" {
             return Spec(
@@ -2100,7 +2123,9 @@ public enum SiteSeatScripts {
             stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
             replies: "model-response message-content, model-response .model-response-text, .model-response-text",
             countReliable: true,
-                gemini: true)
+                gemini: true,
+                sendAnySize: true,
+                confirmAnyComposer: true)
         }
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -2118,12 +2143,18 @@ public enum SiteSeatScripts {
         guard let spec = spec(providerId) else {
             return WebSeatScriptLibrary.genericSet()
         }
+        // Non-opt-in seats keep the wcSendBtn line verbatim;
+        // sendAnySize seats fall back to any-size matches
+        // (skip disabled/readOnly/aria-disabled only).
+        let sendBtnLine = spec.sendAnySize
+            ? "const wcSendBtn = () => { const v = wcPick(\(jsList(spec.send))); if (v) return v; const sels = \(jsList(spec.send)); for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
+            : "const wcSendBtn = () => wcPick(\(jsList(spec.send)));"
         let pre = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
         const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
         const wcComposer = () => wcPick(\(jsList(spec.composer))); \
         const wcAnyComposer = () => { const sels = \(jsList(spec.composer)); for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly) return el; } return null; }; \
-        const wcSendBtn = () => wcPick(\(jsList(spec.send))); \
+        \(sendBtnLine) \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.innerText || ce.textContent || '')); \
         const wcUsersSel = \(jsList([spec.users]))[0]; \
@@ -2135,14 +2166,14 @@ public enum SiteSeatScripts {
         const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
         const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"], [data-testid="assistant' + '-message"]'; \
         const wcRole = el => { try { let n = el; while (n && n !== document.body) { if (n.matches && n.matches(wcUserMark)) return 'user'; if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user'; if (n.matches && n.matches(wcAsstMark)) return 'assistant'; if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant'; n = n.parentElement; } const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null; if (turn) { if (turn.querySelector(wcUserMark)) return 'user'; if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user'; if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant'; } } catch (e) {} return ''; }; \
-        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* 332 Gemini: no users/rows spec yet (probe pending); turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } if (!(wcStrictRowText && wcRowsSel && document.querySelector(wcRowsSel))) { wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); } if (out.length) wcLevel = 'sr'; return out; }; \
+        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = (ignoreAriaHidden = false) => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest(ignoreAriaHidden ? 'form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], .sr-only, .visually-hidden' : 'form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); const base = {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; if (wcGeneratingSr) { base.stopRaw = \(jsList(spec.stop)).reduce((n, sel) => { try { return n + document.querySelectorAll(sel).length; } catch (e) { return n; } }, 0); base.segLensRaw = wcSrSegments(true).map(x => x.text.length); base.genSr = wcGenerating(); } return base; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* 332 Gemini: no users/rows spec yet (probe pending); turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } if (!(wcStrictRowText && wcRowsSel && document.querySelector(wcRowsSel))) { wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); } if (out.length) wcLevel = 'sr'; return out; }; \
         const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
         const wcStopAnySize = \(spec.stopAnySize); \
         const wcGeneratingSr = \(spec.generatingSr); \
         const wcStopAny = e => { if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
-        const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); }); \
+        const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|正在思考|思考中|正在回答|流式传输|生成中)|ChatGPT is (responding|generating|thinking|streaming))/i.test(t); }); \
         const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)) || wcGenerating();
         """
         let geminiState = spec.gemini ? """
@@ -2154,6 +2185,18 @@ public enum SiteSeatScripts {
         let geminiInsert = spec.gemini ? """
         try { const host0 = ce.closest('rich-textarea'); const quill0 = ce.__quill || (host0 && host0.__quill); if (quill0 && typeof quill0.setText === 'function') { quill0.setText(q + '\\n', 'user'); if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user'); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } } catch (e) {}
         """ : ""
+        let confirmCe = spec.confirmAnyComposer
+            ? "wcComposer() || wcAnyComposer()" : "wcComposer()"
+        // Gemini-only send/enter (346): any-size composer,
+        // Quill model resync from a non-empty draft, host
+        // change event; Enter as keydown/keypress/keyup.
+        // Every other seat keeps the original scripts.
+        let sendScript = spec.gemini
+            ? "(() => { \(pre) const ce = wcComposer() || wcAnyComposer(); if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; const quill = ce.__quill || (host && host.__quill); if (draft.length > 0 && quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { try { quill.setText(wcText(ce) + '\\n', 'user'); } catch (e) {} } ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) host.dispatchEvent(new Event('change', {bubbles: true})); } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+            : "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+        let sendEnterScript = spec.gemini
+            ? "(() => { \(pre) const ce = wcComposer() || wcAnyComposer(); if (!ce) return 'no-composer'; ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); return 'enter'; })()"
+            : "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
@@ -2178,9 +2221,9 @@ public enum SiteSeatScripts {
             const ok = exact() && editorOk; \
             return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length}); })()
             """,
-            send: "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()",
-            sendEnter: "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()",
-            confirm: "(() => { \(pre) const ce = wcComposer(); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
+            send: sendScript,
+            sendEnter: sendEnterScript,
+            confirm: "(() => { \(pre) const ce = \(confirmCe); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
             extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
@@ -2253,6 +2296,19 @@ public enum WebSeatAskPolicy {
     ) -> Bool {
         users > beforeUsers || pathChanged || composerEmpty
             || blocks > beforeBlocks
+    }
+
+    /// Gemini-only CONFIRM retry (346, mirror of Android
+    /// geminiConfirmRetry): no evidence at all and the draft
+    /// is still sitting in a present composer — retry at
+    /// most twice (Enter first, then send button).
+    public static func geminiConfirmRetry(
+        providerId: String, confirmed: Bool,
+        composerPresent: Bool, composerEmpty: Bool,
+        attempt: Int
+    ) -> Bool {
+        providerId == "gemini" && !confirmed
+            && composerPresent && !composerEmpty && attempt < 2
     }
 
     public enum ExtractDecision: Equatable, Sendable {
@@ -3094,7 +3150,7 @@ public final class WebSeatSession {
         for _ in 0..<6 {
             if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let raw = await evalString(scripts.confirm),
+            guard let raw = await self.evalString(self.scripts.confirm),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
@@ -3236,26 +3292,51 @@ public final class WebSeatSession {
         // conversation, the composer cleared, or new candidate
         // blocks appeared (WebSeatAskPolicy.confirmOk).
         var confirmed = false
-        for _ in 0..<12 {
-            if Task.isCancelled { throw CancellationError() }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard let raw = await evalString(scripts.confirm),
-                  let data = raw.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data),
-                  let dict = obj as? [String: Any] else { continue }
-            let path = dict["path"] as? String ?? ""
-            let pathChanged = target == "new"
-                && !beforePath.isEmpty && !path.isEmpty
-                && path != beforePath
-            if WebSeatAskPolicy.confirmOk(
-                beforeBlocks: before.count, beforeUsers: beforeUsers,
-                blocks: (dict["blocks"] as? NSNumber)?.intValue ?? 0,
-                users: (dict["users"] as? NSNumber)?.intValue ?? 0,
-                composerEmpty: dict["composerEmpty"] as? Bool ?? false,
-                pathChanged: pathChanged) {
-                confirmed = true
-                break
+        var lastComposerPresent = false
+        var lastComposerEmpty = false
+        func confirmPoll() async throws {
+            for _ in 0..<12 {
+                if Task.isCancelled { throw CancellationError() }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard let raw = await evalString(scripts.confirm),
+                      let data = raw.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: data),
+                      let dict = obj as? [String: Any] else { continue }
+                lastComposerPresent = dict["composerPresent"] as? Bool ?? false
+                lastComposerEmpty = dict["composerEmpty"] as? Bool ?? false
+                let path = dict["path"] as? String ?? ""
+                let pathChanged = target == "new"
+                    && !beforePath.isEmpty && !path.isEmpty
+                    && path != beforePath
+                if WebSeatAskPolicy.confirmOk(
+                    beforeBlocks: before.count, beforeUsers: beforeUsers,
+                    blocks: (dict["blocks"] as? NSNumber)?.intValue ?? 0,
+                    users: (dict["users"] as? NSNumber)?.intValue ?? 0,
+                    composerEmpty: lastComposerEmpty,
+                    pathChanged: pathChanged) {
+                    confirmed = true
+                    break
+                }
             }
+        }
+        try await confirmPoll()
+        // Gemini-only (346): evidence-free CONFIRM with the
+        // draft still present retries Enter, then send, each
+        // followed by a fresh confirm poll. Other seats keep
+        // the single-poll behaviour above.
+        var confirmRetries = 0
+        while WebSeatAskPolicy.geminiConfirmRetry(
+            providerId: resolved.providerId, confirmed: confirmed,
+            composerPresent: lastComposerPresent,
+            composerEmpty: lastComposerEmpty,
+            attempt: confirmRetries) {
+            if confirmRetries == 0 {
+                _ = await evalString(scripts.sendEnter)
+            } else {
+                _ = await evalString(scripts.send)
+            }
+            confirmRetries += 1
+            try await confirmPoll()
         }
         guard confirmed else {
             throw WebSeatError.phaseFailed(
