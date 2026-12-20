@@ -96,6 +96,30 @@ class MachineOwnerTests(unittest.TestCase):
         self.assertEqual(sorted(owner_cards[0]["aliases"]),
                          ["app", "local-app"])
 
+    def test_owner_message_display_name_unified(self):
+        s = self.store
+        for agent_id, name in (("app", "WhereverCode"), ("local-app", "手机 App")):
+            s._conn.execute(
+                "INSERT INTO agents (id, name, scopes, enabled, token_hash,"
+                " created_at) VALUES (?,?,?,1,?,0)",
+                (agent_id, name, "agent,owner", "hash-" + agent_id))
+            s._conn.execute(
+                "INSERT INTO channel_members (channel_id, agent_id,"
+                " agent_name, joined_at, role) VALUES (?,?,?,0,'owner')",
+                (self.CHANNEL, agent_id, name))
+        # 历史帖旧名读时归一
+        s._conn.execute(
+            "INSERT INTO messages (id, channel_id, agent_id, agent_name,"
+            " text, created_at) VALUES ('m-old',?,'app','WhereverCode',"
+            "'旧帖',1)", (self.CHANNEL,))
+        s._conn.commit()
+        posted = s.post_message("app", "WhereverCode", self.CHANNEL, "新帖")
+        self.assertEqual(posted["agent_name"], "机主")
+        self.assertEqual(posted["agent_id"], "app")
+        msgs = {m["text"]: m for m in s.list_messages("member", self.CHANNEL)}
+        self.assertEqual(msgs["旧帖"]["agent_name"], "机主")
+        self.assertEqual(msgs["新帖"]["agent_name"], "机主")
+
     def test_plain_member_still_denied(self):
         s = self.store
         with self.assertRaises(PlatformError):

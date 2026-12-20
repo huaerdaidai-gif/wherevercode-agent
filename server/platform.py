@@ -8568,6 +8568,11 @@ class Store:
         # sent it, so claim completion and membership dedupe across
         # legs instead of resurrecting the alias identity.
         agent_id = self.resolve_seat_id(agent_id)
+        if agent_id in MACHINE_OWNER_SEAT_IDS:
+            # 机主显示名统一「机主」（Funk 2026-12-20 定）：席位原名
+            # WhereverCode 与双端本地乐观消息「机主」不一致会看起来
+            # 像两个身份。id 不变，mentions/触发不受影响。
+            agent_name = MACHINE_OWNER_DISPLAY_NAME
         text = _text(text, "text", CHANNEL_MAX_TEXT_CHARS)
         if attachment_ref is not None:
             if not isinstance(attachment_ref, str):
@@ -8835,6 +8840,9 @@ class Store:
 
     def _msg_public(self, row, viewer_id=None):
         d = dict(row)
+        if d.get("agent_id") in MACHINE_OWNER_SEAT_IDS:
+            # 历史帖存的旧显示名读时归一「机主」，与新帖/双端一致。
+            d["agent_name"] = MACHINE_OWNER_DISPLAY_NAME
         if d.get("source") is None:  # 普通消息保持原有 JSON 形状
             d.pop("source", None)
         if d.get("mentions_all"):  # 仅广播消息带字段；普通消息 JSON 形状不变
