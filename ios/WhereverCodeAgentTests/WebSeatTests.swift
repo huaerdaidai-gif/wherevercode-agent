@@ -444,6 +444,9 @@ final class WebSeatTests: XCTestCase {
         // Bounds-read failure: NaN/negative/infinite read
         // -1, huge clamps, resolveSize falls through a
         // NaN host to the real screen size.
+        // Claude B1: a real zero reads 0, not -1.
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(0), 0)
         XCTAssertEqual(
             WebSeatGeometryPolicy.diagCount(.nan), -1)
         XCTAssertEqual(

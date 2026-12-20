@@ -48,6 +48,12 @@ import wherevercode.agent.core.webseat.WebSeatWebViewHost
  * App 自己的界面盖在上面，用户看不见它、不受它触摸影响。
  */
 class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
+    // One pending global-layout rescue per view: repeated
+    // probes screen-off (no global layout firing) must
+    // not accumulate listeners (Claude non-blocking).
+    private val pendingGlobalLayout: MutableSet<android.view.View> =
+        java.util.Collections.newSetFromMap(
+            java.util.WeakHashMap())
     private val container: FrameLayout by lazy {
         FrameLayout(activity).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -174,9 +180,13 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         // layout pass (GPT B2 device-shape test: explicit
         // pixel params were re-zeroed by the following
         // traversal while measured size stayed real).
-        // Sized container: MATCH_PARENT tracks it. Zero
-        // container: explicit size, since MATCH_PARENT
-        // against zero is how the seat ended up 0x0.
+        // Claude B3 comment alignment: the container
+        // branch above already stretched a zero parent to
+        // w x h, so with any parent present this takes
+        // MATCH_PARENT and tracks the container (resize
+        // included); the explicit-size else is reachable
+        // only when parent == null (detached view), where
+        // MATCH_PARENT has nothing to track.
         webView.layoutParams =
             if (parent != null &&
                 !WebSeatGeometryPolicy.needsRecovery(
@@ -219,12 +229,14 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         // once if that happens; the listener removes
         // itself first, so it cannot loop.
         val observer = webView.viewTreeObserver
-        if (observer.isAlive) {
+        if (observer.isAlive &&
+            pendingGlobalLayout.add(webView)) {
             lateinit var listener:
                 android.view.ViewTreeObserver
                     .OnGlobalLayoutListener
             listener = android.view.ViewTreeObserver
                 .OnGlobalLayoutListener {
+                    pendingGlobalLayout.remove(webView)
                     if (observer.isAlive) {
                         observer
                             .removeOnGlobalLayoutListener(

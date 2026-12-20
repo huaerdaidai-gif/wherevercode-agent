@@ -104,6 +104,74 @@ class WebSeatHostGeometryTest {
             view.width > 10 && view.height > 10)
     }
 
+    @Test
+    fun zeroContainerRecoveryTracksResize() {
+        val activity = Robolectric.buildActivity(Activity::class.java)
+            .create().start().resume().visible().get()
+        val host = WebSeatHost(activity)
+        val container = FrameLayout(activity)
+        val view = View(activity)
+        container.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+        activity.setContentView(container)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // The 352 shape: container and seat both 0x0.
+        container.layout(0, 0, 0, 0)
+        view.layout(0, 0, 0, 0)
+        assertEquals(0, container.width)
+        assertEquals(0, view.width)
+        host.ensureViewGeometry(view, force = false)
+        assertTrue(
+            "container=" + container.width + "x" +
+                container.height + " view=" + view.width +
+                "x" + view.height,
+            container.width > 0 && container.height > 0 &&
+                view.width > 0 && view.height > 0)
+        // Counterfactual (Claude B3): MATCH_PARENT, not
+        // explicit pixels — explicit params fail here
+        // and stay stale across the resize below.
+        assertEquals(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            view.layoutParams.width)
+        assertEquals(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            view.layoutParams.height)
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                800, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(
+                1700, View.MeasureSpec.EXACTLY))
+        container.layout(0, 0, 800, 1700)
+        assertEquals(800, view.width)
+        assertEquals(1700, view.height)
+
+        // Global-layout rescue, window-attached so it
+        // really fires: params pinned 0x0 so no system
+        // pass can be what restores the actual frame.
+        host.ensureViewGeometry(view, force = true)
+        view.layoutParams = FrameLayout.LayoutParams(0, 0)
+        view.layout(0, 0, 0, 0)
+        view.viewTreeObserver.dispatchOnGlobalLayout()
+        assertTrue(
+            "global-layout rescue actual=" + view.width +
+                "x" + view.height,
+            view.width > 0 && view.height > 0)
+
+        // Post rescue, same isolation via the main looper.
+        host.ensureViewGeometry(view, force = true)
+        view.layoutParams = FrameLayout.LayoutParams(0, 0)
+        view.layout(0, 0, 0, 0)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(
+            "post rescue actual=" + view.width + "x" +
+                view.height,
+            view.width > 0 && view.height > 0)
+    }
+
     /** Drive the container through a full
      * measure/layout pass at its real size. */
     private fun nextLayoutPass(container: ViewGroup) {

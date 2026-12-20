@@ -1386,8 +1386,12 @@ public enum WebSeatGeometryPolicy {
     /// Bounds-read failure guard for diagnostics: NaN or
     /// non-finite reads -1, negatives clamp to -1, huge
     /// values clamp instead of trapping Int(Double).
+    /// A real 0 reads 0 (Claude B1): zero is the exact
+    /// geometry signal the four-layer diag exists to
+    /// report, and must not merge with unreadable (-1),
+    /// matching Android geometryCounts.
     public static func diagCount(_ value: Double) -> Int {
-        guard value.isFinite, value > 0 else { return -1 }
+        guard value.isFinite, value >= 0 else { return -1 }
         return Int(min(value, 100_000))
     }
 }
@@ -3647,6 +3651,36 @@ public final class WebSeatSession {
     /// and inner, counts only) for tests/diagnostics.
     public private(set) var lastGeometryDiag: String?
 
+    /// Four-layer geometry diagnostic, same 7 keys as
+    /// Android HEALTH_RESULT geometry counts (Claude B2):
+    /// webview, container, attached, display — counts
+    /// only, real zeros reported as 0. Every iOS HEALTH
+    /// event detail carries this, not only recovery, so
+    /// probe-nil and inner-nonzero-soft gates still show
+    /// which layer is zero.
+    public func geometryDiagDetail() -> String {
+        #if os(iOS)
+        let host: CGSize =
+            webView.superview?.bounds.size ?? .zero
+        let screen: CGSize = UIScreen.main.bounds.size
+        #else
+        let host: CGSize =
+            webView.superview?.frame.size ?? .zero
+        let screen: CGSize = .zero
+        #endif
+        let dc = WebSeatGeometryPolicy.diagCount
+        let attached =
+            (webView.superview != nil
+                || webView.window != nil) ? 1 : 0
+        return "webview_w=\(dc(webView.bounds.width)) "
+            + "webview_h=\(dc(webView.bounds.height)) "
+            + "container_w=\(dc(host.width)) "
+            + "container_h=\(dc(host.height)) "
+            + "attached=\(attached) "
+            + "display_w=\(dc(screen.width)) "
+            + "display_h=\(dc(screen.height))"
+    }
+
     /// 353 B3: recover geometry when the probe reports a
     /// (real-device screen-off NOT_RUN; no pass claimed)
     /// zero page viewport. Size from real host/window/
@@ -3680,17 +3714,7 @@ public final class WebSeatSession {
         // HEALTH_RESULT geometry counts (353): webview,
         // container, attached, display — counts only.
         func layerDiag() -> String {
-            let dc = WebSeatGeometryPolicy.diagCount
-            let attached =
-                (webView.superview != nil
-                    || webView.window != nil) ? 1 : 0
-            return "webview_w=\(dc(webView.bounds.width)) "
-                + "webview_h=\(dc(webView.bounds.height)) "
-                + "container_w=\(dc(host.width)) "
-                + "container_h=\(dc(host.height)) "
-                + "attached=\(attached) "
-                + "display_w=\(dc(screen.width)) "
-                + "display_h=\(dc(screen.height))"
+            geometryDiagDetail()
         }
         guard let size = WebSeatGeometryPolicy.resolveSize(
             hostWidth: host.width, hostHeight: host.height,

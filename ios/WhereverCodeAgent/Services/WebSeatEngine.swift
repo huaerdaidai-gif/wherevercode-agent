@@ -929,7 +929,7 @@ public final class WebSeatEngine: ObservableObject {
         recordDiag(seat, phase: "HEALTH", event: "health",
             status: ok ? "OK" : "FAILED",
             outcome: ok ? "probe_login_ok" : "probe_login_fail",
-            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) composer_enabled=\(st?.composerEnabled == true ? 1 : 0) login_form=\(st?.loginForm == true ? 1 : 0) challenge=\(st?.challenge == true ? 1 : 0) login_state=\(session.lastLoginState == .loggedIn ? 1 : session.lastLoginState == .loggedOut ? 2 : session.lastLoginState == .unknown ? 3 : -1) login_reason=\(session.lastLoginReasonCode) inner_w=\(st?.innerWidth ?? -1) inner_h=\(st?.innerHeight ?? -1)")
+            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) composer_enabled=\(st?.composerEnabled == true ? 1 : 0) login_form=\(st?.loginForm == true ? 1 : 0) challenge=\(st?.challenge == true ? 1 : 0) login_state=\(session.lastLoginState == .loggedIn ? 1 : session.lastLoginState == .loggedOut ? 2 : session.lastLoginState == .unknown ? 3 : -1) login_reason=\(session.lastLoginReasonCode) inner_w=\(st?.innerWidth ?? -1) inner_h=\(st?.innerHeight ?? -1) " + session.geometryDiagDetail())
     }
 
     /// Record one engine-level diagnostic event (claim /
@@ -1371,7 +1371,8 @@ public final class WebSeatEngine: ObservableObject {
             recordDiag(seat, channelId: channelId,
                        messageId: message.id, phase: "HEALTH",
                        event: "health", status: "SKIPPED",
-                       outcome: "unverified_skip")
+                       outcome: "unverified_skip",
+                       detail: seatSession.geometryDiagDetail())
             return true
         }
 
@@ -1382,8 +1383,11 @@ public final class WebSeatEngine: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             health = await seatSession.healthGate()
         }
-        if seat.effectiveProviderId.lowercased() == "claude" {
-            // 351 diagnosis only, no behaviour change.
+        do {
+            // 351/353 diagnosis only, no behaviour change.
+            // Claude B2: every seat, every HEALTH detail
+            // carries the four-layer geometry keys, same
+            // as Android HEALTH_RESULT.
             let st = seatSession.lastProbe
             recordDiag(seat, channelId: channelId,
                 messageId: message.id, phase: "HEALTH",
@@ -1391,13 +1395,23 @@ public final class WebSeatEngine: ObservableObject {
                 status: health == .ok ? "OK" : "FAILED",
                 outcome: health == .ok ? "health_ok"
                     : (health == .hardLogin ? "health_hard_login" : "health_soft"),
-                detail: "probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1")
+                detail: "probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1 " + seatSession.geometryDiagDetail())
         }
         if health != .ok {
             if health == .soft {
                 let rounds = (runtime.softRounds[message.id] ?? 0) + 1
                 runtime.softRounds[message.id] = rounds
-                if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry { return false }
+                if SoftRetryPolicy.decide(roundsSoFar: rounds) == .retry {
+                    // Claude B2: same tag as Android.
+                    recordDiag(seat, channelId: channelId,
+                        messageId: message.id, phase: "HEALTH",
+                        event: "health", status: "SOFT",
+                        outcome: "health_soft_retry",
+                        detail: "tag=health_soft_retry "
+                            + "round=\(rounds)/\(SoftRetryPolicy.maxRounds) "
+                            + seatSession.geometryDiagDetail())
+                    return false
+                }
             }
             _ = try? await transport.claimMessage(
                 channelID: channelId, messageID: message.id,
@@ -1408,7 +1422,8 @@ public final class WebSeatEngine: ObservableObject {
                        messageId: message.id, phase: "HEALTH",
                        event: "health", status: "FAILED",
                        outcome: health == .hardLogin
-                           ? "health_hard_login" : "health_soft")
+                           ? "health_hard_login" : "health_soft",
+                       detail: seatSession.geometryDiagDetail())
             return true
         }
 
