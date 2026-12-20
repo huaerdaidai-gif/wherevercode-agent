@@ -385,7 +385,16 @@ final class WebSeatTests: XCTestCase {
             c("https://chatgpt.com/", vis: false, send: false), .ok)
         XCTAssertEqual(
             c("https://chatgpt.com/", composer: false, vis: false), .soft)
-        XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .hardBlocked)
+        // 353: zero viewport + same-site composer is soft;
+        // true logout/region stay hard even at 0x0.
+        XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .soft)
+        XCTAssertEqual(
+            c("https://gemini.google.com/app", w: 0, h: 844), .soft)
+        XCTAssertEqual(
+            c("https://chatgpt.com/auth/login", w: 0, h: 0), .hardLogin)
+        XCTAssertEqual(
+            c("https://chatgpt.com/app-unavailable-in-region",
+              w: 0, h: 0), .hardBlocked)
         XCTAssertEqual(c("https://example.com/", same: false), .soft)
         // Site probes report send presence; generic does not.
         XCTAssertTrue(

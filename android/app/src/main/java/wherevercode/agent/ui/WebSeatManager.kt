@@ -30,6 +30,7 @@ import wherevercode.agent.R
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.webseat.WebSeatCustomSite
 import wherevercode.agent.core.webseat.WebSeatEngine
+import wherevercode.agent.core.webseat.WebSeatGeometryPolicy
 import wherevercode.agent.core.webseat.WebSeatRecord
 import wherevercode.agent.core.webseat.WebSeatPresets
 import wherevercode.agent.core.webseat.WebSeatSite
@@ -86,10 +87,43 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ),
         )
+        // 353: layout may not have run yet (install restart);
+        // recover geometry now and again on the next frame.
+        ensureGeometry(webView)
+        webView.post { ensureGeometry(webView) }
     }
 
     override fun detach(webView: WebView) {
         (webView.parent as? ViewGroup)?.removeView(webView)
+    }
+
+    override fun ensureGeometry(webView: WebView) {
+        if (!WebSeatGeometryPolicy.needsRecovery(
+                webView.width, webView.height)) return
+        val parent = webView.parent as? ViewGroup
+        val dm = activity.resources.displayMetrics
+        val (w, h) = WebSeatGeometryPolicy.resolveSize(
+            parent?.width ?: 0, parent?.height ?: 0,
+            dm.widthPixels, dm.heightPixels)
+        // Container first: MATCH_PARENT against an unlaid-out
+        // decorView is how the seat ended up 0x0.
+        if (parent != null &&
+            WebSeatGeometryPolicy.needsRecovery(
+                parent.width, parent.height)) {
+            parent.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    w, android.view.View.MeasureSpec.EXACTLY),
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    h, android.view.View.MeasureSpec.EXACTLY))
+            parent.layout(0, 0, w, h)
+        }
+        webView.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(
+                w, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(
+                h, android.view.View.MeasureSpec.EXACTLY))
+        webView.layout(0, 0, w, h)
+        webView.requestLayout()
     }
 }
 

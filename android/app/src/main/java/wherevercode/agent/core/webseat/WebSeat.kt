@@ -906,11 +906,52 @@ object WebSeatHealthPolicy {
             return Health.SOFT
         }
         if (!composer) return Health.SOFT
+        // 353: zero viewport is a layout state, not proof of
+        // logout/blocking. Fresh install restart + screen-off
+        // left every seat at inner 0x0 with same-site composer
+        // present, and HARD_BLOCKED skipped all four before
+        // claim (352 device run) while the Claude path already
+        // treats zero viewport as SOFT. SOFT retries while
+        // geometry recovery (host ensureGeometry on wake)
+        // re-lays-out the WebView; login/region above stay
+        // hard, so a truly logged-out seat still yields.
         if (innerWidth <= 0 || innerHeight <= 0) {
-            return Health.HARD_BLOCKED
+            return Health.SOFT
         }
         return Health.OK
     }
+}
+
+/**
+ * 353 background WebView geometry fallback: a MATCH_PARENT
+ * seat in the decorView host can still measure 0x0 after an
+ * install restart / screen-off if no layout pass ran, and
+ * the page then reports innerWidth/innerHeight 0. Prefer the
+ * parent's real size, else the display size, else a phone
+ * default — never zero, so the host can force one
+ * measure/layout pass on wake.
+ */
+object WebSeatGeometryPolicy {
+    const val FALLBACK_WIDTH = 1080
+    const val FALLBACK_HEIGHT = 1920
+    fun resolveSize(
+        parentWidth: Int, parentHeight: Int,
+        displayWidth: Int, displayHeight: Int,
+    ): Pair<Int, Int> {
+        val w = when {
+            parentWidth > 0 -> parentWidth
+            displayWidth > 0 -> displayWidth
+            else -> FALLBACK_WIDTH
+        }
+        val h = when {
+            parentHeight > 0 -> parentHeight
+            displayHeight > 0 -> displayHeight
+            else -> FALLBACK_HEIGHT
+        }
+        return w to h
+    }
+    fun needsRecovery(width: Int, height: Int): Boolean =
+        width <= 0 || height <= 0
 }
 
 /**

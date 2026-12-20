@@ -156,10 +156,37 @@ class WebSeatGateTest {
             c("https://chatgpt.com/", vis = false, send = false))
         assertEquals(WebSeatHealthPolicy.Health.SOFT,
             c("https://chatgpt.com/", composer = false, vis = false))
-        assertEquals(WebSeatHealthPolicy.Health.HARD_BLOCKED,
+        // 353: zero viewport + same-site composer is SOFT
+        // (layout state, geometry recovery on wake), never a
+        // hard block; true logout/region stay hard even at 0x0.
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
             c("https://chatgpt.com/", w = 0, h = 0))
         assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            c("https://gemini.google.com/app", w = 0, h = 844))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            c("https://chatgpt.com/auth/login", w = 0, h = 0))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_BLOCKED,
+            c("https://chatgpt.com/app-unavailable-in-region",
+                w = 0, h = 0))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
             c("https://example.com/", same = false))
+    }
+
+    @Test
+    fun geometryFallbackNeverZero() {
+        assertEquals(800 to 600,
+            WebSeatGeometryPolicy.resolveSize(800, 600, 1080, 1920))
+        assertEquals(1080 to 1920,
+            WebSeatGeometryPolicy.resolveSize(0, 0, 1080, 1920))
+        assertEquals(
+            WebSeatGeometryPolicy.FALLBACK_WIDTH to
+                WebSeatGeometryPolicy.FALLBACK_HEIGHT,
+            WebSeatGeometryPolicy.resolveSize(0, 0, 0, 0))
+        assertEquals(1080 to 600,
+            WebSeatGeometryPolicy.resolveSize(0, 600, 1080, 1920))
+        assertTrue(WebSeatGeometryPolicy.needsRecovery(0, 844))
+        assertTrue(WebSeatGeometryPolicy.needsRecovery(390, 0))
+        assertFalse(WebSeatGeometryPolicy.needsRecovery(390, 844))
     }
 
     @Test

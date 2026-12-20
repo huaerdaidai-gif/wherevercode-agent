@@ -1318,7 +1318,10 @@ public enum WebSeatHealthPolicy {
         if h.contains("app-unavailable-in-region") { return .hardBlocked }
         if h.isEmpty || h == "about:blank" || !sameSite { return .soft }
         if !composer { return .soft }
-        if innerWidth <= 0 || innerHeight <= 0 { return .hardBlocked }
+        // 353 mirror Android: zero viewport is a layout
+        // state, not logout/blocking proof — soft retry
+        // while geometry recovers; login/region stay hard.
+        if innerWidth <= 0 || innerHeight <= 0 { return .soft }
         return .ok
     }
 }
@@ -3572,9 +3575,14 @@ public final class WebSeatSession {
     /// message and answer with a failure. ok = site reachable,
     /// logged in, viewport has a real size; soft = transient
     /// (page not loaded yet, probe unanswered) — the caller waits
-    /// briefly and re-checks; hard* = login page / region-blocked
-    /// page / zero viewport — yield immediately.
+    /// briefly and re-checks (zero viewport included, 353);
+    /// hard* = login page / region-blocked page — yield.
     public func healthGate() async -> Health {
+        // 353 mirror Android geometry recovery: never probe
+        // a zero-bounds web view (inner 0x0 health-gate kill).
+        if webView.bounds.width <= 0 || webView.bounds.height <= 0 {
+            webView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        }
         // B1: diagnostics after this gate must describe THIS
         // gate's probe, never an older snapshot.
         lastProbe = nil
@@ -3619,8 +3627,8 @@ public final class WebSeatSession {
     /// Health gate for a generic-driver seat: same host as the
     /// site's entry URL, a composer present, a real viewport, and
     /// no login bounce. Anything else is soft (page still
-    /// loading / navigated away) except the login bounce and the
-    /// zero viewport, which are hard.
+    /// loading / navigated away / zero viewport, 353) except
+    /// the login bounce and region block, which are hard.
     private func genericHealthGate() async -> Health {
         guard var st = await probe() else { return .soft }
         if (st.innerWidth <= 0 || st.innerHeight <= 0) && !st.href.contains("/login") {

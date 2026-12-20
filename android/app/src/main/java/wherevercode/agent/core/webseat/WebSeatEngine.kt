@@ -64,6 +64,12 @@ interface WebSeatWebViewHost {
 
     /** 把席位 WebView 从当前父容器摘下（打开登录页前调用）。 */
     fun detach(webView: WebView)
+
+    /** 353: force one measure/layout pass if the background
+     *  WebView has zero size (install restart / screen-off
+     *  left innerWidth/innerHeight at 0 and the health gate
+     *  skipped every seat). Default no-op for test hosts. */
+    fun ensureGeometry(webView: WebView) {}
 }
 
 /**
@@ -261,6 +267,9 @@ class WebSeatSession(
      */
     private fun wakeOnMain(view: WebView) {
         try {
+            // 353: geometry first — a zero-size WebView probes
+            // inner 0x0 and never passes the health gate.
+            host.ensureGeometry(view)
             view.onResume()
             view.resumeTimers()
             view.setNetworkAvailable(true)
@@ -637,8 +646,8 @@ class WebSeatSession(
     /**
      * 健康门（接单前自检，不导航、只探当前页）：坏席位不许抢答
      * 吃消息。OK = 站点可达、已登录、视口有真实尺寸；SOFT = 暂时
-     * 态（页面未加载完、探针无回），caller 短退避后复查；HARD_* =
-     * 硬伤（登录页 / 地区不可用页 / 视口为零），本轮直接让路。
+     * 态（页面未加载完、探针无回、视口为零待几何恢复），caller
+     * 短退避后复查；HARD_* = 硬伤（登录页 / 地区不可用页）。
      */
     suspend fun healthGate(): Health {
         // B1: diagnostics after this gate must describe THIS
