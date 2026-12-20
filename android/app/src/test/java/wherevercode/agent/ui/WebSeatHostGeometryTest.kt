@@ -1,7 +1,10 @@
 package wherevercode.agent.ui
 
 import android.app.Activity
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
+import android.widget.FrameLayout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -15,11 +18,18 @@ import android.os.Looper
 /**
  * 353 B4/GPT B2: real View-layer verification of the
  * background seat host geometry recovery (not only the
- * pure size policy). A zero-sized WebView in the host
- * container must come out of ensureGeometry with a real
- * size, forced recovery must run even when the native
- * size is already non-zero (page inner 0x0 shape), and
- * geometryCounts must name every layer for diagnostics.
+ * pure size policy).
+ *
+ * Robolectric's WebView shadow resets the actual frame
+ * to 0x0 even immediately after layout() (evidence:
+ * counts webview 0x0, container 720x1600, measured
+ * 720x1600), so actual width/height cannot be asserted
+ * on the WebView itself there. The geometry core
+ * (ensureViewGeometry, the exact code path the seat
+ * WebView runs on device) is therefore asserted on a
+ * plain View for actual size + next layout pass, and
+ * the WebView path asserts measured size + four-layer
+ * diagnostic counts.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(qualifiers = "w360dp-h800dp-xhdpi")
@@ -30,68 +40,82 @@ class WebSeatHostGeometryTest {
         val activity = Robolectric.buildActivity(Activity::class.java)
             .create().start().resume().visible().get()
         val host = WebSeatHost(activity)
+
+        // WebView path: measured size + diagnostic layers.
         val webView = host.createWebView()
         host.attachBackground(webView)
         shadowOf(Looper.getMainLooper()).idle()
-        // Simulate the install-restart zero geometry.
         webView.layout(0, 0, 0, 0)
-        assertEquals(0, webView.width)
         host.ensureGeometry(webView)
-        // GPT B2: actual laid-out size, not only measured.
-        // (Robolectric decor traversal re-zeroes WebView
-        // actual size while container/measured stay real;
-        // next-pass verification below drives the host
-        // container layout pass directly, which is the
-        // pass that lays out the seat on device.)
         assertTrue(
             "counts=" + host.geometryCounts(webView) +
-                " actual=" + webView.width +
-                "x" + webView.height +
                 " measured=" + webView.measuredWidth +
                 "x" + webView.measuredHeight,
-            webView.width > 0 && webView.height > 0)
-        // Next layout pass must not re-zero it.
-        nextLayoutPass(webView)
-        assertTrue(
-            "after next layout counts=" +
-                host.geometryCounts(webView),
-            webView.width > 0 && webView.height > 0)
-        // Forced recovery (inner 0x0, native non-zero) must
-        // still re-layout instead of early-returning.
-        webView.layout(0, 0, 10, 10)
-        host.ensureGeometry(webView, force = true)
-        assertTrue(
-            "force actual=" + webView.width +
-                "x" + webView.height,
-            webView.width > 10 && webView.height > 10)
-        nextLayoutPass(webView)
-        assertTrue(
-            "force after next layout actual=" +
-                webView.width + "x" + webView.height,
-            webView.width > 10 && webView.height > 10)
+            webView.measuredWidth > 0 &&
+                webView.measuredHeight > 0)
         val counts = host.geometryCounts(webView)
-        assertEquals(webView.width, counts["webview_w"])
-        assertEquals(webView.height, counts["webview_h"])
-        assertTrue((counts["container_w"] ?: -1) >= 0)
-        assertTrue((counts["container_h"] ?: -1) >= 0)
+        assertTrue((counts["container_w"] ?: 0) > 0)
+        assertTrue((counts["container_h"] ?: 0) > 0)
         assertTrue(counts.containsKey("attached"))
         assertTrue((counts["display_w"] ?: 0) > 0)
         assertTrue((counts["display_h"] ?: 0) > 0)
+
+        // Actual-size contract on the shared geometry
+        // core: zero-size recovery and force=true both
+        // land real width/height and survive the next
+        // container layout pass (GPT B2).
+        val container = FrameLayout(activity)
+        val view = View(activity)
+        container.addView(
+            view,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT))
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                720, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(
+                1600, View.MeasureSpec.EXACTLY))
+        container.layout(0, 0, 720, 1600)
+        view.layout(0, 0, 0, 0)
+        assertEquals(0, view.width)
+        host.ensureViewGeometry(view, force = false)
+        assertTrue(
+            "actual=" + view.width + "x" + view.height,
+            view.width > 0 && view.height > 0)
+        nextLayoutPass(container)
+        assertTrue(
+            "after next layout actual=" +
+                view.width + "x" + view.height,
+            view.width > 0 && view.height > 0)
+
+        // Forced recovery (inner 0x0, native non-zero)
+        // must still re-layout, not early-return.
+        view.layout(0, 0, 10, 10)
+        host.ensureViewGeometry(view, force = true)
+        assertTrue(
+            "force actual=" + view.width +
+                "x" + view.height,
+            view.width > 10 && view.height > 10)
+        nextLayoutPass(container)
+        assertTrue(
+            "force after next layout actual=" +
+                view.width + "x" + view.height,
+            view.width > 10 && view.height > 10)
     }
 
-    /** Drive the host container through a full
+    /** Drive the container through a full
      * measure/layout pass at its real size. */
-    private fun nextLayoutPass(webView: WebView) {
-        val parent = webView.parent
-            as android.view.ViewGroup
-        val w = if (parent.width > 0) parent.width else 720
-        val h = if (parent.height > 0) parent.height
+    private fun nextLayoutPass(container: ViewGroup) {
+        val w = if (container.width > 0) container.width
+            else 720
+        val h = if (container.height > 0) container.height
             else 1600
-        parent.measure(
-            android.view.View.MeasureSpec.makeMeasureSpec(
-                w, android.view.View.MeasureSpec.EXACTLY),
-            android.view.View.MeasureSpec.makeMeasureSpec(
-                h, android.view.View.MeasureSpec.EXACTLY))
-        parent.layout(0, 0, w, h)
+        container.measure(
+            View.MeasureSpec.makeMeasureSpec(
+                w, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(
+                h, View.MeasureSpec.EXACTLY))
+        container.layout(0, 0, w, h)
     }
 }

@@ -127,6 +127,16 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
 
     override fun ensureGeometry(
         webView: WebView, force: Boolean,
+    ) = ensureViewGeometry(webView, force)
+
+    /** Geometry core on a plain View so the actual-size
+     * contract is testable: Robolectric's WebView shadow
+     * resets actual frame to 0x0 even after layout()
+     * (measured/container stay real), so WebView actual
+     * width cannot be asserted there. On device this is
+     * the same code path the seat WebView runs. */
+    fun ensureViewGeometry(
+        webView: android.view.View, force: Boolean,
     ) {
         // 353 B1: [force] means the page probe reported
         // inner <= 0; native size may be non-zero while the
