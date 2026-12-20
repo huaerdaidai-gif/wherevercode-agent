@@ -838,9 +838,20 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(
             GeminiConfirmPolicy.State.SENT_UNCERTAIN,
             decide(generating = true, exhausted = true))
-        // Exhausted + draft present + no growth = failed,
-        // the only resendable state.
-        val failed = decide(exhausted = true)
+        // 354r3: exhausted + draft present + no growth is
+        // uncertain without reliable unsent evidence
+        // (hook-invisible send cannot be excluded); only
+        // reliable evidence yields the resendable state.
+        val noEvidence = decide(exhausted = true)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            noEvidence)
+        assertFalse(GeminiConfirmPolicy.mayResend(noEvidence))
+        val failed = GeminiConfirmPolicy.decide(
+            beforeUsers = 0, users = 0, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            reliableUnsentEvidence = true)
         assertEquals(
             GeminiConfirmPolicy.State.SUBMIT_FAILED, failed)
         assertTrue(GeminiConfirmPolicy.mayResend(failed))
