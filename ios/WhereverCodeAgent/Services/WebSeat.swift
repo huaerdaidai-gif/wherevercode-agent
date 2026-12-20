@@ -2442,7 +2442,9 @@ public enum GeminiConfirmLoop {
                     attempt: retries, users: gate.users,
                     beforeUsers: beforeUsers,
                     userMatch: gate.userMatch,
-                    generating: gate.generating)
+                    generating: gate.generating,
+                    reliableUnsentEvidence:
+                        reliableUnsentEvidence)
             else { break }
             // Fresh snapshot immediately before this resend;
             // it alone decides whether the resend happens.
@@ -2470,7 +2472,9 @@ public enum GeminiConfirmLoop {
                     attempt: retries, users: fresh.users,
                     beforeUsers: beforeUsers,
                     userMatch: fresh.userMatch,
-                    generating: fresh.generating)
+                    generating: fresh.generating,
+                    reliableUnsentEvidence:
+                        reliableUnsentEvidence)
             else { break }
             await resend(retries)
             retries += 1

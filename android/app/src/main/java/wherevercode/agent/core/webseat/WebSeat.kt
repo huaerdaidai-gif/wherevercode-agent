@@ -2027,6 +2027,8 @@ suspend fun runGeminiConfirmLoop(
                 beforeUsers = beforeUsers,
                 userMatch = snapshot.userMatch,
                 generating = snapshot.generating,
+                reliableUnsentEvidence =
+                    reliableUnsentEvidence,
             )
         ) {
             break
