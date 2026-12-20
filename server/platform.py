@@ -72,7 +72,8 @@ scratch — see evidence/ for the reference files that were read, not copied):
   printed once at issuance (admin.py) and never stored or logged.
   Scopes: agent (task + channel tools) / owner (everything).
   Roles: dev / review / pack (attach_delivery_diff needs pack).
-  Rate limit: 60 tool calls/min per agent (same as old), 429 + wait message.
+  Rate limit: 240 tool calls/min per agent; app poll/heartbeat lane
+  600/min on a separate bucket; 429 + wait message.
 - Persistence: SQLite (WAL), one file, survives restarts. No other store.
 - TLS: HTTPS on 443, self-signed cert supplied by the operator for their
   own host/IP. No domain, no DNS change, no CA. The App pins the cert fingerprint (see DELIVERY.md
@@ -213,7 +214,17 @@ CLAIM_MAX_ATTEMPTS = 3          # web-seat shared attempt cap per message
 CLAIM_PRIORITY_SECONDS = 3      # origin-device priority window
 CLAIM_DEADLINE_SECONDS = 600    # aggregate failure notice deadline
 CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
-RATE_PER_MINUTE = 60            # tool calls per agent per fixed minute
+RATE_PER_MINUTE = 240           # connector/tool calls per agent per fixed minute
+RATE_POLL_PER_MINUTE = 600      # app poll/heartbeat lane, separate bucket
+RATE_DEVICE_PER_MINUTE = 240    # device turn-report lane, separate bucket
+# High-frequency app runtime calls (channel poll, seat heartbeat, claim
+# renew, inbox poll) run on their own bucket so they cannot starve the
+# same seat's connector tool calls (Claude review search 429, 2026-12-20).
+RATE_POLL_TOOLS = frozenset((
+    "agent_channel_messages", "agent_channel_seat_heartbeat",
+    "agent_channel_claim_renew", "agent_channel_seat_instances",
+    "agent_channel_list", "inbox_poll", "heartbeat",
+))
 TOKEN_TTL_SECONDS = 90 * 24 * 3600       # agent token lifetime (security upgrade)
 TOKEN_ROTATION_WINDOW_SECONDS = 14 * 24 * 3600  # rotate when this close to expiry
 MAX_BODY_BYTES = 262_144        # max JSON-RPC request body (fits a 20000-char channel post in UTF-8/escaped JSON)
@@ -2683,15 +2694,23 @@ class Store:
                 return agent, None
         raise PlatformError("令牌无效或已失效", 401, "invalid_token")
 
-    def check_rate_limit(self, agent_id):
-        """60 tool calls/min per agent. Returns seconds to wait, else 0."""
+    def check_rate_limit(self, agent_id, lane="tool"):
+        """Per-agent fixed-minute limit, bucketed by lane.
+
+        Lanes: "tool" (connector tool calls), "poll" (app channel poll /
+        heartbeat / claim renew), "device" (hand turn reports). A busy
+        poll lane never consumes the tool lane. Returns seconds to
+        wait, else 0."""
+        limit = {"poll": RATE_POLL_PER_MINUTE,
+                 "device": RATE_DEVICE_PER_MINUTE}.get(lane, RATE_PER_MINUTE)
         minute = int(_now() // 60)
+        key = (agent_id, lane)
         with self._lock:
-            bucket = self._rate.get(agent_id)
+            bucket = self._rate.get(key)
             if not bucket or bucket[0] != minute:
-                bucket = self._rate[agent_id] = [minute, 0]
+                bucket = self._rate[key] = [minute, 0]
             bucket[1] += 1
-            if bucket[1] > RATE_PER_MINUTE:
+            if bucket[1] > limit:
                 return 60 - int(_now()) % 60
         return 0
 
@@ -15407,7 +15426,8 @@ class MCPService:
                 return self._tool_result(
                     req_id, _error_payload("unknown_tool", "请求失败：未知工具"),
                     is_error=True)
-        wait = self.store.check_rate_limit(agent["id"])
+        wait = self.store.check_rate_limit(
+            agent["id"], "poll" if name in RATE_POLL_TOOLS else "tool")
         if wait > 0:
             return self._tool_result(
                 req_id, f"调用太频繁，请 {wait} 秒后再试", is_error=True, http_status=429)
@@ -18212,7 +18232,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 self._send_json(401, {"ok": False, "error": exc.code,
                                       "message": exc.message})
                 return
-            wait = store.check_rate_limit(agent["id"])
+            wait = store.check_rate_limit(agent["id"], "device")
             if wait > 0:
                 self._send_json(429, {
                     "ok": False, "error": "rate_limited",
