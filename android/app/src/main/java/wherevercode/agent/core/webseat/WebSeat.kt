@@ -1806,6 +1806,15 @@ object GeminiConfirmPolicy {
         // authorises a resend -- SUBMIT_FAILED below
         // rests on the draft-provably-present evidence.
         beforeStreamGenerate: Int? = 0,
+        // 354r3 GPT B1: draft still present + users not
+        // grown + not generating + count not growing do
+        // NOT prove the request never left (fetch hook
+        // may miss XHR/cached fetch). SUBMIT_FAILED --
+        // the only resend state -- additionally requires
+        // reliable unsent evidence, which no current
+        // probe provides (default false, engine never
+        // sets it until probe coverage is device-proven).
+        reliableUnsentEvidence: Boolean = false,
     ): State = when {
         // Strong confirmation only: this attempt's user
         // node appeared. Auxiliary signals (generating,
@@ -1819,7 +1828,8 @@ object GeminiConfirmPolicy {
             streamGenerate != beforeStreamGenerate ->
             State.SENT_UNCERTAIN
         !pollsExhausted -> State.SENT_UNCERTAIN
-        composerPresent && !composerEmptyNorm &&
+        reliableUnsentEvidence && composerPresent &&
+            !composerEmptyNorm &&
             users <= beforeUsers && !userMatch &&
             !generating ->
             State.SUBMIT_FAILED
@@ -1855,6 +1865,12 @@ data class GeminiConfirmSnapshot(
     val hook: Int = -1,
     val xhr: Int = -1,
     val xhrNative: Int = -1,
+    // 354r3 Claude: pure counters through our wrappers.
+    // fetchTotal>0 + streamGenerate flat = wrapper sees
+    // fetch traffic but no StreamGenerate; fetchTotal==0
+    // = wrapper blind, delta=0 unreadable.
+    val fetchTotal: Int = -1,
+    val xhrOpenTotal: Int = -1,
 )
 
 data class GeminiConfirmOutcome(
@@ -1886,6 +1902,9 @@ data class GeminiConfirmOutcome(
 suspend fun runGeminiConfirmLoop(
     beforeUsers: Int,
     beforeStreamGenerate: Int? = 0,
+    // 354r3: production never sets this (no reliable
+    // unsent evidence yet) so the loop never resends.
+    reliableUnsentEvidence: Boolean = false,
     evalConfirm: suspend () -> String?,
     resend: suspend (attempt: Int) -> Unit,
     sleep: suspend (Long) -> Unit = { delay(it) },
@@ -1919,6 +1938,8 @@ suspend fun runGeminiConfirmLoop(
             hook = obj.optInt("hook", -1),
             xhr = obj.optInt("xhr", -1),
             xhrNative = obj.optInt("xhrNative", -1),
+            fetchTotal = obj.optInt("fetchTotal", -1),
+            xhrOpenTotal = obj.optInt("xhrOpenTotal", -1),
         )
     }
 
@@ -1933,6 +1954,7 @@ suspend fun runGeminiConfirmLoop(
             pollsExhausted = pollsExhausted,
             streamGenerate = snapshot.streamGenerate,
             beforeStreamGenerate = beforeStreamGenerate,
+            reliableUnsentEvidence = reliableUnsentEvidence,
         )
 
     suspend fun confirmPoll(): Boolean {
@@ -3168,8 +3190,8 @@ object SiteSeatScripts {
         // netProbe opt-in seats (GPT/Gemini); other seats'
         // scripts contain no __wcNet at all.
         val wcNetJs = if (spec.netProbe) {
-            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isConvPost = m === 'POST' && u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isPrepare = isConvPost && u.indexOf('prepare') >= 0; const isConv = isConvPost && !isPrepare; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); " +
-            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); " +
+            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, fetchTotal: 0, xhrOpenTotal: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { n.fetchTotal++; let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isPrepare = m === 'POST' && /\/backend-api\/conversation\/prepare(\?|$)/.test(u); const isConv = m === 'POST' && /\/backend-api\/conversation(\?|$)/.test(u); const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const xo = XMLHttpRequest.prototype.open; if (xo && !xo.__wcWrapped) { const wo = function() { n.xhrOpenTotal++; return xo.apply(this, arguments); }; wo.__wcWrapped = true; XMLHttpRequest.prototype.open = wo; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); " +
+            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); " +
             "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; ${jsList(spec.stop)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
         } else {
             ""
@@ -3461,7 +3483,7 @@ object SiteSeatScripts {
                 "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); " +
                 "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); " +
                 "const wcGeneratingNow = ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); " +
-                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative}; "
+                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
         } else {
             "const wcGeminiConfirm = {}; "
         }

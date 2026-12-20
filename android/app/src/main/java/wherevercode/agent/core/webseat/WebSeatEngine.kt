@@ -1504,6 +1504,8 @@ class WebSeatSession(
             var lastHook = -1
             var lastXhr = -1
             var lastXhrNative = -1
+            var lastFetchTotal = -1
+            var lastXhrOpenTotal = -1
             var lastConfirmFresh = false
             var lastConfirmState =
                 GeminiConfirmPolicy.State.SUBMITTING
@@ -1559,6 +1561,9 @@ class WebSeatSession(
                 lastHook = outcome.snapshot.hook
                 lastXhr = outcome.snapshot.xhr
                 lastXhrNative = outcome.snapshot.xhrNative
+                lastFetchTotal = outcome.snapshot.fetchTotal
+                lastXhrOpenTotal =
+                    outcome.snapshot.xhrOpenTotal
                 lastConfirmFresh = outcome.fresh
                 retryAttempts = outcome.resends
             } else {
@@ -1638,6 +1643,8 @@ class WebSeatSession(
                         "hook" to lastHook,
                         "xhr" to lastXhr,
                         "xhr_native" to lastXhrNative,
+                        "fetch_total" to lastFetchTotal,
+                        "xhr_open_total" to lastXhrOpenTotal,
                     ),
                     errorCode = "confirm_unproven",
                 )
@@ -1659,6 +1666,8 @@ class WebSeatSession(
                     "hook" to lastHook,
                     "xhr" to lastXhr,
                     "xhr_native" to lastXhrNative,
+                    "fetch_total" to lastFetchTotal,
+                    "xhr_open_total" to lastXhrOpenTotal,
                 ),
             )
             setFailedAskDraft(null)

@@ -876,14 +876,29 @@ class WebSeatGateTest {
         // 354r B3: cumulative count needs this round's
         // delta; an old round's count must not block a
         // provably-unsent resend, growth must.
+        // 354r3 GPT B1: request may have left via a
+        // hook-invisible path while draft remains, users
+        // flat, not generating, count flat -> uncertain,
+        // never resend without reliable unsent evidence.
         val oldRound = GeminiConfirmPolicy.decide(
             beforeUsers = 1, users = 1, userMatch = false,
             generating = false, composerPresent = true,
             composerEmptyNorm = false, pollsExhausted = true,
             streamGenerate = 5, beforeStreamGenerate = 5)
         assertEquals(
-            GeminiConfirmPolicy.State.SUBMIT_FAILED, oldRound)
-        assertTrue(GeminiConfirmPolicy.mayResend(oldRound))
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN, oldRound)
+        assertFalse(GeminiConfirmPolicy.mayResend(oldRound))
+        val reliableUnsent = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 5, beforeStreamGenerate = 5,
+            reliableUnsentEvidence = true)
+        assertEquals(
+            GeminiConfirmPolicy.State.SUBMIT_FAILED,
+            reliableUnsent)
+        assertTrue(
+            GeminiConfirmPolicy.mayResend(reliableUnsent))
         val grew = GeminiConfirmPolicy.decide(
             beforeUsers = 1, users = 1, userMatch = false,
             generating = false, composerPresent = true,
@@ -945,6 +960,22 @@ class WebSeatGateTest {
         assertTrue(gpt.contains("convPrepareBytes"))
         assertTrue(gem.contains("hook: wcNetDiag().hook"))
         assertTrue(gem.contains("xhr: wcNetDiag().xhr"))
+        // 354r3 pure counters + tightened conv endpoint.
+        assertTrue(gpt.contains("n.fetchTotal++"))
+        assertTrue(gpt.contains("n.xhrOpenTotal++"))
+        assertTrue(gpt.contains(
+            "XMLHttpRequest.prototype.open = wo"))
+        assertTrue(gpt.contains(
+            "fetchTotal: wcNet.fetchTotal"))
+        assertTrue(gpt.contains(
+            "xhrOpenTotal: wcNet.xhrOpenTotal"))
+        assertTrue(gem.contains(
+            "fetchTotal: wcNet.fetchTotal"))
+        assertTrue(gem.contains(
+            "xhrOpenTotal: wcNet.xhrOpenTotal"))
+        assertTrue(gpt.contains(
+            "backend-api\\/conversation(\\?|$)"))
+        assertFalse(gpt.contains("isConvPost"))
         // 354r2 signature strips srOnly, keeps the rest;
         // sortedJson is insertion-order stable.
         assertEquals(

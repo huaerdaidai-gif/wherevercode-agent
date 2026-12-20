@@ -2221,7 +2221,12 @@ public enum GeminiConfirmPolicy {
         // StreamGenerate is NOT yet device-verified; a
         // non-growing count is NOT evidence the ask
         // never left and never alone authorises resend.
-        beforeStreamGenerate: Int? = 0
+        beforeStreamGenerate: Int? = 0,
+        // 354r3 GPT B1 mirror Android: draft/users/
+        // generating/count-flat do NOT prove unsent;
+        // submitFailed additionally requires reliable
+        // unsent evidence no current probe provides.
+        reliableUnsentEvidence: Bool = false
     ) -> State {
         if userMatch && users > beforeUsers {
             return .sentConfirmed
@@ -2233,7 +2238,8 @@ public enum GeminiConfirmPolicy {
         }
         // Auxiliary signals never confirm alone.
         if !pollsExhausted { return .sentUncertain }
-        if composerPresent && !composerEmptyNorm
+        if reliableUnsentEvidence && composerPresent
+            && !composerEmptyNorm
             && users <= beforeUsers && !userMatch
             && !generating {
             return .submitFailed
@@ -2267,6 +2273,9 @@ public enum GeminiConfirmLoop {
         public var hook: Int
         public var xhr: Int
         public var xhrNative: Int
+        // 354r3 pure wrapper counters (mirror Android).
+        public var fetchTotal: Int
+        public var xhrOpenTotal: Int
         public init(
             users: Int, userMatch: Bool, generating: Bool,
             composerPresent: Bool, composerEmpty: Bool,
@@ -2274,7 +2283,8 @@ public enum GeminiConfirmLoop {
             streamGenerate: Int = 0,
             composerLen: Int = -1,
             hook: Int = -1, xhr: Int = -1,
-            xhrNative: Int = -1
+            xhrNative: Int = -1,
+            fetchTotal: Int = -1, xhrOpenTotal: Int = -1
         ) {
             self.users = users
             self.userMatch = userMatch
@@ -2287,6 +2297,8 @@ public enum GeminiConfirmLoop {
             self.hook = hook
             self.xhr = xhr
             self.xhrNative = xhrNative
+            self.fetchTotal = fetchTotal
+            self.xhrOpenTotal = xhrOpenTotal
         }
     }
 
@@ -2326,12 +2338,18 @@ public enum GeminiConfirmLoop {
             hook: (dict["hook"] as? NSNumber)?.intValue ?? -1,
             xhr: (dict["xhr"] as? NSNumber)?.intValue ?? -1,
             xhrNative:
-                (dict["xhrNative"] as? NSNumber)?.intValue ?? -1)
+                (dict["xhrNative"] as? NSNumber)?.intValue ?? -1,
+            fetchTotal:
+                (dict["fetchTotal"] as? NSNumber)?.intValue ?? -1,
+            xhrOpenTotal:
+                (dict["xhrOpenTotal"] as? NSNumber)?
+                    .intValue ?? -1)
     }
 
     private static func decide(
         _ snapshot: Snapshot, beforeUsers: Int,
         beforeStreamGenerate: Int? = 0,
+        reliableUnsentEvidence: Bool = false,
         pollsExhausted: Bool
     ) -> GeminiConfirmPolicy.State {
         GeminiConfirmPolicy.decide(
@@ -2342,7 +2360,8 @@ public enum GeminiConfirmLoop {
             composerEmptyNorm: snapshot.composerEmpty,
             pollsExhausted: pollsExhausted,
             streamGenerate: snapshot.streamGenerate,
-            beforeStreamGenerate: beforeStreamGenerate)
+            beforeStreamGenerate: beforeStreamGenerate,
+            reliableUnsentEvidence: reliableUnsentEvidence)
     }
 
     /// One confirm round plus up to two resends (attempt 0,
@@ -2351,6 +2370,8 @@ public enum GeminiConfirmLoop {
     public static func run(
         beforeUsers: Int,
         beforeStreamGenerate: Int? = 0,
+        // 354r3: production never sets this.
+        reliableUnsentEvidence: Bool = false,
         basePolls: Int = 12, extendedPolls: Int = 24,
         fetchSnapshot: () async -> Snapshot?,
         resend: (Int) async -> Void,
@@ -2385,6 +2406,8 @@ public enum GeminiConfirmLoop {
                 state = decide(
                     snapshot, beforeUsers: beforeUsers,
                     beforeStreamGenerate: beforeStreamGenerate,
+                    reliableUnsentEvidence:
+                        reliableUnsentEvidence,
                     pollsExhausted: false)
                 if state == .sentConfirmed {
                     confirmed = true
@@ -2400,6 +2423,8 @@ public enum GeminiConfirmLoop {
                 state = decide(
                     snapshot, beforeUsers: beforeUsers,
                     beforeStreamGenerate: beforeStreamGenerate,
+                    reliableUnsentEvidence:
+                        reliableUnsentEvidence,
                     pollsExhausted: true)
                 if state == .sentConfirmed {
                     confirmed = true
@@ -2431,6 +2456,7 @@ public enum GeminiConfirmLoop {
             state = decide(
                 fresh, beforeUsers: beforeUsers,
                 beforeStreamGenerate: beforeStreamGenerate,
+                reliableUnsentEvidence: reliableUnsentEvidence,
                 pollsExhausted: true)
             if state == .sentConfirmed {
                 confirmed = true
@@ -2832,8 +2858,8 @@ public enum SiteSeatScripts {
             ? "const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));"
             : "const wcStopStrong = wcStop;"
         let netLine = spec.netProbe
-            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isConvPost = m === 'POST' && u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isPrepare = isConvPost && u.indexOf('prepare') >= 0; const isConv = isConvPost && !isPrepare; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); "
-                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); "
+            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, fetchTotal: 0, xhrOpenTotal: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { n.fetchTotal++; let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isPrepare = m === 'POST' && /\/backend-api\/conversation\/prepare(\?|$)/.test(u); const isConv = m === 'POST' && /\/backend-api\/conversation(\?|$)/.test(u); const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const xo = XMLHttpRequest.prototype.open; if (xo && !xo.__wcWrapped) { const wo = function() { n.xhrOpenTotal++; return xo.apply(this, arguments); }; wo.__wcWrapped = true; XMLHttpRequest.prototype.open = wo; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); "
+                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); "
                 + "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; \(jsList(spec.stop)).forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
             : ""
         let extractNetJs = spec.netProbe
@@ -2900,7 +2926,7 @@ public enum SiteSeatScripts {
                 + "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); "
                 + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
                 + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
-                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative}; "
+                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
             : "const wcGeminiConfirm = {}; "
         let confirmEmptyJs = spec.gemini
             ? "wcGeminiConfirm.composerEmpty"
@@ -3116,6 +3142,31 @@ public enum WebSeatAskPolicy {
         public mutating func markNavigationFailed() {
             navigationFailed = true
         }
+    }
+
+    /// 354r3 GPT B2: soft-refresh navigation verdict.
+    /// Succeeded only when the planted nav token is gone
+    /// (new document), href is still the same
+    /// conversation and loading finished. Timeout with
+    /// the token still present = old document alive =
+    /// failed; a settled wrong href is failed too.
+    /// Failed/timeout is submitted_unknown, never resend.
+    public enum StallRefreshNavigation: Equatable {
+        case pending, succeeded, failed
+    }
+    public static func stallRefreshNavigation(
+        tokenPresent: Bool, hrefMatches: Bool,
+        loading: Bool, poll: Int, maxPolls: Int
+    ) -> StallRefreshNavigation {
+        if !tokenPresent && hrefMatches && !loading {
+            return .succeeded
+        }
+        if poll >= maxPolls { return .failed }
+        if !tokenPresent && !hrefMatches && !loading
+            && poll >= 3 {
+            return .failed
+        }
+        return .pending
     }
 
     /// 354r soft-refresh identity (mirror Android): only
@@ -4585,6 +4636,8 @@ public final class WebSeatSession {
         var lastHook = -1
         var lastXhr = -1
         var lastXhrNative = -1
+        var lastFetchTotal = -1
+        var lastXhrOpenTotal = -1
         var retryAttempts = 0
         var lastConfirmState = GeminiConfirmPolicy.State.submitting
         var lastConfirmFresh = false
@@ -4635,6 +4688,8 @@ public final class WebSeatSession {
                 lastHook = snapshot.hook
                 lastXhr = snapshot.xhr
                 lastXhrNative = snapshot.xhrNative
+                lastFetchTotal = snapshot.fetchTotal
+                lastXhrOpenTotal = snapshot.xhrOpenTotal
             }
             retryAttempts = outcome.retries
             NSLog("WebSeatAsk: confirmLoop confirmed=%@ state=%d retries=%d users=%d beforeUsers=%d present=%@ empty=%@ userMatch=%@ generating=%@ fresh=%@",
@@ -4702,7 +4757,7 @@ public final class WebSeatSession {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
                  submitted: true,
-                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) stream_generate_before=\(beforeStreamGenerate ?? -1) stream_generate_delta=\(beforeStreamGenerate.map { lastStreamGenerate - $0 } ?? -1) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0) composer_len=\(lastComposerLen) send_tries=\(sendTries) retry_attempts=\(retryAttempts) hook=\(lastHook) xhr=\(lastXhr) xhr_native=\(lastXhrNative)")
+                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) stream_generate_before=\(beforeStreamGenerate ?? -1) stream_generate_delta=\(beforeStreamGenerate.map { lastStreamGenerate - $0 } ?? -1) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0) composer_len=\(lastComposerLen) send_tries=\(sendTries) retry_attempts=\(retryAttempts) hook=\(lastHook) xhr=\(lastXhr) xhr_native=\(lastXhrNative) fetch_total=\(lastFetchTotal) xhr_open_total=\(lastXhrOpenTotal)")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
@@ -4710,7 +4765,7 @@ public final class WebSeatSession {
         }
         diag(phase: "CONFIRM", event: "phase_succeeded",
              status: "OK", submitted: true,
-             detail: "stream_generate=\(lastStreamGenerate) composer_len=\(lastComposerLen) send_tries=\(sendTries) retry_attempts=\(retryAttempts) hook=\(lastHook) xhr=\(lastXhr) xhr_native=\(lastXhrNative)")
+             detail: "stream_generate=\(lastStreamGenerate) composer_len=\(lastComposerLen) send_tries=\(sendTries) retry_attempts=\(retryAttempts) hook=\(lastHook) xhr=\(lastXhr) xhr_native=\(lastXhrNative) fetch_total=\(lastFetchTotal) xhr_open_total=\(lastXhrOpenTotal)")
         setFailedAskDraft(nil)
         marks?.sendConfirmed = true
         await blurAfterSend()
@@ -4821,10 +4876,14 @@ public final class WebSeatSession {
                     sendConfirmed: true, extractOk: true,
                     completionOk: true)
             case .stalledNoAssistant:
-                // 354r2 gate: one refresh, never re-send;
-                // reloadOrLoad cannot throw here, a failed
-                // navigation surfaces as changed/invalid
-                // href or a second stall -> terminal.
+                // 354r3 GPT B2: one refresh, never re-send,
+                // and wait for the navigation verdict:
+                // plant a nav token on the old document,
+                // reload, then poll until the token is
+                // gone on the same href with loading done.
+                // Failure/timeout/old-document-alive marks
+                // the gate and ends submitted_unknown with
+                // the submitted state preserved.
                 if stallGate.onStalled(
                     providerId: resolved.providerId,
                     href: href) == .refreshOnce {
@@ -4832,8 +4891,49 @@ public final class WebSeatSession {
                     lastProgressSig = ""
                     emptyStreak = 0
                     NSLog("WebSeatAsk: extract stalled_no_assistant soft refresh once")
-                    await reloadOrLoad(want: href)
-                    continue
+                    let stamp = "s\(Int(Date().timeIntervalSince1970 * 1000))-\(UUID().uuidString)"
+                    let planted = await evalString(
+                        WebSeatNavToken.script(stamp: stamp))
+                    var navVerdict =
+                        WebSeatAskPolicy.StallRefreshNavigation
+                            .failed
+                    if planted == "ok" {
+                        await reloadOrLoad(want: href)
+                        for navPoll in 1...25 {
+                            if Task.isCancelled {
+                                throw CancellationError()
+                            }
+                            try? await Task.sleep(
+                                nanoseconds: 400_000_000)
+                            let st = await probe()
+                            navVerdict = WebSeatAskPolicy
+                                .stallRefreshNavigation(
+                                    tokenPresent:
+                                        st?.navTok == stamp,
+                                    hrefMatches:
+                                        st?.href == href,
+                                    loading: webView.isLoading,
+                                    poll: navPoll,
+                                    maxPolls: 25)
+                            if navVerdict != .pending {
+                                break
+                            }
+                        }
+                    }
+                    if navVerdict == .succeeded {
+                        continue
+                    }
+                    stallGate.markNavigationFailed()
+                    diag(phase: "EXTRACT",
+                         event: "poll", status: "UNKNOWN",
+                         outcome: "submitted_unknown",
+                         poll: poll, rows: snap?.rows ?? -1,
+                         submitted: true,
+                         detail: "refresh_nav_failed=1")
+                    throw WebSeatError.phaseFailed(
+                        phase: "EXTRACT",
+                        reason: "回复流未起来：软刷新导航失败/超时（stalled_no_assistant，结果未知，未重发）。",
+                        health: await healthSummary())
                 }
                 throw WebSeatError.phaseFailed(
                     phase: "EXTRACT",

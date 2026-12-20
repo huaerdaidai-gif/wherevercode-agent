@@ -1712,7 +1712,17 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(
             decide(generating: true, exhausted: true),
             .sentUncertain)
-        XCTAssertEqual(decide(exhausted: true), .submitFailed)
+        // 354r3 GPT B1: no reliable unsent evidence ->
+        // uncertain even with draft present/users flat.
+        XCTAssertEqual(decide(exhausted: true), .sentUncertain)
+        XCTAssertEqual(
+            GeminiConfirmPolicy.decide(
+                beforeUsers: 0, users: 0, userMatch: false,
+                generating: false, composerPresent: true,
+                composerEmptyNorm: false,
+                pollsExhausted: true,
+                reliableUnsentEvidence: true),
+            .submitFailed)
         XCTAssertTrue(
             GeminiConfirmPolicy.mayResend(.submitFailed))
         XCTAssertFalse(
@@ -2030,7 +2040,12 @@ final class WebSeatTests: XCTestCase {
             _ host: FakeHost
         ) async throws -> GeminiConfirmLoop.Outcome {
             try await GeminiConfirmLoop.run(
-                beforeUsers: 0, basePolls: 2, extendedPolls: 2,
+                beforeUsers: 0,
+                // Loop resend mechanics are exercised with
+                // reliable evidence; production passes
+                // false (354r3) and never resends.
+                reliableUnsentEvidence: true,
+                basePolls: 2, extendedPolls: 2,
                 fetchSnapshot: { await host.fetch() },
                 resend: { await host.resend($0) },
                 sleep: {})
@@ -2083,6 +2098,16 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(outcome.retries, 2)
         XCTAssertEqual(host.resends, [0, 1])
         XCTAssertEqual(host.fetches, 8)
+        // 354r3 production default: draft remains but no
+        // reliable unsent evidence -> uncertain, no resend.
+        host = FakeHost([snap()], repeatLast: true)
+        outcome = try await GeminiConfirmLoop.run(
+            beforeUsers: 0, basePolls: 2, extendedPolls: 2,
+            fetchSnapshot: { await host.fetch() },
+            resend: { await host.resend($0) },
+            sleep: {})
+        XCTAssertEqual(outcome.state, .sentUncertain)
+        XCTAssertEqual(host.resends, [])
         // One authorised resend, then every fetch in the
         // next round returns nil: lastFresh must read
         // false, not inherit the pre-resend fresh.
@@ -3293,8 +3318,19 @@ final class WebSeat326Tests: XCTestCase {
             generating: false, composerPresent: true,
             composerEmptyNorm: false, pollsExhausted: true,
             streamGenerate: 5, beforeStreamGenerate: 5)
-        XCTAssertEqual(oldRound, .submitFailed)
-        XCTAssertTrue(GeminiConfirmPolicy.mayResend(oldRound))
+        // 354r3: hook-invisible send + draft remains +
+        // count flat is uncertain, never resend.
+        XCTAssertEqual(oldRound, .sentUncertain)
+        XCTAssertFalse(GeminiConfirmPolicy.mayResend(oldRound))
+        let reliableUnsent = GeminiConfirmPolicy.decide(
+            beforeUsers: 1, users: 1, userMatch: false,
+            generating: false, composerPresent: true,
+            composerEmptyNorm: false, pollsExhausted: true,
+            streamGenerate: 5, beforeStreamGenerate: 5,
+            reliableUnsentEvidence: true)
+        XCTAssertEqual(reliableUnsent, .submitFailed)
+        XCTAssertTrue(
+            GeminiConfirmPolicy.mayResend(reliableUnsent))
         let grew = GeminiConfirmPolicy.decide(
             beforeUsers: 1, users: 1, userMatch: false,
             generating: false, composerPresent: true,
@@ -3355,6 +3391,18 @@ final class WebSeat326Tests: XCTestCase {
             "hook: wcNetDiag().hook"))
         XCTAssertTrue(gem.confirm.contains(
             "xhr: wcNetDiag().xhr"))
+        // 354r3 pure counters + tightened conv endpoint.
+        XCTAssertTrue(gpt.extract.contains("n.fetchTotal++"))
+        XCTAssertTrue(gpt.extract.contains("n.xhrOpenTotal++"))
+        XCTAssertTrue(gpt.extract.contains(
+            "XMLHttpRequest.prototype.open = wo"))
+        XCTAssertTrue(gpt.extract.contains(
+            "fetchTotal: wcNet.fetchTotal"))
+        XCTAssertTrue(gem.confirm.contains(
+            "fetchTotal: wcNet.fetchTotal"))
+        XCTAssertTrue(gem.confirm.contains(
+            "xhrOpenTotal: wcNet.xhrOpenTotal"))
+        XCTAssertFalse(gpt.extract.contains("isConvPost"))
         // 354r2 signature strips srOnly; sortedJson stable.
         XCTAssertEqual(
             WebSeatAskPolicy.progressSignature(
@@ -3421,10 +3469,43 @@ final class WebSeat326Tests: XCTestCase {
         let snap = GeminiConfirmLoop.parseSnapshot(
             "{\"users\":1,\"composerLenNorm\":7,"
                 + "\"streamGenerate\":2,\"hook\":1,"
-                + "\"xhr\":0,\"xhrNative\":1}")
+                + "\"xhr\":0,\"xhrNative\":1,"
+                + "\"fetchTotal\":9,\"xhrOpenTotal\":3}")
         XCTAssertEqual(snap?.composerLen, 7)
         XCTAssertEqual(snap?.hook, 1)
         XCTAssertEqual(snap?.xhrNative, 1)
+        XCTAssertEqual(snap?.fetchTotal, 9)
+        XCTAssertEqual(snap?.xhrOpenTotal, 3)
+        // 354r3 GPT B2 navigation verdicts: success only
+        // token gone + same href + not loading; timeout
+        // with token present (old doc alive) fails; a
+        // settled wrong href fails; still loading waits.
+        func nav(
+            token: Bool, href: Bool, loading: Bool,
+            poll: Int
+        ) -> WebSeatAskPolicy.StallRefreshNavigation {
+            WebSeatAskPolicy.stallRefreshNavigation(
+                tokenPresent: token, hrefMatches: href,
+                loading: loading, poll: poll, maxPolls: 25)
+        }
+        XCTAssertEqual(
+            nav(token: false, href: true, loading: false,
+                poll: 2), .succeeded)
+        XCTAssertEqual(
+            nav(token: true, href: true, loading: false,
+                poll: 25), .failed)
+        XCTAssertEqual(
+            nav(token: true, href: true, loading: true,
+                poll: 25), .failed)
+        XCTAssertEqual(
+            nav(token: false, href: false, loading: false,
+                poll: 3), .failed)
+        XCTAssertEqual(
+            nav(token: false, href: true, loading: true,
+                poll: 2), .pending)
+        XCTAssertEqual(
+            nav(token: true, href: true, loading: true,
+                poll: 2), .pending)
     }
 
     func testExtractDiagFieldsNoText() {
