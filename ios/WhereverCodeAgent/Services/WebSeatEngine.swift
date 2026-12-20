@@ -808,9 +808,8 @@ public final class WebSeatEngine: ObservableObject {
         let healthy = DirectDmPolicy.heartbeatHealthy(
             loggedIn: loggedInSeats.contains(seat.seatId))
         let accepting = fresh.verificationReady && healthy
-        let msSinceProbeLogin = WebSeatDiagPolicy.msSinceProbeLogin(
-            lastProbeLoginAtMs: sessions[seat.seatId]?.lastProbeLoginAtMs ?? 0,
-            nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let msSinceProbeLogin =
+            sessions[seat.seatId]?.msSinceProbeLogin() ?? -1
         do {
             try await transport(for: seat).seatHeartbeat(
                 instance: seat.seatId, state: "online",
@@ -930,7 +929,7 @@ public final class WebSeatEngine: ObservableObject {
         recordDiag(seat, phase: "HEALTH", event: "health",
             status: ok ? "OK" : "FAILED",
             outcome: ok ? "probe_login_ok" : "probe_login_fail",
-            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0)")
+            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) composer_enabled=\(st?.composerEnabled == true ? 1 : 0) login_form=\(st?.loginForm == true ? 1 : 0) challenge=\(st?.challenge == true ? 1 : 0) login_state=\(session.lastLoginState == .loggedIn ? 1 : session.lastLoginState == .loggedOut ? 2 : session.lastLoginState == .unknown ? 3 : -1) login_reason=\(session.lastLoginReasonCode) inner_w=\(st?.innerWidth ?? -1) inner_h=\(st?.innerHeight ?? -1)")
     }
 
     /// Record one engine-level diagnostic event (claim /

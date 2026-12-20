@@ -1333,18 +1333,24 @@ public enum WebSeatDiagPolicy {
         if href.isEmpty || href == "about:blank" { return 4 }
         if href.contains("app-unavailable-in-region") { return 3 }
         if href.contains("/login") { return 2 }
-        if href.hasPrefix("https://claude.ai")
-            || href.hasPrefix("https://claude.com") { return 1 }
+        if WebSeatHostPolicy.isClaudeSite(href: href) { return 1 }
         return 0
     }
 
     /// Ms since the last probeLogin finished; -1 = never ran.
-    /// Clamped to the diag count ceiling.
+    /// Monotonic instants only: a wall-clock jump must not
+    /// stretch or shrink the reported age. Clamped to the
+    /// diag count ceiling.
     public static func msSinceProbeLogin(
-        lastProbeLoginAtMs: Int64, nowMs: Int64
+        lastProbeLoginAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant
     ) -> Int {
-        if lastProbeLoginAtMs <= 0 { return -1 }
-        return Int(min(max(nowMs - lastProbeLoginAtMs, 0), 10_000_000))
+        guard let lastProbeLoginAt else { return -1 }
+        let elapsed = lastProbeLoginAt.duration(to: now)
+        if elapsed <= .zero { return 0 }
+        let ms = elapsed.components.seconds * 1000
+            + elapsed.components.attoseconds / 1_000_000_000_000_000
+        return Int(min(ms, 10_000_000))
     }
 
     /// Heartbeat diag rate limit: record only on state change
@@ -1588,6 +1594,36 @@ public func withDirectDmTimeout<T: Sendable>(
 /// equality against the stored home URL judged a healthy logged-in
 /// page soft forever. Preset hosts are one site.
 public enum WebSeatHostPolicy {
+    /// Parsed-host Claude site check. A string prefix check
+    /// also matches claude.ai.evil.com and
+    /// claude.ai@evil.com; parse the URL and compare the
+    /// host itself (https only, no userinfo; claude.ai /
+    /// claude.com or a subdomain, same rule as identify
+    /// and Android ClaudeSitePolicy).
+    public static func isClaudeSite(href: String) -> Bool {
+        // Same rule as Android ClaudeSitePolicy: trim,
+        // reject userinfo and illegal URI characters
+        // anywhere (URL may percent-encode some instead
+        // of failing), host trailing dot ignored.
+        let trimmed = href.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.unicodeScalars.contains(
+            where: { $0.value <= 0x20
+                || "<>\"|`{}^\\".unicodeScalars
+                    .contains($0) }) {
+            return false
+        }
+        guard let url = URL(string: trimmed),
+              url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              var host = url.host?.lowercased()
+        else { return false }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host == "claude.ai" || host == "claude.com"
+            || host.hasSuffix(".claude.ai")
+            || host.hasSuffix(".claude.com")
+    }
+
     public static func isSameSite(homeURL: URL, href: String) -> Bool {
         guard let hrefURL = URL(string: href), let hrefHost = hrefURL.host,
               let homeHost = homeURL.host else { return false }
@@ -1806,7 +1842,11 @@ public enum ClaudeSeatScripts {
         (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; const vis = p.vis; \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
         const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        const wcShown = e => { if (!e) return false; try { const cs = getComputedStyle(e); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return (e.offsetWidth > 0 && e.offsetHeight > 0); }; \
+        const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); \
+        const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); \
+        const composerEnabled = !!ce && ce.getAttribute('aria-disabled') !== 'true'; \
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
@@ -1928,6 +1968,370 @@ public enum ClaudeSeatScripts {
         let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
         let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
         return String(text.dropFirst().dropLast())
+    }
+}
+
+
+/// 352 Claude login three-state (mirror Android
+/// ClaudeLoginPolicy; iOS has no screen-off duty, same
+/// login judgement). Hidden composer is not a logout:
+/// only login URL / visible login form is loggedOut;
+/// composer DOM presence on the Claude site with no strong
+/// negative is loggedIn even at zero geometry; everything
+/// else is unknown and must not clear the previous state.
+public enum ClaudeLoginPolicy {
+    public enum State: Equatable, Sendable {
+        case loggedIn, loggedOut, unknown
+    }
+    public enum Reason: Int, Equatable, Sendable {
+        case composerVisible = 1, composerHidden = 2
+        case loginURL = 3, loginForm = 4, challenge = 5
+        case pageLoading = 6, domNotReady = 7, layoutZero = 8
+        case probeNull = 9, offSite = 10
+        /// Challenge widget coexisting with a composer:
+        /// explicitly NOT a strong negative (mirror
+        /// Android Reason.CHALLENGE_WITH_COMPOSER).
+        case challengeWithComposer = 11
+    }
+    public struct Verdict: Equatable, Sendable {
+        public var state: State
+        public var reason: Reason
+        public var strongNegative: Bool {
+            state == .loggedOut || reason == .challenge
+        }
+    }
+    public static func classify(
+        href: String?, anyComposer: Bool,
+        visibleComposer: Bool, loginForm: Bool,
+        challenge: Bool, readyState: String,
+        innerWidth: Int, innerHeight: Int
+    ) -> Verdict {
+        guard let href else {
+            return Verdict(state: .unknown, reason: .probeNull)
+        }
+        let h = href.lowercased()
+        if h.contains("/login") || h.contains("/signin") {
+            return Verdict(state: .loggedOut, reason: .loginURL)
+        }
+        let claudeSite = WebSeatHostPolicy.isClaudeSite(href: href)
+        // Visible login form has the highest priority
+        // (GPT B2, mirror Android): it beats a visible
+        // composer, a hidden composer and a challenge
+        // widget alike — visibleComposer + loginForm +
+        // challenge is loggedOut on both ends.
+        if loginForm {
+            return Verdict(state: .loggedOut, reason: .loginForm)
+        }
+        if claudeSite && visibleComposer {
+            return Verdict(
+                state: .loggedIn, reason: .composerVisible)
+        }
+        // Challenge is a strong negative only when no
+        // composer exists at all: a resident challenge next
+        // to a hidden composer is the logged-in page with a
+        // widget on it, not a logout (mirror Android).
+        if challenge {
+            if !anyComposer {
+                return Verdict(
+                    state: .unknown, reason: .challenge)
+            }
+            if claudeSite {
+                return Verdict(
+                    state: .loggedIn,
+                    reason: (innerWidth <= 0 || innerHeight <= 0)
+                        ? .layoutZero : .composerHidden)
+            }
+            return Verdict(
+                state: .unknown,
+                reason: .challengeWithComposer)
+        }
+        if !claudeSite {
+            return Verdict(
+                state: .unknown,
+                reason: (h.isEmpty || h == "about:blank")
+                    ? .pageLoading : .offSite)
+        }
+        if anyComposer {
+            return Verdict(
+                state: .loggedIn,
+                reason: visibleComposer ? .composerVisible
+                    : (innerWidth <= 0 || innerHeight <= 0)
+                        ? .layoutZero : .composerHidden)
+        }
+        return Verdict(
+            state: .unknown,
+            reason: (readyState == "loading"
+                || readyState == "interactive")
+                ? .pageLoading : .domNotReady)
+    }
+    /// UNKNOWN never clears a known previous state within
+    /// the stale window. Ages are monotonic durations
+    /// (ContinuousClock), never wall-clock differences: a
+    /// clock jump forward must not expire the state early
+    /// and a jump backward must not keep it alive forever.
+    public static let unknownStale: Duration = .seconds(600)
+    public static func merge(
+        previous: State?, next: State,
+        previousAge: Duration
+    ) -> State {
+        if next == .unknown, let previous,
+           previous != .unknown,
+           previousAge <= unknownStale {
+            return previous
+        }
+        return next
+    }
+    public static let strongNegativeEarlyStop = 3
+    /// Backoff between UNKNOWN probe polls, in nanoseconds
+    /// (Task.sleep units): 500 ms per streak step, 2 s cap.
+    public static func unknownBackoffNanoseconds(
+        unknownStreak: Int
+    ) -> UInt64 {
+        UInt64(min(500 * (unknownStreak + 1), 2000)) * 1_000_000
+    }
+}
+
+/// Last known Claude login state with its monotonic
+/// timestamp. The session feeds it ContinuousClock instants
+/// (injectable for tests); wall-clock time never enters, so
+/// the 600 s UNKNOWN stale window is jump-proof.
+public struct ClaudeLoginStateTracker: Equatable, Sendable {
+    public private(set) var state: ClaudeLoginPolicy.State?
+    public private(set) var recordedAt: ContinuousClock.Instant?
+
+    public init() {}
+
+    public mutating func record(
+        _ verdict: ClaudeLoginPolicy.Verdict,
+        now: ContinuousClock.Instant
+    ) {
+        let age = recordedAt.map { $0.duration(to: now) }
+            ?? (ClaudeLoginPolicy.unknownStale + .seconds(1))
+        state = ClaudeLoginPolicy.merge(
+            previous: state, next: verdict.state,
+            previousAge: age)
+        if verdict.state != .unknown { recordedAt = now }
+    }
+
+    /// Strong-negative early stop: drop to UNKNOWN without
+    /// refreshing the known-state timestamp.
+    public mutating func markUnknown() {
+        state = .unknown
+    }
+}
+
+/// 352 Gemini send-confirm state machine (mirror Android
+/// GeminiConfirmPolicy). Only the strong signal confirms:
+/// a new user-query node carrying the prompt. Auxiliary
+/// signals (generating, normalized-empty composer, path
+/// change, new blocks) never confirm alone; they only
+/// veto submitFailed. Only submitFailed (draft provably
+/// never left) may re-send; uncertain never blind-resends.
+public enum GeminiConfirmPolicy {
+    public enum State: Int, Equatable, Sendable {
+        case prepared = 0, submitting = 1
+        case sentConfirmed = 2, sentUncertain = 3
+        case submitFailed = 4
+    }
+    public static func decide(
+        beforeUsers: Int, users: Int, userMatch: Bool,
+        generating: Bool, composerPresent: Bool,
+        composerEmptyNorm: Bool,
+        pollsExhausted: Bool
+    ) -> State {
+        if userMatch && users > beforeUsers {
+            return .sentConfirmed
+        }
+        // Auxiliary signals never confirm alone.
+        if !pollsExhausted { return .sentUncertain }
+        if composerPresent && !composerEmptyNorm
+            && users <= beforeUsers && !userMatch
+            && !generating {
+            return .submitFailed
+        }
+        return .sentUncertain
+    }
+    public static func mayResend(_ state: State) -> Bool {
+        state == .submitFailed
+    }
+}
+
+/// Gemini confirm/resend loop, extracted from the ask flow
+/// so a fake host can drive it in tests. The host fetches
+/// one fresh confirm snapshot per call (nil = eval failed
+/// or unparseable: never substitute a cached snapshot) and
+/// performs one resend per call. Behaviour mirrors the
+/// inline loop it replaces, with one hardening: a fresh
+/// snapshot is taken immediately before EVERY resend (not
+/// just the first) and can veto it.
+public enum GeminiConfirmLoop {
+    public struct Snapshot: Equatable, Sendable {
+        public var users: Int
+        public var userMatch: Bool
+        public var generating: Bool
+        public var composerPresent: Bool
+        public var composerEmpty: Bool
+        public var qlBlank: Bool
+        public init(
+            users: Int, userMatch: Bool, generating: Bool,
+            composerPresent: Bool, composerEmpty: Bool,
+            qlBlank: Bool = false
+        ) {
+            self.users = users
+            self.userMatch = userMatch
+            self.generating = generating
+            self.composerPresent = composerPresent
+            self.composerEmpty = composerEmpty
+            self.qlBlank = qlBlank
+        }
+    }
+
+    public struct Outcome: Equatable, Sendable {
+        public var confirmed: Bool
+        public var state: GeminiConfirmPolicy.State
+        public var retries: Int
+        public var lastSnapshot: Snapshot?
+        /// False when the last fetch failed: the state is
+        /// then uncertain, never decided from stale cache.
+        public var lastFresh: Bool
+    }
+
+    /// Parse one confirm eval return; nil/unparseable stays
+    /// nil so the loop cannot decide from a cached snapshot.
+    public static func parseSnapshot(
+        _ raw: String?
+    ) -> Snapshot? {
+        guard let raw, let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else { return nil }
+        return Snapshot(
+            users: (dict["users"] as? NSNumber)?.intValue ?? 0,
+            userMatch: dict["userMatch"] as? Bool ?? false,
+            generating: dict["generating"] as? Bool ?? false,
+            composerPresent:
+                dict["composerPresent"] as? Bool ?? false,
+            composerEmpty:
+                dict["composerEmpty"] as? Bool ?? false,
+            qlBlank: dict["qlBlank"] as? Bool ?? false)
+    }
+
+    private static func decide(
+        _ snapshot: Snapshot, beforeUsers: Int,
+        pollsExhausted: Bool
+    ) -> GeminiConfirmPolicy.State {
+        GeminiConfirmPolicy.decide(
+            beforeUsers: beforeUsers, users: snapshot.users,
+            userMatch: snapshot.userMatch,
+            generating: snapshot.generating,
+            composerPresent: snapshot.composerPresent,
+            composerEmptyNorm: snapshot.composerEmpty,
+            pollsExhausted: pollsExhausted)
+    }
+
+    /// One confirm round plus up to two resends (attempt 0,
+    /// then 1). `sleep` runs before each poll of a round
+    /// (production: cancellation check + 500 ms).
+    public static func run(
+        beforeUsers: Int,
+        basePolls: Int = 12, extendedPolls: Int = 24,
+        fetchSnapshot: () async -> Snapshot?,
+        resend: (Int) async -> Void,
+        sleep: () async throws -> Void
+    ) async throws -> Outcome {
+        var confirmed = false
+        var state = GeminiConfirmPolicy.State.submitting
+        var lastSnapshot: Snapshot?
+        var lastFresh = false
+        var retries = 0
+        while true {
+            // One confirm round. Freshness is per-round: a
+            // resend round whose fetches all return nil
+            // reports lastFresh=false, never the
+            // pre-resend snapshot's fresh.
+            lastFresh = false
+            var polls = 0
+            while polls < basePolls
+                || (polls < extendedPolls
+                    && state == .sentUncertain
+                    && ((lastSnapshot?.composerEmpty ?? false)
+                        || (lastSnapshot?.users ?? beforeUsers)
+                            > beforeUsers)) {
+                try await sleep()
+                polls += 1
+                guard let snapshot = await fetchSnapshot() else {
+                    lastFresh = false
+                    continue
+                }
+                lastFresh = true
+                lastSnapshot = snapshot
+                state = decide(
+                    snapshot, beforeUsers: beforeUsers,
+                    pollsExhausted: false)
+                if state == .sentConfirmed {
+                    confirmed = true
+                    break
+                }
+            }
+            if confirmed { break }
+            if !lastFresh {
+                // Eval died: uncertain, never submitFailed
+                // from the last cached snapshot.
+                state = .sentUncertain
+            } else if let snapshot = lastSnapshot {
+                state = decide(
+                    snapshot, beforeUsers: beforeUsers,
+                    pollsExhausted: true)
+                if state == .sentConfirmed {
+                    confirmed = true
+                    break
+                }
+            }
+            // Resend gate: only submitFailed, at most twice.
+            guard GeminiConfirmPolicy.mayResend(state),
+                  retries < 2,
+                  let gate = lastSnapshot,
+                  WebSeatAskPolicy.geminiConfirmRetry(
+                    providerId: "gemini", confirmed: confirmed,
+                    composerPresent: gate.composerPresent,
+                    composerEmpty: gate.composerEmpty,
+                    attempt: retries, users: gate.users,
+                    beforeUsers: beforeUsers,
+                    userMatch: gate.userMatch,
+                    generating: gate.generating)
+            else { break }
+            // Fresh snapshot immediately before this resend;
+            // it alone decides whether the resend happens.
+            guard let fresh = await fetchSnapshot() else {
+                lastFresh = false
+                state = .sentUncertain
+                break
+            }
+            lastFresh = true
+            lastSnapshot = fresh
+            state = decide(
+                fresh, beforeUsers: beforeUsers,
+                pollsExhausted: true)
+            if state == .sentConfirmed {
+                confirmed = true
+                break
+            }
+            guard GeminiConfirmPolicy.mayResend(state),
+                  WebSeatAskPolicy.geminiConfirmRetry(
+                    providerId: "gemini", confirmed: confirmed,
+                    composerPresent: fresh.composerPresent,
+                    composerEmpty: fresh.composerEmpty,
+                    attempt: retries, users: fresh.users,
+                    beforeUsers: beforeUsers,
+                    userMatch: fresh.userMatch,
+                    generating: fresh.generating)
+            else { break }
+            await resend(retries)
+            retries += 1
+        }
+        return Outcome(
+            confirmed: confirmed, state: state,
+            retries: retries, lastSnapshot: lastSnapshot,
+            lastFresh: lastFresh)
     }
 }
 
@@ -2334,6 +2738,23 @@ public enum SiteSeatScripts {
         """ : ""
         let confirmCe = spec.confirmAnyComposer
             ? "wcComposer() || wcAnyComposer()" : "wcComposer()"
+        // 352 Gemini-only confirm evidence (mirror Android):
+        // normalized-empty (ql-blank or zero-width-stripped),
+        // prompt-carrying user-query node (placeholder via
+        // WebSeatScriptSet.confirmFor), generating at any
+        // size. Non-Gemini confirm text unchanged.
+        let geminiConfirmJs = spec.gemini
+            ? "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); "
+                + "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') && wcStripZw(wcText(ce)).trim().length === 0); "
+                + "const wcPrompt = wcStripZw(wcNorm(__WC_QUESTION_JSON__)); "
+                + "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); "
+                + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
+                + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
+                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow}; "
+            : "const wcGeminiConfirm = {}; "
+        let confirmEmptyJs = spec.gemini
+            ? "wcGeminiConfirm.composerEmpty"
+            : "!!ce && wcText(ce).length === 0"
         // Gemini-only send/enter (346): any-size composer,
         // Quill model resync from a non-empty draft, host
         // change event; Enter as keydown/keypress/keyup.
@@ -2370,7 +2791,7 @@ public enum SiteSeatScripts {
             """,
             send: sendScript,
             sendEnter: sendEnterScript,
-            confirm: "(() => { \(pre) const ce = \(confirmCe); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce, diag: wcDiag()}); })()",
+            confirm: "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()",
             extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
@@ -2452,10 +2873,15 @@ public enum WebSeatAskPolicy {
     public static func geminiConfirmRetry(
         providerId: String, confirmed: Bool,
         composerPresent: Bool, composerEmpty: Bool,
-        attempt: Int
+        attempt: Int,
+        // 352 pre-retry re-check evidence (defaults keep
+        // legacy callers on the old gate).
+        users: Int = 0, beforeUsers: Int = 0,
+        userMatch: Bool = false, generating: Bool = false
     ) -> Bool {
         providerId == "gemini" && !confirmed
             && composerPresent && !composerEmpty && attempt < 2
+            && users <= beforeUsers && !userMatch && !generating
     }
 
     public enum ExtractDecision: Equatable, Sendable {
@@ -2520,6 +2946,25 @@ public struct WebSeatScriptSet: Codable, Equatable, Sendable {
     public func insert(question: String) -> String {
         insertTemplate.replacingOccurrences(
             of: "__WC_QUESTION_JSON__", with: Self.jsonStringLiteral(question))
+    }
+
+    /// 352: Gemini confirm carries the prompt placeholder
+    /// for the user-node match; other seats unchanged.
+    /// Placeholder guard: substitute the count first and
+    /// the question last, so placeholder literals inside
+    /// the question text itself are never rewritten by a
+    /// later pass. A template without placeholders (other
+    /// seats, package overrides) passes through unchanged
+    /// and simply yields no userMatch evidence.
+    public func confirmFor(
+        question: String, beforeUsers: Int = 0
+    ) -> String {
+        confirm.replacingOccurrences(
+            of: "__WC_BEFORE_USERS__",
+            with: String(max(0, beforeUsers)))
+            .replacingOccurrences(
+                of: "__WC_QUESTION_JSON__",
+                with: Self.jsonStringLiteral(question))
     }
 
     public static func jsonStringLiteral(_ value: String) -> String {
@@ -2678,6 +3123,11 @@ public struct WebSeatProbe: Equatable {
     public var sendPresent: Bool? = nil
     public var innerWidth: Int = 0
     public var innerHeight: Int = 0
+    /// 352 Claude login evidence (defaults elsewhere).
+    public var composerEnabled: Bool = false
+    public var loginForm: Bool = false
+    public var challenge: Bool = false
+    public var readyState: String = ""
 }
 
 public enum WebSeatError: Error, Equatable {
@@ -2804,8 +3254,14 @@ public final class WebSeatSession {
     /// The page scripts this session runs (built-in defaults
     /// plus any installed driver package overrides).
     public let scripts: WebSeatScriptSet
+    /// Monotonic clock for login-state TTL/diag ages.
+    /// Injectable so tests can drive the stale window
+    /// without wall-clock time; production is
+    /// ContinuousClock (immune to clock jumps).
+    public let monotonicNow: @Sendable () -> ContinuousClock.Instant
 
-    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil) {
+    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil, monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now }) {
+        self.monotonicNow = monotonicNow
         self.seat = seat
         self.failedAskDraft = seat.failedAskDraft.isEmpty
             ? nil : seat.failedAskDraft
@@ -2887,12 +3343,27 @@ public final class WebSeatSession {
     /// returns nil/unparseable, so diagnostics never report
     /// a stale snapshot as the current one.
     public private(set) var lastProbe: WebSeatProbe?
-    /// When the last probeLogin finished (epoch ms, 0 =
-    /// never) and how many polls it took; heartbeat/health
-    /// diagnostics report the age so a stale loggedIn
-    /// snapshot is visible.
-    public private(set) var lastProbeLoginAtMs: Int64 = 0
+    /// When the last probeLogin finished (monotonic
+    /// instant, nil = never) and how many polls it took;
+    /// heartbeat/health diagnostics report the age so a
+    /// stale loggedIn snapshot is visible.
+    public private(set) var lastProbeLoginAt:
+        ContinuousClock.Instant?
     public private(set) var lastProbeLoginPolls: Int = 0
+    /// Ms since the last probeLogin finished; -1 = never.
+    public func msSinceProbeLogin() -> Int {
+        WebSeatDiagPolicy.msSinceProbeLogin(
+            lastProbeLoginAt: lastProbeLoginAt,
+            now: monotonicNow())
+    }
+    /// 352 Claude three-state verdict + reason code;
+    /// unknown merges over (never clears) a known state
+    /// inside the monotonic stale window.
+    private var loginStateTracker = ClaudeLoginStateTracker()
+    public var lastLoginState: ClaudeLoginPolicy.State? {
+        loginStateTracker.state
+    }
+    public private(set) var lastLoginReasonCode: Int = -1
 
     /// Parse one probe return; nil/unparseable stays nil
     /// (the caller stores it as lastProbe, clearing any
@@ -2913,7 +3384,11 @@ public final class WebSeatSession {
             anyComposer: dict["anyComposer"] as? Bool ?? false,
             sendPresent: dict["sendPresent"] as? Bool,
             innerWidth: (dict["iw"] as? NSNumber)?.intValue ?? 0,
-            innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0)
+            innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0,
+            composerEnabled: dict["composerEnabled"] as? Bool ?? false,
+            loginForm: dict["loginForm"] as? Bool ?? false,
+            challenge: dict["challenge"] as? Bool ?? false,
+            readyState: dict["readyState"] as? String ?? "")
     }
 
     public func probe() async -> WebSeatProbe? {
@@ -3021,30 +3496,71 @@ public final class WebSeatSession {
         var polls = 0
         func finish(_ ok: Bool) -> Bool {
             lastProbeLoginPolls = polls
-            lastProbeLoginAtMs = Int64(
-                Date().timeIntervalSince1970 * 1000)
+            lastProbeLoginAt = monotonicNow()
             return ok
         }
         // Probe the CURRENT page only: never navigate away
         // from the user's conversation to check login state
         // (GPT review P1).
+        var strongNegatives = 0
+        var unknownStreak = 0
         for _ in 0..<20 {
-            try? await Task.sleep(nanoseconds: 500_000_000)
+            try? await Task.sleep(nanoseconds:
+                unknownStreak > 0
+                    ? ClaudeLoginPolicy.unknownBackoffNanoseconds(
+                        unknownStreak: unknownStreak)
+                    : 500_000_000)
             polls += 1
-            guard let st = await probe() else { continue }
+            let st = await probe()
             if !resolved.usesClaudeDriver {
-                if WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: st.href)
-                    && GenericSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
+                if let st,
+                   WebSeatHostPolicy.isSameSite(
+                       homeURL: resolved.homeURL, href: st.href)
+                    && GenericSeatScripts.probeLooksLoggedIn(
+                        href: st.href, composer: st.composer) {
                     return finish(true)
                 }
-            } else {
-                if st.href.contains("/login") { return finish(false) }
-                if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
-                    return finish(true)
+                continue
+            }
+            // 352 three-state (mirror Android).
+            let verdict = ClaudeLoginPolicy.classify(
+                href: st?.href,
+                anyComposer: st?.anyComposer == true,
+                visibleComposer: st?.visibleComposer == true,
+                loginForm: st?.loginForm == true,
+                challenge: st?.challenge == true,
+                readyState: st?.readyState ?? "",
+                innerWidth: st?.innerWidth ?? 0,
+                innerHeight: st?.innerHeight ?? 0)
+            lastLoginReasonCode = verdict.reason.rawValue
+            loginStateTracker.record(
+                verdict, now: monotonicNow())
+            switch verdict.state {
+            case .loggedIn:
+                return finish(true)
+            case .loggedOut:
+                unknownStreak = 0
+                strongNegatives += 1
+                if strongNegatives
+                    >= ClaudeLoginPolicy.strongNegativeEarlyStop {
+                    return finish(false)
                 }
+            case .unknown:
+                if verdict.strongNegative {
+                    strongNegatives += 1
+                    if strongNegatives
+                        >= ClaudeLoginPolicy
+                            .strongNegativeEarlyStop {
+                        loginStateTracker.markUnknown()
+                        return finish(false)
+                    }
+                } else {
+                    strongNegatives = 0
+                }
+                unknownStreak += 1
             }
         }
-        return finish(false)
+        return finish(lastLoginState == .loggedIn)
     }
 
     public enum Health: Equatable, Sendable {
@@ -3069,7 +3585,7 @@ public final class WebSeatSession {
         // split-view change, keyboard up): sample again after
         // 1.5 s before calling it a hard failure, so slow devices
         // are not falsely gated out (Claude review point).
-        if (st.href.hasPrefix("https://claude.ai") || st.href.hasPrefix("https://claude.com"))
+        if WebSeatHostPolicy.isClaudeSite(href: st.href)
             && !st.href.contains("app-unavailable-in-region")
             && !st.href.contains("/login")
             && (st.innerWidth <= 0 || st.innerHeight <= 0) {
@@ -3079,11 +3595,25 @@ public final class WebSeatSession {
         }
         let href = st.href
         if href.contains("app-unavailable-in-region") { return .hardBlocked }
-        if href.contains("/login") { return .hardLogin }
-        if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
-            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        // 352 three-state (mirror Android): hidden composer
+        // is ok, unknown is soft retry, only strong
+        // negative evidence is hardLogin.
+        let verdict = ClaudeLoginPolicy.classify(
+            href: href, anyComposer: st.anyComposer,
+            visibleComposer: st.visibleComposer,
+            loginForm: st.loginForm, challenge: st.challenge,
+            readyState: st.readyState,
+            innerWidth: st.innerWidth,
+            innerHeight: st.innerHeight)
+        lastLoginReasonCode = verdict.reason.rawValue
+        loginStateTracker.record(verdict, now: monotonicNow())
+        switch verdict.state {
+        case .loggedOut: return .hardLogin
+        case .unknown: return .soft
+        case .loggedIn:
+            return (st.innerWidth <= 0 || st.innerHeight <= 0)
+                ? .soft : .ok
         }
-        return .soft
     }
 
     /// Health gate for a generic-driver seat: same host as the
@@ -3370,7 +3900,7 @@ public final class WebSeatSession {
             if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard let raw = await self.evalString(self.scripts.confirm) else { continue }
-            NSLog("WebSeatAsk: confirmRaw %@", raw)
+
             guard let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
@@ -3385,7 +3915,8 @@ public final class WebSeatSession {
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
-                 submitted: true, detail: "send unconfirmed")
+                 submitted: true,
+                 detail: "send unconfirmed")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
                 health: await healthSummary())
@@ -3582,26 +4113,109 @@ public final class WebSeatSession {
         var confirmed = false
         var lastComposerPresent = false
         var lastComposerEmpty = false
-        func confirmPoll() async throws {
-            for _ in 0..<12 {
+        // 352 Gemini confirm evidence (mirror Android).
+        var lastUsers = beforeUsers
+        var lastUserMatch = false
+        var lastGenerating = false
+        var lastQlBlank = false
+        var lastConfirmState = GeminiConfirmPolicy.State.submitting
+        var lastConfirmFresh = false
+        if resolved.providerId == "gemini" {
+            // 352 Gemini confirm/resend loop (extracted as
+            // GeminiConfirmLoop for fake-host tests): strong
+            // signal only, uncertain never resends, a fresh
+            // snapshot immediately before every resend can
+            // veto it, at most two resends (Enter, then send).
+            let outcome = try await GeminiConfirmLoop.run(
+                beforeUsers: beforeUsers,
+                fetchSnapshot: {
+                    GeminiConfirmLoop.parseSnapshot(
+                        await self.evalString(
+                            self.scripts.confirmFor(
+                                question: question,
+                                beforeUsers: beforeUsers)))
+                },
+                resend: { attempt in
+                    if attempt == 0 {
+                        _ = await self.evalString(
+                            self.scripts.sendEnter)
+                    } else {
+                        _ = await self.evalString(
+                            self.scripts.send)
+                    }
+                },
+                sleep: {
+                    if Task.isCancelled {
+                        throw CancellationError()
+                    }
+                    try? await Task.sleep(
+                        nanoseconds: 500_000_000)
+                })
+            confirmed = outcome.confirmed
+            lastConfirmState = outcome.state
+            lastConfirmFresh = outcome.lastFresh
+            if let snapshot = outcome.lastSnapshot {
+                lastComposerPresent = snapshot.composerPresent
+                lastComposerEmpty = snapshot.composerEmpty
+                lastUsers = snapshot.users
+                lastUserMatch = snapshot.userMatch
+                lastGenerating = snapshot.generating
+                lastQlBlank = snapshot.qlBlank
+            }
+            NSLog("WebSeatAsk: confirmLoop confirmed=%@ state=%d retries=%d users=%d beforeUsers=%d present=%@ empty=%@ userMatch=%@ generating=%@ fresh=%@",
+                  confirmed ? "true" : "false",
+                  lastConfirmState.rawValue, outcome.retries,
+                  lastUsers, beforeUsers,
+                  lastComposerPresent ? "true" : "false",
+                  lastComposerEmpty ? "true" : "false",
+                  lastUserMatch ? "true" : "false",
+                  lastGenerating ? "true" : "false",
+                  lastConfirmFresh ? "true" : "false")
+        } else {
+            // Non-Gemini seats keep the single confirm poll:
+            // user rows grew / path moved / composer cleared
+            // / blocks grew (WebSeatAskPolicy.confirmOk).
+            var confirmPolls = 0
+            while confirmPolls < 12 {
                 if Task.isCancelled { throw CancellationError() }
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let raw = await evalString(scripts.confirm) else { continue }
-                NSLog("WebSeatAsk: confirmRaw %@", raw)
-                guard let data = raw.data(using: .utf8),
+                confirmPolls += 1
+                guard let raw = await evalString(
+                    scripts.confirmFor(
+                        question: question,
+                        beforeUsers: beforeUsers)),
                       let data = raw.data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: data),
-                      let dict = obj as? [String: Any] else { continue }
-                lastComposerPresent = dict["composerPresent"] as? Bool ?? false
-                lastComposerEmpty = dict["composerEmpty"] as? Bool ?? false
+                      let obj = try? JSONSerialization
+                        .jsonObject(with: data),
+                      let dict = obj as? [String: Any]
+                else { lastConfirmFresh = false; continue }
+                lastConfirmFresh = true
+                lastComposerPresent =
+                    dict["composerPresent"] as? Bool ?? false
+                lastComposerEmpty =
+                    dict["composerEmpty"] as? Bool ?? false
+                lastUsers =
+                    (dict["users"] as? NSNumber)?.intValue ?? 0
+                lastUserMatch = dict["userMatch"] as? Bool ?? false
+                lastGenerating =
+                    dict["generating"] as? Bool ?? false
+                lastQlBlank = dict["qlBlank"] as? Bool ?? false
+                NSLog("WebSeatAsk: confirmPoll polls=%d users=%d beforeUsers=%d present=%@ empty=%@ userMatch=%@ generating=%@",
+                      confirmPolls, lastUsers, beforeUsers,
+                      lastComposerPresent ? "true" : "false",
+                      lastComposerEmpty ? "true" : "false",
+                      lastUserMatch ? "true" : "false",
+                      lastGenerating ? "true" : "false")
                 let path = dict["path"] as? String ?? ""
                 let pathChanged = target == "new"
                     && !beforePath.isEmpty && !path.isEmpty
                     && path != beforePath
                 if WebSeatAskPolicy.confirmOk(
-                    beforeBlocks: before.count, beforeUsers: beforeUsers,
-                    blocks: (dict["blocks"] as? NSNumber)?.intValue ?? 0,
-                    users: (dict["users"] as? NSNumber)?.intValue ?? 0,
+                    beforeBlocks: before.count,
+                    beforeUsers: beforeUsers,
+                    blocks: (dict["blocks"] as? NSNumber)?
+                        .intValue ?? 0,
+                    users: lastUsers,
                     composerEmpty: lastComposerEmpty,
                     pathChanged: pathChanged) {
                     confirmed = true
@@ -3609,29 +4223,11 @@ public final class WebSeatSession {
                 }
             }
         }
-        try await confirmPoll()
-        // Gemini-only (346): evidence-free CONFIRM with the
-        // draft still present retries Enter, then send, each
-        // followed by a fresh confirm poll. Other seats keep
-        // the single-poll behaviour above.
-        var confirmRetries = 0
-        while WebSeatAskPolicy.geminiConfirmRetry(
-            providerId: resolved.providerId, confirmed: confirmed,
-            composerPresent: lastComposerPresent,
-            composerEmpty: lastComposerEmpty,
-            attempt: confirmRetries) {
-            if confirmRetries == 0 {
-                _ = await evalString(scripts.sendEnter)
-            } else {
-                _ = await evalString(scripts.send)
-            }
-            confirmRetries += 1
-            try await confirmPoll()
-        }
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
-                 submitted: true, detail: "send unconfirmed")
+                 submitted: true,
+                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0)")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",

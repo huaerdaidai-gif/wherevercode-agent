@@ -8,9 +8,12 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import wherevercode.agent.core.dispatch.McpDispatchRuntime
+import wherevercode.agent.core.webseat.DutyPowerState
 import wherevercode.agent.core.webseat.KeepAliveGuard
 import wherevercode.agent.core.webseat.WebSeatEngine
 
@@ -62,7 +65,18 @@ class AgentService : Service() {
             .setContentText("Agent 后台运行中")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .build()
-        startForeground(NOTIFICATION_ID, notification)
+        // 352: specialUse FGS type (Android 14+ requires a
+        // declared type; manifest carries the subtype
+        // property). Older runtimes keep the two-arg call.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID, notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        DutyPowerState.fgsRunning = true
         // Wake lock is duty-bound, not service-bound: the periodic
         // check acquires/renews it only while a duty seat exists.
         dutyCheckHandler.post(dutyCheck)
@@ -90,6 +104,10 @@ class AgentService : Service() {
         } else {
             keepAlive.stop()
         }
+        // Publish after acquire/renew/stop so the first
+        // duty check never reports a lagging 0.
+        DutyPowerState.dutyWakeLockHeld =
+            wakeLock?.isHeld == true || keepAlive.held
     }
 
     override fun onDestroy() {
@@ -99,6 +117,8 @@ class AgentService : Service() {
         dutyCheckHandler.removeCallbacks(dutyCheck)
         WebSeatEngine.stopDutyFromService()
         keepAlive.stop()
+        DutyPowerState.dutyWakeLockHeld = false
+        DutyPowerState.fgsRunning = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         McpDispatchRuntime.stop()
         super.onDestroy()

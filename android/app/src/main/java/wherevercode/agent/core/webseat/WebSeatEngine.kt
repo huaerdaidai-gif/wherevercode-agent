@@ -12,6 +12,7 @@ package wherevercode.agent.core.webseat
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.webkit.WebView
@@ -22,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
@@ -108,6 +108,17 @@ class WebSeatSession(
     private val onFailedAskDraftChanged: (String?) -> Unit = {},
     /** 阶段诊断出口（350）：只记阶段/计数/耗时，不带原文。 */
     private val diag: WebSeatDiagSink = WebSeatDiagSink.NONE,
+    /** 352 anti-Doze: power snapshot counts + ask-window
+     * wake/wifi locks. Defaults keep tests/hosts lock-free. */
+    private val powerDiag: () -> Map<String, Int> = { emptyMap() },
+    private val askWindowLock: () -> AskWindowHandle? = { null },
+    /** Monotonic clock for TTL/deadline stamps (Claude
+     *  UNKNOWN merge, probe-login age): elapsedRealtime by
+     *  default, injectable for tests. Wall time must never
+     *  feed these — a clock jump would expire/resurrect a
+     *  login state or fake probe staleness. */
+    private val monotonicMs: () -> Long =
+        { SystemClock.elapsedRealtime() },
 ) {
     /**
      * 提问失败/取消的阶段终局诊断：只认 TYPE/SEND/CONFIRM/
@@ -274,34 +285,67 @@ class WebSeatSession(
      * with the screen off. Both ask paths (Claude ask and
      * site askGeneric/askSiteLocked) funnel through here
      * inside askMutex, so there is exactly one keep-alive
-     * loop per ask. The loop is a child of this scope: ask
-     * success, failure and cancellation all end it (finally
-     * closes the gate and cancels the job; coroutineScope
-     * does not return until the child is done), so no
-     * coroutine leaks past the ask.
+     * loop per ask. Gate/lock/loop orchestration lives in
+     * runAskKeepAliveWindow (unit-tested with a fake lock):
+     * success, failure and cancellation all end the gate,
+     * cancelAndJoin the loop, sample the terminal power
+     * counts live, and close the ask-window lock.
      */
     private suspend fun <T> withAskKeepAlive(
         block: suspend () -> T,
-    ): T = coroutineScope {
-        askKeepAliveGate.beginAsk()
-        val keepAlive = launch {
-            runAskKeepAliveLoop(
-                shouldWake = {
-                    askKeepAliveGate.shouldWake(
-                        hasExistingWebView = existingWebView() != null)
-                },
-                wake = { wakeWebView() },
-                sleep = { delay(it) },
-                onDiagnostic = { Log.w(TAG, it) },
-            )
-        }
-        try {
-            block()
-        } finally {
-            askKeepAliveGate.endAsk()
-            keepAlive.cancel()
-        }
-    }
+    ): T = runAskKeepAliveWindow(
+        gate = askKeepAliveGate,
+        acquireLock = askWindowLock,
+        hasExistingWebView = { existingWebView() != null },
+        wake = { wakeWebView() },
+        onLockAcquired = { windowLock ->
+            // 352: power snapshot diag (counts only) so a
+            // screen-off failure names its layer: device
+            // idle, battery exemption, standby bucket,
+            // FGS/duty/ask locks, WebView geometry.
+            try {
+                val viewCounts = withContext(Dispatchers.Main) {
+                    val view = existingWebView()
+                    mapOf(
+                        "webview_present" to
+                            if (view != null) 1 else 0,
+                        "webview_w" to (view?.width ?: -1),
+                        "webview_h" to (view?.height ?: -1),
+                        "webview_shown" to
+                            if (view?.isShown == true) 1 else 0,
+                    )
+                }
+                diagStage(
+                    WebSeatDiagEventType.HEALTH_RESULT,
+                    "ask_power_snapshot",
+                    counts = powerDiag() +
+                        (windowLock?.counts() ?: emptyMap()) +
+                        viewCounts,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "ask power snapshot failed: " +
+                    "${e.javaClass.simpleName}: ${e.message}")
+            }
+        },
+        onTerminal = { windowLock ->
+            // Terminal power re-sample (counts only), read
+            // live before the lock closes: an expiry
+            // release mid-ask reads 0 here, not the
+            // acquire-time snapshot.
+            try {
+                diagStage(
+                    WebSeatDiagEventType.HEALTH_RESULT,
+                    "ask_power_terminal",
+                    counts = powerDiag() +
+                        (windowLock?.counts() ?: emptyMap()),
+                )
+            } catch (_: Exception) { }
+        },
+        onDiagnostic = { Log.w(TAG, it) },
+        block = block,
+    )
 
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
@@ -392,6 +436,12 @@ class WebSeatSession(
         val sendPresent: Boolean? = null,
         val innerWidth: Int = 0,
         val innerHeight: Int = 0,
+        // 352 Claude login evidence (other drivers leave
+        // defaults; never judged for them).
+        val composerEnabled: Boolean = false,
+        val loginForm: Boolean = false,
+        val challenge: Boolean = false,
+        val readyState: String = "",
     )
 
     /**
@@ -422,11 +472,20 @@ class WebSeatSession(
      * null/unparseable, so diagnostics never report a stale
      * snapshot as the current one. */
     @Volatile var lastProbe: Probe? = null
-    /** When the last probeLogin finished (epoch ms, 0 = never)
-     * and how many polls it took; heartbeat/health diagnostics
-     * report the age so a stale loggedIn snapshot is visible. */
+    /** When the last probeLogin finished (monotonic
+     * elapsedRealtime ms, 0 = never) and how many polls it
+     * took; heartbeat/health diagnostics report the age so
+     * a stale loggedIn snapshot is visible. Monotonic, so
+     * wall-clock jumps cannot fake/hide staleness. */
     @Volatile var lastProbeLoginAtMs: Long = 0L
     @Volatile var lastProbeLoginPolls: Int = 0
+    /** 352 Claude three-state login verdict + reason code;
+     * UNKNOWN merges over (never clears) a known state.
+     * lastLoginStateAtMs is a monotonic stamp feeding the
+     * 600 s UNKNOWN TTL. */
+    @Volatile var lastLoginState: ClaudeLoginPolicy.State? = null
+    @Volatile var lastLoginStateAtMs: Long = 0L
+    @Volatile var lastLoginReasonCode: Int = -1
 
     suspend fun probe(): Probe? {
         wakeWebView()
@@ -487,23 +546,90 @@ class WebSeatSession(
         var polls = 0
         fun finish(ok: Boolean): Boolean {
             lastProbeLoginPolls = polls
-            lastProbeLoginAtMs = System.currentTimeMillis()
+            lastProbeLoginAtMs = monotonicMs()
             return ok
         }
+        var strongNegatives = 0
+        var unknownStreak = 0
         repeat(20) {
-            delay(500)
+            delay(
+                if (unknownStreak > 0) {
+                    ClaudeLoginPolicy.unknownBackoffMs(unknownStreak)
+                } else {
+                    500L
+                },
+            )
             polls += 1
-            val st = probe() ?: return@repeat
-            val ok = if (!resolved.usesClaudeDriver) {
-                WebSeatHostPolicy.isSameSite(resolved.homeUrl, st.href) &&
-                    GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
-            } else {
-                if (st.href.contains("/login")) return finish(false)
-                ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)
+            val st = probe()
+            if (!resolved.usesClaudeDriver) {
+                if (st != null &&
+                    WebSeatHostPolicy.isSameSite(
+                        resolved.homeUrl, st.href) &&
+                    GenericSeatScripts.probeLooksLoggedIn(
+                        st.href, st.composer)) {
+                    return finish(true)
+                }
+                return@repeat
             }
-            if (ok) return finish(true)
+            // 352 three-state: hidden composer is LOGGED_IN,
+            // only login URL/form is LOGGED_OUT, probe null /
+            // loading / challenge is UNKNOWN and keeps the
+            // previous state instead of clearing it.
+            val verdict = ClaudeLoginPolicy.classify(
+                href = st?.href,
+                anyComposer = st?.anyComposer == true,
+                visibleComposer = st?.visibleComposer == true,
+                loginForm = st?.loginForm == true,
+                challenge = st?.challenge == true,
+                readyState = st?.readyState ?: "",
+                innerWidth = st?.innerWidth ?: 0,
+                innerHeight = st?.innerHeight ?: 0,
+            )
+            lastLoginReasonCode = verdict.reason.code
+            lastLoginState = ClaudeLoginPolicy.merge(
+                lastLoginState, verdict.state,
+                previousAgeMs = ClaudeLoginPolicy.previousAgeMs(
+                    lastLoginStateAtMs, monotonicMs()))
+            if (verdict.state !=
+                ClaudeLoginPolicy.State.UNKNOWN) {
+                lastLoginStateAtMs = monotonicMs()
+            }
+            when (verdict.state) {
+                ClaudeLoginPolicy.State.LOGGED_IN ->
+                    return finish(true)
+                ClaudeLoginPolicy.State.LOGGED_OUT -> {
+                    unknownStreak = 0
+                    strongNegatives += 1
+                    if (strongNegatives >=
+                        ClaudeLoginPolicy
+                            .STRONG_NEGATIVE_EARLY_STOP) {
+                        return finish(false)
+                    }
+                }
+                ClaudeLoginPolicy.State.UNKNOWN -> {
+                    if (verdict.strongNegative) {
+                        strongNegatives += 1
+                        if (strongNegatives >=
+                            ClaudeLoginPolicy
+                                .STRONG_NEGATIVE_EARLY_STOP) {
+                            // probe_login_ok=0 must not leave
+                            // a stale LOGGED_IN behind.
+                            lastLoginState =
+                                ClaudeLoginPolicy.State.UNKNOWN
+                            return finish(false)
+                        }
+                    } else {
+                        strongNegatives = 0
+                    }
+                    unknownStreak += 1
+                }
+            }
         }
-        return finish(false)
+        // Polls exhausted: a merged known state stands
+        // (UNKNOWN never cleared it); only a definite
+        // LOGGED_OUT, or never-known, reads false.
+        return finish(
+            lastLoginState == ClaudeLoginPolicy.State.LOGGED_IN)
     }
 
     enum class Health { OK, SOFT, HARD_LOGIN, HARD_BLOCKED }
@@ -523,7 +649,7 @@ class WebSeatSession(
         var st = probe() ?: return Health.SOFT
         // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
         // 隔 1.5 秒复采一次再定硬伤，防误杀慢设备（Claude 审查意见）。
-        if ((st.href.startsWith("https://claude.ai") || st.href.startsWith("https://claude.com"))
+        if (ClaudeSitePolicy.isClaudeSite(st.href)
             && !st.href.contains("app-unavailable-in-region")
             && !st.href.contains("/login")
             && (st.innerWidth <= 0 || st.innerHeight <= 0)
@@ -532,16 +658,41 @@ class WebSeatSession(
             st = probe() ?: return Health.SOFT
         }
         val href = st.href
-        return when {
-            href.contains("app-unavailable-in-region") -> Health.HARD_BLOCKED
-            href.contains("/login") -> Health.HARD_LOGIN
-            href.startsWith("https://claude.ai") || href.startsWith("https://claude.com") ->
+        if (href.contains("app-unavailable-in-region")) {
+            return Health.HARD_BLOCKED
+        }
+        // 352: same three-state as probeLogin. Hidden
+        // composer on the Claude site is OK to claim (the
+        // ask flow re-verifies typing usability); UNKNOWN
+        // (loading/challenge/layout-zero) is SOFT retry,
+        // never a hard logout.
+        val verdict = ClaudeLoginPolicy.classify(
+            href = href,
+            anyComposer = st.anyComposer,
+            visibleComposer = st.visibleComposer,
+            loginForm = st.loginForm,
+            challenge = st.challenge,
+            readyState = st.readyState,
+            innerWidth = st.innerWidth,
+            innerHeight = st.innerHeight,
+        )
+        lastLoginReasonCode = verdict.reason.code
+        lastLoginState = ClaudeLoginPolicy.merge(
+            lastLoginState, verdict.state,
+            previousAgeMs = ClaudeLoginPolicy.previousAgeMs(
+                lastLoginStateAtMs, monotonicMs()))
+        if (verdict.state != ClaudeLoginPolicy.State.UNKNOWN) {
+            lastLoginStateAtMs = monotonicMs()
+        }
+        return when (verdict.state) {
+            ClaudeLoginPolicy.State.LOGGED_OUT -> Health.HARD_LOGIN
+            ClaudeLoginPolicy.State.UNKNOWN -> Health.SOFT
+            ClaudeLoginPolicy.State.LOGGED_IN ->
                 if (st.innerWidth <= 0 || st.innerHeight <= 0) {
-                    Health.HARD_BLOCKED
+                    Health.SOFT
                 } else {
                     Health.OK
                 }
-            else -> Health.SOFT
         }
     }
 
@@ -980,10 +1131,19 @@ class WebSeatSession(
 
     /** 发送确认探针轮询（见 ClaudeSeatScripts.CONFIRM 的判据）。 */
     private suspend fun confirmSent(beforeUsers: Int, expectPathChange: Boolean): Boolean {
+        // Fail closed on a templated confirm (Gemini
+        // placeholders): the raw script must never be
+        // evaluated unsubstituted. Claude's confirm has no
+        // placeholders and is unaffected.
+        val confirmScript = scripts.rawConfirmOrNull()
+        if (confirmScript == null) {
+            Log.w(TAG, "confirmSent: confirm script carries " +
+                "unsubstituted placeholders, refusing raw eval")
+            return false
+        }
         repeat(6) {
             delay(1500)
-            val raw = evalString(scripts.confirm) ?: return@repeat
-            Log.i(TAG, "confirmRaw $raw")
+            val raw = evalString(confirmScript) ?: return@repeat
             val obj = try {
                 JSONObject(raw)
             } catch (e: Exception) {
@@ -1215,70 +1375,112 @@ class WebSeatSession(
             )
 
             markPhase("CONFIRM")
-            // Last parsed confirm composer state, for the
-            // Gemini-only retry gate below. Unparsed polls
-            // leave it untouched; never seen = present=false,
-            // which never retries.
+            // Last parsed confirm evidence, for diagnostics
+            // below. Unparsed polls leave it untouched;
+            // never seen = present=false, which never
+            // retries.
             var lastComposerPresent = false
             var lastComposerEmpty = false
-            suspend fun confirmPoll(): Boolean {
+            var lastUsers = beforeUsers
+            var lastUserMatch = false
+            var lastGenerating = false
+            var lastQlBlank = false
+            var lastConfirmState =
+                GeminiConfirmPolicy.State.SUBMITTING
+            var retryAttempts = 0
+            val confirmed: Boolean
+            if (resolved.providerId == "gemini") {
+                // 352 Gemini confirm + re-send loop
+                // (runGeminiConfirmLoop, unit-tested with a
+                // fake host): strong user-node confirmation
+                // only, SENT_UNCERTAIN never re-sends, at
+                // most two re-sends (enter, then send), and
+                // a fresh snapshot immediately before every
+                // re-send click vetoes stale-cache retries.
+                val outcome = runGeminiConfirmLoop(
+                    beforeUsers = beforeUsers,
+                    evalConfirm = {
+                        evalString(scripts.confirmFor(
+                            question, beforeUsers))
+                    },
+                    resend = { attempt ->
+                        if (attempt == 1) {
+                            evalString(scripts.sendEnter)
+                        } else {
+                            evalString(scripts.send)
+                        }
+                    },
+                    onPoll = { polls, snap ->
+                        // Counts only in the log: confirm raw
+                        // may carry page-derived fields,
+                        // never text.
+                        Log.i(TAG, "confirmPoll polls=$polls " +
+                            "users=${snap.users} " +
+                            "beforeUsers=$beforeUsers " +
+                            "present=${snap.composerPresent} " +
+                            "empty=${snap.composerEmpty} " +
+                            "userMatch=${snap.userMatch} " +
+                            "generating=${snap.generating}")
+                    },
+                )
+                confirmed = outcome.confirmed
+                lastConfirmState = outcome.state
+                lastComposerPresent =
+                    outcome.snapshot.composerPresent
+                lastComposerEmpty = outcome.snapshot.composerEmpty
+                lastUsers = outcome.snapshot.users
+                lastUserMatch = outcome.snapshot.userMatch
+                lastGenerating = outcome.snapshot.generating
+                lastQlBlank = outcome.snapshot.qlBlank
+                retryAttempts = outcome.resends
+            } else {
+                // Every other seat keeps the single-confirm
+                // behaviour: 12 polls, site evidence only.
+                var ok = false
                 var confirmPolls = 0
-                while (confirmPolls < 12) {
+                while (!ok && confirmPolls < 12) {
                     delay(500)
                     confirmPolls += 1
-                    val raw = evalString(scripts.confirm) ?: continue
-                    Log.i(TAG, "confirmRaw $raw")
+                    val raw = evalString(
+                        scripts.confirmFor(question, beforeUsers))
+                        ?: continue
                     val obj = try {
                         JSONObject(raw)
-                    } catch (e: Exception) {
+                    } catch (_: Exception) {
                         continue
                     }
                     lastComposerPresent =
                         obj.optBoolean("composerPresent", false)
                     lastComposerEmpty =
                         obj.optBoolean("composerEmpty", false)
+                    lastUsers = obj.optInt("users", 0)
+                    lastUserMatch =
+                        obj.optBoolean("userMatch", false)
+                    lastGenerating =
+                        obj.optBoolean("generating", false)
+                    lastQlBlank = obj.optBoolean("qlBlank", false)
+                    // Counts only in the log: confirm raw may
+                    // carry page-derived fields, never text.
+                    Log.i(TAG, "confirmPoll polls=$confirmPolls " +
+                        "users=$lastUsers beforeUsers=$beforeUsers " +
+                        "present=$lastComposerPresent " +
+                        "empty=$lastComposerEmpty " +
+                        "userMatch=$lastUserMatch " +
+                        "generating=$lastGenerating")
                     val confirmPath = obj.optString("path", "")
-                    if (WebSeatAskPolicy.confirmOk(
-                            beforeBlocks = before.size,
-                            beforeUsers = beforeUsers,
-                            blocks = obj.optInt("blocks", 0),
-                            users = obj.optInt("users", 0),
-                            composerEmpty = lastComposerEmpty,
-                            pathChanged = target == "new" &&
-                                confirmPath.isNotEmpty() &&
-                                confirmPath != beforePath,
-                        )
-                    ) {
-                        return true
-                    }
+                    val pathChanged = target == "new" &&
+                        confirmPath.isNotEmpty() &&
+                        confirmPath != beforePath
+                    ok = WebSeatAskPolicy.confirmOk(
+                        beforeBlocks = before.size,
+                        beforeUsers = beforeUsers,
+                        blocks = obj.optInt("blocks", 0),
+                        users = lastUsers,
+                        composerEmpty = lastComposerEmpty,
+                        pathChanged = pathChanged,
+                    )
                 }
-                return false
-            }
-            var confirmed = confirmPoll()
-            // Gemini-only (346 screen-off): zero confirm
-            // evidence with the draft still sitting in the
-            // composer proves nothing was submitted, so retry
-            // at most twice — enter first, then send — each
-            // followed by the same confirm polling. An empty
-            // composer never retries (duplicate-ask guard in
-            // WebSeatAskPolicy.geminiConfirmRetry); every other
-            // seat keeps the single-confirm behaviour.
-            var retryAttempt = 1
-            while (WebSeatAskPolicy.geminiConfirmRetry(
-                    providerId = resolved.providerId,
-                    confirmed = confirmed,
-                    composerPresent = lastComposerPresent,
-                    composerEmpty = lastComposerEmpty,
-                    attempt = retryAttempt,
-                )
-            ) {
-                if (retryAttempt == 1) {
-                    evalString(scripts.sendEnter)
-                } else {
-                    evalString(scripts.send)
-                }
-                confirmed = confirmPoll()
-                retryAttempt += 1
+                confirmed = ok
             }
             if (!confirmed) {
                 diagTerminal(
@@ -1286,7 +1488,13 @@ class WebSeatSession(
                     mapOf(
                         "composer_present" to if (lastComposerPresent) 1 else 0,
                         "composer_empty" to if (lastComposerEmpty) 1 else 0,
-                        "retry_attempts" to (retryAttempt - 1),
+                        "retry_attempts" to retryAttempts,
+                        "confirm_state" to if (resolved.providerId == "gemini") lastConfirmState.code else -1,
+                        "users" to lastUsers,
+                        "before_users" to beforeUsers,
+                        "user_match" to if (lastUserMatch) 1 else 0,
+                        "generating" to if (lastGenerating) 1 else 0,
+                        "ql_blank" to if (lastQlBlank) 1 else 0,
                     ),
                     errorCode = "confirm_unproven",
                 )
@@ -1294,7 +1502,15 @@ class WebSeatSession(
             }
             diagTerminal(
                 WebSeatDiagEventType.CONFIRM_RESULT, "ok",
-                mapOf("retry_attempts" to (retryAttempt - 1)),
+                mapOf(
+                    "retry_attempts" to retryAttempts,
+                    "confirm_state" to if (resolved.providerId == "gemini") lastConfirmState.code else -1,
+                    "users" to lastUsers,
+                    "before_users" to beforeUsers,
+                    "user_match" to if (lastUserMatch) 1 else 0,
+                    "generating" to if (lastGenerating) 1 else 0,
+                    "ql_blank" to if (lastQlBlank) 1 else 0,
+                ),
             )
             setFailedAskDraft(null)
             marks?.sendConfirmed = true
@@ -1305,12 +1521,16 @@ class WebSeatSession(
             var lastPick = ""
             var stable = 0
             var emptyStreak = 0
+            var lastStopVisible = false
+            var lastSnapRows = -1
             var href = want
             // Slow generation waits (stop visible); a partial
             // reply is never returned as final (326).
             for (poll in 1..WebSeatAskPolicy.EXTRACT_MAX_POLLS) {
                 delay(WebSeatAskPolicy.EXTRACT_POLL_MS)
                 val snap = extractCandidates()
+                lastStopVisible = snap?.stop ?: false
+                lastSnapRows = snap?.rows ?: -1
                 if (snap != null && snap.href.isNotEmpty()) href = snap.href
                 val pick = snap?.let {
                     GenericReplyPicker.pickReply(
@@ -1377,6 +1597,9 @@ class WebSeatSession(
                                 "polls" to poll,
                                 "rows" to (snap?.rows ?: -1),
                                 "candidates" to (snap?.candidates?.size ?: -1),
+                                "empty_streak" to emptyStreak,
+                                "stop_visible" to
+                                    if (lastStopVisible) 1 else 0,
                             ),
                             errorCode = "structure_changed",
                         )
@@ -1386,7 +1609,13 @@ class WebSeatSession(
                     WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN -> {
                         diagTerminal(
                             WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
-                            mapOf("polls" to poll),
+                            mapOf(
+                                "polls" to poll,
+                                "rows" to lastSnapRows,
+                                "empty_streak" to emptyStreak,
+                                "stop_visible" to
+                                    if (lastStopVisible) 1 else 0,
+                            ),
                             errorCode = "extract_timeout",
                         )
                         throw WebSeatException(
@@ -1397,7 +1626,12 @@ class WebSeatSession(
             }
             diagTerminal(
                 WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
-                mapOf("polls" to WebSeatAskPolicy.EXTRACT_MAX_POLLS),
+                mapOf(
+                    "polls" to WebSeatAskPolicy.EXTRACT_MAX_POLLS,
+                    "rows" to lastSnapRows,
+                    "empty_streak" to emptyStreak,
+                    "stop_visible" to if (lastStopVisible) 1 else 0,
+                ),
                 errorCode = "extract_timeout",
             )
             throw WebSeatException("等待回复超时（结果未知，不发半成品）。")
@@ -1457,6 +1691,11 @@ class WebSeatSession(
                 },
                 innerWidth = obj.optInt("iw", 0),
                 innerHeight = obj.optInt("ih", 0),
+                composerEnabled =
+                    obj.optBoolean("composerEnabled", false),
+                loginForm = obj.optBoolean("loginForm", false),
+                challenge = obj.optBoolean("challenge", false),
+                readyState = obj.optString("readyState", ""),
             )
         }
 
@@ -1609,6 +1848,32 @@ class WebSeatEngine(
                 "href_class" to WebSeatDiagPolicy.hrefClass(st?.href),
                 "composer" to if (st?.composer == true) 1 else 0,
                 "any_composer" to if (st?.anyComposer == true) 1 else 0,
+                // 352 three-state evidence (counts/codes only):
+                // login_state 1=in 2=out 3=unknown -1=none,
+                // reason per ClaudeLoginPolicy.Reason.code,
+                // ready_state 1=loading 2=interactive
+                // 3=complete 0=other/none.
+                "vis_composer" to
+                    if (st?.visibleComposer == true) 1 else 0,
+                "composer_enabled" to
+                    if (st?.composerEnabled == true) 1 else 0,
+                "login_form" to if (st?.loginForm == true) 1 else 0,
+                "challenge" to if (st?.challenge == true) 1 else 0,
+                "ready_state" to when (st?.readyState) {
+                    "loading" -> 1
+                    "interactive" -> 2
+                    "complete" -> 3
+                    else -> 0
+                },
+                "login_state" to when (session.lastLoginState) {
+                    ClaudeLoginPolicy.State.LOGGED_IN -> 1
+                    ClaudeLoginPolicy.State.LOGGED_OUT -> 2
+                    ClaudeLoginPolicy.State.UNKNOWN -> 3
+                    null -> -1
+                },
+                "login_reason" to session.lastLoginReasonCode,
+                "inner_w" to (st?.innerWidth ?: -1),
+                "inner_h" to (st?.innerHeight ?: -1),
             ),
         )
     }
@@ -1858,6 +2123,8 @@ class WebSeatEngine(
                     store.saveSeat(fresh)
                 },
                 diag = diagSinkFor(seat),
+                powerDiag = { store.powerDiagCounts() },
+                askWindowLock = { store.acquireAskWindowLock() },
             )
         }
 
@@ -2451,9 +2718,11 @@ class WebSeatEngine(
         val healthy = DirectDmPolicy.heartbeatHealthy(
             loggedInSeats.contains(seat.seatId))
         val accepting = fresh.verificationReady && healthy
+        // lastProbeLoginAtMs is a monotonic stamp; the age
+        // must be read on the same monotonic clock.
         val msSinceProbeLogin = WebSeatDiagPolicy.msSinceProbeLogin(
             sessions[seat.seatId]?.lastProbeLoginAtMs ?: 0L,
-            System.currentTimeMillis())
+            SystemClock.elapsedRealtime())
         try {
             transportFor(seat).seatHeartbeat(
                 seat.seatId, state = "online",
