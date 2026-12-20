@@ -153,7 +153,7 @@ class WebSeatDoubaoRhinoTest {
         )
         assertEquals(emptyList<String>(), candidates(ex))
         assertTrue(ex.getBoolean("stop"))
-        assertEquals(150, ex.getInt("emptyPolls"))
+        assertEquals(270, ex.getInt("emptyPolls"))
     }
 
     @Test

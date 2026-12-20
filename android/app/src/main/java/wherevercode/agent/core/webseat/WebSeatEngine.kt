@@ -1014,30 +1014,69 @@ class WebSeatSession(
             if (!clicked) evalString(scripts.sendEnter)
 
             phase = "CONFIRM"
-            var confirmed = false
-            var confirmPolls = 0
-            while (!confirmed && confirmPolls < 12) {
-                delay(500)
-                confirmPolls += 1
-                val raw = evalString(scripts.confirm) ?: continue
-                val obj = try {
-                    JSONObject(raw)
-                } catch (e: Exception) {
-                    continue
+            // Last parsed confirm composer state, for the
+            // Gemini-only retry gate below. Unparsed polls
+            // leave it untouched; never seen = present=false,
+            // which never retries.
+            var lastComposerPresent = false
+            var lastComposerEmpty = false
+            suspend fun confirmPoll(): Boolean {
+                var confirmPolls = 0
+                while (confirmPolls < 12) {
+                    delay(500)
+                    confirmPolls += 1
+                    val raw = evalString(scripts.confirm) ?: continue
+                    val obj = try {
+                        JSONObject(raw)
+                    } catch (e: Exception) {
+                        continue
+                    }
+                    lastComposerPresent =
+                        obj.optBoolean("composerPresent", false)
+                    lastComposerEmpty =
+                        obj.optBoolean("composerEmpty", false)
+                    val confirmPath = obj.optString("path", "")
+                    if (WebSeatAskPolicy.confirmOk(
+                            beforeBlocks = before.size,
+                            beforeUsers = beforeUsers,
+                            blocks = obj.optInt("blocks", 0),
+                            users = obj.optInt("users", 0),
+                            composerEmpty = lastComposerEmpty,
+                            pathChanged = target == "new" &&
+                                confirmPath.isNotEmpty() &&
+                                confirmPath != beforePath,
+                        )
+                    ) {
+                        return true
+                    }
                 }
-                val confirmPath = obj.optString("path", "")
-                if (WebSeatAskPolicy.confirmOk(
-                        beforeBlocks = before.size,
-                        beforeUsers = beforeUsers,
-                        blocks = obj.optInt("blocks", 0),
-                        users = obj.optInt("users", 0),
-                        composerEmpty = obj.optBoolean("composerEmpty", false),
-                        pathChanged = target == "new" &&
-                            confirmPath.isNotEmpty() && confirmPath != beforePath,
-                    )
-                ) {
-                    confirmed = true
+                return false
+            }
+            var confirmed = confirmPoll()
+            // Gemini-only (346 screen-off): zero confirm
+            // evidence with the draft still sitting in the
+            // composer proves nothing was submitted, so retry
+            // at most twice — enter first, then send — each
+            // followed by the same confirm polling. An empty
+            // composer never retries (duplicate-ask guard in
+            // WebSeatAskPolicy.geminiConfirmRetry); every other
+            // seat keeps the single-confirm behaviour.
+            var retryAttempt = 1
+            while (WebSeatAskPolicy.geminiConfirmRetry(
+                    providerId = resolved.providerId,
+                    confirmed = confirmed,
+                    composerPresent = lastComposerPresent,
+                    composerEmpty = lastComposerEmpty,
+                    attempt = retryAttempt,
+                )
+            ) {
+                if (retryAttempt == 1) {
+                    evalString(scripts.sendEnter)
+                } else {
+                    evalString(scripts.send)
                 }
+                confirmed = confirmPoll()
+                retryAttempt += 1
             }
             if (!confirmed) {
                 throw WebSeatException("发送未确认（无新用户行、网址未变、无新消息块、输入框未清空）。")
