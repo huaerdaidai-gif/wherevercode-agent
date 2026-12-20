@@ -1037,13 +1037,7 @@ object ClaudeSeatScripts {
             """if (asst.length > 0) { const row = asst[asst.length - 1]; """ +
             """const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); """ +
             """last = ((md ? md.innerText : '') || '').trim(); if (last) level = 'markdown'; """ +
-            """if (!last) { const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; """ +
-            """while (n = walker.nextNode()) { let e = n.parentElement, skip = false; """ +
-            """while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; """ +
-            """if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || /thinking|thought|tool-use|tool_use/i.test(cls) || /thinking|thought|tool/i.test(e.getAttribute('data-testid') || '')) { skip = true; break; } """ +
-            """try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} """ +
-            """if (e === row) break; e = e.parentElement; } """ +
-            """let t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } """ +
+            """if (!last) { const parts = []; const walk = (node, skip) => { const kids = node.childNodes || []; for (let i = 0; i < kids.length; i++) { const c = kids[i]; if (c.nodeType === 3) { const t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; const tag = (c.tagName || '').toLowerCase(); const cls = (typeof c.className === 'string') ? c.className : ''; const dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; let s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { const cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); """ +
             """last = parts.join('\n').trim(); if (last) level = 'row-visible'; } } """ +
             """return JSON.stringify({stop: stop, count: asst.length, users: users, text: last, level: level, diag: {rows: asst.length, users: users, rowText: mdCount}, href: location.href}); })()"""
 
@@ -2057,21 +2051,25 @@ object SiteSeatScripts {
         const wcRowVisibleFallback = ${spec.rowVisibleFallback};
         const wcVisibleText = row => {
           const parts = [];
-          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
-          let n;
-          while (n = walker.nextNode()) {
-            let e = n.parentElement, skip = false;
-            while (e) {
-              const tag = (e.tagName || '').toLowerCase();
-              const cls = (typeof e.className === 'string') ? e.className : '';
-              if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || /thinking|thought|tool-use|tool_use/i.test(cls) || /thinking|thought|tool/i.test(e.getAttribute('data-testid') || '')) { skip = true; break; }
-              try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {}
-              if (e === row) break;
-              e = e.parentElement;
+          const walk = (node, skip) => {
+            const kids = node.childNodes || [];
+            for (let i = 0; i < kids.length; i++) {
+              const c = kids[i];
+              if (c.nodeType === 3) {
+                const t = (c.nodeValue || '').trim();
+                if (!skip && t) parts.push(t);
+                continue;
+              }
+              if (c.nodeType !== 1) continue;
+              const tag = (c.tagName || '').toLowerCase();
+              const cls = (typeof c.className === 'string') ? c.className : '';
+              const dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : '';
+              let s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0;
+              try { const cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {}
+              walk(c, s2);
             }
-            let t = (n.nodeValue || '').trim();
-            if (!skip && t) parts.push(t);
-          }
+          };
+          walk(row, false);
           return parts.join('\n').trim();
         };
         const wcRowText = row => {
