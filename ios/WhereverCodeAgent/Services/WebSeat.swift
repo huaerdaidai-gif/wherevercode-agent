@@ -1851,30 +1851,9 @@ public enum ClaudeSeatScripts {
     /// Logged-in heuristic on the /new page: a composer is present
     /// and we were not bounced to a login URL.
     public static func probeLooksLoggedIn(href: String, composer: Bool) -> Bool {
-        composer
-            && (href.hasPrefix("https://claude.ai")
-                || href.hasPrefix("https://claude.com"))
-            && !href.contains("/login") && !href.contains("auth")
-            && !href.contains("app-unavailable-in-region")
+        composer && !href.contains("/login") && !href.contains("auth")
     }
 
-    /// Claude-only health verdict (351 screen-off, mirror of
-    /// Android): usable composer on claude.ai/com is logged-in
-    /// evidence even at zero viewport; no composer is soft;
-    /// login/region stay hard. Generic policy unchanged.
-    public static func healthVerdict(
-        href: String, composer: Bool,
-        innerWidth: Int, innerHeight: Int
-    ) -> WebSeatHealthPolicy.Health {
-        if href.contains("app-unavailable-in-region") { return .hardBlocked }
-        if href.contains("/login") { return .hardLogin }
-        let claudePage = href.hasPrefix("https://claude.ai")
-            || href.hasPrefix("https://claude.com")
-        if !claudePage { return .soft }
-        if composer { return .ok }
-        _ = innerWidth; _ = innerHeight
-        return .soft
-    }
 
     private static func jsonStringLiteral(_ value: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
@@ -2834,12 +2813,14 @@ public final class WebSeatSession {
         webView.resignFirstResponder()
     }
 
+    public private(set) var lastProbe: WebSeatProbe?
+
     public func probe() async -> WebSeatProbe? {
         guard let raw = await evalString(scripts.probe),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
-        return WebSeatProbe(
+        let parsed = WebSeatProbe(
             href: dict["href"] as? String ?? "",
             composer: dict["composer"] as? Bool ?? false,
             messageCount: (dict["msgs"] as? NSNumber)?.intValue ?? 0,
@@ -2851,6 +2832,8 @@ public final class WebSeatSession {
             sendPresent: dict["sendPresent"] as? Bool,
             innerWidth: (dict["iw"] as? NSNumber)?.intValue ?? 0,
             innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0)
+        lastProbe = parsed
+        return parsed
     }
 
     private func focusOK() async -> Bool {
@@ -2967,7 +2950,7 @@ public final class WebSeatSession {
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard let st = await probe() else { continue }
             if st.href.contains("/login") { return false }
-            if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer || st.anyComposer) {
+            if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
                 return true
             }
         }
@@ -3001,14 +2984,13 @@ public final class WebSeatSession {
             guard let again = await probe() else { return .soft }
             st = again
         }
-        switch ClaudeSeatScripts.healthVerdict(
-            href: st.href, composer: st.composer || st.anyComposer,
-            innerWidth: st.innerWidth, innerHeight: st.innerHeight) {
-        case .ok: return .ok
-        case .hardLogin: return .hardLogin
-        case .hardBlocked: return .hardBlocked
-        case .soft: return .soft
+        let href = st.href
+        if href.contains("app-unavailable-in-region") { return .hardBlocked }
+        if href.contains("/login") { return .hardLogin }
+        if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
+            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
         }
+        return .soft
     }
 
     /// Health gate for a generic-driver seat: same host as the

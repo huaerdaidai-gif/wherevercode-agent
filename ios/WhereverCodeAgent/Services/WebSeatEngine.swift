@@ -801,10 +801,24 @@ public final class WebSeatEngine: ObservableObject {
         let fresh = freshSeat(seat)
         let healthy = DirectDmPolicy.heartbeatHealthy(
             loggedIn: loggedInSeats.contains(seat.seatId))
-        try await transport(for: seat).seatHeartbeat(
-            instance: seat.seatId, state: "online",
-            healthy: healthy,
-            accepting: fresh.verificationReady && healthy)
+        do {
+            try await transport(for: seat).seatHeartbeat(
+                instance: seat.seatId, state: "online",
+                healthy: healthy,
+                accepting: fresh.verificationReady && healthy)
+        } catch {
+            if seat.effectiveProviderId.lowercased() == "claude" {
+                recordDiag(seat, phase: "HEALTH", event: "heartbeat",
+                    status: "FAILED", outcome: "heartbeat_failed",
+                    detail: "heartbeat_ok=0 healthy=\(healthy ? 1 : 0) healthy_source_snapshot=1 error=\(type(of: error))")
+            }
+            throw error
+        }
+        if !healthy && seat.effectiveProviderId.lowercased() == "claude" {
+            recordDiag(seat, phase: "HEALTH", event: "heartbeat",
+                status: "OK", outcome: "heartbeat_failed",
+                detail: "heartbeat_ok=1 healthy=0 healthy_source_snapshot=1 accepting=0")
+        }
         // Recovered: a stale failure diagnostic must not linger.
         heartbeatDiagnostics.removeValue(forKey: seat.seatId)
     }
@@ -1322,6 +1336,26 @@ public final class WebSeatEngine: ObservableObject {
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             health = await seatSession.healthGate()
         }
+        if seat.effectiveProviderId.lowercased() == "claude" {
+            // 351 diagnosis only, no behaviour change.
+            let st = seatSession.lastProbe
+            let hrefClass: Int
+            if let st {
+                if st.href.isEmpty || st.href == "about:blank" { hrefClass = 4 }
+                else if st.href.contains("app-unavailable-in-region") { hrefClass = 3 }
+                else if st.href.contains("/login") { hrefClass = 2 }
+                else if st.href.hasPrefix("https://claude.ai")
+                    || st.href.hasPrefix("https://claude.com") { hrefClass = 1 }
+                else { hrefClass = 0 }
+            } else { hrefClass = -1 }
+            recordDiag(seat, channelId: channelId,
+                messageId: message.id, phase: "HEALTH",
+                event: "health",
+                status: health == .ok ? "OK" : "FAILED",
+                outcome: health == .ok ? "health_ok"
+                    : (health == .hardLogin ? "health_hard_login" : "health_soft"),
+                detail: "href_class=\(hrefClass) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1")
+        }
         if health != .ok {
             if health == .soft {
                 let rounds = (runtime.softRounds[message.id] ?? 0) + 1
@@ -1341,13 +1375,6 @@ public final class WebSeatEngine: ObservableObject {
             return true
         }
 
-        // 351 Claude-only: health OK refreshes heartbeat
-        // snapshot before claim (mirror Android), else the
-        // server duty gate reads stale healthy=false.
-        if seat.effectiveProviderId.lowercased() == "claude" {
-            loggedInSeats.insert(seat.seatId)
-            try? await beatOnce(seat)
-        }
         // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
         recordDiag(seat, channelId: channelId,
                    messageId: message.id, phase: "CLAIM",

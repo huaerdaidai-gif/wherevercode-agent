@@ -46,7 +46,7 @@ import org.json.JSONObject
 
 /** 诊断阶段：与任务口径一致，只此七个，不另造。 */
 enum class WebSeatDiagStage {
-    POLL, CLAIM, TYPE, SEND, CONFIRM, EXTRACT, REPLY,
+    POLL, CLAIM, TYPE, SEND, CONFIRM, EXTRACT, REPLY, HEALTH, HEARTBEAT,
 }
 
 /**
@@ -69,6 +69,8 @@ enum class WebSeatDiagEventType(val stage: WebSeatDiagStage) {
     REPLY_POSTED(WebSeatDiagStage.REPLY),
     REPLY_DEDUP_SKIPPED(WebSeatDiagStage.REPLY),
     REPLY_FAILED(WebSeatDiagStage.REPLY),
+    HEALTH_RESULT(WebSeatDiagStage.HEALTH),
+    HEARTBEAT_RESULT(WebSeatDiagStage.HEARTBEAT),
 }
 
 /** 亮屏状态：只认显式探测，探测不到为 [UNKNOWN]，不推断。 */

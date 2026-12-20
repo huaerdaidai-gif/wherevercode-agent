@@ -417,6 +417,9 @@ class WebSeatSession(
         }
     }
 
+    /** Last probe snapshot for Claude health diagnostics (351). */
+    @Volatile var lastProbe: Probe? = null
+
     suspend fun probe(): Probe? {
         wakeWebView()
         val raw = evalString(scripts.probe) ?: return null
@@ -425,7 +428,7 @@ class WebSeatSession(
         } catch (e: Exception) {
             return null
         }
-        return Probe(
+        val parsed = Probe(
             href = obj.optString("href", ""),
             composer = obj.optBoolean("composer", false),
             messageCount = obj.optInt("msgs", 0),
@@ -442,6 +445,8 @@ class WebSeatSession(
             innerWidth = obj.optInt("iw", 0),
             innerHeight = obj.optInt("ih", 0),
         )
+        lastProbe = parsed
+        return parsed
     }
 
     /** 328: clear only the app-recorded failed-ask draft
@@ -501,8 +506,7 @@ class WebSeatSession(
                     GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
             } else {
                 if (st.href.contains("/login")) return false
-                ClaudeSeatScripts.probeLooksLoggedIn(
-                    st.href, st.composer || st.anyComposer)
+                ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)
             }
             if (ok) return true
         }
@@ -531,15 +535,17 @@ class WebSeatSession(
             delay(1500)
             st = probe() ?: return Health.SOFT
         }
-        // 351: Claude composer evidence beats zero viewport
-        // screen-off (ClaudeSeatScripts.healthVerdict).
-        return when (ClaudeSeatScripts.healthVerdict(
-            st.href, st.composer || st.anyComposer,
-            st.innerWidth, st.innerHeight)) {
-            WebSeatHealthPolicy.Health.OK -> Health.OK
-            WebSeatHealthPolicy.Health.HARD_LOGIN -> Health.HARD_LOGIN
-            WebSeatHealthPolicy.Health.HARD_BLOCKED -> Health.HARD_BLOCKED
-            WebSeatHealthPolicy.Health.SOFT -> Health.SOFT
+        val href = st.href
+        return when {
+            href.contains("app-unavailable-in-region") -> Health.HARD_BLOCKED
+            href.contains("/login") -> Health.HARD_LOGIN
+            href.startsWith("https://claude.ai") || href.startsWith("https://claude.com") ->
+                if (st.innerWidth <= 0 || st.innerHeight <= 0) {
+                    Health.HARD_BLOCKED
+                } else {
+                    Health.OK
+                }
+            else -> Health.SOFT
         }
     }
 
@@ -2365,11 +2371,38 @@ class WebSeatEngine(
         val fresh = freshSeat(seat)
         val healthy = DirectDmPolicy.heartbeatHealthy(
             loggedInSeats.contains(seat.seatId))
-        transportFor(seat).seatHeartbeat(
-            seat.seatId, state = "online",
-            healthy = healthy,
-            accepting = fresh.verificationReady && healthy,
-        )
+        try {
+            transportFor(seat).seatHeartbeat(
+                seat.seatId, state = "online",
+                healthy = healthy,
+                accepting = fresh.verificationReady && healthy,
+            )
+        } catch (e: Exception) {
+            if (seat.effectiveProviderId.lowercase() == "claude") {
+                diag(seat, WebSeatDiagEventType.HEARTBEAT_RESULT,
+                    outcome = "fail",
+                    errorCode = WebSeatDiagSanitize.errorCodeOf(e),
+                    counts = mapOf(
+                        "heartbeat_ok" to 0,
+                        "healthy" to if (healthy) 1 else 0,
+                        "healthy_source_snapshot" to 1,
+                        "accepting" to
+                            if (fresh.verificationReady && healthy) 1 else 0,
+                    ))
+            }
+            throw e
+        }
+        if (!healthy &&
+            seat.effectiveProviderId.lowercase() == "claude") {
+            diag(seat, WebSeatDiagEventType.HEARTBEAT_RESULT,
+                outcome = "ok",
+                counts = mapOf(
+                    "heartbeat_ok" to 1,
+                    "healthy" to 0,
+                    "healthy_source_snapshot" to 1,
+                    "accepting" to 0,
+                ))
+        }
         // Recovered: a stale failure diagnostic must not linger.
         if (heartbeatDiagnostics.remove(seat.seatId) != null) {
             notifyChanged()
@@ -2601,6 +2634,7 @@ class WebSeatEngine(
                 ),
             )
             var failuresThisCycle = 0
+            var lastPollError: String? = null
             var maxRetryAfterMs: Long? = null
             try {
                 if (WebSeatPollPolicy.discoverDue(cycle, discoverPending)) {
@@ -2610,6 +2644,7 @@ class WebSeatEngine(
             } catch (e: PlatformHttpException) {
                 discoverPending = true
                 failuresThisCycle += 1
+                lastPollError = WebSeatDiagSanitize.errorCodeOf(e)
                 maxRetryAfterMs = maxOf(maxRetryAfterMs ?: 0L, e.retryAfterMs ?: 0L)
                     .takeIf { it > 0L }
                 Log.w("WebSeatPoll", "discover rate-limited failures=$failuresThisCycle retryAfterMs=${e.retryAfterMs}")
@@ -2625,12 +2660,14 @@ class WebSeatEngine(
                     page
                 } catch (e: PlatformHttpException) {
                     failuresThisCycle += 1
+                    lastPollError = WebSeatDiagSanitize.errorCodeOf(e)
                     maxRetryAfterMs = maxOf(maxRetryAfterMs ?: 0L, e.retryAfterMs ?: 0L)
                         .takeIf { it > 0L }
                     Log.w("WebSeatPoll", "poll http=${e.statusCode} failures=$failuresThisCycle retryAfterMs=${e.retryAfterMs}")
                     emptyList()
                 } catch (e: Exception) {
                     failuresThisCycle += 1
+                    lastPollError = WebSeatDiagSanitize.errorCodeOf(e)
                     emptyList()
                 }
                 messagesThisCycle += fresh.size
@@ -2657,12 +2694,14 @@ class WebSeatEngine(
             diag(
                 seat, WebSeatDiagEventType.POLL_RESPONSE,
                 outcome = if (failuresThisCycle == 0) "ok" else "fail",
+                errorCode = lastPollError,
                 durationMs = System.currentTimeMillis() - cycleStartedMs,
                 counts = mapOf(
                     "cycle" to cycle,
                     "watched_channels" to watched.size,
                     "messages" to messagesThisCycle,
                     "failures" to failuresThisCycle,
+                    "failures_total" to pollFailures,
                 ),
             )
             diag(
@@ -3130,6 +3169,38 @@ class WebSeatEngine(
             delay(2500)
             health = session.healthGate()
         }
+        if (seat.effectiveProviderId.lowercase() == "claude") {
+            // 351 diagnosis only (no behaviour change): why
+            // healthy/accepting read false screen-off.
+            val st = session.lastProbe
+            val hrefClass = when {
+                st == null -> -1
+                st.href.isBlank() || st.href == "about:blank" -> 4
+                st.href.contains("app-unavailable-in-region") -> 3
+                st.href.contains("/login") -> 2
+                st.href.startsWith("https://claude.ai") ||
+                    st.href.startsWith("https://claude.com") -> 1
+                else -> 0
+            }
+            diag(
+                seat, WebSeatDiagEventType.HEALTH_RESULT,
+                outcome = health.name.lowercase(),
+                channelId = channelId, messageId = message.id,
+                counts = mapOf(
+                    "href_class" to hrefClass,
+                    "composer" to if (st?.composer == true) 1 else 0,
+                    "any_composer" to
+                        if (st?.anyComposer == true) 1 else 0,
+                    "vis_composer" to
+                        if (st?.visibleComposer == true) 1 else 0,
+                    "inner_width" to (st?.innerWidth ?: -1),
+                    "inner_height" to (st?.innerHeight ?: -1),
+                    "healthy_snapshot" to
+                        if (loggedInSeats.contains(seat.seatId)) 1 else 0,
+                    "healthy_source_snapshot" to 1,
+                ),
+            )
+        }
         if (health != WebSeatSession.Health.OK) {
             if (health == WebSeatSession.Health.SOFT) {
                 val rounds = (runtime.softRounds[message.id] ?: 0) + 1
@@ -3152,14 +3223,6 @@ class WebSeatEngine(
             return true
         }
 
-        // 351 Claude-only: health OK is fresh logged-in
-        // evidence; refresh the heartbeat snapshot before
-        // claim or the server duty gate reads the stale
-        // healthy=false snapshot and returns duty_offline.
-        if (seat.effectiveProviderId.lowercase() == "claude") {
-            loggedInSeats.add(seat.seatId)
-            runCatching { beatOnce(seat) }
-        }
         // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
         var claim = try {
             claimWithDiag(seat, transport, channelId, message.id, instance)

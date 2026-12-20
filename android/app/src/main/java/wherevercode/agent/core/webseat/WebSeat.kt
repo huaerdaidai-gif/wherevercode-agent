@@ -1091,38 +1091,8 @@ object ClaudeSeatScripts {
 
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
-        composer &&
-            (href.startsWith("https://claude.ai") ||
-                href.startsWith("https://claude.com")) &&
-            !href.contains("/login") && !href.contains("auth") &&
-            !href.contains("app-unavailable-in-region")
+        composer && !href.contains("/login") && !href.contains("auth")
 
-    /** Claude-only health verdict (351 screen-off): a usable
-     * composer on a claude.ai/com page is positive logged-in
-     * evidence even when the screen-off WebView reports a
-     * zero viewport; viewport size alone must not hard-block
-     * Claude. No composer stays SOFT (page may still load),
-     * login/region pages stay hard. Generic seats keep
-     * WebSeatHealthPolicy unchanged. */
-    fun healthVerdict(
-        href: String,
-        composer: Boolean,
-        innerWidth: Int,
-        innerHeight: Int,
-    ): WebSeatHealthPolicy.Health {
-        if (href.contains("app-unavailable-in-region")) {
-            return WebSeatHealthPolicy.Health.HARD_BLOCKED
-        }
-        if (href.contains("/login")) {
-            return WebSeatHealthPolicy.Health.HARD_LOGIN
-        }
-        val claudePage = href.startsWith("https://claude.ai") ||
-            href.startsWith("https://claude.com")
-        if (!claudePage) return WebSeatHealthPolicy.Health.SOFT
-        if (composer) return WebSeatHealthPolicy.Health.OK
-        // No composer yet (any viewport): transient, retry.
-        return WebSeatHealthPolicy.Health.SOFT
-    }
 }
 
 // MARK: - 自助加站（公开版一期，与 iOS 同构）
