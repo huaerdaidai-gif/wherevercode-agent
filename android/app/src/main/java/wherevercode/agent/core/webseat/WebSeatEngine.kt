@@ -285,7 +285,7 @@ class WebSeatSession(
         try {
             host.ensureGeometry(view)
         } catch (e: Exception) {
-            Log.w(TAG, "ensureGeometry failed: " +
+            Log.w(TAG, "tag=geometry_recovery ensureGeometry failed: " +
                 "${e.javaClass.simpleName}: ${e.message}")
         }
         try {
@@ -679,7 +679,7 @@ class WebSeatSession(
                 host.geometryCounts(view)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "geometryDiagCounts failed: " +
+            Log.w(TAG, "tag=geometry_recovery geometryDiagCounts failed: " +
                 "${e.javaClass.simpleName}: ${e.message}")
             emptyMap()
         }
@@ -695,7 +695,7 @@ class WebSeatSession(
                 host.ensureGeometry(view, force = true)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "recoverGeometryNow failed: " +
+            Log.w(TAG, "tag=geometry_recovery recoverGeometryNow failed: " +
                 "${e.javaClass.simpleName}: ${e.message}")
         }
     }
@@ -3652,7 +3652,12 @@ class WebSeatEngine(
                 val rounds = (runtime.softRounds[message.id] ?: 0) + 1
                 runtime.softRounds[message.id] = rounds
                 if (WebSeatGeometryRecovery
-                        .holdCursorForSoft(rounds)) return false
+                        .holdCursorForSoft(rounds)) {
+                    Log.w(TAG, "tag=health_soft_retry " +
+                        "round=" + rounds + "/" +
+                        SoftRetryPolicy.MAX_ROUNDS)
+                    return false
+                }
             }
             try {
                 claimWithDiag(seat, transport, channelId, message.id, instance, probeOnly = true)

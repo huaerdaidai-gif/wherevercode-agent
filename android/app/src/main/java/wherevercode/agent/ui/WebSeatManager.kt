@@ -100,9 +100,12 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     override fun geometryCounts(
         webView: WebView,
     ): Map<String, Int> {
+        // Bounds-read failure must degrade to -1 layers,
+        // never throw into the health gate / diagnostics.
+        return try {
         val parent = webView.parent as? ViewGroup
         val dm = activity.resources.displayMetrics
-        return mapOf(
+        mapOf(
             "webview_w" to webView.width,
             "webview_h" to webView.height,
             "container_w" to (parent?.width ?: -1),
@@ -112,6 +115,14 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
             "display_w" to dm.widthPixels,
             "display_h" to dm.heightPixels,
         )
+        } catch (_: Exception) {
+            mapOf(
+                "webview_w" to -1, "webview_h" to -1,
+                "container_w" to -1, "container_h" to -1,
+                "attached" to -1,
+                "display_w" to -1, "display_h" to -1,
+            )
+        }
     }
 
     override fun ensureGeometry(

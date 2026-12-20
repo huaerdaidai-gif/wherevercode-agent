@@ -37,19 +37,40 @@ class WebSeatHostGeometryTest {
         assertEquals(0, webView.width)
         host.ensureGeometry(webView)
         shadowOf(Looper.getMainLooper()).idle()
+        // GPT B2: actual laid-out size, not only measured.
         assertTrue(
             "counts=" + host.geometryCounts(webView) +
+                " actual=" + webView.width +
+                "x" + webView.height +
                 " measured=" + webView.measuredWidth +
                 "x" + webView.measuredHeight,
-            webView.measuredWidth > 0 &&
-                webView.measuredHeight > 0)
+            webView.width > 0 && webView.height > 0)
+        // Next system layout pass must not re-zero it.
+        (webView.parent as? android.view.ViewGroup)
+            ?.requestLayout()
+        webView.requestLayout()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(
+            "after next layout counts=" +
+                host.geometryCounts(webView),
+            webView.width > 0 && webView.height > 0)
         // Forced recovery (inner 0x0, native non-zero) must
         // still re-layout instead of early-returning.
         webView.layout(0, 0, 10, 10)
         host.ensureGeometry(webView, force = true)
         shadowOf(Looper.getMainLooper()).idle()
-        assertTrue(webView.measuredWidth > 10)
-        assertTrue(webView.measuredHeight > 10)
+        assertTrue(
+            "force actual=" + webView.width +
+                "x" + webView.height,
+            webView.width > 10 && webView.height > 10)
+        (webView.parent as? android.view.ViewGroup)
+            ?.requestLayout()
+        webView.requestLayout()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(
+            "force after next layout actual=" +
+                webView.width + "x" + webView.height,
+            webView.width > 10 && webView.height > 10)
         val counts = host.geometryCounts(webView)
         assertEquals(webView.width, counts["webview_w"])
         assertEquals(webView.height, counts["webview_h"])

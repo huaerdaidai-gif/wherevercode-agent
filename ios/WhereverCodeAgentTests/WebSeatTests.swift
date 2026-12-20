@@ -430,6 +430,34 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(WebSeatGeometryPolicy.shouldRestore(
             originalWidth: 390, originalHeight: 844,
             innerWidth: 390, innerHeight: 844))
+        // GPT B1: re-probe nil/timeout restores a usable
+        // original; zero/NaN originals never restore.
+        XCTAssertTrue(WebSeatGeometryPolicy
+            .shouldRestoreOnReprobeFailure(
+                originalWidth: 390, originalHeight: 844))
+        XCTAssertFalse(WebSeatGeometryPolicy
+            .shouldRestoreOnReprobeFailure(
+                originalWidth: 0, originalHeight: 844))
+        XCTAssertFalse(WebSeatGeometryPolicy
+            .shouldRestoreOnReprobeFailure(
+                originalWidth: .nan, originalHeight: 844))
+        // Bounds-read failure: NaN/negative/infinite read
+        // -1, huge clamps, resolveSize falls through a
+        // NaN host to the real screen size.
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(.nan), -1)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(-5), -1)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(.infinity), -1)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.diagCount(1e12), 100_000)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.resolveSize(
+                hostWidth: .nan, hostHeight: .nan,
+                windowWidth: 0, windowHeight: 0,
+                screenWidth: 430, screenHeight: 932)?.width,
+            430)
         // Site probes report send presence; generic does not.
         XCTAssertTrue(
             WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")

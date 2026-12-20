@@ -966,7 +966,8 @@ object WebSeatGeometryPolicy {
 }
 
 /**
- * 353 B1/B4 health-gate self-heal orchestration, pure and
+ * 353 B1/B4 health-gate geometry-recovery orchestration
+ * (real-device screen-off NOT_RUN; no pass claimed), pure and
  * injectable so the load-bearing path is unit-testable with
  * a fake host: when a probe reports a zero page viewport,
  * actively run geometry recovery once, then re-probe; the
@@ -994,7 +995,11 @@ object WebSeatGeometryRecovery {
     /** Claim-path decision for a SOFT health verdict: hold
      * the cursor and retry (caller returns false, no
      * probe-only skip registration) until the bounded
-     * rounds are exhausted. */
+     * rounds are exhausted (SoftRetryPolicy.MAX_ROUNDS=4;
+     * health-gate recovery itself runs once per gate, so
+     * no unbounded recovery loop). Log tag for this path
+     * is health_soft_retry, distinct from
+     * geometry_recovery. */
     fun holdCursorForSoft(roundsSoFar: Int): Boolean =
         SoftRetryPolicy.decide(roundsSoFar) ==
             SoftRetryPolicy.Decision.RETRY

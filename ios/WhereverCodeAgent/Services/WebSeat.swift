@@ -1369,6 +1369,27 @@ public enum WebSeatGeometryPolicy {
                 innerWidth: innerWidth,
                 innerHeight: innerHeight)
     }
+
+    /// GPT B1: a re-probe that returns nil (timeout / no
+    /// answer) after recovery changed the frame is a
+    /// failed recovery, not a healed one — restore a
+    /// usable original frame exactly as for inner <= 0.
+    /// A zero/negative/NaN original is never restored.
+    public static func shouldRestoreOnReprobeFailure(
+        originalWidth: Double, originalHeight: Double
+    ) -> Bool {
+        originalWidth > 0 && originalHeight > 0
+            && originalWidth.isFinite
+            && originalHeight.isFinite
+    }
+
+    /// Bounds-read failure guard for diagnostics: NaN or
+    /// non-finite reads -1, negatives clamp to -1, huge
+    /// values clamp instead of trapping Int(Double).
+    public static func diagCount(_ value: Double) -> Int {
+        guard value.isFinite, value > 0 else { return -1 }
+        return Int(min(value, 100_000))
+    }
 }
 
 /// Pure diagnostic classification (351, mirror Android):
@@ -3627,6 +3648,7 @@ public final class WebSeatSession {
     public private(set) var lastGeometryDiag: String?
 
     /// 353 B3: recover geometry when the probe reports a
+    /// (real-device screen-off NOT_RUN; no pass claimed)
     /// zero page viewport. Size from real host/window/
     /// screen bounds; returns the original frame so the
     /// caller can restore it if the re-probe still reads
@@ -3654,6 +3676,22 @@ public final class WebSeatSession {
         let screen: CGSize = .zero
         #endif
         let boundsBefore = webView.bounds.size
+        // Four-layer diagnostic, same keys as Android
+        // HEALTH_RESULT geometry counts (353): webview,
+        // container, attached, display — counts only.
+        func layerDiag() -> String {
+            let dc = WebSeatGeometryPolicy.diagCount
+            let attached =
+                (webView.superview != nil
+                    || webView.window != nil) ? 1 : 0
+            return "webview_w=\(dc(webView.bounds.width)) "
+                + "webview_h=\(dc(webView.bounds.height)) "
+                + "container_w=\(dc(host.width)) "
+                + "container_h=\(dc(host.height)) "
+                + "attached=\(attached) "
+                + "display_w=\(dc(screen.width)) "
+                + "display_h=\(dc(screen.height))"
+        }
         guard let size = WebSeatGeometryPolicy.resolveSize(
             hostWidth: host.width, hostHeight: host.height,
             windowWidth: window.width,
@@ -3661,12 +3699,15 @@ public final class WebSeatSession {
             screenWidth: screen.width,
             screenHeight: screen.height)
         else {
-            let bw: Int = Int(boundsBefore.width)
-            let bh: Int = Int(boundsBefore.height)
+            let bw = WebSeatGeometryPolicy.diagCount(
+                boundsBefore.width)
+            let bh = WebSeatGeometryPolicy.diagCount(
+                boundsBefore.height)
             lastGeometryDiag =
-                "bounds=\(bw)x\(bh) "
+                "tag=geometry_recovery bounds=\(bw)x\(bh) "
                 + "inner=\(innerWidth)x\(innerHeight) "
-                + "recovered=0 reason=no_real_size"
+                + layerDiag()
+                + " recovered=0 reason=no_real_size"
             diag(phase: "HEALTH",
                  event: "geometry_recovery",
                  status: "SOFT",
@@ -3681,14 +3722,17 @@ public final class WebSeatSession {
         webView.setNeedsLayout()
         webView.layoutIfNeeded()
         #endif
-        let bw: Int = Int(boundsBefore.width)
-        let bh: Int = Int(boundsBefore.height)
-        let fw: Int = Int(size.width)
-        let fh: Int = Int(size.height)
+        let bw = WebSeatGeometryPolicy.diagCount(
+            boundsBefore.width)
+        let bh = WebSeatGeometryPolicy.diagCount(
+            boundsBefore.height)
+        let fw = WebSeatGeometryPolicy.diagCount(size.width)
+        let fh = WebSeatGeometryPolicy.diagCount(size.height)
         lastGeometryDiag =
-            "bounds=\(bw)x\(bh) "
+            "tag=geometry_recovery bounds=\(bw)x\(bh) "
             + "inner=\(innerWidth)x\(innerHeight) "
-            + "recovered=1 frame=\(fw)x\(fh)"
+            + layerDiag()
+            + " recovered=1 frame=\(fw)x\(fh)"
         diag(phase: "HEALTH", event: "geometry_recovery",
              status: "SOFT", detail: lastGeometryDiag)
         return original
@@ -3706,11 +3750,39 @@ public final class WebSeatSession {
                 innerWidth: innerWidth,
                 innerHeight: innerHeight)
         else { return }
+        applyRestoredFrame(original, reason: "still_zero")
+    }
+
+    /// GPT B1: re-probe nil/timeout after recovery must
+    /// not leak the recovered frame — restore a usable
+    /// original on both health-gate paths.
+    public func restoreGeometryAfterReprobeFailure(
+        original: CGRect?
+    ) {
+        guard let original,
+              WebSeatGeometryPolicy
+                .shouldRestoreOnReprobeFailure(
+                    originalWidth: original.width,
+                    originalHeight: original.height)
+        else { return }
+        applyRestoredFrame(original, reason: "reprobe_nil")
+    }
+
+    private func applyRestoredFrame(
+        _ original: CGRect, reason: String
+    ) {
         webView.frame = original
         #if os(iOS)
         webView.setNeedsLayout()
         webView.layoutIfNeeded()
         #endif
+        lastGeometryDiag =
+            "tag=geometry_recovery restored=1 "
+            + "reason=\(reason) frame="
+            + "\(WebSeatGeometryPolicy.diagCount(original.width))x"
+            + "\(WebSeatGeometryPolicy.diagCount(original.height))"
+        diag(phase: "HEALTH", event: "geometry_recovery",
+             status: "SOFT", detail: lastGeometryDiag)
     }
 
     public func healthGate() async -> Health {
@@ -3734,7 +3806,13 @@ public final class WebSeatSession {
                 innerWidth: st.innerWidth,
                 innerHeight: st.innerHeight)
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard let again = await probe() else { return .soft }
+            guard let again = await probe() else {
+                // GPT B1: probe nil/timeout is not healed;
+                // restore the original frame before soft.
+                restoreGeometryAfterReprobeFailure(
+                    original: original)
+                return .soft
+            }
             st = again
             restoreGeometryIfNeeded(
                 original: original,
@@ -3777,7 +3855,13 @@ public final class WebSeatSession {
                 innerWidth: st.innerWidth,
                 innerHeight: st.innerHeight)
             try? await Task.sleep(nanoseconds: 600_000_000)
-            guard let again = await probe() else { return .soft }
+            guard let again = await probe() else {
+                // GPT B1: probe nil/timeout is not healed;
+                // restore the original frame before soft.
+                restoreGeometryAfterReprobeFailure(
+                    original: original)
+                return .soft
+            }
             st = again
             restoreGeometryIfNeeded(
                 original: original,
