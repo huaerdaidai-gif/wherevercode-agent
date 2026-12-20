@@ -184,17 +184,43 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                 h, android.view.View.MeasureSpec.EXACTLY))
         webView.layout(0, 0, w, h)
         webView.requestLayout()
-        // Next-frame verification via the normal layout
-        // schedule: if the system layout pass still leaves
-        // the view zero-sized, request layout again rather
-        // than trusting the manual pass above.
-        webView.post {
-            if (WebSeatGeometryPolicy.needsRecovery(
-                    webView.width, webView.height)) {
-                webView.requestLayout()
-                (webView.parent as? ViewGroup)
-                    ?.requestLayout()
-            }
+        // Next-pass verification (GPT B2): the following
+        // system layout pass re-zeroed the actual size
+        // while measured size stayed real. One bounded
+        // global-layout check re-applies the manual pass
+        // once if that happens; the listener removes
+        // itself first, so it cannot loop.
+        val observer = webView.viewTreeObserver
+        if (observer.isAlive) {
+            lateinit var listener:
+                android.view.ViewTreeObserver
+                    .OnGlobalLayoutListener
+            listener = android.view.ViewTreeObserver
+                .OnGlobalLayoutListener {
+                    if (observer.isAlive) {
+                        observer
+                            .removeOnGlobalLayoutListener(
+                                listener)
+                    }
+                    if (WebSeatGeometryPolicy
+                            .needsRecovery(
+                                webView.width,
+                                webView.height)) {
+                        webView.measure(
+                            android.view.View.MeasureSpec
+                                .makeMeasureSpec(
+                                    w,
+                                    android.view.View
+                                        .MeasureSpec.EXACTLY),
+                            android.view.View.MeasureSpec
+                                .makeMeasureSpec(
+                                    h,
+                                    android.view.View
+                                        .MeasureSpec.EXACTLY))
+                        webView.layout(0, 0, w, h)
+                    }
+                }
+            observer.addOnGlobalLayoutListener(listener)
         }
     }
 }
