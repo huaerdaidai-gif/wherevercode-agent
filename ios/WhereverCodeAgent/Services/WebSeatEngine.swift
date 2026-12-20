@@ -975,7 +975,7 @@ public final class WebSeatEngine: ObservableObject {
                     retryAfterMs = nil
                 } catch {
                     pollFailures += 1
-                    if let info = SupervisionRateLimitPolicy.rateLimitInfo(from: error),
+                    if let info = SupervisionRateLimitPolicy.detectRateLimit(error),
                        let secs = info.retryAfterSeconds {
                         retryAfterMs = UInt64(max(0, secs) * 1000)
                     }
