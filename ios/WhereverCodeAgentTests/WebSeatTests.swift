@@ -1455,7 +1455,18 @@ final class WebSeatTests: XCTestCase {
             XCTAssertTrue(set.confirm.contains(
                 "const ce = wcComposer() || wcAnyComposer();"))
         }
-        XCTAssertTrue(gemini.send.contains("quill.setText(wcText(ce)"))
+        XCTAssertTrue(gemini.send.contains("wcGeminiResync(ce)"))
+        XCTAssertTrue(gemini.send.contains("wcFindQuill"))
+        XCTAssertTrue(gemini.sendEnter.contains("wcGeminiResync(ce)"))
+        XCTAssertFalse(grok.send.contains("__quill"))
+        for provider in ["gpt", "doubao", "grok"] {
+            let other = SiteSeatScripts.scriptSet(providerId: provider)
+            XCTAssertFalse(other.send.contains("__quill"), provider)
+            XCTAssertFalse(other.sendEnter.contains("__quill"), provider)
+            XCTAssertFalse(other.insertTemplate.contains("__quill"), provider)
+            XCTAssertFalse(other.send.contains("wcGeminiResync"), provider)
+        }
+        XCTAssertTrue(gemini.insertTemplate.contains("wcFindQuill"))
         XCTAssertTrue(gemini.send.contains("closest('rich-textarea')"))
         XCTAssertTrue(gemini.send.contains("new Event('change'"))
         XCTAssertTrue(gemini.sendEnter.contains("'keypress'"))
@@ -1510,15 +1521,19 @@ final class WebSeatTests: XCTestCase {
         cf = try await evalJSON(web, gemini.confirm)
         XCTAssertEqual(cf["composerPresent"] as? Bool, true, "\(cf)")
         XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
-        raw = try await web.evaluateJavaScript(gemini.sendEnter) as? String
-        XCTAssertEqual(raw, "enter")
+        var sendDiag = try await evalJSON(web, gemini.sendEnter)
+        XCTAssertEqual(sendDiag["r"] as? String, "enter", "\(sendDiag)")
+        XCTAssertEqual(sendDiag["quill_reachable_before"] as? Bool, true)
+        XCTAssertEqual(sendDiag["set_text_called"] as? Bool, true)
         raw = try await web.evaluateJavaScript(
             "window.__keys.join(',')") as? String
         XCTAssertEqual(
             raw,
             "keydown:Enter:13:13,keypress:Enter:13:13,keyup:Enter:13:13")
-        raw = try await web.evaluateJavaScript(gemini.send) as? String
-        XCTAssertEqual(raw, "clicked")
+        sendDiag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(sendDiag["r"] as? String, "clicked", "\(sendDiag)")
+        XCTAssertEqual(sendDiag["quill_reachable_after"] as? Bool, true)
+        XCTAssertEqual(sendDiag["set_text_ok"] as? Bool, true)
         raw = try await web.evaluateJavaScript(
             "window.__quillSet") as? String
         XCTAssertEqual(raw, "Gemini草稿\n|user")
@@ -1678,9 +1693,143 @@ final class WebSeatTests: XCTestCase {
         probe = try await evalJSON(web, ClaudeSeatScripts.probe)
         XCTAssertEqual(probe["composer"] as? Bool, false, "\(probe)")
         XCTAssertEqual(probe["visComposer"] as? Bool, false, "\(probe)")
+        // 351: login evidence separated from typing usability.
+        XCTAssertEqual(probe["anyComposer"] as? Bool, true, "\(probe)")
         focus = try await evalJSON(web, ClaudeSeatScripts.focusProbe)
         XCTAssertEqual(focus["ok"] as? Bool, false, "\(focus)")
         XCTAssertEqual(focus["err"] as? String, "no-usable-ce", "\(focus)")
+    }
+
+    /// 351 diag policy: hrefClass every class (nil probe is
+    /// -1, never the previous snapshot), lastProbe parse
+    /// clears on nil/unparseable, heartbeat state-change
+    /// rate limit, send-result parse (Gemini JSON + legacy).
+    func testDiagPolicyHrefClassLastProbeAndHeartbeat() {
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(nil), -1)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(""), 4)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass("about:blank"), 4)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai/app-unavailable-in-region"), 3)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai/login"), 2)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai/new"), 1)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(
+            "https://claude.com/chat/x"), 1)
+        XCTAssertEqual(WebSeatDiagPolicy.hrefClass(
+            "https://example.com/"), 0)
+        XCTAssertNil(WebSeatSession.parseProbe(nil))
+        XCTAssertNil(WebSeatSession.parseProbe("not-json"))
+        let parsed = WebSeatSession.parseProbe(
+            "{\"href\":\"https://claude.ai/new\","
+            + "\"composer\":false,\"anyComposer\":true,"
+            + "\"visComposer\":false,\"iw\":0,\"ih\":0}")
+        XCTAssertEqual(parsed?.composer, false)
+        XCTAssertEqual(parsed?.anyComposer, true)
+        XCTAssertTrue(WebSeatDiagPolicy.heartbeatShouldRecord(
+            previous: nil, state: "ok_unhealthy:false"))
+        XCTAssertFalse(WebSeatDiagPolicy.heartbeatShouldRecord(
+            previous: "ok_unhealthy:false", state: "ok_unhealthy:false"))
+        XCTAssertTrue(WebSeatDiagPolicy.heartbeatShouldRecord(
+            previous: "ok_unhealthy:false",
+            state: "fail:false:false:io"))
+        XCTAssertEqual(WebSeatDiagPolicy.msSinceProbeLogin(
+            lastProbeLoginAtMs: 0, nowMs: 1000), -1)
+        XCTAssertEqual(WebSeatDiagPolicy.msSinceProbeLogin(
+            lastProbeLoginAtMs: 500, nowMs: 1000), 500)
+        let gem = WebSeatDiagPolicy.parseSendResult(
+            "{\"r\":\"clicked\",\"quill_reachable_before\":true,"
+            + "\"quill_reachable_after\":true,"
+            + "\"set_text_called\":true,\"set_text_ok\":false}")
+        XCTAssertEqual(gem.result, "clicked")
+        XCTAssertEqual(gem.counts["quill_reachable_before"], 1)
+        XCTAssertEqual(gem.counts["set_text_ok"], 0)
+        XCTAssertEqual(
+            WebSeatDiagPolicy.parseSendResult("clicked").result,
+            "clicked")
+        XCTAssertNil(WebSeatDiagPolicy.parseSendResult(nil).result)
+        XCTAssertEqual(WebSeatDiagPolicy.sendResultCode("clicked"), 1)
+        XCTAssertEqual(WebSeatDiagPolicy.sendResultCode("no-send-btn"), 2)
+        XCTAssertEqual(WebSeatDiagPolicy.sendResultCode(nil), 0)
+    }
+
+    /// 351 Gemini: already-synced Quill must not setText;
+    /// subtree-sibling instance resyncs; insert reports
+    /// quill_reachable/quill_len/sendReady diag.
+    @MainActor
+    func testGeminiQuillSyncedSubtreeAndInsertDiag() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        // Already synced: setText would reset selection.
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "window.__setCalls=0;"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{window.__setCalls++;}};"
+            + "document.querySelector('button').addEventListener("
+            + "'click',()=>{window.__sent='gem';});"
+            + "</script></body></html>")
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["quill_reachable_before"] as? Bool, true)
+        XCTAssertEqual(diag["set_text_called"] as? Bool, false)
+        var raw = try await web.evaluateJavaScript(
+            "window.__setCalls") as? Int
+        XCTAssertEqual(raw, 0)
+
+        // Subtree sibling: __quill neither on ce nor ancestor.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='wrap'><div class='ql-editor' "
+            + "contenteditable='true'><p>草稿问题</p></div></div>"
+            + "<div class='ql-holder'></div></rich-textarea>"
+            + "<button aria-label='Send message' disabled></button>"
+            + "<script>"
+            + "const btn=document.querySelector('button');"
+            + "window.__setCalls=0;"
+            + "document.querySelector('.ql-holder').__quill={"
+            + "getText:()=>'',"
+            + "setText:(t)=>{window.__setCalls++;btn.disabled=false;}};"
+            + "btn.addEventListener('click',()=>{window.__sent='gem';});"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["quill_reachable_before"] as? Bool, true)
+        XCTAssertEqual(diag["set_text_called"] as? Bool, true)
+        XCTAssertEqual(diag["set_text_ok"] as? Bool, true)
+        raw = try await web.evaluateJavaScript(
+            "window.__setCalls") as? Int
+        XCTAssertEqual(raw, 1)
+
+        // Insert diag on a container-ancestor instance.
+        try await load(
+            "<html><body><rich-textarea><div class='ql-container'>"
+            + "<div class='ql-editor ql-blank' "
+            + "contenteditable='true'><p><br></p></div></div>"
+            + "</rich-textarea>"
+            + "<button aria-label='Send message' disabled></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "const btn=document.querySelector('button');"
+            + "let text='';"
+            + "document.querySelector('.ql-container').__quill={"
+            + "getText:()=>text,"
+            + "setText:(t)=>{text=t;ce.innerHTML='<p>插入问题</p>';"
+            + "ce.classList.remove('ql-blank');btn.disabled=false;},"
+            + "setSelection:()=>{}};"
+            + "</script></body></html>", into: web)
+        let ins = try await evalJSON(
+            web, gemini.insert(question: "插入问题"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["exact"] as? Bool, true)
+        XCTAssertEqual(ins["editorOk"] as? Bool, true)
+        XCTAssertEqual(ins["sendReady"] as? Bool, true)
+        XCTAssertEqual(ins["quill_reachable"] as? Bool, true)
+        XCTAssertEqual(ins["quill_len"] as? Int, 4)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the

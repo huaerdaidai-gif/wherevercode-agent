@@ -1,7 +1,7 @@
 // WhereverCode Agent — Android
 //
 // WebSeat 诊断上报（350）：阶段事件（POLL/CLAIM/TYPE/SEND/
-// CONFIRM/EXTRACT/REPLY）先落本机持久队列，再批量上传服务端
+// CONFIRM/EXTRACT/REPLY/HEALTH/HEARTBEAT）先落本机持久队列，再批量上传服务端
 // 诊断端点，失败保留队列续传。用途是定位「席位没轮询/没认领/
 // 熄屏没回帖」这类故障发生在哪一阶段，而不是收集内容。
 //
@@ -44,9 +44,9 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 诊断阶段：与任务口径一致，只此七个，不另造。 */
+/** 诊断阶段：与任务口径一致，只此九个，不另造。 */
 enum class WebSeatDiagStage {
-    POLL, CLAIM, TYPE, SEND, CONFIRM, EXTRACT, REPLY,
+    POLL, CLAIM, TYPE, SEND, CONFIRM, EXTRACT, REPLY, HEALTH, HEARTBEAT,
 }
 
 /**
@@ -69,6 +69,8 @@ enum class WebSeatDiagEventType(val stage: WebSeatDiagStage) {
     REPLY_POSTED(WebSeatDiagStage.REPLY),
     REPLY_DEDUP_SKIPPED(WebSeatDiagStage.REPLY),
     REPLY_FAILED(WebSeatDiagStage.REPLY),
+    HEALTH_RESULT(WebSeatDiagStage.HEALTH),
+    HEARTBEAT_RESULT(WebSeatDiagStage.HEARTBEAT),
 }
 
 /** 亮屏状态：只认显式探测，探测不到为 [UNKNOWN]，不推断。 */
