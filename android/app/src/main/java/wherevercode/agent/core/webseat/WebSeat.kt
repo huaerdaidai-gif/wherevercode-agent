@@ -19,7 +19,10 @@
 
 package wherevercode.agent.core.webseat
 
+import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.PowerManager
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -320,6 +323,113 @@ class WebSeatStore(
         }
     } catch (_: Exception) {
         WebSeatScreenState.UNKNOWN
+    }
+
+    /**
+     * 352 anti-Doze snapshot (counts/codes only): device-idle,
+     * battery-optimisation exemption, standby bucket, screen,
+     * FGS + duty wake-lock state. 351 device evidence ruled
+     * out whitelist/frozen/renderer death; this records the
+     * power state at ask start so the next failure says
+     * which layer actually throttled. -1 = unreadable.
+     */
+    fun powerDiagCounts(): Map<String, Int> {
+        val power = appContext.getSystemService(Context.POWER_SERVICE)
+            as? PowerManager
+        val bucket = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                (appContext.getSystemService(Context.USAGE_STATS_SERVICE)
+                    as? UsageStatsManager)?.appStandbyBucket ?: -1
+            } else {
+                -1
+            }
+        } catch (_: Exception) {
+            -1
+        }
+        return mapOf(
+            "device_idle" to when (power?.isDeviceIdleMode) {
+                true -> 1; false -> 0; null -> -1
+            },
+            "ignoring_battery_opt" to when (
+                power?.isIgnoringBatteryOptimizations(
+                    appContext.packageName)) {
+                true -> 1; false -> 0; null -> -1
+            },
+            "screen_on" to when (power?.isInteractive) {
+                true -> 1; false -> 0; null -> -1
+            },
+            "standby_bucket" to bucket,
+            "fgs_running" to if (DutyPowerState.fgsRunning) 1 else 0,
+            "duty_wake_held" to
+                if (DutyPowerState.dutyWakeLockHeld) 1 else 0,
+        )
+    }
+
+    /**
+     * 352 task-window locks: held only for one ask
+     * (NAV..EXTRACT), bounded by timeout, released by the
+     * caller on completion/cancellation. The duty lock in
+     * AgentService renews on a 30 s check and can lapse
+     * mid-ask (REL/ACQ cycle seen in 351 dumpsys); this
+     * window lock cannot. WifiLock keeps the radio out of
+     * power-save during SEND..EXTRACT. Best-effort: a lock
+     * that fails to acquire is reported in counts, never
+     * thrown into the ask.
+     */
+    fun acquireAskWindowLock(): AskWindowHandle {
+        var wake: PowerManager.WakeLock? = null
+        var wifi: WifiManager.WifiLock? = null
+        try {
+            val power = appContext.getSystemService(
+                Context.POWER_SERVICE) as? PowerManager
+            wake = power?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "wherevercode:ask-window",
+            )?.apply {
+                setReferenceCounted(false)
+                acquire(AskKeepAlivePolicy.ASK_WINDOW_LOCK_MS)
+            }
+        } catch (_: Exception) {
+            wake = null
+        }
+        try {
+            val wifiManager = appContext.applicationContext
+                .getSystemService(Context.WIFI_SERVICE)
+                as? WifiManager
+            val mode = if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL
+            }
+            wifi = wifiManager?.createWifiLock(
+                mode, "wherevercode:ask-window",
+            )?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+            wifi = null
+        }
+        val wakeLock = wake
+        val wifiLock = wifi
+        return AskWindowHandle(
+            counts = mapOf(
+                "ask_wake_held" to
+                    if (wakeLock?.isHeld == true) 1 else 0,
+                "wifi_lock_held" to
+                    if (wifiLock?.isHeld == true) 1 else 0,
+            ),
+            close = {
+                try {
+                    if (wakeLock?.isHeld == true) wakeLock.release()
+                } catch (_: Exception) { }
+                try {
+                    if (wifiLock?.isHeld == true) wifiLock.release()
+                } catch (_: Exception) { }
+            },
+        )
     }
 
     fun listSeats(): List<WebSeatRecord> {
@@ -1041,7 +1151,11 @@ object ClaudeSeatScripts {
             """const pick = wcClaudePick(); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
             """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """const wcShown = e => { if (!e) return false; try { const cs = getComputedStyle(e); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return (e.offsetWidth > 0 && e.offsetHeight > 0); }; """ +
+            """const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown); """ +
+            """const challenge = !!document.querySelector('iframe[src*="captcha" i], iframe[src*="turnstile" i], iframe[src*="challenge" i], [class*="captcha" i]'); """ +
+            """const composerEnabled = !!pick.ce && pick.ce.getAttribute('aria-disabled') !== 'true'; """ +
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -1155,6 +1269,172 @@ object ClaudeSeatScripts {
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
         composer && !href.contains("/login") && !href.contains("auth")
+}
+
+/**
+ * 352 Claude login three-state (mirror iOS ClaudeLoginPolicy).
+ * 351: any_composer=1 composer=0 vis_composer=0 inner
+ * 392x872 — the only composer was hidden (display/aria), so
+ * the usable-composer boolean read logged-out for 20 polls
+ * and duty went offline. A hidden composer is not a logout:
+ * only strong negative evidence (login URL, visible login
+ * form) is LOGGED_OUT; composer DOM presence on the Claude
+ * site with no strong negative is LOGGED_IN even at zero
+ * geometry; everything else is UNKNOWN and must not clear
+ * the previous state. Reason codes are diag counts only.
+ */
+object ClaudeLoginPolicy {
+    enum class State { LOGGED_IN, LOGGED_OUT, UNKNOWN }
+
+    enum class Reason(val code: Int) {
+        COMPOSER_VISIBLE(1), COMPOSER_HIDDEN(2),
+        LOGIN_URL(3), LOGIN_FORM(4), CHALLENGE(5),
+        PAGE_LOADING(6), DOM_NOT_READY(7), LAYOUT_ZERO(8),
+        PROBE_NULL(9), OFF_SITE(10),
+    }
+
+    data class Verdict(val state: State, val reason: Reason) {
+        /** Strong negative: counts toward early stop. */
+        val strongNegative: Boolean
+            get() = state == State.LOGGED_OUT ||
+                reason == Reason.CHALLENGE
+    }
+
+    fun classify(
+        href: String?,
+        anyComposer: Boolean,
+        visibleComposer: Boolean,
+        loginForm: Boolean,
+        challenge: Boolean,
+        readyState: String,
+        innerWidth: Int,
+        innerHeight: Int,
+    ): Verdict {
+        if (href == null) {
+            return Verdict(State.UNKNOWN, Reason.PROBE_NULL)
+        }
+        val h = href.lowercase()
+        if (h.contains("/login") || h.contains("/signin")) {
+            return Verdict(State.LOGGED_OUT, Reason.LOGIN_URL)
+        }
+        if (challenge) {
+            return Verdict(State.UNKNOWN, Reason.CHALLENGE)
+        }
+        if (loginForm) {
+            return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
+        }
+        val claudeSite = h.startsWith("https://claude.ai") ||
+            h.startsWith("https://claude.com")
+        if (!claudeSite) {
+            return Verdict(
+                State.UNKNOWN,
+                if (h.isBlank() || h == "about:blank") {
+                    Reason.PAGE_LOADING
+                } else {
+                    Reason.OFF_SITE
+                },
+            )
+        }
+        if (anyComposer) {
+            return Verdict(
+                State.LOGGED_IN,
+                when {
+                    visibleComposer -> Reason.COMPOSER_VISIBLE
+                    innerWidth <= 0 || innerHeight <= 0 ->
+                        Reason.LAYOUT_ZERO
+                    else -> Reason.COMPOSER_HIDDEN
+                },
+            )
+        }
+        return Verdict(
+            State.UNKNOWN,
+            if (readyState == "loading" ||
+                readyState == "interactive") {
+                Reason.PAGE_LOADING
+            } else {
+                Reason.DOM_NOT_READY
+            },
+        )
+    }
+
+    /** UNKNOWN never clears a known previous state (stale
+     * beats false logout); a definite verdict replaces it. */
+    fun merge(previous: State?, next: State): State =
+        if (next == State.UNKNOWN && previous != null &&
+            previous != State.UNKNOWN) {
+            previous
+        } else {
+            next
+        }
+
+    /** Consecutive strong negatives before probeLogin may
+     * stop early instead of burning all 20 polls. */
+    const val STRONG_NEGATIVE_EARLY_STOP: Int = 3
+
+    /** UNKNOWN backoff between probeLogin polls (ms): grows
+     * with the unknown streak, capped — intermediate states
+     * get time to settle instead of a fixed 500 ms hammer. */
+    fun unknownBackoffMs(unknownStreak: Int): Long =
+        (500L * (unknownStreak + 1)).coerceAtMost(2_000L)
+}
+
+/**
+ * 352 Gemini send-confirm state machine (mirror iOS
+ * GeminiConfirmPolicy). 351: Quill reachable, draft typed,
+ * composer never emptied, CONFIRM failed — the old confirm
+ * had no strong signal (user node carrying the prompt) and
+ * no generating signal, and composer-empty counted
+ * zero-width residue as a draft. Strong: a new user-query
+ * node whose text matches the prompt. Auxiliary OR:
+ * generating (stop control), normalized-empty composer
+ * (ql-blank or zero-width-stripped) sustained >= 500 ms,
+ * path change, new blocks. Anything else is
+ * SENT_UNCERTAIN while polling and only becomes
+ * SUBMIT_FAILED when the draft provably never left
+ * (composer non-empty, user count unchanged, not
+ * generating) — the only state a re-send may retry from.
+ */
+object GeminiConfirmPolicy {
+    enum class State(val code: Int) {
+        PREPARED(0), SUBMITTING(1), SENT_CONFIRMED(2),
+        SENT_UNCERTAIN(3), SUBMIT_FAILED(4),
+    }
+
+    const val EMPTY_STABLE_MS: Long = 500L
+
+    fun decide(
+        beforeUsers: Int,
+        users: Int,
+        userMatch: Boolean,
+        generating: Boolean,
+        composerPresent: Boolean,
+        composerEmptyNorm: Boolean,
+        emptyStableMs: Long,
+        pathChanged: Boolean,
+        blocksGrew: Boolean,
+        pollsExhausted: Boolean,
+    ): State = when {
+        userMatch && users > beforeUsers ->
+            State.SENT_CONFIRMED
+        generating -> State.SENT_CONFIRMED
+        pathChanged || blocksGrew -> State.SENT_CONFIRMED
+        composerPresent && composerEmptyNorm &&
+            emptyStableMs >= EMPTY_STABLE_MS ->
+            State.SENT_CONFIRMED
+        !pollsExhausted -> State.SENT_UNCERTAIN
+        composerPresent && !composerEmptyNorm &&
+            users <= beforeUsers && !userMatch ->
+            State.SUBMIT_FAILED
+        else -> State.SENT_UNCERTAIN
+    }
+
+    /** A re-send (enter/send retry) is allowed only from
+     * SUBMIT_FAILED evidence: draft still present, user
+     * count has not grown, no prompt-carrying user node,
+     * not generating. Checked again immediately before the
+     * retry click, never blind. */
+    fun mayResend(state: State): Boolean =
+        state == State.SUBMIT_FAILED
 }
 
 // MARK: - 自助加站（公开版一期，与 iOS 同构）
@@ -1507,8 +1787,16 @@ object WebSeatAskPolicy {
         composerPresent: Boolean,
         composerEmpty: Boolean,
         attempt: Int,
+        // 352: pre-retry re-check evidence. Defaults keep
+        // legacy callers/tests on the old gate; the engine
+        // always passes the last confirm snapshot.
+        users: Int = 0,
+        beforeUsers: Int = 0,
+        userMatch: Boolean = false,
+        generating: Boolean = false,
     ): Boolean = providerId == "gemini" && !confirmed &&
-        composerPresent && !composerEmpty && attempt in 1..2
+        composerPresent && !composerEmpty && attempt in 1..2 &&
+        users <= beforeUsers && !userMatch && !generating
 
     enum class ExtractDecision { WAIT, SETTLED, STRUCTURE_CHANGED, TIMEOUT_UNKNOWN }
 
@@ -2408,7 +2696,31 @@ object SiteSeatScripts {
         } else {
             "wcComposer()"
         }
-        val confirm = "(() => { $pre const ce = $confirmCe; return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0, diag: wcDiag()}); })()"
+        // 352 Gemini-only confirm evidence: normalized-empty
+        // (ql-blank OR zero-width/nbsp-stripped text empty),
+        // prompt-carrying user-query node (strong signal;
+        // the question placeholder is substituted by
+        // WebSeatScriptSet.confirmFor, absent in driver
+        // packages -> userMatch stays false), and generating
+        // (stop control at any size, screen-off geometry).
+        // Non-Gemini confirm text is unchanged.
+        val geminiConfirmJs = if (spec.gemini) {
+            "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); " +
+                "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') || wcStripZw(wcText(ce)).trim().length === 0); " +
+                "const wcPrompt = wcStripZw(wcNorm(__WC_QUESTION_JSON__)); " +
+                "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); " +
+                "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); " +
+                "const wcGeneratingNow = ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); " +
+                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow}; "
+        } else {
+            "const wcGeminiConfirm = {}; "
+        }
+        val confirmEmptyJs = if (spec.gemini) {
+            "wcGeminiConfirm.composerEmpty"
+        } else {
+            "!!ce && wcText(ce).length === 0"
+        }
+        val confirm = "(() => { $pre const ce = $confirmCe; $geminiConfirmJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: $confirmEmptyJs, diag: wcDiag()}, wcGeminiConfirm)); })()"
         val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
@@ -2459,6 +2771,14 @@ data class WebSeatScriptSet(
     val health: String,
 ) {
     fun insert(question: String): String = insertTemplate.replace(
+        QUESTION_PLACEHOLDER,
+        jsonStringLiteral(question),
+    )
+
+    /** 352: Gemini confirm carries the prompt placeholder
+     * for the user-node match; every other seat's confirm
+     * has no placeholder and is returned unchanged. */
+    fun confirmFor(question: String): String = confirm.replace(
         QUESTION_PLACEHOLDER,
         jsonStringLiteral(question),
     )

@@ -1518,7 +1518,7 @@ final class WebSeatTests: XCTestCase {
             + "ce.addEventListener(t,e=>window.__keys.push("
             + "t+':'+e.key+':'+e.keyCode+':'+e.which)));"
             + "</script></body></html>", into: web)
-        cf = try await evalJSON(web, gemini.confirm)
+        cf = try await evalJSON(web, gemini.confirmFor(question: "Gemini草稿"))
         XCTAssertEqual(cf["composerPresent"] as? Bool, true, "\(cf)")
         XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
         var sendDiag = try await evalJSON(web, gemini.sendEnter)
@@ -1609,6 +1609,103 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(retry("gemini", confirmed: true))
         XCTAssertFalse(retry("gemini", present: false))
         XCTAssertFalse(retry("gemini", empty: true))
+    }
+
+
+    /// 352 Gemini confirm state machine + retry re-check
+    /// (mirror Android GeminiConfirmPolicy).
+    func testGeminiConfirmPolicy352() {
+        func decide(
+            users: Int = 0, match: Bool = false,
+            generating: Bool = false, empty: Bool = false,
+            stableMs: Int64 = 0, exhausted: Bool = false
+        ) -> GeminiConfirmPolicy.State {
+            GeminiConfirmPolicy.decide(
+                beforeUsers: 0, users: users, userMatch: match,
+                generating: generating, composerPresent: true,
+                composerEmptyNorm: empty,
+                emptyStableMs: stableMs, pathChanged: false,
+                blocksGrew: false, pollsExhausted: exhausted)
+        }
+        XCTAssertEqual(
+            decide(users: 1, match: true), .sentConfirmed)
+        XCTAssertEqual(decide(match: true), .sentUncertain)
+        XCTAssertEqual(decide(generating: true), .sentConfirmed)
+        XCTAssertEqual(
+            decide(empty: true, stableMs: 499), .sentUncertain)
+        XCTAssertEqual(
+            decide(empty: true, stableMs: 500), .sentConfirmed)
+        XCTAssertEqual(decide(exhausted: true), .submitFailed)
+        XCTAssertTrue(
+            GeminiConfirmPolicy.mayResend(.submitFailed))
+        XCTAssertFalse(
+            GeminiConfirmPolicy.mayResend(.sentUncertain))
+        XCTAssertEqual(
+            decide(empty: true, exhausted: true),
+            .sentUncertain)
+        // Retry re-check: grown users / match / generating
+        // each block the resend.
+        func retry(
+            users: Int = 0, match: Bool = false,
+            generating: Bool = false
+        ) -> Bool {
+            WebSeatAskPolicy.geminiConfirmRetry(
+                providerId: "gemini", confirmed: false,
+                composerPresent: true, composerEmpty: false,
+                attempt: 0, users: users, beforeUsers: 0,
+                userMatch: match, generating: generating)
+        }
+        XCTAssertTrue(retry())
+        XCTAssertFalse(retry(users: 1))
+        XCTAssertFalse(retry(match: true))
+        XCTAssertFalse(retry(generating: true))
+        // Script evidence is Gemini-only.
+        let gemini = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        XCTAssertTrue(gemini.confirm.contains("userMatch"))
+        XCTAssertTrue(
+            gemini.confirm.contains("__WC_QUESTION_JSON__"))
+        for provider in ["gpt", "doubao", "grok"] {
+            let confirm = SiteSeatScripts.scriptSet(
+                providerId: provider).confirm
+            XCTAssertFalse(confirm.contains("userMatch"), provider)
+            XCTAssertFalse(confirm.contains("__quill"), provider)
+            XCTAssertFalse(
+                confirm.contains("__WC_QUESTION_JSON__"), provider)
+        }
+    }
+
+    /// 352 Claude login three-state (mirror Android).
+    func testClaudeLoginPolicy352() {
+        let hidden = ClaudeLoginPolicy.classify(
+            href: "https://claude.ai/new", anyComposer: true,
+            visibleComposer: false, loginForm: false,
+            challenge: false, readyState: "complete",
+            innerWidth: 392, innerHeight: 872)
+        XCTAssertEqual(hidden.state, .loggedIn)
+        XCTAssertEqual(hidden.reason, .composerHidden)
+        XCTAssertFalse(hidden.strongNegative)
+        let form = ClaudeLoginPolicy.classify(
+            href: "https://claude.ai/new", anyComposer: false,
+            visibleComposer: false, loginForm: true,
+            challenge: false, readyState: "complete",
+            innerWidth: 392, innerHeight: 872)
+        XCTAssertEqual(form.state, .loggedOut)
+        XCTAssertTrue(form.strongNegative)
+        let probeNull = ClaudeLoginPolicy.classify(
+            href: nil, anyComposer: false,
+            visibleComposer: false, loginForm: false,
+            challenge: false, readyState: "",
+            innerWidth: 0, innerHeight: 0)
+        XCTAssertEqual(probeNull.state, .unknown)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.merge(
+                previous: .loggedIn, next: probeNull.state),
+            .loggedIn)
+        XCTAssertTrue(ClaudeSeatScripts.probe.contains("loginForm"))
+        XCTAssertTrue(ClaudeSeatScripts.probe.contains("challenge"))
+        XCTAssertTrue(
+            ClaudeSeatScripts.probe.contains("readyState"))
     }
 
     /// 346 Claude wcClaudePick: hidden-first skipped, zero-size

@@ -26,6 +26,12 @@ object AskKeepAlivePolicy {
      *  renderer is re-woken before an eval can time out. */
     const val INTERVAL_MS: Long = 2_000L
 
+    /** 352 ask-window wake/wifi lock bound: covers the
+     * whole ask (NAV..EXTRACT, extract alone may poll
+     * 300 x 800 ms) and self-releases even if the ask
+     * coroutine dies without running its finally. */
+    const val ASK_WINDOW_LOCK_MS: Long = 300_000L
+
     /** Periodic wake is allowed only for a live ask on an
      *  already-created WebView, and never after duty stopped
      *  mid-ask. */
@@ -103,4 +109,31 @@ suspend fun runAskKeepAliveLoop(
         if (!shouldWake()) break
         sleep(AskKeepAlivePolicy.INTERVAL_MS)
     }
+}
+
+/**
+ * 352 duty power state shared between AgentService (writer)
+ * and the ask power snapshot (reader) without a package
+ * cycle. Flags only; the locks themselves stay owned by
+ * the service / the ask window.
+ */
+object DutyPowerState {
+    @Volatile
+    var fgsRunning: Boolean = false
+
+    @Volatile
+    var dutyWakeLockHeld: Boolean = false
+}
+
+/**
+ * One ask-window lock handle (352): partial wake lock +
+ * wifi lock held for exactly one ask, released by [close]
+ * on completion, failure and cancellation alike. [counts]
+ * is the diag evidence (held or not), never lock internals.
+ */
+class AskWindowHandle(
+    val counts: Map<String, Int>,
+    private val close: () -> Unit,
+) : AutoCloseable {
+    override fun close() = close.invoke()
 }
