@@ -160,11 +160,23 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                     h, android.view.View.MeasureSpec.EXACTLY))
             parent.layout(0, 0, w, h)
         }
-        // Explicit size params: MATCH_PARENT against a
-        // zero-sized container re-zeroes the child on the
-        // next system layout pass.
+        // Layout params must survive the next system
+        // layout pass (GPT B2 device-shape test: explicit
+        // pixel params were re-zeroed by the following
+        // traversal while measured size stayed real).
+        // Sized container: MATCH_PARENT tracks it. Zero
+        // container: explicit size, since MATCH_PARENT
+        // against zero is how the seat ended up 0x0.
         webView.layoutParams =
-            FrameLayout.LayoutParams(w, h)
+            if (parent != null &&
+                !WebSeatGeometryPolicy.needsRecovery(
+                    parent.width, parent.height)) {
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT)
+            } else {
+                FrameLayout.LayoutParams(w, h)
+            }
         webView.measure(
             android.view.View.MeasureSpec.makeMeasureSpec(
                 w, android.view.View.MeasureSpec.EXACTLY),
