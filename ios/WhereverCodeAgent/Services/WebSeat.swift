@@ -3639,12 +3639,19 @@ public final class WebSeatSession {
         guard WebSeatGeometryPolicy.shouldRecover(
             innerWidth: innerWidth, innerHeight: innerHeight)
         else { return nil }
-        let host = webView.superview?.bounds.size ?? .zero
-        let window = webView.window?.bounds.size ?? .zero
         #if os(iOS)
-        let screen = UIScreen.main.bounds.size
+        let host: CGSize =
+            webView.superview?.bounds.size ?? .zero
+        let window: CGSize =
+            webView.window?.bounds.size ?? .zero
+        let screen: CGSize = UIScreen.main.bounds.size
         #else
-        let screen = CGSize.zero
+        // SPM pure-logic build (macOS): no UIKit host;
+        // frame-only recovery below, size from superview.
+        let host: CGSize =
+            webView.superview?.frame.size ?? .zero
+        let window: CGSize = .zero
+        let screen: CGSize = .zero
         #endif
         let boundsBefore = webView.bounds.size
         guard let size = WebSeatGeometryPolicy.resolveSize(
@@ -3654,9 +3661,10 @@ public final class WebSeatSession {
             screenWidth: screen.width,
             screenHeight: screen.height)
         else {
+            let bw: Int = Int(boundsBefore.width)
+            let bh: Int = Int(boundsBefore.height)
             lastGeometryDiag =
-                "bounds=\(Int(boundsBefore.width))x"
-                + "\(Int(boundsBefore.height)) "
+                "bounds=\(bw)x\(bh) "
                 + "inner=\(innerWidth)x\(innerHeight) "
                 + "recovered=0 reason=no_real_size"
             diag(phase: "HEALTH",
@@ -3669,14 +3677,18 @@ public final class WebSeatSession {
         webView.frame = CGRect(
             x: original.origin.x, y: original.origin.y,
             width: size.width, height: size.height)
+        #if os(iOS)
         webView.setNeedsLayout()
         webView.layoutIfNeeded()
+        #endif
+        let bw: Int = Int(boundsBefore.width)
+        let bh: Int = Int(boundsBefore.height)
+        let fw: Int = Int(size.width)
+        let fh: Int = Int(size.height)
         lastGeometryDiag =
-            "bounds=\(Int(boundsBefore.width))x"
-            + "\(Int(boundsBefore.height)) "
+            "bounds=\(bw)x\(bh) "
             + "inner=\(innerWidth)x\(innerHeight) "
-            + "recovered=1 frame=\(Int(size.width))x"
-            + "\(Int(size.height))"
+            + "recovered=1 frame=\(fw)x\(fh)"
         diag(phase: "HEALTH", event: "geometry_recovery",
              status: "SOFT", detail: lastGeometryDiag)
         return original
@@ -3695,8 +3707,10 @@ public final class WebSeatSession {
                 innerHeight: innerHeight)
         else { return }
         webView.frame = original
+        #if os(iOS)
         webView.setNeedsLayout()
         webView.layoutIfNeeded()
+        #endif
     }
 
     public func healthGate() async -> Health {
