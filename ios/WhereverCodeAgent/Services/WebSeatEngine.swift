@@ -858,7 +858,7 @@ public final class WebSeatEngine: ObservableObject {
 
     /// Record one engine-level diagnostic event (claim /
     /// health / poll / post / heartbeat) for a seat.
-    private func recordDiag(
+    nonisolated private func recordDiag(
         _ seat: WebSeatRecord, channelId: String? = nil,
         messageId: String? = nil, phase: String, event: String,
         status: String, outcome: String? = nil,
@@ -875,7 +875,7 @@ public final class WebSeatEngine: ObservableObject {
 
     /// Server dual-leg intercept (409 duplicate_reply): the
     /// other leg already completed this logical request.
-    private func isDuplicateReplyError(_ error: Error) -> Bool {
+    nonisolated private func isDuplicateReplyError(_ error: Error) -> Bool {
         let text = "\(error)"
         return text.contains("duplicate_reply")
             || text.contains("已被本席位回复")
@@ -1437,8 +1437,7 @@ public final class WebSeatEngine: ObservableObject {
                        event: "claim",
                        status: outcome == "submitted_unknown"
                            ? "UNKNOWN" : "FAILED",
-                       outcome: outcome, submitted: submitted,
-                       detail: "\(error)")
+                       outcome: outcome, detail: "\(error)", submitted: submitted)
             return outcome != "not_submitted"
         }
         renewTask.cancel()
@@ -1479,8 +1478,7 @@ public final class WebSeatEngine: ObservableObject {
             recordDiag(seat, channelId: channelId,
                        messageId: message.id, phase: "POST",
                        event: "post", status: "UNKNOWN",
-                       outcome: "post_failed", submitted: true,
-                       detail: "dedupe check failed: \(error)")
+                       outcome: "post_failed", detail: "dedupe check failed: \(error)", submitted: true)
             runtime.pendingChannelReplies[message.id] = (
                 chunks: chunks, claimVersion: claimVersion,
                 href: askOutcome.href, effectiveRoot: effectiveRoot,

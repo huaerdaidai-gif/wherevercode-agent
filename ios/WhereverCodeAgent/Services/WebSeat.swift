@@ -3264,7 +3264,7 @@ public final class WebSeatSession {
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
-                 submitted: true, detail: "send unconfirmed")
+                 detail: "send unconfirmed", submitted: true)
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
                 health: await healthSummary())
@@ -3291,8 +3291,7 @@ public final class WebSeatSession {
                   let dict = obj as? [String: Any] else {
                 diag(phase: "EXTRACT", event: "poll",
                      status: "UNKNOWN", poll: poll, rows: -1,
-                     candidates: -1, submitted: true,
-                     detail: "extract unreadable")
+                     candidates: -1, detail: "extract unreadable")
                 continue
             }
             let count = (dict["count"] as? NSNumber)?.intValue ?? 0
@@ -3324,13 +3323,12 @@ public final class WebSeatSession {
         if !lastText.isEmpty {
             diag(phase: "EXTRACT", event: "phase_succeeded",
                  status: "UNKNOWN", outcome: "timeout",
-                 submitted: true,
-                 detail: "polls exhausted, last text returned")
+                 detail: "polls exhausted, last text returned", submitted: true)
             return (lastText, href)
         }
         diag(phase: "EXTRACT", event: "phase_failed",
              status: "UNKNOWN", outcome: "submitted_unknown",
-             submitted: true, detail: "extract timeout")
+             detail: "extract timeout", submitted: true)
         throw WebSeatError.phaseFailed(
             phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
     }
@@ -3482,7 +3480,7 @@ public final class WebSeatSession {
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
-                 submitted: true, detail: "send unconfirmed")
+                 detail: "send unconfirmed", submitted: true)
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
