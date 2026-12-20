@@ -184,6 +184,24 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                 h, android.view.View.MeasureSpec.EXACTLY))
         webView.layout(0, 0, w, h)
         webView.requestLayout()
+        // Bounded next-frame re-apply as well: whichever
+        // of post/global-layout runs after the system
+        // pass that re-zeroed the seat restores it once.
+        webView.post {
+            if (WebSeatGeometryPolicy.needsRecovery(
+                    webView.width, webView.height)) {
+                webView.measure(
+                    android.view.View.MeasureSpec
+                        .makeMeasureSpec(
+                            w, android.view.View
+                                .MeasureSpec.EXACTLY),
+                    android.view.View.MeasureSpec
+                        .makeMeasureSpec(
+                            h, android.view.View
+                                .MeasureSpec.EXACTLY))
+                webView.layout(0, 0, w, h)
+            }
+        }
         // Next-pass verification (GPT B2): the following
         // system layout pass re-zeroed the actual size
         // while measured size stayed real. One bounded
