@@ -1116,7 +1116,7 @@ class WebSeatSelfServiceTest {
             ) {
                 val ex = out.getJSONObject(name)
                 val cands = ex.getJSONArray("candidates")
-                assertEquals(name, candidates.size, cands.length())
+                assertEquals(name + " " + ex.toString(), candidates.size, cands.length())
                 candidates.forEachIndexed { i, t ->
                     assertEquals(name, t, cands.getString(i))
                 }
