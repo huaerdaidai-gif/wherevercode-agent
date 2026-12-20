@@ -1266,6 +1266,7 @@ class WebSeatSession(
         val stopBtn: Boolean = false,
         val generatingSr: Boolean = false,
         val net: String = "",
+        val sample: String = "",
         val emptyPolls: Int = WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
     )
 
@@ -1296,6 +1297,7 @@ class WebSeatSession(
             stopBtn = obj.optBoolean("stopBtn", false),
             generatingSr = obj.optBoolean("generatingSr", false),
             net = obj.optJSONObject("net")?.toString() ?: "",
+            sample = obj.optJSONObject("sample")?.toString() ?: "",
             emptyPolls = obj.optInt(
                 "emptyPolls", WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS)
                 .takeIf { it > 0 }
@@ -1473,6 +1475,8 @@ class WebSeatSession(
             var lastGenerating = false
             var lastQlBlank = false
             var lastStreamGenerate = 0
+            var lastComposerLen = -1
+            var lastConfirmFresh = false
             var lastConfirmState =
                 GeminiConfirmPolicy.State.SUBMITTING
             var retryAttempts = 0
@@ -1522,6 +1526,8 @@ class WebSeatSession(
                 lastQlBlank = outcome.snapshot.qlBlank
                 lastStreamGenerate =
                     outcome.snapshot.streamGenerate
+                lastComposerLen = outcome.snapshot.composerLen
+                lastConfirmFresh = outcome.fresh
                 retryAttempts = outcome.resends
             } else {
                 // Every other seat keeps the single-confirm
@@ -1586,6 +1592,14 @@ class WebSeatSession(
                         "generating" to if (lastGenerating) 1 else 0,
                         "ql_blank" to if (lastQlBlank) 1 else 0,
                         "stream_generate" to lastStreamGenerate,
+                    "users_delta" to (lastUsers - beforeUsers),
+                    "composer_len" to lastComposerLen,
+                    "snapshot_fresh" to if (lastConfirmFresh) 1 else 0,
+                    "send_tries" to sendTries,
+                        "users_delta" to (lastUsers - beforeUsers),
+                        "composer_len" to lastComposerLen,
+                        "snapshot_fresh" to if (lastConfirmFresh) 1 else 0,
+                        "send_tries" to sendTries,
                     ),
                     errorCode = "confirm_unproven",
                 )
@@ -1690,7 +1704,7 @@ class WebSeatSession(
                     decision = decision,
                     level = snap?.level ?: "",
                     anchors = snap?.anchors ?: "",
-                ) + " diag=${snap?.diag ?: ""} stopStrong=${snap?.stopStrong} stopBtn=${snap?.stopBtn} generatingSr=${snap?.generatingSr} noProgress=$noProgressPolls net=${snap?.net ?: ""}")
+                ) + " diag=${snap?.diag ?: ""} stopStrong=${snap?.stopStrong} stopBtn=${snap?.stopBtn} generatingSr=${snap?.generatingSr} noProgress=$noProgressPolls net=${snap?.net ?: ""} sample=${snap?.sample ?: ""}")
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true

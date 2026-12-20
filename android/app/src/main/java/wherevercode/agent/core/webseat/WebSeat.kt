@@ -1829,6 +1829,7 @@ data class GeminiConfirmSnapshot(
     // 354: StreamGenerate requests observed in-page.
     // >0 proves a send reached the network: never re-send.
     val streamGenerate: Int = 0,
+    val composerLen: Int = -1,
 )
 
 data class GeminiConfirmOutcome(
@@ -1888,6 +1889,7 @@ suspend fun runGeminiConfirmLoop(
             qlBlank = obj.optBoolean("qlBlank", false),
             streamGenerate =
                 obj.optInt("streamGenerate", 0),
+            composerLen = obj.optInt("composerLenNorm", -1),
         )
     }
 
@@ -3123,8 +3125,9 @@ object SiteSeatScripts {
         const wcStopBtn = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcStopVis));
         const wcStopStrong = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcStopVis(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));
         const wcStop = () => wcStopBtn() || wcGenerating();
-        const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = /backend-api\/.*conversation/.test(u); const isStream = /StreamGenerate/.test(u); if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })();
+        const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })();
         const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState});
+        const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; ${jsList(spec.stop)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };
         const wcUsers = () => { const sel = ${jsList(listOf(spec.users))}[0]; const n = sel ? document.querySelectorAll(sel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; };
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; };
     """.trimIndent().replace("\n", " ")
@@ -3290,7 +3293,7 @@ object SiteSeatScripts {
             "!!ce && wcText(ce).length === 0"
         }
         val confirm = "(() => { $pre const ce = $confirmCe; $geminiConfirmJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: $confirmEmptyJs, diag: wcDiag()}, wcGeminiConfirm)); })()"
-        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), net: wcNetDiag(), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
+        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), net: wcNetDiag(), sample: wcSample(wcCs), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }

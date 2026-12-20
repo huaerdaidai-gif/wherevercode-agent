@@ -2802,7 +2802,8 @@ public enum SiteSeatScripts {
         const wcGeneratingSr = \(spec.generatingSr); \
         const wcStopAny = e => { if (!e || e.disabled || e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
         const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); }); \
-        const wcStopBtn = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)); \        const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true')); \        const wcStop = () => wcStopBtn() || wcGenerating(); \        const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = /backend-api\/.*conversation/.test(u); const isStream = /StreamGenerate/.test(u); if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); \        const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState});
+        const wcStopBtn = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)); \        const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true')); \        const wcStop = () => wcStopBtn() || wcGenerating(); \        const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, streamGenerate: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { let u = ''; try { u = typeof input === 'string' ? input : (input && input.url) || ''; } catch (e) {} const isConv = u.indexOf('backend-api') >= 0 && u.indexOf('conversation') >= 0; const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if (isConv && p && p.then) p.then(r => { n.convHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; n.convBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); \        const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, streamGenerate: wcNet.streamGenerate, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState}); \
+        const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; \(jsList(spec.stop)).forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };
         """
         // Gemini-only Quill lookup (351, mirror Android):
         // instance may hang on .ql-container/ancestor/subtree.
@@ -2875,7 +2876,7 @@ public enum SiteSeatScripts {
             send: sendScript,
             sendEnter: sendEnterScript,
             confirm: "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), net: wcNetDiag(), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), net: wcNetDiag(), sample: wcSample(wcCs), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
@@ -4510,7 +4511,7 @@ public final class WebSeatSession {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
                  submitted: true,
-                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0)")
+                 detail: "send unconfirmed confirm_state=\(resolved.providerId == "gemini" ? lastConfirmState.rawValue : -1) users=\(lastUsers) before_users=\(beforeUsers) user_match=\(lastUserMatch ? 1 : 0) generating=\(lastGenerating ? 1 : 0) ql_blank=\(lastQlBlank ? 1 : 0) stream_generate=\(lastStreamGenerate) users_delta=\(lastUsers - beforeUsers) snapshot_fresh=\(lastConfirmFresh ? 1 : 0) composer_present=\(lastComposerPresent ? 1 : 0) composer_empty=\(lastComposerEmpty ? 1 : 0)")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
@@ -4595,7 +4596,7 @@ public final class WebSeatSession {
                 lastCandidateLength: snap?.candidates.last?.count ?? 0,
                 picked: pick != nil, stopVisible: stop,
                 stable: stable, href: href, decision: decision,
-                level: snap?.level ?? "", anchors: snap?.anchors ?? "") + " diag=\(snap?.diag ?? "") stopStrong=\(snap?.stopStrong ?? false) stopBtn=\(snap?.stopBtn ?? false) generatingSr=\(snap?.generatingSr ?? false) noProgress=\(noProgressPolls) net=\(snap?.net ?? "")")
+                level: snap?.level ?? "", anchors: snap?.anchors ?? "") + " diag=\(snap?.diag ?? "") stopStrong=\(snap?.stopStrong ?? false) stopBtn=\(snap?.stopBtn ?? false) generatingSr=\(snap?.generatingSr ?? false) noProgress=\(noProgressPolls) net=\(snap?.net ?? "") sample=\(snap?.sample ?? "")")
             if poll % 5 == 0 || decision != .wait {
                 diag(phase: "EXTRACT", event: "poll",
                      status: decision == .settled ? "OK" : "UNKNOWN",
@@ -4664,7 +4665,7 @@ public final class WebSeatSession {
     }
 
     private func extractCandidates() async
-        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, diag: String, emptyPolls: Int, stopStrong: Bool, stopBtn: Bool, generatingSr: Bool, net: String)? {
+        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, diag: String, emptyPolls: Int, stopStrong: Bool, stopBtn: Bool, generatingSr: Bool, net: String, sample: String)? {
         guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
@@ -4685,7 +4686,8 @@ public final class WebSeatSession {
             stopStrong: dict["stopStrong"] as? Bool ?? false,
             stopBtn: dict["stopBtn"] as? Bool ?? false,
             generatingSr: dict["generatingSr"] as? Bool ?? false,
-            net: (dict["net"] as? [String: Any]).map { "\($0)" } ?? "")
+            net: (dict["net"] as? [String: Any]).map { "\($0)" } ?? "",
+            sample: (dict["sample"] as? [String: Any]).map { "\($0)" } ?? "")
     }
 }
 
