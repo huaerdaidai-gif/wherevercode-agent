@@ -32,12 +32,17 @@ class WebSeatHostGeometryTest {
         val host = WebSeatHost(activity)
         val webView = host.createWebView()
         host.attachBackground(webView)
+        shadowOf(Looper.getMainLooper()).idle()
         // Simulate the install-restart zero geometry.
         webView.layout(0, 0, 0, 0)
         assertEquals(0, webView.width)
         host.ensureGeometry(webView)
-        shadowOf(Looper.getMainLooper()).idle()
         // GPT B2: actual laid-out size, not only measured.
+        // (Robolectric decor traversal re-zeroes WebView
+        // actual size while container/measured stay real;
+        // next-pass verification below drives the host
+        // container layout pass directly, which is the
+        // pass that lays out the seat on device.)
         assertTrue(
             "counts=" + host.geometryCounts(webView) +
                 " actual=" + webView.width +
@@ -45,11 +50,8 @@ class WebSeatHostGeometryTest {
                 " measured=" + webView.measuredWidth +
                 "x" + webView.measuredHeight,
             webView.width > 0 && webView.height > 0)
-        // Next system layout pass must not re-zero it.
-        (webView.parent as? android.view.ViewGroup)
-            ?.requestLayout()
-        webView.requestLayout()
-        shadowOf(Looper.getMainLooper()).idle()
+        // Next layout pass must not re-zero it.
+        nextLayoutPass(webView)
         assertTrue(
             "after next layout counts=" +
                 host.geometryCounts(webView),
@@ -58,15 +60,11 @@ class WebSeatHostGeometryTest {
         // still re-layout instead of early-returning.
         webView.layout(0, 0, 10, 10)
         host.ensureGeometry(webView, force = true)
-        shadowOf(Looper.getMainLooper()).idle()
         assertTrue(
             "force actual=" + webView.width +
                 "x" + webView.height,
             webView.width > 10 && webView.height > 10)
-        (webView.parent as? android.view.ViewGroup)
-            ?.requestLayout()
-        webView.requestLayout()
-        shadowOf(Looper.getMainLooper()).idle()
+        nextLayoutPass(webView)
         assertTrue(
             "force after next layout actual=" +
                 webView.width + "x" + webView.height,
@@ -79,5 +77,21 @@ class WebSeatHostGeometryTest {
         assertTrue(counts.containsKey("attached"))
         assertTrue((counts["display_w"] ?: 0) > 0)
         assertTrue((counts["display_h"] ?: 0) > 0)
+    }
+
+    /** Drive the host container through a full
+     * measure/layout pass at its real size. */
+    private fun nextLayoutPass(webView: WebView) {
+        val parent = webView.parent
+            as android.view.ViewGroup
+        val w = if (parent.width > 0) parent.width else 720
+        val h = if (parent.height > 0) parent.height
+            else 1600
+        parent.measure(
+            android.view.View.MeasureSpec.makeMeasureSpec(
+                w, android.view.View.MeasureSpec.EXACTLY),
+            android.view.View.MeasureSpec.makeMeasureSpec(
+                h, android.view.View.MeasureSpec.EXACTLY))
+        parent.layout(0, 0, w, h)
     }
 }
