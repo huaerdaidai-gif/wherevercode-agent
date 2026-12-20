@@ -443,4 +443,59 @@ class AskKeepAlivePolicyTest {
             AskKeepAlivePolicy.expiryTriggerElapsedMs(
                 1_000_000L))
     }
+
+    @Test
+    fun renewLostWakeReleasesWifiAndReacquiresNeither() {
+        // GPT B1 sequence: wake already lost at renew entry
+        // -> release wifi, acquire neither lock. Renewing
+        // wake first would mask the loss.
+        val events = mutableListOf<String>()
+        AskKeepAlivePolicy.renewAskWindowLocks(
+            timeoutMs = 300_000L,
+            wakeHeld = { events += "wakeHeld"; false },
+            acquireWake = { events += "acquireWake" },
+            wifiHeld = { events += "wifiHeld"; true },
+            acquireWifi = { events += "acquireWifi" },
+            releaseWifi = { events += "releaseWifi" },
+        )
+        assertEquals(
+            listOf("wakeHeld", "wifiHeld", "releaseWifi"),
+            events)
+        // Wake lost + wifi not held: no acquire at all.
+        events.clear()
+        AskKeepAlivePolicy.renewAskWindowLocks(
+            timeoutMs = 300_000L,
+            wakeHeld = { false },
+            acquireWake = { events += "acquireWake" },
+            wifiHeld = { false },
+            acquireWifi = { events += "acquireWifi" },
+            releaseWifi = { events += "releaseWifi" },
+        )
+        assertEquals(emptyList<String>(), events)
+        // Wake still held: renew wake, wifi dropped ->
+        // re-acquire wifi; wifi held -> leave both.
+        events.clear()
+        var wifi = false
+        AskKeepAlivePolicy.renewAskWindowLocks(
+            timeoutMs = 123_000L,
+            wakeHeld = { true },
+            acquireWake = { events += "acquireWake:$it" },
+            wifiHeld = { wifi },
+            acquireWifi = { events += "acquireWifi"; wifi = true },
+            releaseWifi = { events += "releaseWifi" },
+        )
+        assertEquals(
+            listOf("acquireWake:123000", "acquireWifi"),
+            events)
+        events.clear()
+        AskKeepAlivePolicy.renewAskWindowLocks(
+            timeoutMs = 60_000L,
+            wakeHeld = { true },
+            acquireWake = { events += "acquireWake:$it" },
+            wifiHeld = { true },
+            acquireWifi = { events += "acquireWifi" },
+            releaseWifi = { events += "releaseWifi" },
+        )
+        assertEquals(listOf("acquireWake:60000"), events)
+    }
 }

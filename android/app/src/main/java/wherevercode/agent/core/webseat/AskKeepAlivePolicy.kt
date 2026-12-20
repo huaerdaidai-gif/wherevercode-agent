@@ -92,11 +92,45 @@ object AskKeepAlivePolicy {
 
     /** ELAPSED_REALTIME trigger for the 900 s expiry alarm:
      *  elapsed-realtime keeps counting through deep sleep
-     *  (unlike uptimeMillis/Handler delays), so the alarm
-     *  fires and releases both locks at the ceiling even
-     *  if the CPU slept. */
+     *  (unlike uptimeMillis/Handler delays). AlarmManager
+     *  .set() is inexact and not AllowWhileIdle, so in Doze
+     *  delivery may wait for a maintenance window: locks
+     *  are released no later than the first deliverable
+     *  moment at/after the ceiling, not guaranteed exactly
+     *  at it. Whether to switch to setAndAllowWhileIdle
+     *  awaits device evidence. */
     fun expiryTriggerElapsedMs(acquiredAtElapsedMs: Long): Long =
         acquiredAtElapsedMs + ASK_WINDOW_LOCK_MAX_MS
+
+    /**
+     * One ask-window renewal, injectable for sequence tests
+     * (GPT B1): read the real wake-held state FIRST. If the
+     * wake lock is already gone (missing/expired/released
+     * early), release a held wifi lock and re-acquire
+     * NEITHER lock — renewing wake first would mask the
+     * loss and strand the timeout-less wifi lock. Only a
+     * still-held wake lock is renewed; wifi then follows
+     * [wifiLockAction] on the post-renew held state.
+     */
+    fun renewAskWindowLocks(
+        timeoutMs: Long,
+        wakeHeld: () -> Boolean,
+        acquireWake: (Long) -> Unit,
+        wifiHeld: () -> Boolean,
+        acquireWifi: () -> Unit,
+        releaseWifi: () -> Unit,
+    ) {
+        if (!wakeHeld()) {
+            if (wifiHeld()) releaseWifi()
+            return
+        }
+        acquireWake(timeoutMs)
+        when (wifiLockAction(wakeHeld(), wifiHeld())) {
+            WifiLockAction.RELEASE -> releaseWifi()
+            WifiLockAction.ACQUIRE -> acquireWifi()
+            WifiLockAction.NONE -> Unit
+        }
+    }
 
     fun shouldWake(
         askActive: Boolean,

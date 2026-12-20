@@ -1712,13 +1712,24 @@ final class WebSeatTests: XCTestCase {
                 previous: .loggedIn, next: probeNull.state,
                 previousAge: .zero),
             .loggedIn)
-        // Visible composer beats resident challenge/form.
+        // GPT B2: visible login form is highest priority
+        // — visibleComposer + loginForm + challenge is
+        // loggedOut, never loggedIn.
         let resident = ClaudeLoginPolicy.classify(
             href: "https://claude.ai/new", anyComposer: true,
             visibleComposer: true, loginForm: true,
             challenge: true, readyState: "complete",
             innerWidth: 392, innerHeight: 872)
-        XCTAssertEqual(resident.state, .loggedIn)
+        XCTAssertEqual(resident.state, .loggedOut)
+        XCTAssertEqual(resident.reason, .loginForm)
+        // Visible composer + challenge, no login form:
+        // still loggedIn.
+        let widgetOnly = ClaudeLoginPolicy.classify(
+            href: "https://claude.ai/new", anyComposer: true,
+            visibleComposer: true, loginForm: false,
+            challenge: true, readyState: "complete",
+            innerWidth: 392, innerHeight: 872)
+        XCTAssertEqual(widgetOnly.state, .loggedIn)
         XCTAssertEqual(
             ClaudeLoginPolicy.merge(
                 previous: .loggedIn, next: .unknown,
@@ -1784,7 +1795,7 @@ final class WebSeatTests: XCTestCase {
             ("https://claude.ai/new", false, false,
              true, true, .loggedOut, .loginForm),
             ("https://claude.ai/new", true, true,
-             true, true, .loggedIn, .composerVisible),
+             true, true, .loggedOut, .loginForm),
             ("https://example.com/", true, false,
              false, true, .unknown, .challengeWithComposer),
             ("https://claude.ai/new", true, false,
@@ -1821,6 +1832,14 @@ final class WebSeatTests: XCTestCase {
                     challenge: false).state,
                 .loggedIn, spoof)
         }
+        // Same rule as Android: trim + trailing dot
+        // accepted; userinfo / illegal chars rejected.
+        XCTAssertTrue(WebSeatHostPolicy.isClaudeSite(
+            href: "  https://claude.ai./new  "))
+        XCTAssertFalse(WebSeatHostPolicy.isClaudeSite(
+            href: "https://user@claude.ai/new"))
+        XCTAssertFalse(WebSeatHostPolicy.isClaudeSite(
+            href: "https://claude.ai/new|<>"))
         for real in [
             "https://claude.ai/new",
             "https://claude.com/chat/x",

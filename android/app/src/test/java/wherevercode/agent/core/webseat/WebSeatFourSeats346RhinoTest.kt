@@ -1029,14 +1029,29 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
-    fun claudeVisibleComposerBeatsResidentChallenge() {
+    fun claudeVisibleLoginFormBeatsVisibleComposer() {
+        // GPT B2: visible login form is highest priority —
+        // visibleComposer + loginForm + challenge is
+        // LOGGED_OUT, never LOGGED_IN.
         val v = ClaudeLoginPolicy.classify(
             href = "https://claude.ai/new",
             anyComposer = true, visibleComposer = true,
             loginForm = true, challenge = true,
             readyState = "complete",
             innerWidth = 392, innerHeight = 872)
-        assertEquals(ClaudeLoginPolicy.State.LOGGED_IN, v.state)
+        assertEquals(ClaudeLoginPolicy.State.LOGGED_OUT, v.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LOGIN_FORM, v.reason)
+        // Visible composer + challenge, no login form:
+        // still LOGGED_IN (resident widget is not logout).
+        val resident = ClaudeLoginPolicy.classify(
+            href = "https://claude.ai/new",
+            anyComposer = true, visibleComposer = true,
+            loginForm = false, challenge = true,
+            readyState = "complete",
+            innerWidth = 392, innerHeight = 872)
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_IN, resident.state)
         // Stale UNKNOWN merge expires.
         assertEquals(
             ClaudeLoginPolicy.State.UNKNOWN,
@@ -1279,6 +1294,14 @@ class WebSeatFourSeats346RhinoTest {
         assertFalse(ClaudeSitePolicy.isClaudeSite(
             "http://claude.ai/new"))
         assertFalse(ClaudeSitePolicy.isClaudeSite(null))
+        // Same rule as iOS: trim + trailing dot accepted,
+        // userinfo and illegal characters rejected.
+        assertTrue(ClaudeSitePolicy.isClaudeSite(
+            "  https://claude.ai./new  "))
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "https://user@claude.ai/new"))
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "https://claude.ai/new|<>"))
         assertEquals(0, WebSeatDiagPolicy.hrefClass(
             "https://claude.ai.evil.com/new"))
         assertEquals(1, WebSeatDiagPolicy.hrefClass(
@@ -1366,8 +1389,8 @@ class WebSeatFourSeats346RhinoTest {
                 ClaudeLoginPolicy.Reason.LOGIN_FORM),
             Row("https://claude.ai/new", true, true,
                 true, true,
-                ClaudeLoginPolicy.State.LOGGED_IN,
-                ClaudeLoginPolicy.Reason.COMPOSER_VISIBLE),
+                ClaudeLoginPolicy.State.LOGGED_OUT,
+                ClaudeLoginPolicy.Reason.LOGIN_FORM),
             Row("https://example.com/", true, false,
                 false, true,
                 ClaudeLoginPolicy.State.UNKNOWN,

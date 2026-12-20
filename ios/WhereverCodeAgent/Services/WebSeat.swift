@@ -1601,10 +1601,24 @@ public enum WebSeatHostPolicy {
     /// claude.com or a subdomain, same rule as identify
     /// and Android ClaudeSitePolicy).
     public static func isClaudeSite(href: String) -> Bool {
-        guard let url = URL(string: href),
+        // Same rule as Android ClaudeSitePolicy: trim,
+        // reject userinfo and illegal URI characters
+        // anywhere (URL may percent-encode some instead
+        // of failing), host trailing dot ignored.
+        let trimmed = href.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.unicodeScalars.contains(
+            where: { $0.value <= 0x20
+                || "<>\"|`{}^\\".unicodeScalars
+                    .contains($0) }) {
+            return false
+        }
+        guard let url = URL(string: trimmed),
               url.scheme?.lowercased() == "https",
               url.user == nil, url.password == nil,
-              let host = url.host?.lowercased() else { return false }
+              var host = url.host?.lowercased()
+        else { return false }
+        while host.hasSuffix(".") { host.removeLast() }
         return host == "claude.ai" || host == "claude.com"
             || host.hasSuffix(".claude.ai")
             || host.hasSuffix(".claude.com")
@@ -2000,17 +2014,17 @@ public enum ClaudeLoginPolicy {
             return Verdict(state: .loggedOut, reason: .loginURL)
         }
         let claudeSite = WebSeatHostPolicy.isClaudeSite(href: href)
+        // Visible login form has the highest priority
+        // (GPT B2, mirror Android): it beats a visible
+        // composer, a hidden composer and a challenge
+        // widget alike — visibleComposer + loginForm +
+        // challenge is loggedOut on both ends.
+        if loginForm {
+            return Verdict(state: .loggedOut, reason: .loginForm)
+        }
         if claudeSite && visibleComposer {
             return Verdict(
                 state: .loggedIn, reason: .composerVisible)
-        }
-        // Visible login form beats a challenge widget and
-        // a hidden composer (mirror Android): challenge +
-        // hidden composer + visible login form is
-        // loggedOut on both ends, never unknown merging
-        // over a stale loggedIn.
-        if loginForm {
-            return Verdict(state: .loggedOut, reason: .loginForm)
         }
         // Challenge is a strong negative only when no
         // composer exists at all: a resident challenge next

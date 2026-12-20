@@ -454,12 +454,14 @@ class WebSeatStore(
      *
      * The 900 s ceiling is monotonic ([clockMs], default
      * SystemClock.elapsedRealtime — wall-clock jumps cannot
-     * move it) and hard: the first and every renewal wake
-     * acquire is capped at the time remaining to the
-     * ceiling, and an ELAPSED_REALTIME_WAKEUP alarm
-     * proactively closes the handle at the ceiling even
-     * if the keep-alive renew loop has stopped (e.g. duty
-     * stopped mid-ask) or the CPU deep-slept — a
+     * move it): the first and every renewal wake acquire
+     * is capped at the time remaining to the ceiling, and
+     * an ELAPSED_REALTIME_WAKEUP alarm closes the handle
+     * no later than the first deliverable moment at/after
+     * the ceiling (AlarmManager.set() is inexact and not
+     * AllowWhileIdle, so Doze may defer delivery to a
+     * maintenance window) even if the keep-alive renew
+     * loop has stopped (e.g. duty stopped mid-ask) — a
      * Handler.postDelayed timer runs on uptimeMillis,
      * which stalls in deep sleep, so it is only the
      * fallback when the alarm cannot be set. The
@@ -556,31 +558,29 @@ class WebSeatStore(
                 // Periodic renewal from the 2 s keep-alive
                 // loop; timeoutMs is already capped at the
                 // time remaining to the 900 s ceiling by
-                // the handle. Wifi lock has no timeout API:
-                // re-acquired here if it dropped, bounded
-                // by the expiry timer + finally release.
-                try {
-                    wakeLock?.acquire(timeoutMs)
-                } catch (_: Exception) { }
-                // Wake lock missing/expired/released early:
-                // release the timeout-less wifi lock now
-                // instead of re-acquiring it; deep sleep
-                // must not strand it past the ceiling.
-                try {
-                    when (AskKeepAlivePolicy.wifiLockAction(
-                        wakeHeld = wakeLock?.isHeld == true,
-                        wifiHeld = wifiLock?.isHeld == true,
-                    )) {
-                        AskKeepAlivePolicy.WifiLockAction
-                            .RELEASE ->
-                            wifiLock?.release()
-                        AskKeepAlivePolicy.WifiLockAction
-                            .ACQUIRE ->
+                // the handle. GPT B1: read real wake-held
+                // state first — a lost wake lock releases
+                // wifi and re-acquires neither lock.
+                AskKeepAlivePolicy.renewAskWindowLocks(
+                    timeoutMs = timeoutMs,
+                    wakeHeld = { wakeLock?.isHeld == true },
+                    acquireWake = { ms ->
+                        try {
+                            wakeLock?.acquire(ms)
+                        } catch (_: Exception) { }
+                    },
+                    wifiHeld = { wifiLock?.isHeld == true },
+                    acquireWifi = {
+                        try {
                             wifiLock?.acquire()
-                        AskKeepAlivePolicy.WifiLockAction
-                            .NONE -> Unit
-                    }
-                } catch (_: Exception) { }
+                        } catch (_: Exception) { }
+                    },
+                    releaseWifi = {
+                        try {
+                            wifiLock?.release()
+                        } catch (_: Exception) { }
+                    },
+                )
             },
             clockMs = clockMs,
             acquiredAtMs = acquiredAtMs,
@@ -923,11 +923,20 @@ object WebSeatHealthPolicy {
 object ClaudeSitePolicy {
     fun isClaudeSite(href: String?): Boolean {
         if (href.isNullOrBlank()) return false
+        // Same rule as iOS WebSeatHostPolicy: trim, reject
+        // userinfo and illegal URI characters anywhere
+        // (iOS URL may percent-encode some instead of
+        // failing, so both ends check explicitly).
+        val trimmed = href.trim()
+        if (trimmed.any {
+                it <= ' ' || it in "<>\"|`{}^\\"
+            }) return false
         val uri = try {
-            java.net.URI(href.trim())
+            java.net.URI(trimmed)
         } catch (_: Exception) {
             return false
         }
+        if (uri.userInfo != null) return false
         if (!uri.scheme.equals("https", ignoreCase = true)) {
             return false
         }
@@ -1543,20 +1552,21 @@ object ClaudeLoginPolicy {
             return Verdict(State.LOGGED_OUT, Reason.LOGIN_URL)
         }
         val claudeSite = ClaudeSitePolicy.isClaudeSite(href)
+        // Visible login form has the highest priority
+        // (GPT B2, mirror iOS): it beats a visible
+        // composer, a hidden composer and a challenge
+        // widget alike — visibleComposer + loginForm +
+        // challenge is LOGGED_OUT on both ends, never
+        // LOGGED_IN or UNKNOWN over a stale state.
+        if (loginForm) {
+            return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
+        }
         // Visible composer beats a resident challenge
-        // widget (Cloudflare/reCAPTCHA badge) and any
-        // login-form heuristic: it is positive evidence.
+        // widget (Cloudflare/reCAPTCHA badge): positive
+        // evidence when no login form is visible.
         if (claudeSite && visibleComposer) {
             return Verdict(
                 State.LOGGED_IN, Reason.COMPOSER_VISIBLE)
-        }
-        // Visible login form beats a challenge widget and
-        // a hidden composer (mirror iOS): challenge +
-        // hidden composer + visible login form is
-        // LOGGED_OUT on both ends, never UNKNOWN merging
-        // over a stale LOGGED_IN.
-        if (loginForm) {
-            return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
         }
         if (challenge) {
             // Challenge + a (hidden) composer coexisting is
