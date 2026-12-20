@@ -978,7 +978,7 @@ object ClaudeSeatScripts {
             """const pick = wcClaudePick(); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
             """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, visComposer: pick.vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -1091,7 +1091,11 @@ object ClaudeSeatScripts {
 
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
-        composer && !href.contains("/login") && !href.contains("auth")
+        composer &&
+            (href.startsWith("https://claude.ai") ||
+                href.startsWith("https://claude.com")) &&
+            !href.contains("/login") && !href.contains("auth") &&
+            !href.contains("app-unavailable-in-region")
 
     /** Claude-only health verdict (351 screen-off): a usable
      * composer on a claude.ai/com page is positive logged-in

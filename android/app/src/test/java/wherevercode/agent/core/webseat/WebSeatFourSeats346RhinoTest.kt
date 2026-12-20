@@ -573,6 +573,8 @@ class WebSeatFourSeats346RhinoTest {
         ))
         assertFalse(hiddenOnly.getBoolean("composer"))
         assertFalse(hiddenOnly.getBoolean("visComposer"))
+        // 351: login evidence separated from typing usability.
+        assertTrue(hiddenOnly.getBoolean("anyComposer"))
     }
 
     private companion object {

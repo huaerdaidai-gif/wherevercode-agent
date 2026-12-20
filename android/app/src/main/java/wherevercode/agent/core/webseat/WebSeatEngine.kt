@@ -386,6 +386,7 @@ class WebSeatSession(
         val path: String = "",
         val navTok: String = "",
         val visibleComposer: Boolean = false,
+        val anyComposer: Boolean = false,
         // Send control present (any state); null = probe does
         // not report it (generic driver), never judged missing.
         val sendPresent: Boolean? = null,
@@ -432,6 +433,7 @@ class WebSeatSession(
             path = obj.optString("path", ""),
             navTok = obj.optString("tok", ""),
             visibleComposer = obj.optBoolean("visComposer", false),
+            anyComposer = obj.optBoolean("anyComposer", false),
             sendPresent = if (obj.has("sendPresent")) {
                 obj.optBoolean("sendPresent", false)
             } else {
@@ -499,7 +501,8 @@ class WebSeatSession(
                     GenericSeatScripts.probeLooksLoggedIn(st.href, st.composer)
             } else {
                 if (st.href.contains("/login")) return false
-                ClaudeSeatScripts.probeLooksLoggedIn(st.href, st.composer)
+                ClaudeSeatScripts.probeLooksLoggedIn(
+                    st.href, st.composer || st.anyComposer)
             }
             if (ok) return true
         }
@@ -531,7 +534,8 @@ class WebSeatSession(
         // 351: Claude composer evidence beats zero viewport
         // screen-off (ClaudeSeatScripts.healthVerdict).
         return when (ClaudeSeatScripts.healthVerdict(
-            st.href, st.composer, st.innerWidth, st.innerHeight)) {
+            st.href, st.composer || st.anyComposer,
+            st.innerWidth, st.innerHeight)) {
             WebSeatHealthPolicy.Health.OK -> Health.OK
             WebSeatHealthPolicy.Health.HARD_LOGIN -> Health.HARD_LOGIN
             WebSeatHealthPolicy.Health.HARD_BLOCKED -> Health.HARD_BLOCKED

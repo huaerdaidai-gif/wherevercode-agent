@@ -1736,7 +1736,7 @@ public enum ClaudeSeatScripts {
         (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; const vis = p.vis; \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
         const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
@@ -1851,7 +1851,11 @@ public enum ClaudeSeatScripts {
     /// Logged-in heuristic on the /new page: a composer is present
     /// and we were not bounced to a login URL.
     public static func probeLooksLoggedIn(href: String, composer: Bool) -> Bool {
-        composer && !href.contains("/login") && !href.contains("auth")
+        composer
+            && (href.hasPrefix("https://claude.ai")
+                || href.hasPrefix("https://claude.com"))
+            && !href.contains("/login") && !href.contains("auth")
+            && !href.contains("app-unavailable-in-region")
     }
 
     /// Claude-only health verdict (351 screen-off, mirror of
@@ -2619,6 +2623,7 @@ public struct WebSeatProbe: Equatable {
     public var path: String = ""
     public var navTok: String = ""
     public var visibleComposer: Bool = false
+    public var anyComposer: Bool = false
     /// Send control present (any state; disabled while the
     /// composer is empty is normal). nil = probe does not
     /// report it (generic driver), never judged missing.
@@ -2842,6 +2847,7 @@ public final class WebSeatSession {
             path: dict["path"] as? String ?? "",
             navTok: dict["tok"] as? String ?? "",
             visibleComposer: dict["visComposer"] as? Bool ?? false,
+            anyComposer: dict["anyComposer"] as? Bool ?? false,
             sendPresent: dict["sendPresent"] as? Bool,
             innerWidth: (dict["iw"] as? NSNumber)?.intValue ?? 0,
             innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0)
@@ -2961,7 +2967,7 @@ public final class WebSeatSession {
             try? await Task.sleep(nanoseconds: 500_000_000)
             guard let st = await probe() else { continue }
             if st.href.contains("/login") { return false }
-            if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
+            if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer || st.anyComposer) {
                 return true
             }
         }
@@ -2996,7 +3002,7 @@ public final class WebSeatSession {
             st = again
         }
         switch ClaudeSeatScripts.healthVerdict(
-            href: st.href, composer: st.composer,
+            href: st.href, composer: st.composer || st.anyComposer,
             innerWidth: st.innerWidth, innerHeight: st.innerHeight) {
         case .ok: return .ok
         case .hardLogin: return .hardLogin
