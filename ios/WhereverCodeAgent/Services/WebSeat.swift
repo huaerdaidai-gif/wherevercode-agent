@@ -881,6 +881,21 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
         }
     }
 
+    /// Platform seat identity for wire purposes (diagnostic
+    /// seat_id, logical request target): always the effective
+    /// platform agent id, never the local instance seatId --
+    /// a legacy web-custom-* instance id is unknown to the
+    /// platform and its events/replies get rejected or keyed
+    /// to a seat that does not exist.
+    public var diagnosticSeatId: String { effectivePlatformAgentId }
+
+    /// Logical request id for one trigger message, keyed to the
+    /// effective platform identity (see diagnosticSeatId).
+    public func logicalRequestID(channelId: String,
+                                 messageId: String) -> String {
+        "\(channelId):\(messageId):\(effectivePlatformAgentId)"
+    }
+
     /// Preset entry URL for the effective provider; legacy seats
     /// whose custom entry is gone must open the provider home,
     /// not about:blank. Nil for truly custom sites.
@@ -2694,7 +2709,7 @@ public final class WebSeatSession {
               elapsedMs: Int? = nil, detail: String? = nil) {
         guard let onDiagnostic else { return }
         onDiagnostic(WebSeatDiagnosticEvent(
-            seatId: seat.seatId, instanceId: seat.seatId,
+            seatId: seat.diagnosticSeatId, instanceId: seat.seatId,
             providerId: seat.effectiveProviderId,
             driverId: seat.effectiveDriverId,
             channelId: diagnosticChannelId,

@@ -1583,7 +1583,7 @@ class WebSeatEngine(
         val refs = try {
             transport.fetchMessages(
                 channelId, limit = 100, afterId = messageId,
-            ).map { WebSeatReplyRef(it.replyTo, it.agentId, it.recalled) }
+            ).map { WebSeatReplyRef(it.replyTo, it.agentId, it.recalled, it.source) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -2851,13 +2851,34 @@ class WebSeatEngine(
                 }
                 if (!dmDedupSkipped) {
                     if (index == 0) beatBeforeReply(seat)
-                    transport.postMessageEx(
-                        channelId = channelId, text = chunk,
-                        replyTo = message.id,
-                        effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
-                        threadKey = message.threadKey,
-                    )
-                    dmReplyChunksPosted += 1
+                    try {
+                        transport.postMessageEx(
+                            channelId = channelId, text = chunk,
+                            replyTo = message.id,
+                            effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
+                            threadKey = message.threadKey,
+                            logicalRequestId = "$channelId:${message.id}:" +
+                                seat.effectivePlatformAgentId,
+                            replyPart = index,
+                        )
+                        dmReplyChunksPosted += 1
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // 409 duplicate_reply: the other leg already
+                        // completed this logical request; skip the
+                        // remaining chunks instead of retrying.
+                        if (!WebSeatReplyDedup.isDuplicateReplyError(
+                                e.message)) throw e
+                        dmDedupSkipped = true
+                        diag(
+                            seat,
+                            WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                            outcome = "skipped",
+                            channelId = channelId, messageId = message.id,
+                            counts = mapOf("chunks" to index),
+                        )
+                    }
                 }
             },
         )
@@ -2985,6 +3006,9 @@ class WebSeatEngine(
                         claimVersion = if (index == 0) pending.claimVersion else null,
                         instance = if (index == 0) seat.seatId else null,
                         threadKey = message.threadKey,
+                        logicalRequestId = "$channelId:${message.id}:" +
+                            seat.effectivePlatformAgentId,
+                        replyPart = index,
                     )
                     if (postedId.isNotEmpty()) {
                         runtime.msgRoot[postedId] = pending.effectiveRoot
@@ -3008,6 +3032,25 @@ class WebSeatEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 409 duplicate_reply: the other leg already
+                // completed this logical request. Clear pending
+                // and advance; retaining it would re-post forever.
+                if (WebSeatReplyDedup.isDuplicateReplyError(e.message)) {
+                    runtime.pendingChannel.remove(message.id)
+                    runtime.msgRoot[message.id] = pending.effectiveRoot
+                    diag(
+                        seat, WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                        outcome = "skipped",
+                        channelId = channelId, messageId = message.id,
+                        counts = mapOf(
+                            "chunks" to pending.chunks.size,
+                            "pending_retry" to 1,
+                        ),
+                    )
+                    statuses[seat.seatId] = WebSeatStatus.ONLINE
+                    notifyChanged()
+                    return true
+                }
                 diag(
                     seat, WebSeatDiagEventType.REPLY_FAILED,
                     outcome = "fail",
@@ -3190,12 +3233,32 @@ class WebSeatEngine(
                         claimVersion = if (index == 0) claimVersion else null,
                         instance = if (index == 0) instance else null,
                         threadKey = message.threadKey,
+                        logicalRequestId = "$channelId:${message.id}:" +
+                            seat.effectivePlatformAgentId,
+                        replyPart = index,
                     )
                     if (postedId.isNotEmpty()) runtime.msgRoot[postedId] = effectiveRoot
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 409 duplicate_reply: the other leg already
+                // completed this logical request. Clear pending
+                // and advance instead of retaining it for retry.
+                if (WebSeatReplyDedup.isDuplicateReplyError(e.message)) {
+                    runtime.pendingChannel.remove(message.id)
+                    runtime.msgRoot[message.id] = effectiveRoot
+                    runtime.softRounds.remove(message.id)
+                    diag(
+                        seat, WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                        outcome = "skipped",
+                        channelId = channelId, messageId = message.id,
+                        counts = mapOf("chunks" to chunks.size),
+                    )
+                    statuses[seat.seatId] = WebSeatStatus.ONLINE
+                    notifyChanged()
+                    return true
+                }
                 diag(
                     seat, WebSeatDiagEventType.REPLY_FAILED,
                     outcome = "fail",

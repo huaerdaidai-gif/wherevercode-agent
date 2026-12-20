@@ -241,8 +241,23 @@ public final class WebSeatEngine: ObservableObject {
             sender: { event in
                 // Same endpoint/fields as Android, seat token
                 // as credential. Missing token is transient:
-                // the event stays queued for 续传.
-                guard let token = store.loadToken(seatId: event.seatId),
+                // the event stays queued for 续传. The event's
+                // seatId is the platform identity
+                // (effectivePlatformAgentId); tokens are stored
+                // under the local instance seatId, so resolve
+                // the record first (legacy queued events may
+                // still carry the instance id -- rewrite those
+                // to the platform identity before sending).
+                var event = event
+                let record = (try? store.listSeats())?.first {
+                    $0.effectivePlatformAgentId == event.seatId
+                        || $0.seatId == event.seatId
+                }
+                if let record {
+                    event.seatId = record.diagnosticSeatId
+                }
+                guard let token = store.loadToken(
+                        seatId: record?.seatId ?? event.seatId),
                       !token.isEmpty else {
                     throw McpError.transport(
                         "diagnostic seat token missing")
@@ -868,7 +883,7 @@ public final class WebSeatEngine: ObservableObject {
         submitted: Bool? = nil, detail: String? = nil
     ) {
         diagnostics.record(WebSeatDiagnosticEvent(
-            seatId: seat.seatId, instanceId: seat.seatId,
+            seatId: seat.diagnosticSeatId, instanceId: seat.seatId,
             providerId: seat.effectiveProviderId,
             driverId: seat.effectiveDriverId,
             channelId: channelId, messageId: messageId,
@@ -1232,8 +1247,9 @@ public final class WebSeatEngine: ObservableObject {
                         claimVersion: index == 0 ? pending.claimVersion : nil,
                         threadKey: message.threadKey,
                         instance: seat.seatId,
-                        logicalRequestID:
-                            "\(channelId):\(message.id):\(seat.seatId)")
+                        logicalRequestID: seat.logicalRequestID(
+                            channelId: channelId, messageId: message.id),
+                        replyPart: index)
                     if !postedId.isEmpty {
                         runtime.msgRoot[postedId] = rawRoot
                     }
@@ -1497,8 +1513,9 @@ public final class WebSeatEngine: ObservableObject {
                     claimVersion: index == 0 ? claimVersion : nil,
                     threadKey: message.threadKey,
                     instance: seat.seatId,
-                    logicalRequestID:
-                        "\(channelId):\(message.id):\(seat.seatId)")
+                    logicalRequestID: seat.logicalRequestID(
+                        channelId: channelId, messageId: message.id),
+                    replyPart: index)
                 if !postedId.isEmpty { runtime.msgRoot[postedId] = rawRoot }
             }
         } catch {
@@ -1705,8 +1722,9 @@ public final class WebSeatEngine: ObservableObject {
                         replyTo: message.id,
                         effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)",
                         threadKey: message.threadKey,
-                        logicalRequestID:
-                            "\(channelId):\(message.id):\(seat.seatId)")
+                        logicalRequestID: seat.logicalRequestID(
+                            channelId: channelId, messageId: message.id),
+                        replyPart: index)
                 } catch {
                     // Server intercepted a second leg: the
                     // reply already exists, skip the rest.

@@ -47,6 +47,13 @@ data class PlatformChannelMessage(
     val mentionsAll: Boolean = false,
     /** Opaque conversation-thread routing key; never displayed. */
     val threadKey: String? = null,
+    /**
+     * Server message source (platform `source`); null for ordinary
+     * posts. System notices (e.g. `claim_notice` timeout notices
+     * that reply_to the trigger) carry a source and must never
+     * count as the seat's real reply in duplicate pre-checks.
+     */
+    val source: String? = null,
 )
 
 /** 一条表情反应的聚合（平台 reactions 数组一项）。 */
@@ -159,6 +166,7 @@ fun parsePlatformChannelMessage(obj: JSONObject): PlatformChannelMessage {
         mentionsInvalidReason = mentionsInvalidReason,
         mentionsAll = mentionsAll,
         threadKey = obj.optString("thread_key", "").takeIf { it.isNotBlank() },
+        source = obj.optString("source", "").takeIf { it.isNotBlank() },
     )
 }
 
@@ -514,6 +522,8 @@ class PlatformChannelMcpTransport(
         instance: String? = null,
         mentions: List<String>? = null,
         threadKey: String? = null,
+        logicalRequestId: String? = null,
+        replyPart: Int? = null,
     ): String {
         val result = toolsCall(
             "agent_channel_post",
@@ -529,6 +539,12 @@ class PlatformChannelMcpTransport(
                 if (!instance.isNullOrBlank()) put("instance", instance)
                 if (mentions != null) put("mentions", JSONArray(mentions))
                 if (!threadKey.isNullOrBlank()) put("thread_key", threadKey)
+                if (!logicalRequestId.isNullOrBlank()) {
+                    put("logical_request_id", logicalRequestId)
+                }
+                // Explicit chunk declaration: the server never
+                // infers parts from the effectKey shape.
+                if (replyPart != null) put("reply_part", replyPart)
             },
         )
         return result.optString("id", "").ifBlank {

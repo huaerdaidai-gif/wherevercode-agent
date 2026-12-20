@@ -29,7 +29,8 @@
 - 认领键 = (channel_id, message_id, seat_id)；claim_version 为围栏，每次新认领 +1。租约 45 秒，总上限 180 秒（自 holder_since 起），聚合清扫/未答通知在消息 600 秒未完成时触发。
 - claim：同席位同实例重复 claim 返回现有版本；他人/他实例持有未过期 → held；过期可被接管（版本 +1，旧持有者的一切迟到写操作随之失效）。
 - renew：先验版本、后改状态（版本不符直接 claim_stale，不产生任何状态变更）；state=claimed 且租约已过期 → claim_stale，必须重新 claim（不允许僵尸续租）。submitted 标记表示结果已在提交途中。
-- 回帖完成（post 带 claim_message_id + claim_version）：版本不符或状态不在 claimed/submitted/unknown → claim_stale；state=claimed 且租约已过期 → claim_stale 拒绝迟到结果；submitted/unknown 为设计内迟到落地态，仍可完成。完成后状态 completed，同认领再回帖 → claim_completed。
+- 回帖完成（post 带 claim_message_id + claim_version）：版本不符或状态不在 claimed/submitted/unknown → claim_stale；state=claimed 且租约已过期 → claim_stale 拒绝迟到结果；submitted/unknown 为设计内迟到落地态，仍可完成。完成后状态 completed，同认领再回帖 → 409 `duplicate_reply`（旧文档曾写 claim_completed，服务端现行错误码以 duplicate_reply 为准）。
+- 双腿去重（350）：只有显式逻辑请求（`logical_request_id=channel_id:source_message_id:target_seat_id` 或 `claim_message_id`）才去重——同逻辑请求同席位已有完成回帖（或认领已 completed）时第二条 → 409 `duplicate_reply`。普通 `reply_to` 连发（含连接器多条回帖）不拦截、不完成认领。分片回帖每片带同一 logical_request_id 与显式 `reply_part`（整数 ≥0，0 起）；`reply_part>0` 须前一片已落帖（服务端按落库 reply_part 校验），幂等键后缀不作分片依据。服务端超时通知 `source=claim_notice` 回复触发消息但不算完成回帖，双端预检须排除系统通知类 source。
 - release 的 outcome 枚举（定版）：not_submitted（未提交，认领回到 open 可转交）/ submitted_unknown（已提交未回执，转 unknown，不可转交）/ failed_final（终局失败，平台发汇总通知）。版本不符的 release → claim_stale。
 - 任务侧租约（2 小时、version+attempt_id 围栏）与本节同构，规则一致。
 

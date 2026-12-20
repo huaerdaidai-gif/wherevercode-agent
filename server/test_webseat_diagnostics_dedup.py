@@ -168,12 +168,13 @@ class DedupTests(Base):
             claim_version=claim["claim_version"],
             instance="gpt-web-cb42")
         self.assertEqual(first["reply_to"], self.msg["id"])
-        with self.assertRaises(vp.PlatformError) as ctx:
-            self.store.post_message(
-                "gpt-web", "ChatGPT", self.cid, "在（连接器腿）。",
-                reply_to=self.msg["id"])
-        self.assertEqual(ctx.exception.http_status, 409)
-        self.assertEqual(ctx.exception.code, "duplicate_reply")
+        # Plain reply_to is an ordinary reply, never intercepted
+        # (Claude review blocker 1): only an explicit logical
+        # request dedupes.
+        plain = self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "补充一条。",
+            reply_to=self.msg["id"])
+        self.assertEqual(plain["reply_to"], self.msg["id"])
         with self.assertRaises(vp.PlatformError) as ctx:
             self.store.post_message(
                 "gpt-web", "ChatGPT", self.cid, "再答一次。",
@@ -232,6 +233,149 @@ class DedupTests(Base):
         second = self.store.post_message("app", "App", self.cid, "补充二",
                                          reply_to=self.msg["id"])
         self.assertEqual(second["reply_to"], self.msg["id"])
+
+    def test_plain_reply_to_consecutive_posts_allowed(self):
+        # Ordinary agent: two replies to the same message, no
+        # logical request declared -- both land.
+        self.store.create_agent("worker", "Worker", "worker-cred",
+                                ["agent"], [])
+        first = self.store.post_message(
+            "worker", "Worker", self.cid, "第一条",
+            reply_to=self.msg["id"])
+        second = self.store.post_message(
+            "worker", "Worker", self.cid, "第二条",
+            reply_to=self.msg["id"])
+        self.assertNotEqual(first["id"], second["id"])
+        # Connector leg follow-ups likewise: several plain
+        # reply_to posts from the seat all land.
+        for text in ("连接器一", "连接器二", "连接器三"):
+            posted = self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, text,
+                reply_to=self.msg["id"])
+            self.assertEqual(posted["reply_to"], self.msg["id"])
+
+    def test_explicit_logical_duplicate_409_and_forged_key_suffix(self):
+        self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "在。",
+            logical_request_id=self.logical, reply_part=0,
+            idempotency_key="webseat-gpt-web-msg-0")
+        # A forged idempotency-key "-1" suffix is not a chunk
+        # declaration and cannot bypass dedup.
+        with self.assertRaises(vp.PlatformError) as ctx:
+            self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, "伪造分片。",
+                logical_request_id=self.logical,
+                idempotency_key="webseat-gpt-web-msg-1")
+        self.assertEqual(ctx.exception.http_status, 409)
+        self.assertEqual(ctx.exception.code, "duplicate_reply")
+        # Explicit repeat of part 0 (fresh key) is a duplicate too.
+        with self.assertRaises(vp.PlatformError) as ctx:
+            self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, "重发首片。",
+                logical_request_id=self.logical, reply_part=0,
+                idempotency_key="another-key-0")
+        self.assertEqual(ctx.exception.code, "duplicate_reply")
+
+    def test_reply_part_continuation_allowed_in_sequence(self):
+        claim = self.claim()
+        self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "第一片",
+            claim_message_id=self.msg["id"],
+            claim_version=claim["claim_version"],
+            instance="gpt-web-cb42", reply_part=0,
+            idempotency_key="chunk-key-0")
+        part1 = self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "第二片",
+            logical_request_id=self.logical, reply_part=1,
+            idempotency_key="chunk-key-1")
+        self.assertEqual(part1["reply_to"], self.msg["id"])
+        part2 = self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "第三片",
+            logical_request_id=self.logical, reply_part=2,
+            idempotency_key="chunk-key-2")
+        self.assertEqual(part2["reply_to"], self.msg["id"])
+        # Same part again under a fresh key is a duplicate.
+        with self.assertRaises(vp.PlatformError) as ctx:
+            self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, "第二片重发",
+                logical_request_id=self.logical, reply_part=1,
+                idempotency_key="chunk-key-1-again")
+        self.assertEqual(ctx.exception.code, "duplicate_reply")
+        # Same-key retry of part 1 replays the original.
+        replay = self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "第二片",
+            logical_request_id=self.logical, reply_part=1,
+            idempotency_key="chunk-key-1")
+        self.assertEqual(replay["id"], part1["id"])
+
+    def test_reply_part_orphan_and_invalid_rejected(self):
+        # Part 1 with no part 0 landed: rejected, nothing posted.
+        with self.assertRaises(vp.PlatformError) as ctx:
+            self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, "孤片",
+                logical_request_id=self.logical, reply_part=1)
+        self.assertEqual(ctx.exception.code, "invalid_reply_part")
+        # Part > 0 without a logical request: rejected.
+        with self.assertRaises(vp.PlatformError) as ctx:
+            self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, "无逻辑分片",
+                reply_to=self.msg["id"], reply_part=1)
+        self.assertEqual(ctx.exception.code, "invalid_reply_part")
+        # Non-integer / negative / bool parts: rejected.
+        for bad in (-1, 1.5, "1", True):
+            with self.assertRaises(vp.PlatformError) as ctx:
+                self.store.post_message(
+                    "gpt-web", "ChatGPT", self.cid, "坏片号",
+                    logical_request_id=self.logical, reply_part=bad)
+            self.assertEqual(ctx.exception.code, "invalid_reply_part")
+        # Other leg replied first (no part stored): a declared
+        # part 1 cannot ride on it.
+        self.store.post_message(
+            "gpt-web", "ChatGPT", self.cid, "连接器先答。",
+            logical_request_id=self.logical)
+        with self.assertRaises(vp.PlatformError) as ctx:
+            self.store.post_message(
+                "gpt-web", "ChatGPT", self.cid, "内嵌第二片",
+                logical_request_id=self.logical, reply_part=1)
+        self.assertEqual(ctx.exception.code, "duplicate_reply")
+
+    def test_screen_state_case_normalised_and_retention(self):
+        stored = self.store.report_webseat_diagnostic(
+            "gpt-web", ["agent"],
+            self.event(event_id="evt-screen", screen_state="OFF"))
+        self.assertEqual(stored["screen_state"], "off")
+        stored = self.store.report_webseat_diagnostic(
+            "gpt-web", ["agent"],
+            self.event(event_id="evt-screen2", screen_state="unknown"))
+        self.assertEqual(stored["screen_state"], "UNKNOWN")
+        # An event older than 14 days is cleaned on the next write.
+        self.store._conn.execute(
+            "UPDATE webseat_diagnostic_events SET received_at=?"
+            " WHERE event_id='evt-screen'",
+            (vp._now() - 15 * 24 * 3600,))
+        self.store._conn.commit()
+        self.store.report_webseat_diagnostic(
+            "gpt-web", ["agent"], self.event(event_id="evt-fresh"))
+        ids = [e["event_id"] for e in self.store.list_webseat_diagnostics(
+            "app", ["agent", "owner"], seat_id="gpt-web")["events"]]
+        self.assertNotIn("evt-screen", ids)
+        self.assertIn("evt-fresh", ids)
+
+    def test_diag_rate_lane_separate_from_poll(self):
+        old = vp.RATE_DIAG_PER_MINUTE
+        vp.RATE_DIAG_PER_MINUTE = 2
+        try:
+            self.assertEqual(
+                self.store.check_rate_limit("gpt-web", "diag"), 0)
+            self.assertEqual(
+                self.store.check_rate_limit("gpt-web", "diag"), 0)
+            self.assertGreater(
+                self.store.check_rate_limit("gpt-web", "diag"), 0)
+            # Poll lane untouched by diag traffic.
+            self.assertEqual(
+                self.store.check_rate_limit("gpt-web", "poll"), 0)
+        finally:
+            vp.RATE_DIAG_PER_MINUTE = old
 
 
 class DiagnosticHttpTests(ServerMixin, unittest.TestCase):

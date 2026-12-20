@@ -233,11 +233,12 @@ final class WebSeatDiagnosticsTests: XCTestCase {
 
     private func message(
         id: String, agentId: String, replyTo: String?,
-        recalled: Bool = false
+        recalled: Bool = false, source: String? = nil
     ) -> ChannelMessage {
         ChannelMessage(id: id, agentId: agentId,
                        agentName: agentId, text: "x",
-                       replyTo: replyTo, recalled: recalled)
+                       replyTo: replyTo, recalled: recalled,
+                       source: source)
     }
 
     func testAlreadyRepliedOnlyCountsSelfReply() {
@@ -274,5 +275,59 @@ final class WebSeatDiagnosticsTests: XCTestCase {
                        message(id: "r2", agentId: "claude-web",
                                replyTo: "msg1")],
             triggerId: "msg1", selfIds: selfIds, expectedChunks: 2))
+    }
+
+    func testAlreadyRepliedIgnoresClaimNotice() {
+        let selfIds: Set<String> = ["claude-web", "claude"]
+        // Only a server timeout notice (source=claim_notice,
+        // replying to the trigger as this seat): the late real
+        // reply must NOT be skipped.
+        let noticeOnly = [message(
+            id: "n1", agentId: "claude", replyTo: "msg1",
+            source: "claim_notice")]
+        XCTAssertFalse(WebSeatReplyDedupe.alreadyReplied(
+            messages: noticeOnly, triggerId: "msg1",
+            selfIds: selfIds))
+        XCTAssertEqual(WebSeatReplyDedupe.existingReplyCount(
+            messages: noticeOnly, triggerId: "msg1",
+            selfIds: selfIds), 0)
+        // Notice plus a real reply: already replied, skip.
+        XCTAssertTrue(WebSeatReplyDedupe.alreadyReplied(
+            messages: noticeOnly + [message(
+                id: "r1", agentId: "claude-web", replyTo: "msg1")],
+            triggerId: "msg1", selfIds: selfIds))
+        XCTAssertTrue(WebSeatReplyDedupe.isSystemNotice(
+            source: "claim_notice"))
+        XCTAssertTrue(WebSeatReplyDedupe.isSystemNotice(
+            source: "system_notice"))
+        XCTAssertFalse(WebSeatReplyDedupe.isSystemNotice(source: nil))
+        // Wire parsing carries the source through.
+        let parsed = ChannelMessage.from(dict: [
+            "id": "n1", "agent_id": "claude", "agent_name": "Claude",
+            "text": "notice", "reply_to": "msg1",
+            "source": "claim_notice"])
+        XCTAssertEqual(parsed?.source, "claim_notice")
+    }
+
+    func testLegacyWebCustomSeatUsesEffectivePlatformId() {
+        // Legacy seat: local instance id web-custom-*, stored
+        // platform id also web-custom-*, provider inferred from
+        // the driver. Wire identity must be the effective id.
+        var seat = WebSeatRecord(
+            seatId: "web-custom-abc123",
+            customSite: WebSeatCustomSite(
+                id: "custom-1", name: "Claude",
+                homeURL: URL(string: "https://claude.ai/")!,
+                loginURL: URL(string: "https://claude.ai/")!),
+            platformAgentId: "web-custom-abc123",
+            dataStoreId: UUID().uuidString)
+        seat.providerId = "custom"
+        seat.driverId = "claude-web"
+        XCTAssertEqual(seat.effectivePlatformAgentId, "claude-web")
+        XCTAssertEqual(seat.diagnosticSeatId, "claude-web")
+        XCTAssertEqual(
+            seat.logicalRequestID(channelId: "chan1",
+                                  messageId: "msg1"),
+            "chan1:msg1:claude-web")
     }
 }

@@ -217,6 +217,8 @@ CLAIM_UNKNOWN_SECONDS = 180     # submitted-unknown closing window
 RATE_PER_MINUTE = 240           # connector/tool calls per agent per fixed minute
 RATE_POLL_PER_MINUTE = 600      # app poll/heartbeat lane, separate bucket
 RATE_DEVICE_PER_MINUTE = 240    # device turn-report lane, separate bucket
+RATE_DIAG_PER_MINUTE = 600      # webseat diagnostic lane, separate from poll
+WEBSEAT_DIAG_RETENTION_SECONDS = 14 * 24 * 3600  # diagnostic events kept 14 days
 # High-frequency app runtime calls (channel poll, seat heartbeat, claim
 # renew, inbox poll) run on their own bucket so they cannot starve the
 # same seat's connector tool calls (Claude review search 429, 2026-12-20).
@@ -507,6 +509,7 @@ _ERROR_CONTRACT = {
     "diagnostic_field_rejected": (False, "Remove non-allowlisted fields (cookie/token/raw text/DOM) and retry with stage codes only."),
     "diagnostic_event_conflict": (False, "event_id was already used with a different payload; use a fresh event_id."),
     "logical_request_mismatch": (False, "logical_request_id must be channel_id:source_message_id:target_seat_id for this channel and seat."),
+    "invalid_reply_part": (False, "reply_part must be an integer >= 0; parts > 0 must carry the same logical_request_id (or claim_message_id) as part 0."),
     "nonce_rotated": (True, "Call claim_task again to get the fresh execution_nonce, then retry."),
     "execution_nonce_conflict": (True, "Call claim_task again to get a fresh execution_nonce, then retry."),
     "execution_nonce_required": (False, "Call claim_task first to get an execution_nonce, then include it."),
@@ -868,6 +871,8 @@ CREATE INDEX IF NOT EXISTS idx_webseat_diag_logical
   ON webseat_diagnostic_events(logical_request_id, received_at);
 CREATE INDEX IF NOT EXISTS idx_webseat_diag_seat
   ON webseat_diagnostic_events(seat_id, received_at);
+CREATE INDEX IF NOT EXISTS idx_webseat_diag_received
+  ON webseat_diagnostic_events(received_at);
 CREATE TABLE IF NOT EXISTS seat_instances (
   agent_id TEXT NOT NULL, instance_id TEXT NOT NULL,
   alias TEXT NOT NULL DEFAULT '', platform TEXT NOT NULL DEFAULT '',
@@ -1650,7 +1655,12 @@ class Store:
                     ("pinned", "INTEGER NOT NULL DEFAULT 0"),
                     ("recalled", "INTEGER NOT NULL DEFAULT 0"),
                     ("forward_of", "TEXT"),
-                    ("thread_key", "TEXT")):
+                    ("thread_key", "TEXT"),
+                    # Explicit multi-chunk reply part (350 rework):
+                    # NULL = not a declared chunk; 0..n = chunk index
+                    # of one logical reply. Never inferred from the
+                    # idempotency key.
+                    ("reply_part", "INTEGER")):
                 if column not in message_cols:
                     self._conn.execute(
                         f"ALTER TABLE messages ADD COLUMN {column} {declaration}")
@@ -2786,11 +2796,13 @@ class Store:
         """Per-agent fixed-minute limit, bucketed by lane.
 
         Lanes: "tool" (connector tool calls), "poll" (app channel poll /
-        heartbeat / claim renew), "device" (hand turn reports). A busy
-        poll lane never consumes the tool lane. Returns seconds to
-        wait, else 0."""
+        heartbeat / claim renew), "device" (hand turn reports), "diag"
+        (webseat diagnostic events, one POST per event on iOS). A busy
+        poll lane never consumes the tool or diag lane. Returns seconds
+        to wait, else 0."""
         limit = {"poll": RATE_POLL_PER_MINUTE,
-                 "device": RATE_DEVICE_PER_MINUTE}.get(lane, RATE_PER_MINUTE)
+                 "device": RATE_DEVICE_PER_MINUTE,
+                 "diag": RATE_DIAG_PER_MINUTE}.get(lane, RATE_PER_MINUTE)
         minute = int(_now() // 60)
         key = (agent_id, lane)
         with self._lock:
@@ -8530,6 +8542,12 @@ class Store:
                             "UNKNOWN")
         screen = _diag_code(payload.get("screen_state"), "screen_state",
                             "UNKNOWN")
+        # Canonical case: Android sends on/off/unknown, iOS sends
+        # UNKNOWN. Store on/off lower-case and the literal UNKNOWN,
+        # never a case variant of either.
+        screen = {"on": "on", "off": "off"}.get(
+            screen.lower(), "UNKNOWN" if screen.lower() == "unknown"
+            else screen.lower())
         app_version = payload.get("app_version")
         if app_version is None:
             app_version = "UNKNOWN"
@@ -8603,6 +8621,16 @@ class Store:
         payload_hash = hashlib.sha256(json.dumps(
             event, sort_keys=True).encode("utf-8")).hexdigest()
         with self._lock:
+            # Opportunistic retention: diagnostic events are stage
+            # telemetry, kept 14 days. Cleanup rides the write path
+            # (no background job); the received_at index keeps it
+            # cheap even when nothing expires.
+            expired = self._conn.execute(
+                "DELETE FROM webseat_diagnostic_events"
+                " WHERE received_at < ?",
+                (_now() - WEBSEAT_DIAG_RETENTION_SECONDS,))
+            if expired.rowcount:
+                self._conn.commit()
             row = self._conn.execute(
                 "SELECT * FROM webseat_diagnostic_events WHERE event_id=?",
                 (event_id,)).fetchone()
@@ -8933,7 +8961,7 @@ class Store:
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
                      idempotency_key=None, thread_key=None, instance=None,
-                     logical_request_id=None):
+                     logical_request_id=None, reply_part=None):
         # A merged seat posts as the canonical seat whichever leg
         # sent it, so claim completion and membership dedupe across
         # legs instead of resurrecting the alias identity.
@@ -8965,12 +8993,17 @@ class Store:
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
             raise PlatformError("频道不存在", 404, "channel_not_found")
-        # Dual-leg dedup (350): an auto reply is identified by its
-        # logical request (channel + source message + target seat),
-        # whether the embedded leg carries claim_message_id or the
-        # connector leg carries logical_request_id / reply_to. The
-        # server forces reply_to to the source message so the second
-        # leg can always be recognised and intercepted below.
+        # Dual-leg dedup (350, narrowed on Claude review): ONLY an
+        # explicit logical request (logical_request_id or
+        # claim_message_id) is deduped. A plain reply_to is an
+        # ordinary reply -- an agent may post several replies to
+        # the same message (connector follow-ups included) and
+        # must never be intercepted for it. The server forces
+        # reply_to to the source message for explicit logical
+        # replies so the second leg can be recognised below.
+        # Multi-chunk replies declare reply_part explicitly
+        # (0-based); the idempotency key shape means nothing here,
+        # so a forged "-1" key suffix cannot bypass dedup.
         logical_source = None
         if logical_request_id is not None:
             l_channel, l_source, l_target = _parse_logical_request_id(
@@ -8999,6 +9032,17 @@ class Store:
                 raise PlatformError("触发消息不存在于该频道", 404,
                                     "message_not_found")
             reply_to = logical_source
+        if reply_part is not None:
+            if isinstance(reply_part, bool) or \
+                    not isinstance(reply_part, int) or \
+                    not 0 <= reply_part <= 1000:
+                raise PlatformError(
+                    "reply_part 必须是 >=0 的整数", 400,
+                    "invalid_reply_part")
+            if reply_part > 0 and logical_source is None:
+                raise PlatformError(
+                    "reply_part>0 须带同一 logical_request_id"
+                    "（或 claim_message_id）", 400, "invalid_reply_part")
         mentions_json = None
         if mentions is not None:
             # C1 three-state semantics: None = legacy text track; [] =
@@ -9055,51 +9099,94 @@ class Store:
                             raise PlatformError(
                                 "idempotency_key 已用于不同内容的请求",
                                 409, "idempotency_conflict")
+                        # A chunk first posted by an older client
+                        # carries no reply_part; the retry declaring
+                        # it backfills the row so the next part can
+                        # prove its predecessor landed.
+                        if reply_part is not None:
+                            self._conn.execute(
+                                "UPDATE messages SET reply_part=?"
+                                " WHERE id=? AND reply_part IS NULL",
+                                (reply_part, row["message_id"]))
                         # P0-2 (G1) r4: replay returns early; release
                         # the savepoint first so the caller's savepoint
                         # stack stays aligned with call boundaries.
                         if pm_sp:
                             self._conn.execute("RELEASE pm_post")
                             pm_sp = False
+                        elif reply_part is not None:
+                            self._conn.commit()
                         return self._message_dict(row["message_id"],
                                                   viewer_id=agent_id)
                 claim_row = None
-                # Second leg of the same logical request: a completed
-                # claim OR an existing (non-recalled, non-notice) reply
-                # by this seat to the source message intercepts the
-                # post, whichever leg completed first. Idempotency
-                # replay above already returned the original, so a
-                # same-key retry is not mistaken for a duplicate.
-                # The machine owner's manual replies are exempt.
-                source_id = logical_source or reply_to
-                # Multi-chunk reply: effectKey ends with -<index>;
-                # index>0 chunks of the same reply must not be
-                # intercepted as a second leg (first chunk still is).
-                _chunk_idx = None
-                if idempotency_key:
-                    _m = re.search(r"-(\d+)$", idempotency_key)
-                    if _m:
-                        _chunk_idx = int(_m.group(1))
-                if (source_id and agent_id not in MACHINE_OWNER_SEAT_IDS
-                        and not (_chunk_idx and _chunk_idx > 0)):
-                    done_claim = self._claim_row(channel_id, source_id,
-                                                 agent_id)
+                # Second leg of the same EXPLICIT logical request:
+                # a completed claim OR an existing (non-recalled,
+                # non-notice) reply by this seat to the source
+                # message intercepts the post, whichever leg
+                # completed first. Plain reply_to posts never enter
+                # here. Idempotency replay above already returned
+                # the original, so a same-key retry is not mistaken
+                # for a duplicate. The machine owner's manual
+                # replies are exempt.
+                if (logical_source
+                        and agent_id not in MACHINE_OWNER_SEAT_IDS):
+                    done_claim = self._claim_row(
+                        channel_id, logical_source, agent_id)
                     done_reply = self._conn.execute(
                         "SELECT id FROM messages WHERE channel_id=?"
                         " AND reply_to=? AND recalled=0"
-                        " AND (source IS NULL OR source<>'claim_notice')"
+                        " AND (source IS NULL OR (source<>'claim_notice'"
+                        " AND source NOT LIKE '%\\_notice' ESCAPE '\\'))"
                         " AND (agent_id=? OR agent_id IN (SELECT old_id"
                         " FROM web_seat_aliases WHERE target_id=?))"
                         " LIMIT 1",
-                        (channel_id, source_id, agent_id,
+                        (channel_id, logical_source, agent_id,
                          agent_id)).fetchone()
-                    if done_reply is not None or (
-                            done_claim is not None
-                            and done_claim["state"] == "completed"):
+                    completed = done_reply is not None or (
+                        done_claim is not None
+                        and done_claim["state"] == "completed")
+                    if reply_part is not None and reply_part > 0:
+                        # Declared continuation chunk: allowed only
+                        # when the previous part of THIS logical
+                        # reply already landed (stored reply_part),
+                        # and this part has not landed yet. A reply
+                        # from the other leg carries no part, so it
+                        # can never authorise a continuation.
+                        def _part_row(part):
+                            return self._conn.execute(
+                                "SELECT id FROM messages"
+                                " WHERE channel_id=? AND reply_to=?"
+                                " AND recalled=0 AND reply_part=?"
+                                " AND (source IS NULL"
+                                " OR source<>'claim_notice')"
+                                " AND (agent_id=? OR agent_id IN"
+                                " (SELECT old_id FROM web_seat_aliases"
+                                " WHERE target_id=?)) LIMIT 1",
+                                (channel_id, logical_source, part,
+                                 agent_id, agent_id)).fetchone()
+                        if _part_row(reply_part) is not None:
+                            raise PlatformError(
+                                "这条消息已被本席位回复（duplicate）",
+                                409, "duplicate_reply")
+                        if _part_row(reply_part - 1) is None:
+                            if completed:
+                                raise PlatformError(
+                                    "这条消息已被本席位回复"
+                                    "（duplicate）", 409,
+                                    "duplicate_reply")
+                            raise PlatformError(
+                                "reply_part 缺少前一片，未落帖",
+                                400, "invalid_reply_part")
+                    elif completed:
                         raise PlatformError(
                             "这条消息已被本席位回复（duplicate）", 409,
                             "duplicate_reply")
-                if claim_message_id is not None:
+                # Continuation chunks (reply_part>0) were judged
+                # above against the stored previous part; the claim
+                # itself completed with part 0 and must not be
+                # re-validated as a fresh completion.
+                if claim_message_id is not None and not (
+                        reply_part is not None and reply_part > 0):
                     claim_row = self._claim_row(channel_id, claim_message_id,
                                                 agent_id)
                     if claim_row is None:
@@ -9131,22 +9218,26 @@ class Store:
                              and self.is_privileged_caller(channel_id, agent_id))
                 self._conn.execute(
                     "INSERT INTO messages (id, channel_id, agent_id, agent_name, text, reply_to, created_at,"
-                    " mentions_all, attachment_ref, forward_of, mentions, thread_key)"
-                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " mentions_all, attachment_ref, forward_of, mentions, thread_key, reply_part)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (msg_id, channel_id, agent_id, agent_name, text, reply_to, _now(), is_all,
-                     attachment_ref, forward_of, mentions_json, thread_key))
+                     attachment_ref, forward_of, mentions_json, thread_key, reply_part))
                 self._conn.execute(
                     "INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at)"
                     " VALUES (?,?,?,?) ON CONFLICT(channel_id, agent_id) DO UPDATE SET"
                     " agent_name=excluded.agent_name", (channel_id, agent_id, agent_name, _now()))
-                if source_id and agent_id not in MACHINE_OWNER_SEAT_IDS:
+                if (logical_source
+                        and agent_id not in MACHINE_OWNER_SEAT_IDS
+                        and not (reply_part is not None
+                                 and reply_part > 0)):
                     # Connector leg first also completes the claim, so
                     # the embedded leg cannot answer a second time.
+                    # Plain reply_to posts never complete a claim.
                     self._conn.execute(
                         "UPDATE message_claims SET state='completed',"
                         " updated_at=? WHERE channel_id=? AND message_id=?"
                         " AND seat_id=? AND state<>'completed'",
-                        (_now(), channel_id, source_id, agent_id))
+                        (_now(), channel_id, logical_source, agent_id))
                 if is_all:
                     # Snapshot after the sender upsert and before commit.
                     # A join or leave during fan-out must not change this set.
@@ -14201,7 +14292,8 @@ AGENT_TOOL_DEFS = [
          "forward_of": _string("转发来源消息编号（可选）", 120),
          "thread_key": _string("对话线程路由键（可选，不透明字符串）", 200),
          "claim_message_id": _string("认领回复对应的触发消息编号（可选，网页席位认领流程用）", 120),
-         "logical_request_id": _string("自动回帖的逻辑请求编号 channel_id:source_message_id:target_seat_id（可选）：服务端强制 reply_to=触发消息，同逻辑请求同席位已有完成回帖时第二条 409 duplicate_reply", 360),
+         "logical_request_id": _string("自动回帖的逻辑请求编号 channel_id:source_message_id:target_seat_id（可选）：服务端强制 reply_to=触发消息，同逻辑请求同席位已有完成回帖时第二条 409 duplicate_reply；普通 reply_to 连发不拦截", 360),
+         "reply_part": _integer("分片回帖片号（可选，0 起）：多片回帖每片带同一 logical_request_id（或 claim_message_id）与递增 reply_part；part>0 须前一片已落帖"),
          "claim_version": _integer("认领版本（可选，与 claim_message_id 配套）"),
          "instance": _string("认领实例标识（可选，与 claim_message_id 配套，须与 holder 一致）", 120),
          "mentions": {"type": "array", "items": {"type": "string"},
@@ -16293,7 +16385,8 @@ class MCPService:
                                  thread_key=a.get("thread_key"),
                                  instance=a.get("instance"),
                                  logical_request_id=a.get(
-                                     "logical_request_id"))
+                                     "logical_request_id"),
+                                 reply_part=a.get("reply_part"))
             if self._hub is not None:  # live push to WS subscribers (P3)
                 self._hub.publish(channel_id, msg)
             return msg
@@ -18735,7 +18828,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
                 self._send_json(401, {"ok": False, "error": exc.code,
                                       "message": exc.message})
                 return
-            wait = store.check_rate_limit(agent["id"], "poll")
+            wait = store.check_rate_limit(agent["id"], "diag")
             if wait > 0:
                 self._send_json(429, {
                     "ok": False, "error": "rate_limited",

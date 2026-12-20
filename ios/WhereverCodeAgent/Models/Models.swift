@@ -96,6 +96,12 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
     /// Opaque conversation-thread routing key (App conversation ->
     /// provider thread). Routing only, never displayed.
     public let threadKey: String?
+    /// Server message source (platform `source`); nil for
+    /// ordinary posts. System notices (e.g. `claim_notice`
+    /// timeout notices replying to the trigger) carry a source
+    /// and must never count as the seat's real reply in
+    /// duplicate pre-checks.
+    public let source: String?
 
     public init(
         id: String,
@@ -113,7 +119,8 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         mentions: [String]? = nil,
         mentionsInvalidReason: String? = nil,
         mentionsAll: Bool = false,
-        threadKey: String? = nil
+        threadKey: String? = nil,
+        source: String? = nil
     ) {
         self.id = id
         self.agentId = agentId
@@ -131,6 +138,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         self.mentionsInvalidReason = mentionsInvalidReason
         self.mentionsAll = mentionsAll
         self.threadKey = threadKey
+        self.source = source
     }
 
     public var createdAt: Date {
@@ -145,7 +153,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
     private enum CodingKeys: String, CodingKey {
         case id, agentId, agentName, isAgent, text, replyTo, createdAtSeconds
         case recalled, pinned, reactions, attachmentRef, forwardOf
-        case mentions, mentionsInvalidReason, mentionsAll, threadKey
+        case mentions, mentionsInvalidReason, mentionsAll, threadKey, source
     }
 
     /// Tolerant decoding: payloads/caches written before phase-2 lack
@@ -168,6 +176,7 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
         mentionsInvalidReason = try c.decodeIfPresent(String.self, forKey: .mentionsInvalidReason)
         mentionsAll = try c.decodeIfPresent(Bool.self, forKey: .mentionsAll) ?? false
         threadKey = try c.decodeIfPresent(String.self, forKey: .threadKey)
+        source = try c.decodeIfPresent(String.self, forKey: .source)
     }
 
     /// Build from a decoded tool-result dictionary. Returns nil when the
@@ -228,7 +237,8 @@ public struct ChannelMessage: Identifiable, Equatable, Hashable, Codable, Sendab
             mentions: mentions,
             mentionsInvalidReason: mentionsInvalidReason,
             mentionsAll: mentionsAll,
-            threadKey: stringField(dict, keys: ["thread_key"])
+            threadKey: stringField(dict, keys: ["thread_key"]),
+            source: stringField(dict, keys: ["source"])
         )
     }
 

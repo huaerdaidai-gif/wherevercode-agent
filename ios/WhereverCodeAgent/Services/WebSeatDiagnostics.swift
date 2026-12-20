@@ -472,6 +472,17 @@ public enum WebSeatDiagnosticHTTPSender {
 /// again would duplicate it. Other seats' replies do not
 /// count; a recalled reply does not count.
 public enum WebSeatReplyDedupe {
+    /// System notices (server timeout `claim_notice` and any
+    /// `*_notice` source) reply to the trigger but are not the
+    /// seat's real reply: counting one would swallow a late
+    /// real reply in the pre-post check.
+    public static func isSystemNotice(source: String?) -> Bool {
+        guard let value = source?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(), !value.isEmpty else { return false }
+        return value == "claim_notice" || value.hasSuffix("_notice")
+    }
+
     public static func existingReplyCount(
         messages: [ChannelMessage], triggerId: String,
         selfIds: Set<String>
@@ -480,6 +491,7 @@ public enum WebSeatReplyDedupe {
             $0.replyTo == triggerId
                 && selfIds.contains($0.agentId)
                 && !$0.recalled
+                && !isSystemNotice(source: $0.source)
         }.count
     }
 

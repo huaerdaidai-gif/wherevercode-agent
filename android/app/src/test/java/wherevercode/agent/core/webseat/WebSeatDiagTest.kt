@@ -419,6 +419,55 @@ class WebSeatDiagTest {
     }
 
     @Test
+    fun replyDedupIgnoresClaimNoticeButCountsRealReply() {
+        val self = setOf("claude", "claude-web")
+        // Only a server timeout notice (source=claim_notice,
+        // reply_to the trigger, authored as this seat): the late
+        // real reply must NOT be skipped.
+        val noticeOnly = listOf(
+            WebSeatReplyRef(
+                "trigger-1", "claude", source = "claim_notice"),
+        )
+        assertFalse(
+            WebSeatReplyDedup.alreadyReplied(
+                noticeOnly, "trigger-1", self, 1),
+        )
+        assertEquals(
+            0,
+            WebSeatReplyDedup.existingReplyCount(
+                noticeOnly, "trigger-1", self),
+        )
+        // Notice plus a real reply: already replied, skip.
+        val noticeAndReal = noticeOnly + WebSeatReplyRef(
+            "trigger-1", "claude-web")
+        assertTrue(
+            WebSeatReplyDedup.alreadyReplied(
+                noticeAndReal, "trigger-1", self, 1),
+        )
+        // Any *_notice system source is excluded the same way.
+        assertTrue(WebSeatReplyDedup.isSystemNotice("claim_notice"))
+        assertTrue(WebSeatReplyDedup.isSystemNotice("system_notice"))
+        assertFalse(WebSeatReplyDedup.isSystemNotice(null))
+        assertFalse(WebSeatReplyDedup.isSystemNotice("webseat"))
+    }
+
+    @Test
+    fun duplicateReplyErrorRecognisedFor409Closeout() {
+        assertTrue(
+            WebSeatReplyDedup.isDuplicateReplyError(
+                "409 duplicate_reply: already replied"),
+        )
+        assertTrue(
+            WebSeatReplyDedup.isDuplicateReplyError(
+                "这条消息已被本席位回复（duplicate）"),
+        )
+        assertFalse(
+            WebSeatReplyDedup.isDuplicateReplyError("claim_stale"),
+        )
+        assertFalse(WebSeatReplyDedup.isDuplicateReplyError(null))
+    }
+
+    @Test
     fun sensitiveCodesDroppedAndDurationClampedToServerCap() {
         // 含敏感词的码服务端整条拒，客户端先丢码保事件。
         assertNull(WebSeatDiagSanitize.safeCode("token_expired"))

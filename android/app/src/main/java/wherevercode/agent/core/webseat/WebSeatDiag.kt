@@ -594,6 +594,8 @@ data class WebSeatReplyRef(
     val replyTo: String?,
     val agentId: String,
     val recalled: Boolean = false,
+    /** Server message source; system notices carry one. */
+    val source: String? = null,
 )
 
 /**
@@ -605,12 +607,31 @@ data class WebSeatReplyRef(
  * effectKey 幂等，绝不因防重复检查把回复吞掉。
  */
 object WebSeatReplyDedup {
+    /**
+     * System notices (server timeout `claim_notice` and any
+     * `*_notice` source) reply_to the trigger but are not the
+     * seat's real reply: counting one would swallow a late real
+     * reply in the pre-post check.
+     */
+    fun isSystemNotice(source: String?): Boolean {
+        val value = source?.trim()?.lowercase() ?: return false
+        return value == "claim_notice" || value.endsWith("_notice")
+    }
+
+    /** Server 409 duplicate_reply: the other leg already replied. */
+    fun isDuplicateReplyError(message: String?): Boolean {
+        val text = message ?: return false
+        return text.contains("duplicate_reply") ||
+            text.contains("已被本席位回复")
+    }
+
     fun existingReplyCount(
         refs: List<WebSeatReplyRef>,
         triggerMessageId: String,
         selfAgentIds: Set<String>,
     ): Int = refs.count { ref ->
         !ref.recalled &&
+            !isSystemNotice(ref.source) &&
             ref.replyTo == triggerMessageId &&
             ref.agentId in selfAgentIds
     }
