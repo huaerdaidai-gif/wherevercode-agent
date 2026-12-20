@@ -3653,7 +3653,7 @@ class WebSeatEngine(
                 runtime.softRounds[message.id] = rounds
                 if (WebSeatGeometryRecovery
                         .holdCursorForSoft(rounds)) {
-                    Log.w(TAG, "tag=health_soft_retry " +
+                    Log.w("WebSeatEngine", "tag=health_soft_retry " +
                         "round=" + rounds + "/" +
                         SoftRetryPolicy.MAX_ROUNDS)
                     return false
