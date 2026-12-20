@@ -149,6 +149,11 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                     h, android.view.View.MeasureSpec.EXACTLY))
             parent.layout(0, 0, w, h)
         }
+        // Explicit size params: MATCH_PARENT against a
+        // zero-sized container re-zeroes the child on the
+        // next system layout pass.
+        webView.layoutParams =
+            FrameLayout.LayoutParams(w, h)
         webView.measure(
             android.view.View.MeasureSpec.makeMeasureSpec(
                 w, android.view.View.MeasureSpec.EXACTLY),

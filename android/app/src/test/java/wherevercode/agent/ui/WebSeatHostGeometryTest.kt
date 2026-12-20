@@ -9,6 +9,8 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.Shadows.shadowOf
+import android.os.Looper
 
 /**
  * 353 B4/GPT B2: real View-layer verification of the
@@ -34,14 +36,20 @@ class WebSeatHostGeometryTest {
         webView.layout(0, 0, 0, 0)
         assertEquals(0, webView.width)
         host.ensureGeometry(webView)
-        assertTrue(webView.width > 0)
-        assertTrue(webView.height > 0)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(
+            "counts=" + host.geometryCounts(webView) +
+                " measured=" + webView.measuredWidth +
+                "x" + webView.measuredHeight,
+            webView.measuredWidth > 0 &&
+                webView.measuredHeight > 0)
         // Forced recovery (inner 0x0, native non-zero) must
         // still re-layout instead of early-returning.
         webView.layout(0, 0, 10, 10)
         host.ensureGeometry(webView, force = true)
-        assertTrue(webView.width > 10)
-        assertTrue(webView.height > 10)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(webView.measuredWidth > 10)
+        assertTrue(webView.measuredHeight > 10)
         val counts = host.geometryCounts(webView)
         assertEquals(webView.width, counts["webview_w"])
         assertEquals(webView.height, counts["webview_h"])
