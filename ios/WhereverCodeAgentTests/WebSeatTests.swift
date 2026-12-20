@@ -1618,28 +1618,23 @@ final class WebSeatTests: XCTestCase {
         func decide(
             users: Int = 0, match: Bool = false,
             generating: Bool = false, empty: Bool = false,
-            stableMs: Int64 = 0, exhausted: Bool = false,
-            pathChanged: Bool = false, blocksGrew: Bool = false
+            exhausted: Bool = false
         ) -> GeminiConfirmPolicy.State {
             GeminiConfirmPolicy.decide(
                 beforeUsers: 0, users: users, userMatch: match,
                 generating: generating, composerPresent: true,
                 composerEmptyNorm: empty,
-                emptyStableMs: stableMs, pathChanged: pathChanged,
-                blocksGrew: blocksGrew, pollsExhausted: exhausted)
+                pollsExhausted: exhausted)
         }
         XCTAssertEqual(
             decide(users: 1, match: true), .sentConfirmed)
         XCTAssertEqual(decide(match: true), .sentUncertain)
         // Auxiliary signals never confirm alone.
         XCTAssertEqual(decide(generating: true), .sentUncertain)
+        XCTAssertEqual(decide(empty: true), .sentUncertain)
         XCTAssertEqual(
-            decide(pathChanged: true), .sentUncertain)
-        XCTAssertEqual(decide(blocksGrew: true), .sentUncertain)
-        XCTAssertEqual(
-            decide(empty: true, stableMs: 499), .sentUncertain)
-        XCTAssertEqual(
-            decide(empty: true, stableMs: 500), .sentUncertain)
+            decide(generating: true, empty: true),
+            .sentUncertain)
         XCTAssertEqual(
             decide(generating: true, exhausted: true),
             .sentUncertain)
@@ -1714,7 +1709,8 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(probeNull.state, .unknown)
         XCTAssertEqual(
             ClaudeLoginPolicy.merge(
-                previous: .loggedIn, next: probeNull.state),
+                previous: .loggedIn, next: probeNull.state,
+                previousAge: .zero),
             .loggedIn)
         // Visible composer beats resident challenge/form.
         let resident = ClaudeLoginPolicy.classify(
@@ -1726,15 +1722,280 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(
             ClaudeLoginPolicy.merge(
                 previous: .loggedIn, next: .unknown,
-                previousAgeMs:
-                    ClaudeLoginPolicy.unknownStaleMs + 1),
+                previousAge:
+                    ClaudeLoginPolicy.unknownStale
+                        + .seconds(1)),
             .unknown)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.unknownStale, .seconds(600))
         XCTAssertFalse(
             ClaudeSeatScripts.probe.contains("[class*=\"captcha\""))
         XCTAssertTrue(ClaudeSeatScripts.probe.contains("loginForm"))
         XCTAssertTrue(ClaudeSeatScripts.probe.contains("challenge"))
         XCTAssertTrue(
             ClaudeSeatScripts.probe.contains("readyState"))
+    }
+
+    /// 352 rework: challenge beside a hidden composer is
+    /// not a strong negative; only no composer at all is.
+    /// Claude site judgement parses the host, so lookalike
+    /// hosts never count as claude.ai.
+    func testClaudeChallengeHiddenComposerAndHostParsing() {
+        func classify(
+            href: String?, any: Bool, visible: Bool = false,
+            form: Bool = false, challenge: Bool
+        ) -> ClaudeLoginPolicy.Verdict {
+            ClaudeLoginPolicy.classify(
+                href: href, anyComposer: any,
+                visibleComposer: visible, loginForm: form,
+                challenge: challenge, readyState: "complete",
+                innerWidth: 392, innerHeight: 872)
+        }
+        let hiddenChallenge = classify(
+            href: "https://claude.ai/new", any: true,
+            challenge: true)
+        XCTAssertEqual(hiddenChallenge.state, .loggedIn)
+        XCTAssertEqual(hiddenChallenge.reason, .composerHidden)
+        XCTAssertFalse(hiddenChallenge.strongNegative)
+        let bareChallenge = classify(
+            href: "https://claude.ai/new", any: false,
+            challenge: true)
+        XCTAssertEqual(bareChallenge.state, .unknown)
+        XCTAssertEqual(bareChallenge.reason, .challenge)
+        XCTAssertTrue(bareChallenge.strongNegative)
+        // Login form still beats a hidden composer.
+        XCTAssertEqual(
+            classify(
+                href: "https://claude.ai/new", any: true,
+                form: true, challenge: true).state,
+            .loggedOut)
+        for spoof in [
+            "https://claude.ai.evil.com/new",
+            "https://claude.ai@evil.com/new",
+            "https://evil.com/claude.ai/new",
+            "http://claude.ai/new",
+            "https://claude.com.evil.com/",
+        ] {
+            XCTAssertFalse(
+                WebSeatHostPolicy.isClaudeSite(href: spoof), spoof)
+            XCTAssertNotEqual(
+                WebSeatDiagPolicy.hrefClass(spoof), 1, spoof)
+            XCTAssertNotEqual(
+                classify(
+                    href: spoof, any: true, visible: true,
+                    challenge: false).state,
+                .loggedIn, spoof)
+        }
+        for real in [
+            "https://claude.ai/new",
+            "https://claude.com/chat/x",
+            "https://CLAUDE.AI/new",
+            "https://www.claude.ai/new",
+        ] {
+            XCTAssertTrue(
+                WebSeatHostPolicy.isClaudeSite(href: real), real)
+            XCTAssertEqual(
+                WebSeatDiagPolicy.hrefClass(real), 1, real)
+        }
+        // Backoff is nanoseconds: 500 ms steps, 2 s cap.
+        XCTAssertEqual(
+            ClaudeLoginPolicy.unknownBackoffNanoseconds(
+                unknownStreak: 0), 500_000_000)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.unknownBackoffNanoseconds(
+                unknownStreak: 3), 2_000_000_000)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.unknownBackoffNanoseconds(
+                unknownStreak: 99), 2_000_000_000)
+    }
+
+    /// 352 rework: the 600 s UNKNOWN stale window runs on
+    /// monotonic time. Wall-clock jumps forward or backward
+    /// do not move the deadline; only monotonic age does.
+    func testClaudeLoginUnknownStaleMonotonicClock() {
+        let t0 = ContinuousClock().now
+        let loggedIn = ClaudeLoginPolicy.Verdict(
+            state: .loggedIn, reason: .composerVisible)
+        let unknown = ClaudeLoginPolicy.Verdict(
+            state: .unknown, reason: .probeNull)
+        for wallJumpSeconds in [86_400.0, -86_400.0] {
+            var tracker = ClaudeLoginStateTracker()
+            var wall = Date(timeIntervalSince1970: 1_000_000)
+            tracker.record(loggedIn, now: t0)
+            // Wall clock jumps; monotonic age is 599 s.
+            wall = wall.addingTimeInterval(wallJumpSeconds)
+            _ = wall
+            tracker.record(
+                unknown,
+                now: t0.advanced(by: .seconds(599)))
+            XCTAssertEqual(
+                tracker.state, .loggedIn,
+                "wall jump \(wallJumpSeconds) moved the TTL")
+            // Boundary: exactly 600 s still merges.
+            tracker.record(
+                unknown,
+                now: t0.advanced(by: .seconds(600)))
+            XCTAssertEqual(tracker.state, .loggedIn)
+            // Past the monotonic window the state expires,
+            // whichever way the wall clock jumped.
+            tracker.record(
+                unknown,
+                now: t0.advanced(by: .seconds(601)))
+            XCTAssertEqual(
+                tracker.state, .unknown,
+                "wall jump \(wallJumpSeconds) stretched the TTL")
+        }
+        // No known state ever: UNKNOWN stays UNKNOWN.
+        var empty = ClaudeLoginStateTracker()
+        empty.record(unknown, now: t0)
+        XCTAssertEqual(empty.state, .unknown)
+        // A fresh known verdict re-arms the window.
+        var rearmed = ClaudeLoginStateTracker()
+        rearmed.record(loggedIn, now: t0)
+        rearmed.record(
+            loggedIn, now: t0.advanced(by: .seconds(500)))
+        rearmed.record(
+            unknown, now: t0.advanced(by: .seconds(1000)))
+        XCTAssertEqual(rearmed.state, .loggedIn)
+    }
+
+    /// 352 rework: Gemini confirm loop against a fake host.
+    /// Nil eval never decides from cache, UNCERTAIN never
+    /// resends, the fresh pre-resend snapshot can veto, and
+    /// resends stop at two.
+    func testGeminiConfirmLoopFakeHost() async throws {
+        final class FakeHost {
+            var queue: [GeminiConfirmLoop.Snapshot?]
+            var repeatLast = false
+            var fetches = 0
+            var resends: [Int] = []
+            init(
+                _ queue: [GeminiConfirmLoop.Snapshot?],
+                repeatLast: Bool = false
+            ) {
+                self.queue = queue
+                self.repeatLast = repeatLast
+            }
+            func fetch() async -> GeminiConfirmLoop.Snapshot? {
+                fetches += 1
+                if queue.isEmpty { return nil }
+                if repeatLast && queue.count == 1 {
+                    return queue[0]
+                }
+                return queue.removeFirst()
+            }
+            func resend(_ attempt: Int) async {
+                resends.append(attempt)
+            }
+        }
+        func snap(
+            users: Int = 0, match: Bool = false,
+            generating: Bool = false, present: Bool = true,
+            empty: Bool = false
+        ) -> GeminiConfirmLoop.Snapshot {
+            GeminiConfirmLoop.Snapshot(
+                users: users, userMatch: match,
+                generating: generating,
+                composerPresent: present, composerEmpty: empty)
+        }
+        func run(
+            _ host: FakeHost
+        ) async throws -> GeminiConfirmLoop.Outcome {
+            try await GeminiConfirmLoop.run(
+                beforeUsers: 0, basePolls: 2, extendedPolls: 2,
+                fetchSnapshot: { await host.fetch() },
+                resend: { await host.resend($0) },
+                sleep: {})
+        }
+        // Strong signal confirms, no resend.
+        var host = FakeHost([snap(users: 1, match: true)])
+        var outcome = try await run(host)
+        XCTAssertTrue(outcome.confirmed)
+        XCTAssertEqual(host.resends, [])
+        // Nil eval at round end: the cached submitFailed
+        // snapshot must not authorise a resend.
+        host = FakeHost([snap(), nil])
+        outcome = try await run(host)
+        XCTAssertFalse(outcome.confirmed)
+        XCTAssertEqual(outcome.state, .sentUncertain)
+        XCTAssertFalse(outcome.lastFresh)
+        XCTAssertEqual(host.resends, [])
+        // Nil fresh snapshot before the resend: no resend,
+        // even though the round ended submitFailed.
+        host = FakeHost([snap(), snap(), nil])
+        outcome = try await run(host)
+        XCTAssertEqual(outcome.state, .sentUncertain)
+        XCTAssertEqual(host.resends, [])
+        // UNCERTAIN (generating) never resends.
+        host = FakeHost(
+            [snap(generating: true)], repeatLast: true)
+        outcome = try await run(host)
+        XCTAssertEqual(outcome.state, .sentUncertain)
+        XCTAssertEqual(host.resends, [])
+        // Fresh snapshot vetoes: generating appeared between
+        // the round and the resend.
+        host = FakeHost([snap(), snap(), snap(generating: true)])
+        outcome = try await run(host)
+        XCTAssertFalse(outcome.confirmed)
+        XCTAssertEqual(outcome.state, .sentUncertain)
+        XCTAssertEqual(host.resends, [])
+        // Fresh snapshot confirms instead of resending.
+        host = FakeHost(
+            [snap(), snap(), snap(users: 1, match: true)])
+        outcome = try await run(host)
+        XCTAssertTrue(outcome.confirmed)
+        XCTAssertEqual(host.resends, [])
+        // Draft never leaves: exactly two resends (attempt
+        // 0 then 1), each preceded by a fresh fetch, then
+        // stop. 3 rounds x 2 polls + 2 fresh = 8 fetches.
+        host = FakeHost([snap()], repeatLast: true)
+        outcome = try await run(host)
+        XCTAssertFalse(outcome.confirmed)
+        XCTAssertEqual(outcome.state, .submitFailed)
+        XCTAssertEqual(outcome.retries, 2)
+        XCTAssertEqual(host.resends, [0, 1])
+        XCTAssertEqual(host.fetches, 8)
+        // Parse: nil/unparseable stay nil (no cache fill).
+        XCTAssertNil(GeminiConfirmLoop.parseSnapshot(nil))
+        XCTAssertNil(GeminiConfirmLoop.parseSnapshot("nope"))
+        let parsed = GeminiConfirmLoop.parseSnapshot(
+            "{\"users\":3,\"userMatch\":true,"
+            + "\"generating\":false,\"composerPresent\":true,"
+            + "\"composerEmpty\":true,\"qlBlank\":true}")
+        XCTAssertEqual(parsed?.users, 3)
+        XCTAssertEqual(parsed?.userMatch, true)
+        XCTAssertEqual(parsed?.qlBlank, true)
+    }
+
+    /// 352 rework: confirmFor placeholder guard. Question
+    /// text containing the placeholder literals survives
+    /// verbatim; the template placeholders are substituted.
+    func testGeminiConfirmForPlaceholderGuard() {
+        let gemini = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        let question =
+            "问 __WC_BEFORE_USERS__ 和 __WC_QUESTION_JSON__ \"x\""
+        let script = gemini.confirmFor(
+            question: question, beforeUsers: 3)
+        XCTAssertTrue(
+            script.contains("slice(3)"), script)
+        XCTAssertTrue(
+            script.contains(
+                "问 __WC_BEFORE_USERS__ 和 "
+                + "__WC_QUESTION_JSON__"),
+            script)
+        XCTAssertFalse(
+            script.contains("slice(__WC_BEFORE_USERS__)"))
+        // Negative counts clamp to zero.
+        XCTAssertTrue(
+            gemini.confirmFor(question: "q", beforeUsers: -2)
+                .contains("slice(0)"))
+        // Non-Gemini confirm has no placeholders and passes
+        // through unchanged.
+        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
+        XCTAssertEqual(
+            grok.confirmFor(question: question, beforeUsers: 3),
+            grok.confirm)
     }
 
     /// 346 Claude wcClaudePick: hidden-first skipped, zero-size
@@ -1859,10 +2120,12 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(WebSeatDiagPolicy.heartbeatShouldRecord(
             previous: "ok_unhealthy:false",
             state: "fail:false:false:io"))
+        let t0 = ContinuousClock().now
         XCTAssertEqual(WebSeatDiagPolicy.msSinceProbeLogin(
-            lastProbeLoginAtMs: 0, nowMs: 1000), -1)
+            lastProbeLoginAt: nil, now: t0), -1)
         XCTAssertEqual(WebSeatDiagPolicy.msSinceProbeLogin(
-            lastProbeLoginAtMs: 500, nowMs: 1000), 500)
+            lastProbeLoginAt: t0,
+            now: t0.advanced(by: .milliseconds(500))), 500)
         let gem = WebSeatDiagPolicy.parseSendResult(
             "{\"r\":\"clicked\",\"quill_reachable_before\":true,"
             + "\"quill_reachable_after\":true,"

@@ -12,6 +12,7 @@ package wherevercode.agent.core.webseat
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.webkit.WebView
@@ -22,7 +23,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
@@ -112,6 +112,13 @@ class WebSeatSession(
      * wake/wifi locks. Defaults keep tests/hosts lock-free. */
     private val powerDiag: () -> Map<String, Int> = { emptyMap() },
     private val askWindowLock: () -> AskWindowHandle? = { null },
+    /** Monotonic clock for TTL/deadline stamps (Claude
+     *  UNKNOWN merge, probe-login age): elapsedRealtime by
+     *  default, injectable for tests. Wall time must never
+     *  feed these — a clock jump would expire/resurrect a
+     *  login state or fake probe staleness. */
+    private val monotonicMs: () -> Long =
+        { SystemClock.elapsedRealtime() },
 ) {
     /**
      * 提问失败/取消的阶段终局诊断：只认 TYPE/SEND/CONFIRM/
@@ -278,82 +285,67 @@ class WebSeatSession(
      * with the screen off. Both ask paths (Claude ask and
      * site askGeneric/askSiteLocked) funnel through here
      * inside askMutex, so there is exactly one keep-alive
-     * loop per ask. The loop is a child of this scope: ask
-     * success, failure and cancellation all end it (finally
-     * closes the gate and cancels the job; coroutineScope
-     * does not return until the child is done), so no
-     * coroutine leaks past the ask.
+     * loop per ask. Gate/lock/loop orchestration lives in
+     * runAskKeepAliveWindow (unit-tested with a fake lock):
+     * success, failure and cancellation all end the gate,
+     * cancelAndJoin the loop, sample the terminal power
+     * counts live, and close the ask-window lock.
      */
     private suspend fun <T> withAskKeepAlive(
         block: suspend () -> T,
-    ): T = coroutineScope {
-        askKeepAliveGate.beginAsk()
-        var windowLock: AskWindowHandle? = null
-        var keepAlive: kotlinx.coroutines.Job? = null
-        try {
-        // 352: task-window wake/wifi locks for the whole ask
-        // plus a power snapshot diag (counts only) so a
-        // screen-off failure names its layer: device idle,
-        // battery exemption, standby bucket, FGS/duty/ask
-        // locks, WebView geometry/visibility. Released in
-        // finally on success, failure and cancellation.
-        windowLock = try {
-            askWindowLock()
-        } catch (e: Exception) {
-            Log.w(TAG, "ask window lock failed: " +
-                "${e.javaClass.simpleName}: ${e.message}")
-            null
-        }
-        try {
-            val viewCounts = withContext(Dispatchers.Main) {
-                val view = existingWebView()
-                mapOf(
-                    "webview_present" to if (view != null) 1 else 0,
-                    "webview_w" to (view?.width ?: -1),
-                    "webview_h" to (view?.height ?: -1),
-                    "webview_shown" to
-                        if (view?.isShown == true) 1 else 0,
+    ): T = runAskKeepAliveWindow(
+        gate = askKeepAliveGate,
+        acquireLock = askWindowLock,
+        hasExistingWebView = { existingWebView() != null },
+        wake = { wakeWebView() },
+        onLockAcquired = { windowLock ->
+            // 352: power snapshot diag (counts only) so a
+            // screen-off failure names its layer: device
+            // idle, battery exemption, standby bucket,
+            // FGS/duty/ask locks, WebView geometry.
+            try {
+                val viewCounts = withContext(Dispatchers.Main) {
+                    val view = existingWebView()
+                    mapOf(
+                        "webview_present" to
+                            if (view != null) 1 else 0,
+                        "webview_w" to (view?.width ?: -1),
+                        "webview_h" to (view?.height ?: -1),
+                        "webview_shown" to
+                            if (view?.isShown == true) 1 else 0,
+                    )
+                }
+                diagStage(
+                    WebSeatDiagEventType.HEALTH_RESULT,
+                    "ask_power_snapshot",
+                    counts = powerDiag() +
+                        (windowLock?.counts() ?: emptyMap()) +
+                        viewCounts,
                 )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "ask power snapshot failed: " +
+                    "${e.javaClass.simpleName}: ${e.message}")
             }
-            diagStage(
-                WebSeatDiagEventType.HEALTH_RESULT,
-                "ask_power_snapshot",
-                counts = powerDiag() +
-                    (windowLock?.counts ?: emptyMap()) + viewCounts,
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "ask power snapshot failed: " +
-                "${e.javaClass.simpleName}: ${e.message}")
-        }
-        keepAlive = launch {
-            runAskKeepAliveLoop(
-                shouldWake = {
-                    askKeepAliveGate.shouldWake(
-                        hasExistingWebView = existingWebView() != null)
-                },
-                wake = { windowLock?.renew(); wakeWebView() },
-                sleep = { delay(it) },
-                onDiagnostic = { Log.w(TAG, it) },
-            )
-        }
-            block()
-        } finally {
-            askKeepAliveGate.endAsk()
-            keepAlive?.cancel()
-            // Failure-terminal power re-sample (counts only).
+        },
+        onTerminal = { windowLock ->
+            // Terminal power re-sample (counts only), read
+            // live before the lock closes: an expiry
+            // release mid-ask reads 0 here, not the
+            // acquire-time snapshot.
             try {
                 diagStage(
                     WebSeatDiagEventType.HEALTH_RESULT,
                     "ask_power_terminal",
                     counts = powerDiag() +
-                        (windowLock?.counts ?: emptyMap()),
+                        (windowLock?.counts() ?: emptyMap()),
                 )
             } catch (_: Exception) { }
-            windowLock?.close()
-        }
-    }
+        },
+        onDiagnostic = { Log.w(TAG, it) },
+        block = block,
+    )
 
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
@@ -480,13 +472,17 @@ class WebSeatSession(
      * null/unparseable, so diagnostics never report a stale
      * snapshot as the current one. */
     @Volatile var lastProbe: Probe? = null
-    /** When the last probeLogin finished (epoch ms, 0 = never)
-     * and how many polls it took; heartbeat/health diagnostics
-     * report the age so a stale loggedIn snapshot is visible. */
+    /** When the last probeLogin finished (monotonic
+     * elapsedRealtime ms, 0 = never) and how many polls it
+     * took; heartbeat/health diagnostics report the age so
+     * a stale loggedIn snapshot is visible. Monotonic, so
+     * wall-clock jumps cannot fake/hide staleness. */
     @Volatile var lastProbeLoginAtMs: Long = 0L
     @Volatile var lastProbeLoginPolls: Int = 0
     /** 352 Claude three-state login verdict + reason code;
-     * UNKNOWN merges over (never clears) a known state. */
+     * UNKNOWN merges over (never clears) a known state.
+     * lastLoginStateAtMs is a monotonic stamp feeding the
+     * 600 s UNKNOWN TTL. */
     @Volatile var lastLoginState: ClaudeLoginPolicy.State? = null
     @Volatile var lastLoginStateAtMs: Long = 0L
     @Volatile var lastLoginReasonCode: Int = -1
@@ -550,7 +546,7 @@ class WebSeatSession(
         var polls = 0
         fun finish(ok: Boolean): Boolean {
             lastProbeLoginPolls = polls
-            lastProbeLoginAtMs = System.currentTimeMillis()
+            lastProbeLoginAtMs = monotonicMs()
             return ok
         }
         var strongNegatives = 0
@@ -592,16 +588,11 @@ class WebSeatSession(
             lastLoginReasonCode = verdict.reason.code
             lastLoginState = ClaudeLoginPolicy.merge(
                 lastLoginState, verdict.state,
-                previousAgeMs = if (lastLoginStateAtMs == 0L) {
-                    Long.MAX_VALUE
-                } else {
-                    System.currentTimeMillis() -
-                        lastLoginStateAtMs
-                })
+                previousAgeMs = ClaudeLoginPolicy.previousAgeMs(
+                    lastLoginStateAtMs, monotonicMs()))
             if (verdict.state !=
                 ClaudeLoginPolicy.State.UNKNOWN) {
-                lastLoginStateAtMs =
-                    System.currentTimeMillis()
+                lastLoginStateAtMs = monotonicMs()
             }
             when (verdict.state) {
                 ClaudeLoginPolicy.State.LOGGED_IN ->
@@ -658,7 +649,7 @@ class WebSeatSession(
         var st = probe() ?: return Health.SOFT
         // 视口为零可能只是瞬时态（冻结刚恢复、分屏切换、键盘弹起）：
         // 隔 1.5 秒复采一次再定硬伤，防误杀慢设备（Claude 审查意见）。
-        if ((st.href.startsWith("https://claude.ai") || st.href.startsWith("https://claude.com"))
+        if (ClaudeSitePolicy.isClaudeSite(st.href)
             && !st.href.contains("app-unavailable-in-region")
             && !st.href.contains("/login")
             && (st.innerWidth <= 0 || st.innerHeight <= 0)
@@ -688,13 +679,10 @@ class WebSeatSession(
         lastLoginReasonCode = verdict.reason.code
         lastLoginState = ClaudeLoginPolicy.merge(
             lastLoginState, verdict.state,
-            previousAgeMs = if (lastLoginStateAtMs == 0L) {
-                Long.MAX_VALUE
-            } else {
-                System.currentTimeMillis() - lastLoginStateAtMs
-            })
+            previousAgeMs = ClaudeLoginPolicy.previousAgeMs(
+                lastLoginStateAtMs, monotonicMs()))
         if (verdict.state != ClaudeLoginPolicy.State.UNKNOWN) {
-            lastLoginStateAtMs = System.currentTimeMillis()
+            lastLoginStateAtMs = monotonicMs()
         }
         return when (verdict.state) {
             ClaudeLoginPolicy.State.LOGGED_OUT -> Health.HARD_LOGIN
@@ -1143,9 +1131,19 @@ class WebSeatSession(
 
     /** 发送确认探针轮询（见 ClaudeSeatScripts.CONFIRM 的判据）。 */
     private suspend fun confirmSent(beforeUsers: Int, expectPathChange: Boolean): Boolean {
+        // Fail closed on a templated confirm (Gemini
+        // placeholders): the raw script must never be
+        // evaluated unsubstituted. Claude's confirm has no
+        // placeholders and is unaffected.
+        val confirmScript = scripts.rawConfirmOrNull()
+        if (confirmScript == null) {
+            Log.w(TAG, "confirmSent: confirm script carries " +
+                "unsubstituted placeholders, refusing raw eval")
+            return false
+        }
         repeat(6) {
             delay(1500)
-            val raw = evalString(scripts.confirm) ?: return@repeat
+            val raw = evalString(confirmScript) ?: return@repeat
             val obj = try {
                 JSONObject(raw)
             } catch (e: Exception) {
@@ -1377,52 +1375,80 @@ class WebSeatSession(
             )
 
             markPhase("CONFIRM")
-            // Last parsed confirm composer state, for the
-            // Gemini-only retry gate below. Unparsed polls
-            // leave it untouched; never seen = present=false,
-            // which never retries.
+            // Last parsed confirm evidence, for diagnostics
+            // below. Unparsed polls leave it untouched;
+            // never seen = present=false, which never
+            // retries.
             var lastComposerPresent = false
             var lastComposerEmpty = false
-            // 352 Gemini confirm evidence (last snapshot;
-            // other seats keep defaults and the old gate).
             var lastUsers = beforeUsers
             var lastUserMatch = false
             var lastGenerating = false
             var lastQlBlank = false
             var lastConfirmState =
                 GeminiConfirmPolicy.State.SUBMITTING
-            var lastConfirmFresh = false
-            suspend fun confirmPoll(): Boolean {
+            var retryAttempts = 0
+            val confirmed: Boolean
+            if (resolved.providerId == "gemini") {
+                // 352 Gemini confirm + re-send loop
+                // (runGeminiConfirmLoop, unit-tested with a
+                // fake host): strong user-node confirmation
+                // only, SENT_UNCERTAIN never re-sends, at
+                // most two re-sends (enter, then send), and
+                // a fresh snapshot immediately before every
+                // re-send click vetoes stale-cache retries.
+                val outcome = runGeminiConfirmLoop(
+                    beforeUsers = beforeUsers,
+                    evalConfirm = {
+                        evalString(scripts.confirmFor(
+                            question, beforeUsers))
+                    },
+                    resend = { attempt ->
+                        if (attempt == 1) {
+                            evalString(scripts.sendEnter)
+                        } else {
+                            evalString(scripts.send)
+                        }
+                    },
+                    onPoll = { polls, snap ->
+                        // Counts only in the log: confirm raw
+                        // may carry page-derived fields,
+                        // never text.
+                        Log.i(TAG, "confirmPoll polls=$polls " +
+                            "users=${snap.users} " +
+                            "beforeUsers=$beforeUsers " +
+                            "present=${snap.composerPresent} " +
+                            "empty=${snap.composerEmpty} " +
+                            "userMatch=${snap.userMatch} " +
+                            "generating=${snap.generating}")
+                    },
+                )
+                confirmed = outcome.confirmed
+                lastConfirmState = outcome.state
+                lastComposerPresent =
+                    outcome.snapshot.composerPresent
+                lastComposerEmpty = outcome.snapshot.composerEmpty
+                lastUsers = outcome.snapshot.users
+                lastUserMatch = outcome.snapshot.userMatch
+                lastGenerating = outcome.snapshot.generating
+                lastQlBlank = outcome.snapshot.qlBlank
+                retryAttempts = outcome.resends
+            } else {
+                // Every other seat keeps the single-confirm
+                // behaviour: 12 polls, site evidence only.
+                var ok = false
                 var confirmPolls = 0
-                var emptySinceMs = 0L
-                val gemini = resolved.providerId == "gemini"
-                // Stall vs total: 12 polls base; Gemini
-                // SENT_UNCERTAIN evidence (empty not yet
-                // stable, user count moved without match)
-                // extends to 24 before a verdict, so a slow
-                // renderer is not judged SUBMIT_FAILED early.
-                while (confirmPolls < 12 ||
-                    (gemini && confirmPolls < 24 &&
-                        lastConfirmState ==
-                        GeminiConfirmPolicy.State.SENT_UNCERTAIN &&
-                        (lastComposerEmpty ||
-                            lastUsers > beforeUsers))
-                ) {
+                while (!ok && confirmPolls < 12) {
                     delay(500)
                     confirmPolls += 1
                     val raw = evalString(
                         scripts.confirmFor(question, beforeUsers))
-                    if (raw == null) {
-                        lastConfirmFresh = false
-                        continue
-                    }
+                        ?: continue
                     val obj = try {
                         JSONObject(raw)
-                    } catch (e: Exception) {
-                        lastConfirmFresh = false
+                    } catch (_: Exception) {
                         continue
                     }
-                    lastConfirmFresh = true
                     lastComposerPresent =
                         obj.optBoolean("composerPresent", false)
                     lastComposerEmpty =
@@ -1445,149 +1471,16 @@ class WebSeatSession(
                     val pathChanged = target == "new" &&
                         confirmPath.isNotEmpty() &&
                         confirmPath != beforePath
-                    if (!gemini) {
-                        if (WebSeatAskPolicy.confirmOk(
-                                beforeBlocks = before.size,
-                                beforeUsers = beforeUsers,
-                                blocks = obj.optInt("blocks", 0),
-                                users = lastUsers,
-                                composerEmpty = lastComposerEmpty,
-                                pathChanged = pathChanged,
-                            )
-                        ) {
-                            return true
-                        }
-                        continue
-                    }
-                    val nowMs = System.currentTimeMillis()
-                    if (lastComposerPresent && lastComposerEmpty) {
-                        if (emptySinceMs == 0L) emptySinceMs = nowMs
-                    } else {
-                        emptySinceMs = 0L
-                    }
-                    lastConfirmState = GeminiConfirmPolicy.decide(
+                    ok = WebSeatAskPolicy.confirmOk(
+                        beforeBlocks = before.size,
                         beforeUsers = beforeUsers,
+                        blocks = obj.optInt("blocks", 0),
                         users = lastUsers,
-                        userMatch = lastUserMatch,
-                        generating = lastGenerating,
-                        composerPresent = lastComposerPresent,
-                        composerEmptyNorm = lastComposerEmpty,
-                        emptyStableMs = if (emptySinceMs == 0L) {
-                            0L
-                        } else {
-                            nowMs - emptySinceMs
-                        },
+                        composerEmpty = lastComposerEmpty,
                         pathChanged = pathChanged,
-                        blocksGrew =
-                            obj.optInt("blocks", 0) > before.size,
-                        pollsExhausted = false,
-                    )
-                    if (lastConfirmState ==
-                        GeminiConfirmPolicy.State.SENT_CONFIRMED) {
-                        return true
-                    }
-                }
-                if (resolved.providerId == "gemini" &&
-                    !lastConfirmFresh) {
-                    // evalString null/unparseable: stale cache
-                    // must never terminal-judge or resend.
-                    lastConfirmState =
-                        GeminiConfirmPolicy.State.SENT_UNCERTAIN
-                } else if (resolved.providerId == "gemini") {
-                    // Final verdict at poll exhaustion: only
-                    // provably-unsubmitted is SUBMIT_FAILED
-                    // (retryable); the rest stays UNCERTAIN
-                    // and must never blind-resend.
-                    lastConfirmState = GeminiConfirmPolicy.decide(
-                        beforeUsers = beforeUsers,
-                        users = lastUsers,
-                        userMatch = lastUserMatch,
-                        generating = lastGenerating,
-                        composerPresent = lastComposerPresent,
-                        composerEmptyNorm = lastComposerEmpty,
-                        emptyStableMs = 0L,
-                        pathChanged = false,
-                        blocksGrew = false,
-                        pollsExhausted = true,
                     )
                 }
-                return false
-            }
-            var confirmed = confirmPoll()
-            // Gemini-only (346 screen-off): zero confirm
-            // evidence with the draft still sitting in the
-            // composer proves nothing was submitted, so retry
-            // at most twice — enter first, then send — each
-            // followed by the same confirm polling. An empty
-            // composer never retries (duplicate-ask guard in
-            // WebSeatAskPolicy.geminiConfirmRetry); every other
-            // seat keeps the single-confirm behaviour.
-            var retryAttempt = 1
-            // Fresh snapshot immediately before any resend
-            // click: stale poll cache never authorises retry.
-            if (GeminiConfirmPolicy.mayResend(lastConfirmState)) {
-                val raw = evalString(
-                    scripts.confirmFor(question, beforeUsers))
-                val obj = raw?.let {
-                    try { JSONObject(it) } catch (_: Exception) { null }
-                }
-                if (obj == null) {
-                    lastConfirmFresh = false
-                    lastConfirmState =
-                        GeminiConfirmPolicy.State.SENT_UNCERTAIN
-                } else {
-                    lastConfirmFresh = true
-                    lastComposerPresent =
-                        obj.optBoolean("composerPresent", false)
-                    lastComposerEmpty =
-                        obj.optBoolean("composerEmpty", false)
-                    lastUsers = obj.optInt("users", 0)
-                    lastUserMatch =
-                        obj.optBoolean("userMatch", false)
-                    lastGenerating =
-                        obj.optBoolean("generating", false)
-                    lastConfirmState = GeminiConfirmPolicy.decide(
-                        beforeUsers = beforeUsers,
-                        users = lastUsers,
-                        userMatch = lastUserMatch,
-                        generating = lastGenerating,
-                        composerPresent = lastComposerPresent,
-                        composerEmptyNorm = lastComposerEmpty,
-                        emptyStableMs = 0L,
-                        pathChanged = false,
-                        blocksGrew = false,
-                        pollsExhausted = true,
-                    )
-                    if (lastConfirmState ==
-                        GeminiConfirmPolicy.State.SENT_CONFIRMED) {
-                        confirmed = true
-                    }
-                }
-            }
-            while (!confirmed &&
-                GeminiConfirmPolicy.mayResend(lastConfirmState) &&
-                WebSeatAskPolicy.geminiConfirmRetry(
-                    providerId = resolved.providerId,
-                    confirmed = confirmed,
-                    composerPresent = lastComposerPresent,
-                    composerEmpty = lastComposerEmpty,
-                    attempt = retryAttempt,
-                    // Pre-retry re-check: user count must not
-                    // have grown and no match/generating
-                    // evidence may exist, else no resend.
-                    users = lastUsers,
-                    beforeUsers = beforeUsers,
-                    userMatch = lastUserMatch,
-                    generating = lastGenerating,
-                )
-            ) {
-                if (retryAttempt == 1) {
-                    evalString(scripts.sendEnter)
-                } else {
-                    evalString(scripts.send)
-                }
-                confirmed = confirmPoll()
-                retryAttempt += 1
+                confirmed = ok
             }
             if (!confirmed) {
                 diagTerminal(
@@ -1595,7 +1488,7 @@ class WebSeatSession(
                     mapOf(
                         "composer_present" to if (lastComposerPresent) 1 else 0,
                         "composer_empty" to if (lastComposerEmpty) 1 else 0,
-                        "retry_attempts" to (retryAttempt - 1),
+                        "retry_attempts" to retryAttempts,
                         "confirm_state" to if (resolved.providerId == "gemini") lastConfirmState.code else -1,
                         "users" to lastUsers,
                         "before_users" to beforeUsers,
@@ -1610,7 +1503,7 @@ class WebSeatSession(
             diagTerminal(
                 WebSeatDiagEventType.CONFIRM_RESULT, "ok",
                 mapOf(
-                    "retry_attempts" to (retryAttempt - 1),
+                    "retry_attempts" to retryAttempts,
                     "confirm_state" to if (resolved.providerId == "gemini") lastConfirmState.code else -1,
                     "users" to lastUsers,
                     "before_users" to beforeUsers,
@@ -2825,9 +2718,11 @@ class WebSeatEngine(
         val healthy = DirectDmPolicy.heartbeatHealthy(
             loggedInSeats.contains(seat.seatId))
         val accepting = fresh.verificationReady && healthy
+        // lastProbeLoginAtMs is a monotonic stamp; the age
+        // must be read on the same monotonic clock.
         val msSinceProbeLogin = WebSeatDiagPolicy.msSinceProbeLogin(
             sessions[seat.seatId]?.lastProbeLoginAtMs ?: 0L,
-            System.currentTimeMillis())
+            SystemClock.elapsedRealtime())
         try {
             transportFor(seat).seatHeartbeat(
                 seat.seatId, state = "online",

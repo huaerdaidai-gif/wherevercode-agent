@@ -25,9 +25,13 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -360,7 +364,27 @@ class WebSeatStore(
         } catch (_: Exception) {
             -1
         }
+        // Whether this app is exempt from Low Power Standby
+        // restrictions (API 34+ only; below that -1 =
+        // unreadable, same convention as the other counts,
+        // never reported as 0/not-exempt).
+        val lowPowerStandbyExempt = try {
+            if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                when (power?.isExemptFromLowPowerStandby) {
+                    true -> 1; false -> 0; null -> -1
+                }
+            } else {
+                -1
+            }
+        } catch (_: Exception) {
+            -1
+        }
         var networkConnected = -1
+        // INTERNET capability alone does not prove working
+        // connectivity (captive/unvalidated networks carry
+        // it too); VALIDATED is the system-confirmed leg.
+        var networkValidated = -1
         var wifiConnected = -1
         try {
             val cm = appContext.getSystemService(
@@ -375,6 +399,13 @@ class WebSeatStore(
             } else {
                 0
             }
+            networkValidated = if (caps != null &&
+                caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                1
+            } else {
+                0
+            }
             wifiConnected = if (caps?.hasTransport(
                     NetworkCapabilities.TRANSPORT_WIFI) == true) {
                 1
@@ -384,7 +415,9 @@ class WebSeatStore(
         } catch (_: Exception) { }
         return mapOf(
             "low_power_standby" to lowPowerStandby,
+            "low_power_standby_exempt" to lowPowerStandbyExempt,
             "network_connected" to networkConnected,
+            "network_validated" to networkValidated,
             "wifi_connected" to wifiConnected,
             // WIFI_MODE_FULL_LOW_LATENCY screen-off effect
             // is unproven; never report it as solved.
@@ -417,19 +450,39 @@ class WebSeatStore(
      * power-save during SEND..EXTRACT. Best-effort: a lock
      * that fails to acquire is reported in counts, never
      * thrown into the ask.
+     *
+     * The 900 s ceiling is monotonic ([clockMs], default
+     * SystemClock.elapsedRealtime — wall-clock jumps cannot
+     * move it) and hard: the first and every renewal wake
+     * acquire is capped at the time remaining to the
+     * ceiling, and a main-looper timer proactively closes
+     * the handle at the ceiling even if the keep-alive
+     * renew loop has stopped (e.g. duty stopped mid-ask),
+     * so the timeout-less wifi lock cannot outlive it.
+     * Close removes the timer; close/renew race discipline
+     * lives in [AskWindowHandle].
      */
-    fun acquireAskWindowLock(): AskWindowHandle {
+    fun acquireAskWindowLock(
+        clockMs: () -> Long = { SystemClock.elapsedRealtime() },
+    ): AskWindowHandle {
+        // Ceiling starts before either acquire, so acquire
+        // latency cannot push the deadline out.
+        val acquiredAtMs = clockMs()
         var wake: PowerManager.WakeLock? = null
         var wifi: WifiManager.WifiLock? = null
         try {
             val power = appContext.getSystemService(
                 Context.POWER_SERVICE) as? PowerManager
-            wake = power?.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "wherevercode:ask-window",
-            )?.apply {
-                setReferenceCounted(false)
-                acquire(AskKeepAlivePolicy.ASK_WINDOW_LOCK_MS)
+            val timeoutMs = AskKeepAlivePolicy.renewTimeoutMs(
+                clockMs() - acquiredAtMs)
+            if (timeoutMs > 0L) {
+                wake = power?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "wherevercode:ask-window",
+                )?.apply {
+                    setReferenceCounted(false)
+                    acquire(timeoutMs)
+                }
             }
         } catch (_: Exception) {
             wake = null
@@ -456,15 +509,22 @@ class WebSeatStore(
         }
         val wakeLock = wake
         val wifiLock = wifi
-        val acquiredAtMs = System.currentTimeMillis()
-        return AskWindowHandle(
-            counts = mapOf(
-                "ask_wake_held" to
-                    if (wakeLock?.isHeld == true) 1 else 0,
-                "wifi_lock_held" to
-                    if (wifiLock?.isHeld == true) 1 else 0,
-            ),
-            close = {
+        val expiryHandler = Handler(Looper.getMainLooper())
+        var handleRef: AskWindowHandle? = null
+        val expiry = Runnable { handleRef?.close() }
+        val handle = AskWindowHandle(
+            countsProvider = {
+                // Live isHeld at call time, never an
+                // acquire-time snapshot.
+                mapOf(
+                    "ask_wake_held" to
+                        if (wakeLock?.isHeld == true) 1 else 0,
+                    "wifi_lock_held" to
+                        if (wifiLock?.isHeld == true) 1 else 0,
+                )
+            },
+            closeAction = {
+                expiryHandler.removeCallbacks(expiry)
                 try {
                     if (wakeLock?.isHeld == true) wakeLock.release()
                 } catch (_: Exception) { }
@@ -472,28 +532,34 @@ class WebSeatStore(
                     if (wifiLock?.isHeld == true) wifiLock.release()
                 } catch (_: Exception) { }
             },
-            renewAction = {
+            renewAction = { timeoutMs ->
                 // Periodic renewal from the 2 s keep-alive
-                // loop, hard-capped; wifi lock has no
-                // timeout API, so its lifecycle is bounded
-                // by the same cap + finally release, and
-                // re-acquired here if it dropped.
-                if (AskKeepAlivePolicy.mayRenew(
-                        System.currentTimeMillis() -
-                            acquiredAtMs)) {
-                    try {
-                        wakeLock?.acquire(
-                            AskKeepAlivePolicy
-                                .ASK_WINDOW_LOCK_MS)
-                    } catch (_: Exception) { }
-                    try {
-                        if (wifiLock?.isHeld != true) {
-                            wifiLock?.acquire()
-                        }
-                    } catch (_: Exception) { }
-                }
+                // loop; timeoutMs is already capped at the
+                // time remaining to the 900 s ceiling by
+                // the handle. Wifi lock has no timeout API:
+                // re-acquired here if it dropped, bounded
+                // by the expiry timer + finally release.
+                try {
+                    wakeLock?.acquire(timeoutMs)
+                } catch (_: Exception) { }
+                try {
+                    if (wifiLock?.isHeld != true) {
+                        wifiLock?.acquire()
+                    }
+                } catch (_: Exception) { }
             },
+            clockMs = clockMs,
+            acquiredAtMs = acquiredAtMs,
         )
+        handleRef = handle
+        val remainingMs = AskKeepAlivePolicy
+            .ASK_WINDOW_LOCK_MAX_MS - (clockMs() - acquiredAtMs)
+        if (remainingMs <= 0L) {
+            handle.close()
+        } else {
+            expiryHandler.postDelayed(expiry, remainingMs)
+        }
+        return handle
     }
 
     fun listSeats(): List<WebSeatRecord> {
@@ -785,6 +851,32 @@ object WebSeatHealthPolicy {
     }
 }
 
+/**
+ * Claude-site judgement by parsed host, never string
+ * prefix: a prefix test accepts claude.ai.evil.com and
+ * claude.ai@evil.com (userinfo) as Claude. https only;
+ * host is claude.ai / claude.com or a subdomain of either
+ * (same subdomain rule as WebSeatPresets.identify).
+ */
+object ClaudeSitePolicy {
+    fun isClaudeSite(href: String?): Boolean {
+        if (href.isNullOrBlank()) return false
+        val uri = try {
+            java.net.URI(href.trim())
+        } catch (_: Exception) {
+            return false
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) {
+            return false
+        }
+        val host = uri.host?.lowercase()?.trimEnd('.')
+            ?: return false
+        return host == "claude.ai" || host == "claude.com" ||
+            host.endsWith(".claude.ai") ||
+            host.endsWith(".claude.com")
+    }
+}
+
 /** Pure diagnostic classification (351, mirror iOS): counts and
  * codes only, never the href/text itself. hrefClass: -1 no
  * probe, 0 other, 1 Claude site, 2 login, 3 region-blocked,
@@ -795,12 +887,13 @@ object WebSeatDiagPolicy {
         href.isBlank() || href == "about:blank" -> 4
         href.contains("app-unavailable-in-region") -> 3
         href.contains("/login") -> 2
-        href.startsWith("https://claude.ai") ||
-            href.startsWith("https://claude.com") -> 1
+        ClaudeSitePolicy.isClaudeSite(href) -> 1
         else -> 0
     }
 
     /** Ms since the last probeLogin finished; -1 = never ran.
+     * Both stamps are monotonic (elapsedRealtime), so a
+     * wall-clock jump cannot fake or hide staleness.
      * Clamped to the diag count ceiling so an old snapshot
      * cannot get the whole event rejected server-side. */
     fun msSinceProbeLogin(lastProbeLoginAtMs: Long, nowMs: Long): Int =
@@ -1355,10 +1448,16 @@ object ClaudeLoginPolicy {
         LOGIN_URL(3), LOGIN_FORM(4), CHALLENGE(5),
         PAGE_LOADING(6), DOM_NOT_READY(7), LAYOUT_ZERO(8),
         PROBE_NULL(9), OFF_SITE(10),
+        // Challenge widget coexisting with a composer:
+        // explicitly NOT a strong negative (see classify).
+        CHALLENGE_WITH_COMPOSER(11),
     }
 
     data class Verdict(val state: State, val reason: Reason) {
-        /** Strong negative: counts toward early stop. */
+        /** Strong negative: counts toward early stop.
+         *  A challenge counts only when no composer exists
+         *  at all (Reason.CHALLENGE); with any composer
+         *  present classify never emits that reason. */
         val strongNegative: Boolean
             get() = state == State.LOGGED_OUT ||
                 reason == Reason.CHALLENGE
@@ -1381,8 +1480,7 @@ object ClaudeLoginPolicy {
         if (h.contains("/login") || h.contains("/signin")) {
             return Verdict(State.LOGGED_OUT, Reason.LOGIN_URL)
         }
-        val claudeSite = h.startsWith("https://claude.ai") ||
-            h.startsWith("https://claude.com")
+        val claudeSite = ClaudeSitePolicy.isClaudeSite(href)
         // Visible composer beats a resident challenge
         // widget (Cloudflare/reCAPTCHA badge) and any
         // login-form heuristic: it is positive evidence.
@@ -1391,7 +1489,29 @@ object ClaudeLoginPolicy {
                 State.LOGGED_IN, Reason.COMPOSER_VISIBLE)
         }
         if (challenge) {
-            return Verdict(State.UNKNOWN, Reason.CHALLENGE)
+            // Challenge + a (hidden) composer coexisting is
+            // not a strong negative: only a challenge with
+            // no composer at all counts toward early stop.
+            // On the Claude site with no login form the
+            // hidden composer is the same LOGGED_IN evidence
+            // as without the widget; off-site, or with a
+            // login form also present, it stays UNKNOWN but
+            // still never counts as strong negative.
+            if (!anyComposer) {
+                return Verdict(State.UNKNOWN, Reason.CHALLENGE)
+            }
+            if (claudeSite && !loginForm) {
+                return Verdict(
+                    State.LOGGED_IN,
+                    if (innerWidth <= 0 || innerHeight <= 0) {
+                        Reason.LAYOUT_ZERO
+                    } else {
+                        Reason.COMPOSER_HIDDEN
+                    },
+                )
+            }
+            return Verdict(
+                State.UNKNOWN, Reason.CHALLENGE_WITH_COMPOSER)
         }
         if (loginForm) {
             return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
@@ -1429,8 +1549,24 @@ object ClaudeLoginPolicy {
     }
 
     /** UNKNOWN never clears a known previous state (stale
-     * beats false logout); a definite verdict replaces it. */
+     * beats false logout); a definite verdict replaces it.
+     * The 600 s TTL is measured on a monotonic clock
+     * (elapsedRealtime): wall-clock jumps must not expire
+     * or resurrect a known state. */
     const val UNKNOWN_STALE_MS: Long = 600_000L
+
+    /** Age of the previous definite verdict on the
+     *  monotonic clock; 0 stamp = never known, age is
+     *  unbounded so UNKNOWN cannot merge over nothing. */
+    fun previousAgeMs(
+        lastStateAtMonotonicMs: Long,
+        nowMonotonicMs: Long,
+    ): Long =
+        if (lastStateAtMonotonicMs == 0L) {
+            Long.MAX_VALUE
+        } else {
+            nowMonotonicMs - lastStateAtMonotonicMs
+        }
 
     fun merge(
         previous: State?,
@@ -1462,23 +1598,21 @@ object ClaudeLoginPolicy {
  * composer never emptied, CONFIRM failed — the old confirm
  * had no strong signal (user node carrying the prompt) and
  * no generating signal, and composer-empty counted
- * zero-width residue as a draft. Strong: a new user-query
- * node whose text matches the prompt. Auxiliary OR:
- * generating (stop control), normalized-empty composer
- * (ql-blank or zero-width-stripped) sustained >= 500 ms,
- * path change, new blocks. Anything else is
- * SENT_UNCERTAIN while polling and only becomes
- * SUBMIT_FAILED when the draft provably never left
- * (composer non-empty, user count unchanged, not
- * generating) — the only state a re-send may retry from.
+ * zero-width residue as a draft. Strong confirmation is
+ * only a new user-query node (after [beforeUsers]) whose
+ * text matches the prompt. Auxiliary signals (generating,
+ * normalized-empty composer) never confirm alone; they
+ * only keep the verdict SENT_UNCERTAIN instead of
+ * SUBMIT_FAILED. SUBMIT_FAILED requires the draft provably
+ * never left (composer present and non-empty, user count
+ * unchanged, no match, not generating) at poll exhaustion
+ * — the only state a re-send may retry from.
  */
 object GeminiConfirmPolicy {
     enum class State(val code: Int) {
         PREPARED(0), SUBMITTING(1), SENT_CONFIRMED(2),
         SENT_UNCERTAIN(3), SUBMIT_FAILED(4),
     }
-
-    const val EMPTY_STABLE_MS: Long = 500L
 
     fun decide(
         beforeUsers: Int,
@@ -1487,14 +1621,11 @@ object GeminiConfirmPolicy {
         generating: Boolean,
         composerPresent: Boolean,
         composerEmptyNorm: Boolean,
-        emptyStableMs: Long,
-        pathChanged: Boolean,
-        blocksGrew: Boolean,
         pollsExhausted: Boolean,
     ): State = when {
         // Strong confirmation only: this attempt's user
         // node appeared. Auxiliary signals (generating,
-        // path, blocks, stable-empty) never confirm alone.
+        // normalized-empty) never confirm alone.
         userMatch && users > beforeUsers ->
             State.SENT_CONFIRMED
         !pollsExhausted -> State.SENT_UNCERTAIN
@@ -1508,10 +1639,172 @@ object GeminiConfirmPolicy {
     /** A re-send (enter/send retry) is allowed only from
      * SUBMIT_FAILED evidence: draft still present, user
      * count has not grown, no prompt-carrying user node,
-     * not generating. Checked again immediately before the
-     * retry click, never blind. */
+     * not generating. Checked again on a fresh snapshot
+     * immediately before every retry click, never blind. */
     fun mayResend(state: State): Boolean =
         state == State.SUBMIT_FAILED
+}
+
+/** One parsed Gemini confirm snapshot (counts/flags only). */
+data class GeminiConfirmSnapshot(
+    val composerPresent: Boolean = false,
+    val composerEmpty: Boolean = false,
+    val users: Int = 0,
+    val userMatch: Boolean = false,
+    val generating: Boolean = false,
+    val qlBlank: Boolean = false,
+)
+
+data class GeminiConfirmOutcome(
+    val confirmed: Boolean,
+    val state: GeminiConfirmPolicy.State,
+    val snapshot: GeminiConfirmSnapshot,
+    /** Last eval was fresh (parsed); false = null/unparseable
+     *  tail, stale cache was not terminal-judged. */
+    val fresh: Boolean,
+    /** Re-sends actually performed (0..2). */
+    val resends: Int,
+)
+
+/**
+ * Gemini CONFIRM poll + re-send loop, extracted from the
+ * engine session so a fake host can feed evalString
+ * sequences in unit tests. Behaviour: 12 polls (500 ms
+ * apart), extended to 24 while SENT_UNCERTAIN with an
+ * empty composer or a grown user count; a null/unparseable
+ * eval marks the tail stale and terminal-judges
+ * SENT_UNCERTAIN from no cache. Re-send (at most twice,
+ * [resend] attempt 1 then 2) only from SUBMIT_FAILED, and
+ * every re-send — not just the first — first takes a
+ * fresh confirm snapshot: a null/unparseable or vetoing
+ * snapshot (match/generating/grown/empty) blocks the
+ * re-send, a confirming snapshot confirms without one.
+ * SENT_UNCERTAIN never re-sends.
+ */
+suspend fun runGeminiConfirmLoop(
+    beforeUsers: Int,
+    evalConfirm: suspend () -> String?,
+    resend: suspend (attempt: Int) -> Unit,
+    sleep: suspend (Long) -> Unit = { delay(it) },
+    onPoll: (polls: Int, snapshot: GeminiConfirmSnapshot) -> Unit =
+        { _, _ -> },
+): GeminiConfirmOutcome {
+    var snapshot = GeminiConfirmSnapshot(users = beforeUsers)
+    var state = GeminiConfirmPolicy.State.SUBMITTING
+    var fresh = false
+    var resends = 0
+
+    fun parse(raw: String?): GeminiConfirmSnapshot? {
+        if (raw == null) return null
+        val obj = try {
+            JSONObject(raw)
+        } catch (_: Exception) {
+            return null
+        }
+        return GeminiConfirmSnapshot(
+            composerPresent =
+                obj.optBoolean("composerPresent", false),
+            composerEmpty =
+                obj.optBoolean("composerEmpty", false),
+            users = obj.optInt("users", 0),
+            userMatch = obj.optBoolean("userMatch", false),
+            generating = obj.optBoolean("generating", false),
+            qlBlank = obj.optBoolean("qlBlank", false),
+        )
+    }
+
+    fun decide(pollsExhausted: Boolean) =
+        GeminiConfirmPolicy.decide(
+            beforeUsers = beforeUsers,
+            users = snapshot.users,
+            userMatch = snapshot.userMatch,
+            generating = snapshot.generating,
+            composerPresent = snapshot.composerPresent,
+            composerEmptyNorm = snapshot.composerEmpty,
+            pollsExhausted = pollsExhausted,
+        )
+
+    suspend fun confirmPoll(): Boolean {
+        var polls = 0
+        while (polls < 12 ||
+            (polls < 24 &&
+                state ==
+                GeminiConfirmPolicy.State.SENT_UNCERTAIN &&
+                (snapshot.composerEmpty ||
+                    snapshot.users > beforeUsers))
+        ) {
+            sleep(500)
+            polls += 1
+            val parsed = parse(evalConfirm())
+            if (parsed == null) {
+                // Stale tail: keep the old snapshot for diag
+                // only; it must not terminal-judge or resend.
+                fresh = false
+                continue
+            }
+            fresh = true
+            snapshot = parsed
+            onPoll(polls, snapshot)
+            state = decide(pollsExhausted = false)
+            if (state ==
+                GeminiConfirmPolicy.State.SENT_CONFIRMED) {
+                return true
+            }
+        }
+        state = if (!fresh) {
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN
+        } else {
+            decide(pollsExhausted = true)
+        }
+        return false
+    }
+
+    var confirmed = confirmPoll()
+    while (!confirmed && resends < 2 &&
+        GeminiConfirmPolicy.mayResend(state)
+    ) {
+        // Fresh snapshot immediately before every re-send
+        // click: stale poll cache never authorises retry.
+        val parsed = parse(evalConfirm())
+        if (parsed == null) {
+            fresh = false
+            state = GeminiConfirmPolicy.State.SENT_UNCERTAIN
+            break
+        }
+        fresh = true
+        snapshot = parsed
+        state = decide(pollsExhausted = true)
+        if (state ==
+            GeminiConfirmPolicy.State.SENT_CONFIRMED) {
+            confirmed = true
+            break
+        }
+        if (!GeminiConfirmPolicy.mayResend(state) ||
+            !WebSeatAskPolicy.geminiConfirmRetry(
+                providerId = "gemini",
+                confirmed = confirmed,
+                composerPresent = snapshot.composerPresent,
+                composerEmpty = snapshot.composerEmpty,
+                attempt = resends + 1,
+                users = snapshot.users,
+                beforeUsers = beforeUsers,
+                userMatch = snapshot.userMatch,
+                generating = snapshot.generating,
+            )
+        ) {
+            break
+        }
+        resends += 1
+        resend(resends)
+        confirmed = confirmPoll()
+    }
+    return GeminiConfirmOutcome(
+        confirmed = confirmed,
+        state = state,
+        snapshot = snapshot,
+        fresh = fresh,
+        resends = resends,
+    )
 }
 
 // MARK: - 自助加站（公开版一期，与 iOS 同构）
@@ -2852,18 +3145,36 @@ data class WebSeatScriptSet(
         jsonStringLiteral(question),
     )
 
+    /** True while the raw [confirm] still carries an
+     *  unsubstituted placeholder (Gemini): evaluating it
+     *  as-is would run broken JS / match nothing, so raw
+     *  use must go through [rawConfirmOrNull] and fail
+     *  closed instead. */
+    val confirmHasPlaceholders: Boolean
+        get() = confirm.contains(QUESTION_PLACEHOLDER) ||
+            confirm.contains(BEFORE_USERS_PLACEHOLDER)
+
+    /** Raw confirm script only when it needs no
+     *  substitution; null = caller must use [confirmFor]
+     *  (or fail closed), never evaluate the template. */
+    fun rawConfirmOrNull(): String? =
+        confirm.takeIf { !confirmHasPlaceholders }
+
     /** 352: Gemini confirm carries the prompt placeholder
      * for the user-node match; every other seat's confirm
-     * has no placeholder and is returned unchanged. */
+     * has no placeholder and is returned unchanged.
+     * beforeUsers is substituted first so a question that
+     * itself contains a placeholder string cannot be
+     * rewritten inside its JSON literal. */
     fun confirmFor(
         question: String,
         beforeUsers: Int = 0,
     ): String = confirm.replace(
-        QUESTION_PLACEHOLDER,
-        jsonStringLiteral(question),
-    ).replace(
         BEFORE_USERS_PLACEHOLDER,
         beforeUsers.coerceAtLeast(0).toString(),
+    ).replace(
+        QUESTION_PLACEHOLDER,
+        jsonStringLiteral(question),
     )
 
     companion object {

@@ -808,9 +808,8 @@ public final class WebSeatEngine: ObservableObject {
         let healthy = DirectDmPolicy.heartbeatHealthy(
             loggedIn: loggedInSeats.contains(seat.seatId))
         let accepting = fresh.verificationReady && healthy
-        let msSinceProbeLogin = WebSeatDiagPolicy.msSinceProbeLogin(
-            lastProbeLoginAtMs: sessions[seat.seatId]?.lastProbeLoginAtMs ?? 0,
-            nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+        let msSinceProbeLogin =
+            sessions[seat.seatId]?.msSinceProbeLogin() ?? -1
         do {
             try await transport(for: seat).seatHeartbeat(
                 instance: seat.seatId, state: "online",

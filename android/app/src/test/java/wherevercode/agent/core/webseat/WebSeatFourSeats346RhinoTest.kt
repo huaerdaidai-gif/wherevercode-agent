@@ -1,5 +1,6 @@
 package wherevercode.agent.core.webseat
 
+import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -808,15 +809,12 @@ class WebSeatFourSeats346RhinoTest {
         fun decide(
             users: Int = 0, match: Boolean = false,
             generating: Boolean = false,
-            empty: Boolean = false, stableMs: Long = 0,
+            empty: Boolean = false,
             exhausted: Boolean = false,
-            pathChanged: Boolean = false,
-            blocksGrew: Boolean = false,
         ) = GeminiConfirmPolicy.decide(
             beforeUsers = 0, users = users, userMatch = match,
             generating = generating, composerPresent = true,
-            composerEmptyNorm = empty, emptyStableMs = stableMs,
-            pathChanged = pathChanged, blocksGrew = blocksGrew,
+            composerEmptyNorm = empty,
             pollsExhausted = exhausted)
         // Strong: new user node carrying the prompt.
         assertEquals(
@@ -830,10 +828,8 @@ class WebSeatFourSeats346RhinoTest {
         // Auxiliary signals never confirm alone.
         for (aux in listOf(
             decide(generating = true),
-            decide(pathChanged = true),
-            decide(blocksGrew = true),
-            decide(empty = true, stableMs = 500),
-            decide(empty = true, stableMs = 499),
+            decide(empty = true),
+            decide(generating = true, empty = true),
         )) {
             assertEquals(
                 GeminiConfirmPolicy.State.SENT_UNCERTAIN, aux)
@@ -928,6 +924,9 @@ class WebSeatFourSeats346RhinoTest {
             ClaudeLoginPolicy.merge(
                 ClaudeLoginPolicy.State.LOGGED_IN,
                 probeNull.state))
+        // Challenge widget + hidden composer coexisting is
+        // not a strong negative: the hidden composer is
+        // LOGGED_IN evidence on the Claude site.
         val challenge = ClaudeLoginPolicy.classify(
             href = "https://claude.ai/new",
             anyComposer = true, visibleComposer = false,
@@ -935,8 +934,11 @@ class WebSeatFourSeats346RhinoTest {
             readyState = "complete",
             innerWidth = 392, innerHeight = 872)
         assertEquals(
-            ClaudeLoginPolicy.State.UNKNOWN, challenge.state)
-        assertTrue(challenge.strongNegative)
+            ClaudeLoginPolicy.State.LOGGED_IN, challenge.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN,
+            challenge.reason)
+        assertFalse(challenge.strongNegative)
         val loading = ClaudeLoginPolicy.classify(
             href = "https://claude.ai/new",
             anyComposer = false, visibleComposer = false,
@@ -1066,6 +1068,303 @@ class WebSeatFourSeats346RhinoTest {
             assertFalse(
                 provider, confirm.contains("__WC_QUESTION_JSON__"))
         }
+    }
+
+    // ---- 352 rework: Gemini confirm loop (fake host) ----
+
+    private fun confirmSnap(
+        present: Boolean = true,
+        empty: Boolean = false,
+        users: Int = 0,
+        match: Boolean = false,
+        generating: Boolean = false,
+    ): String =
+        "{\"composerPresent\":$present," +
+            "\"composerEmpty\":$empty,\"users\":$users," +
+            "\"userMatch\":$match,\"generating\":$generating," +
+            "\"qlBlank\":$empty}"
+
+    private class FakeConfirmHost(
+        script: List<String?>,
+    ) {
+        private val queue = script.toMutableList()
+        var evals = 0
+        val resendAttempts = mutableListOf<Int>()
+        val evalConfirm: suspend () -> String? = {
+            evals += 1
+            if (queue.isEmpty()) null else queue.removeAt(0)
+        }
+        val resend: suspend (Int) -> Unit = { attempt ->
+            resendAttempts += attempt
+        }
+    }
+
+    @Test
+    fun geminiLoopNullTailNeverUsesStaleCacheOrResends() =
+        runTest {
+            // 11 fresh draft polls then evalString null: the
+            // stale draft snapshot must not terminal-judge
+            // SUBMIT_FAILED or authorise a re-send.
+            val host = FakeConfirmHost(
+                List(11) { confirmSnap() } + listOf(null))
+            val outcome = runGeminiConfirmLoop(
+                beforeUsers = 0,
+                evalConfirm = host.evalConfirm,
+                resend = host.resend,
+                sleep = { },
+            )
+            assertFalse(outcome.confirmed)
+            assertFalse(outcome.fresh)
+            assertEquals(
+                GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+                outcome.state)
+            assertEquals(0, outcome.resends)
+            assertTrue(host.resendAttempts.isEmpty())
+            assertEquals(12, host.evals)
+            // Same for the fresh pre-resend snapshot: null
+            // vetoes the re-send the polls had authorised.
+            val host2 = FakeConfirmHost(
+                List(12) { confirmSnap() } + listOf(null))
+            val outcome2 = runGeminiConfirmLoop(
+                beforeUsers = 0,
+                evalConfirm = host2.evalConfirm,
+                resend = host2.resend,
+                sleep = { },
+            )
+            assertEquals(
+                GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+                outcome2.state)
+            assertEquals(0, outcome2.resends)
+            assertEquals(13, host2.evals)
+        }
+
+    @Test
+    fun geminiLoopUncertainNeverResends() = runTest {
+        // Empty composer extends polling to 24 and ends
+        // SENT_UNCERTAIN (may already have submitted).
+        val host = FakeConfirmHost(
+            List(24) { confirmSnap(empty = true) })
+        val outcome = runGeminiConfirmLoop(
+            beforeUsers = 0,
+            evalConfirm = host.evalConfirm,
+            resend = host.resend,
+            sleep = { },
+        )
+        assertFalse(outcome.confirmed)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            outcome.state)
+        assertEquals(0, outcome.resends)
+        assertEquals(24, host.evals)
+    }
+
+    @Test
+    fun geminiLoopFreshSnapshotVetoesEveryResend() = runTest {
+        // First re-send vetoed by a generating snapshot.
+        val host = FakeConfirmHost(
+            List(12) { confirmSnap() } +
+                listOf(confirmSnap(generating = true)))
+        val outcome = runGeminiConfirmLoop(
+            beforeUsers = 0,
+            evalConfirm = host.evalConfirm,
+            resend = host.resend,
+            sleep = { },
+        )
+        assertEquals(0, outcome.resends)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            outcome.state)
+        // Second re-send also takes a fresh snapshot: after
+        // one re-send and another SUBMIT_FAILED poll round,
+        // a grown-user snapshot vetoes re-send two.
+        val host2 = FakeConfirmHost(
+            List(12) { confirmSnap() } +
+                listOf(confirmSnap()) +
+                List(12) { confirmSnap() } +
+                listOf(confirmSnap(users = 1)))
+        val outcome2 = runGeminiConfirmLoop(
+            beforeUsers = 0,
+            evalConfirm = host2.evalConfirm,
+            resend = host2.resend,
+            sleep = { },
+        )
+        assertEquals(1, outcome2.resends)
+        assertEquals(listOf(1), host2.resendAttempts)
+        assertEquals(26, host2.evals)
+        assertFalse(outcome2.confirmed)
+    }
+
+    @Test
+    fun geminiLoopResendsAtMostTwice() = runTest {
+        val host = FakeConfirmHost(
+            List(12) { confirmSnap() } +
+                listOf(confirmSnap()) +
+                List(12) { confirmSnap() } +
+                listOf(confirmSnap()) +
+                List(12) { confirmSnap() })
+        val outcome = runGeminiConfirmLoop(
+            beforeUsers = 0,
+            evalConfirm = host.evalConfirm,
+            resend = host.resend,
+            sleep = { },
+        )
+        assertFalse(outcome.confirmed)
+        assertEquals(
+            GeminiConfirmPolicy.State.SUBMIT_FAILED,
+            outcome.state)
+        assertEquals(2, outcome.resends)
+        assertEquals(listOf(1, 2), host.resendAttempts)
+        assertEquals(38, host.evals)
+    }
+
+    @Test
+    fun geminiLoopFreshSnapshotCanConfirmWithoutResend() =
+        runTest {
+            val host = FakeConfirmHost(
+                List(12) { confirmSnap() } +
+                    listOf(confirmSnap(
+                        empty = true, users = 1, match = true)))
+            val outcome = runGeminiConfirmLoop(
+                beforeUsers = 0,
+                evalConfirm = host.evalConfirm,
+                resend = host.resend,
+                sleep = { },
+            )
+            assertTrue(outcome.confirmed)
+            assertEquals(
+                GeminiConfirmPolicy.State.SENT_CONFIRMED,
+                outcome.state)
+            assertEquals(0, outcome.resends)
+        }
+
+    // ---- 352 rework: Claude host / challenge / TTL ----
+
+    @Test
+    fun claudeSiteJudgedByHostNotPrefix() {
+        assertTrue(ClaudeSitePolicy.isClaudeSite(
+            "https://claude.ai/new"))
+        assertTrue(ClaudeSitePolicy.isClaudeSite(
+            "https://www.claude.ai/new"))
+        assertTrue(ClaudeSitePolicy.isClaudeSite(
+            "https://claude.com/chat/x"))
+        // Prefix lookalikes are not Claude.
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "https://claude.ai.evil.com/new"))
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "https://claude.ai@evil.com/new"))
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "https://evilclaude.ai/new"))
+        assertFalse(ClaudeSitePolicy.isClaudeSite(
+            "http://claude.ai/new"))
+        assertFalse(ClaudeSitePolicy.isClaudeSite(null))
+        assertEquals(0, WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai.evil.com/new"))
+        assertEquals(1, WebSeatDiagPolicy.hrefClass(
+            "https://www.claude.ai/new"))
+        // A visible composer on a lookalike host is not
+        // Claude login evidence.
+        val evil = ClaudeLoginPolicy.classify(
+            href = "https://claude.ai.evil.com/new",
+            anyComposer = true, visibleComposer = true,
+            loginForm = false, challenge = false,
+            readyState = "complete",
+            innerWidth = 392, innerHeight = 872)
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, evil.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.OFF_SITE, evil.reason)
+    }
+
+    @Test
+    fun claudeChallengeStrongOnlyWithNoComposer() {
+        fun classify(
+            href: String,
+            anyComposer: Boolean,
+            loginForm: Boolean = false,
+        ) = ClaudeLoginPolicy.classify(
+            href = href,
+            anyComposer = anyComposer,
+            visibleComposer = false,
+            loginForm = loginForm,
+            challenge = true,
+            readyState = "complete",
+            innerWidth = 392, innerHeight = 872)
+        // No composer at all: strong negative, early stop.
+        val bare = classify("https://claude.ai/new", false)
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, bare.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.CHALLENGE, bare.reason)
+        assertTrue(bare.strongNegative)
+        // Hidden composer + login form + challenge: UNKNOWN
+        // but never strong negative.
+        val mixed = classify(
+            "https://claude.ai/new", true, loginForm = true)
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, mixed.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.CHALLENGE_WITH_COMPOSER,
+            mixed.reason)
+        assertFalse(mixed.strongNegative)
+        // Hidden composer off-site + challenge: same.
+        val offSite = classify("https://example.com/", true)
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, offSite.state)
+        assertFalse(offSite.strongNegative)
+    }
+
+    @Test
+    fun claudeUnknownTtlIgnoresWallClockJumps() {
+        // Stamps/ages are monotonic; wall time is not an
+        // input, so jumping it either way cannot expire or
+        // resurrect the known state inside the 600 s TTL.
+        val lastStateAtMonotonicMs = 1_000_000L
+        var wallMs = 1_700_000_000_000L
+        wallMs += 10L * 24 * 3600 * 1000
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_IN,
+            ClaudeLoginPolicy.merge(
+                ClaudeLoginPolicy.State.LOGGED_IN,
+                ClaudeLoginPolicy.State.UNKNOWN,
+                previousAgeMs = ClaudeLoginPolicy.previousAgeMs(
+                    lastStateAtMonotonicMs,
+                    lastStateAtMonotonicMs + 600_000L)))
+        wallMs -= 20L * 24 * 3600 * 1000
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN,
+            ClaudeLoginPolicy.merge(
+                ClaudeLoginPolicy.State.LOGGED_IN,
+                ClaudeLoginPolicy.State.UNKNOWN,
+                previousAgeMs = ClaudeLoginPolicy.previousAgeMs(
+                    lastStateAtMonotonicMs,
+                    lastStateAtMonotonicMs + 600_001L)))
+        assertEquals(
+            Long.MAX_VALUE,
+            ClaudeLoginPolicy.previousAgeMs(0L, 123_456L))
+        assertTrue(wallMs != 1_700_000_000_000L)
+    }
+
+    @Test
+    fun geminiRawConfirmPlaceholderGuard() {
+        val gemini = SiteSeatScripts.scriptSet("gemini")
+        // Raw Gemini confirm is a template: never evaluable
+        // as-is.
+        assertTrue(gemini.confirmHasPlaceholders)
+        assertEquals(null, gemini.rawConfirmOrNull())
+        val substituted = gemini.confirmFor("352问题甲", 1)
+        assertFalse(substituted.contains("__WC_QUESTION_JSON__"))
+        assertFalse(substituted.contains("__WC_BEFORE_USERS__"))
+        assertTrue(substituted.contains("slice(1)"))
+        // A question containing the placeholder strings is
+        // not rewritten inside its JSON literal.
+        val tricky = gemini.confirmFor(
+            "__WC_BEFORE_USERS__ __WC_QUESTION_JSON__", 3)
+        assertTrue(tricky.contains("slice(3)"))
+        assertTrue(tricky.contains("__WC_BEFORE_USERS__"))
+        // Non-Gemini confirm needs no substitution.
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        assertFalse(gpt.confirmHasPlaceholders)
+        assertEquals(gpt.confirm, gpt.rawConfirmOrNull())
     }
 
     private companion object {

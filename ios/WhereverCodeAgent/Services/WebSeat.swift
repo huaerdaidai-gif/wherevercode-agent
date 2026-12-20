@@ -1333,18 +1333,24 @@ public enum WebSeatDiagPolicy {
         if href.isEmpty || href == "about:blank" { return 4 }
         if href.contains("app-unavailable-in-region") { return 3 }
         if href.contains("/login") { return 2 }
-        if href.hasPrefix("https://claude.ai")
-            || href.hasPrefix("https://claude.com") { return 1 }
+        if WebSeatHostPolicy.isClaudeSite(href: href) { return 1 }
         return 0
     }
 
     /// Ms since the last probeLogin finished; -1 = never ran.
-    /// Clamped to the diag count ceiling.
+    /// Monotonic instants only: a wall-clock jump must not
+    /// stretch or shrink the reported age. Clamped to the
+    /// diag count ceiling.
     public static func msSinceProbeLogin(
-        lastProbeLoginAtMs: Int64, nowMs: Int64
+        lastProbeLoginAt: ContinuousClock.Instant?,
+        now: ContinuousClock.Instant
     ) -> Int {
-        if lastProbeLoginAtMs <= 0 { return -1 }
-        return Int(min(max(nowMs - lastProbeLoginAtMs, 0), 10_000_000))
+        guard let lastProbeLoginAt else { return -1 }
+        let elapsed = lastProbeLoginAt.duration(to: now)
+        if elapsed <= .zero { return 0 }
+        let ms = elapsed.components.seconds * 1000
+            + elapsed.components.attoseconds / 1_000_000_000_000_000
+        return Int(min(ms, 10_000_000))
     }
 
     /// Heartbeat diag rate limit: record only on state change
@@ -1588,6 +1594,22 @@ public func withDirectDmTimeout<T: Sendable>(
 /// equality against the stored home URL judged a healthy logged-in
 /// page soft forever. Preset hosts are one site.
 public enum WebSeatHostPolicy {
+    /// Parsed-host Claude site check. A string prefix check
+    /// also matches claude.ai.evil.com and
+    /// claude.ai@evil.com; parse the URL and compare the
+    /// host itself (https only, no userinfo; claude.ai /
+    /// claude.com or a subdomain, same rule as identify
+    /// and Android ClaudeSitePolicy).
+    public static func isClaudeSite(href: String) -> Bool {
+        guard let url = URL(string: href),
+              url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              let host = url.host?.lowercased() else { return false }
+        return host == "claude.ai" || host == "claude.com"
+            || host.hasSuffix(".claude.ai")
+            || host.hasSuffix(".claude.com")
+    }
+
     public static func isSameSite(homeURL: URL, href: String) -> Bool {
         guard let hrefURL = URL(string: href), let hrefHost = hrefURL.host,
               let homeHost = homeURL.host else { return false }
@@ -1973,13 +1995,16 @@ public enum ClaudeLoginPolicy {
         if h.contains("/login") || h.contains("/signin") {
             return Verdict(state: .loggedOut, reason: .loginURL)
         }
-        let claudeSite = h.hasPrefix("https://claude.ai")
-            || h.hasPrefix("https://claude.com")
+        let claudeSite = WebSeatHostPolicy.isClaudeSite(href: href)
         if claudeSite && visibleComposer {
             return Verdict(
                 state: .loggedIn, reason: .composerVisible)
         }
-        if challenge {
+        // Challenge is a strong negative only when no
+        // composer exists at all: a resident challenge next
+        // to a hidden composer is the logged-in page with a
+        // widget on it, not a logout (mirror Android).
+        if challenge && !anyComposer {
             return Verdict(state: .unknown, reason: .challenge)
         }
         if loginForm {
@@ -2004,45 +2029,79 @@ public enum ClaudeLoginPolicy {
                 || readyState == "interactive")
                 ? .pageLoading : .domNotReady)
     }
-    /// UNKNOWN never clears a known previous state.
-    public static let unknownStaleMs: Int64 = 600_000
+    /// UNKNOWN never clears a known previous state within
+    /// the stale window. Ages are monotonic durations
+    /// (ContinuousClock), never wall-clock differences: a
+    /// clock jump forward must not expire the state early
+    /// and a jump backward must not keep it alive forever.
+    public static let unknownStale: Duration = .seconds(600)
     public static func merge(
         previous: State?, next: State,
-        previousAgeMs: Int64 = 0
+        previousAge: Duration
     ) -> State {
         if next == .unknown, let previous,
            previous != .unknown,
-           previousAgeMs <= unknownStaleMs {
+           previousAge <= unknownStale {
             return previous
         }
         return next
     }
     public static let strongNegativeEarlyStop = 3
-    public static func unknownBackoffMs(
+    /// Backoff between UNKNOWN probe polls, in nanoseconds
+    /// (Task.sleep units): 500 ms per streak step, 2 s cap.
+    public static func unknownBackoffNanoseconds(
         unknownStreak: Int
     ) -> UInt64 {
         UInt64(min(500 * (unknownStreak + 1), 2000)) * 1_000_000
     }
 }
 
+/// Last known Claude login state with its monotonic
+/// timestamp. The session feeds it ContinuousClock instants
+/// (injectable for tests); wall-clock time never enters, so
+/// the 600 s UNKNOWN stale window is jump-proof.
+public struct ClaudeLoginStateTracker: Equatable, Sendable {
+    public private(set) var state: ClaudeLoginPolicy.State?
+    public private(set) var recordedAt: ContinuousClock.Instant?
+
+    public init() {}
+
+    public mutating func record(
+        _ verdict: ClaudeLoginPolicy.Verdict,
+        now: ContinuousClock.Instant
+    ) {
+        let age = recordedAt.map { $0.duration(to: now) }
+            ?? (ClaudeLoginPolicy.unknownStale + .seconds(1))
+        state = ClaudeLoginPolicy.merge(
+            previous: state, next: verdict.state,
+            previousAge: age)
+        if verdict.state != .unknown { recordedAt = now }
+    }
+
+    /// Strong-negative early stop: drop to UNKNOWN without
+    /// refreshing the known-state timestamp.
+    public mutating func markUnknown() {
+        state = .unknown
+    }
+}
+
 /// 352 Gemini send-confirm state machine (mirror Android
-/// GeminiConfirmPolicy). Strong: new user-query node
-/// carrying the prompt. Auxiliary OR: generating,
-/// normalized-empty sustained >= 500 ms, path change, new
-/// blocks. Only submitFailed (draft provably never left)
-/// may re-send; uncertain never blind-resends.
+/// GeminiConfirmPolicy). Only the strong signal confirms:
+/// a new user-query node carrying the prompt. Auxiliary
+/// signals (generating, normalized-empty composer, path
+/// change, new blocks) never confirm alone; they only
+/// veto submitFailed. Only submitFailed (draft provably
+/// never left) may re-send; uncertain never blind-resends.
 public enum GeminiConfirmPolicy {
     public enum State: Int, Equatable, Sendable {
         case prepared = 0, submitting = 1
         case sentConfirmed = 2, sentUncertain = 3
         case submitFailed = 4
     }
-    public static let emptyStableMs: Int64 = 500
     public static func decide(
         beforeUsers: Int, users: Int, userMatch: Bool,
         generating: Bool, composerPresent: Bool,
-        composerEmptyNorm: Bool, emptyStableMs: Int64,
-        pathChanged: Bool, blocksGrew: Bool,
+        composerEmptyNorm: Bool,
         pollsExhausted: Bool
     ) -> State {
         if userMatch && users > beforeUsers {
@@ -2059,6 +2118,181 @@ public enum GeminiConfirmPolicy {
     }
     public static func mayResend(_ state: State) -> Bool {
         state == .submitFailed
+    }
+}
+
+/// Gemini confirm/resend loop, extracted from the ask flow
+/// so a fake host can drive it in tests. The host fetches
+/// one fresh confirm snapshot per call (nil = eval failed
+/// or unparseable: never substitute a cached snapshot) and
+/// performs one resend per call. Behaviour mirrors the
+/// inline loop it replaces, with one hardening: a fresh
+/// snapshot is taken immediately before EVERY resend (not
+/// just the first) and can veto it.
+public enum GeminiConfirmLoop {
+    public struct Snapshot: Equatable, Sendable {
+        public var users: Int
+        public var userMatch: Bool
+        public var generating: Bool
+        public var composerPresent: Bool
+        public var composerEmpty: Bool
+        public var qlBlank: Bool
+        public init(
+            users: Int, userMatch: Bool, generating: Bool,
+            composerPresent: Bool, composerEmpty: Bool,
+            qlBlank: Bool = false
+        ) {
+            self.users = users
+            self.userMatch = userMatch
+            self.generating = generating
+            self.composerPresent = composerPresent
+            self.composerEmpty = composerEmpty
+            self.qlBlank = qlBlank
+        }
+    }
+
+    public struct Outcome: Equatable, Sendable {
+        public var confirmed: Bool
+        public var state: GeminiConfirmPolicy.State
+        public var retries: Int
+        public var lastSnapshot: Snapshot?
+        /// False when the last fetch failed: the state is
+        /// then uncertain, never decided from stale cache.
+        public var lastFresh: Bool
+    }
+
+    /// Parse one confirm eval return; nil/unparseable stays
+    /// nil so the loop cannot decide from a cached snapshot.
+    public static func parseSnapshot(
+        _ raw: String?
+    ) -> Snapshot? {
+        guard let raw, let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else { return nil }
+        return Snapshot(
+            users: (dict["users"] as? NSNumber)?.intValue ?? 0,
+            userMatch: dict["userMatch"] as? Bool ?? false,
+            generating: dict["generating"] as? Bool ?? false,
+            composerPresent:
+                dict["composerPresent"] as? Bool ?? false,
+            composerEmpty:
+                dict["composerEmpty"] as? Bool ?? false,
+            qlBlank: dict["qlBlank"] as? Bool ?? false)
+    }
+
+    private static func decide(
+        _ snapshot: Snapshot, beforeUsers: Int,
+        pollsExhausted: Bool
+    ) -> GeminiConfirmPolicy.State {
+        GeminiConfirmPolicy.decide(
+            beforeUsers: beforeUsers, users: snapshot.users,
+            userMatch: snapshot.userMatch,
+            generating: snapshot.generating,
+            composerPresent: snapshot.composerPresent,
+            composerEmptyNorm: snapshot.composerEmpty,
+            pollsExhausted: pollsExhausted)
+    }
+
+    /// One confirm round plus up to two resends (attempt 0,
+    /// then 1). `sleep` runs before each poll of a round
+    /// (production: cancellation check + 500 ms).
+    public static func run(
+        beforeUsers: Int,
+        basePolls: Int = 12, extendedPolls: Int = 24,
+        fetchSnapshot: () async -> Snapshot?,
+        resend: (Int) async -> Void,
+        sleep: () async throws -> Void
+    ) async throws -> Outcome {
+        var confirmed = false
+        var state = GeminiConfirmPolicy.State.submitting
+        var lastSnapshot: Snapshot?
+        var lastFresh = false
+        var retries = 0
+        while true {
+            // One confirm round.
+            var polls = 0
+            while polls < basePolls
+                || (polls < extendedPolls
+                    && state == .sentUncertain
+                    && ((lastSnapshot?.composerEmpty ?? false)
+                        || (lastSnapshot?.users ?? beforeUsers)
+                            > beforeUsers)) {
+                try await sleep()
+                polls += 1
+                guard let snapshot = await fetchSnapshot() else {
+                    lastFresh = false
+                    continue
+                }
+                lastFresh = true
+                lastSnapshot = snapshot
+                state = decide(
+                    snapshot, beforeUsers: beforeUsers,
+                    pollsExhausted: false)
+                if state == .sentConfirmed {
+                    confirmed = true
+                    break
+                }
+            }
+            if confirmed { break }
+            if !lastFresh {
+                // Eval died: uncertain, never submitFailed
+                // from the last cached snapshot.
+                state = .sentUncertain
+            } else if let snapshot = lastSnapshot {
+                state = decide(
+                    snapshot, beforeUsers: beforeUsers,
+                    pollsExhausted: true)
+                if state == .sentConfirmed {
+                    confirmed = true
+                    break
+                }
+            }
+            // Resend gate: only submitFailed, at most twice.
+            guard GeminiConfirmPolicy.mayResend(state),
+                  retries < 2,
+                  let gate = lastSnapshot,
+                  WebSeatAskPolicy.geminiConfirmRetry(
+                    providerId: "gemini", confirmed: confirmed,
+                    composerPresent: gate.composerPresent,
+                    composerEmpty: gate.composerEmpty,
+                    attempt: retries, users: gate.users,
+                    beforeUsers: beforeUsers,
+                    userMatch: gate.userMatch,
+                    generating: gate.generating)
+            else { break }
+            // Fresh snapshot immediately before this resend;
+            // it alone decides whether the resend happens.
+            guard let fresh = await fetchSnapshot() else {
+                lastFresh = false
+                state = .sentUncertain
+                break
+            }
+            lastFresh = true
+            lastSnapshot = fresh
+            state = decide(
+                fresh, beforeUsers: beforeUsers,
+                pollsExhausted: true)
+            if state == .sentConfirmed {
+                confirmed = true
+                break
+            }
+            guard GeminiConfirmPolicy.mayResend(state),
+                  WebSeatAskPolicy.geminiConfirmRetry(
+                    providerId: "gemini", confirmed: confirmed,
+                    composerPresent: fresh.composerPresent,
+                    composerEmpty: fresh.composerEmpty,
+                    attempt: retries, users: fresh.users,
+                    beforeUsers: beforeUsers,
+                    userMatch: fresh.userMatch,
+                    generating: fresh.generating)
+            else { break }
+            await resend(retries)
+            retries += 1
+        }
+        return Outcome(
+            confirmed: confirmed, state: state,
+            retries: retries, lastSnapshot: lastSnapshot,
+            lastFresh: lastFresh)
     }
 }
 
@@ -2677,15 +2911,21 @@ public struct WebSeatScriptSet: Codable, Equatable, Sendable {
 
     /// 352: Gemini confirm carries the prompt placeholder
     /// for the user-node match; other seats unchanged.
+    /// Placeholder guard: substitute the count first and
+    /// the question last, so placeholder literals inside
+    /// the question text itself are never rewritten by a
+    /// later pass. A template without placeholders (other
+    /// seats, package overrides) passes through unchanged
+    /// and simply yields no userMatch evidence.
     public func confirmFor(
         question: String, beforeUsers: Int = 0
     ) -> String {
         confirm.replacingOccurrences(
-            of: "__WC_QUESTION_JSON__",
-            with: Self.jsonStringLiteral(question))
+            of: "__WC_BEFORE_USERS__",
+            with: String(max(0, beforeUsers)))
             .replacingOccurrences(
-                of: "__WC_BEFORE_USERS__",
-                with: String(max(0, beforeUsers)))
+                of: "__WC_QUESTION_JSON__",
+                with: Self.jsonStringLiteral(question))
     }
 
     public static func jsonStringLiteral(_ value: String) -> String {
@@ -2975,8 +3215,14 @@ public final class WebSeatSession {
     /// The page scripts this session runs (built-in defaults
     /// plus any installed driver package overrides).
     public let scripts: WebSeatScriptSet
+    /// Monotonic clock for login-state TTL/diag ages.
+    /// Injectable so tests can drive the stale window
+    /// without wall-clock time; production is
+    /// ContinuousClock (immune to clock jumps).
+    public let monotonicNow: @Sendable () -> ContinuousClock.Instant
 
-    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil) {
+    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil, monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now }) {
+        self.monotonicNow = monotonicNow
         self.seat = seat
         self.failedAskDraft = seat.failedAskDraft.isEmpty
             ? nil : seat.failedAskDraft
@@ -3058,17 +3304,26 @@ public final class WebSeatSession {
     /// returns nil/unparseable, so diagnostics never report
     /// a stale snapshot as the current one.
     public private(set) var lastProbe: WebSeatProbe?
-    /// When the last probeLogin finished (epoch ms, 0 =
-    /// never) and how many polls it took; heartbeat/health
-    /// diagnostics report the age so a stale loggedIn
-    /// snapshot is visible.
-    public private(set) var lastProbeLoginAtMs: Int64 = 0
+    /// When the last probeLogin finished (monotonic
+    /// instant, nil = never) and how many polls it took;
+    /// heartbeat/health diagnostics report the age so a
+    /// stale loggedIn snapshot is visible.
+    public private(set) var lastProbeLoginAt:
+        ContinuousClock.Instant?
     public private(set) var lastProbeLoginPolls: Int = 0
+    /// Ms since the last probeLogin finished; -1 = never.
+    public func msSinceProbeLogin() -> Int {
+        WebSeatDiagPolicy.msSinceProbeLogin(
+            lastProbeLoginAt: lastProbeLoginAt,
+            now: monotonicNow())
+    }
     /// 352 Claude three-state verdict + reason code;
-    /// unknown merges over (never clears) a known state.
-    public private(set) var lastLoginState:
-        ClaudeLoginPolicy.State?
-    public private(set) var lastLoginStateAtMs: Int64 = 0
+    /// unknown merges over (never clears) a known state
+    /// inside the monotonic stale window.
+    private var loginStateTracker = ClaudeLoginStateTracker()
+    public var lastLoginState: ClaudeLoginPolicy.State? {
+        loginStateTracker.state
+    }
     public private(set) var lastLoginReasonCode: Int = -1
 
     /// Parse one probe return; nil/unparseable stays nil
@@ -3202,8 +3457,7 @@ public final class WebSeatSession {
         var polls = 0
         func finish(_ ok: Bool) -> Bool {
             lastProbeLoginPolls = polls
-            lastProbeLoginAtMs = Int64(
-                Date().timeIntervalSince1970 * 1000)
+            lastProbeLoginAt = monotonicNow()
             return ok
         }
         // Probe the CURRENT page only: never navigate away
@@ -3214,7 +3468,7 @@ public final class WebSeatSession {
         for _ in 0..<20 {
             try? await Task.sleep(nanoseconds:
                 unknownStreak > 0
-                    ? ClaudeLoginPolicy.unknownBackoffMs(
+                    ? ClaudeLoginPolicy.unknownBackoffNanoseconds(
                         unknownStreak: unknownStreak)
                     : 500_000_000)
             polls += 1
@@ -3240,16 +3494,8 @@ public final class WebSeatSession {
                 innerWidth: st?.innerWidth ?? 0,
                 innerHeight: st?.innerHeight ?? 0)
             lastLoginReasonCode = verdict.reason.rawValue
-            lastLoginState = ClaudeLoginPolicy.merge(
-                previous: lastLoginState, next: verdict.state,
-                previousAgeMs: lastLoginStateAtMs == 0
-                    ? Int64.max
-                    : Int64(Date().timeIntervalSince1970 * 1000)
-                        - lastLoginStateAtMs)
-            if verdict.state != .unknown {
-                lastLoginStateAtMs = Int64(
-                    Date().timeIntervalSince1970 * 1000)
-            }
+            loginStateTracker.record(
+                verdict, now: monotonicNow())
             switch verdict.state {
             case .loggedIn:
                 return finish(true)
@@ -3266,7 +3512,7 @@ public final class WebSeatSession {
                     if strongNegatives
                         >= ClaudeLoginPolicy
                             .strongNegativeEarlyStop {
-                        lastLoginState = .unknown
+                        loginStateTracker.markUnknown()
                         return finish(false)
                     }
                 } else {
@@ -3300,7 +3546,7 @@ public final class WebSeatSession {
         // split-view change, keyboard up): sample again after
         // 1.5 s before calling it a hard failure, so slow devices
         // are not falsely gated out (Claude review point).
-        if (st.href.hasPrefix("https://claude.ai") || st.href.hasPrefix("https://claude.com"))
+        if WebSeatHostPolicy.isClaudeSite(href: st.href)
             && !st.href.contains("app-unavailable-in-region")
             && !st.href.contains("/login")
             && (st.innerWidth <= 0 || st.innerHeight <= 0) {
@@ -3321,16 +3567,7 @@ public final class WebSeatSession {
             innerWidth: st.innerWidth,
             innerHeight: st.innerHeight)
         lastLoginReasonCode = verdict.reason.rawValue
-        lastLoginState = ClaudeLoginPolicy.merge(
-            previous: lastLoginState, next: verdict.state,
-            previousAgeMs: lastLoginStateAtMs == 0
-                ? Int64.max
-                : Int64(Date().timeIntervalSince1970 * 1000)
-                    - lastLoginStateAtMs)
-        if verdict.state != .unknown {
-            lastLoginStateAtMs = Int64(
-                Date().timeIntervalSince1970 * 1000)
-        }
+        loginStateTracker.record(verdict, now: monotonicNow())
         switch verdict.state {
         case .loggedOut: return .hardLogin
         case .unknown: return .soft
@@ -3844,33 +4081,85 @@ public final class WebSeatSession {
         var lastQlBlank = false
         var lastConfirmState = GeminiConfirmPolicy.State.submitting
         var lastConfirmFresh = false
-        func confirmPoll() async throws {
+        if resolved.providerId == "gemini" {
+            // 352 Gemini confirm/resend loop (extracted as
+            // GeminiConfirmLoop for fake-host tests): strong
+            // signal only, uncertain never resends, a fresh
+            // snapshot immediately before every resend can
+            // veto it, at most two resends (Enter, then send).
+            let outcome = try await GeminiConfirmLoop.run(
+                beforeUsers: beforeUsers,
+                fetchSnapshot: {
+                    GeminiConfirmLoop.parseSnapshot(
+                        await self.evalString(
+                            self.scripts.confirmFor(
+                                question: question,
+                                beforeUsers: beforeUsers)))
+                },
+                resend: { attempt in
+                    if attempt == 0 {
+                        _ = await self.evalString(
+                            self.scripts.sendEnter)
+                    } else {
+                        _ = await self.evalString(
+                            self.scripts.send)
+                    }
+                },
+                sleep: {
+                    if Task.isCancelled {
+                        throw CancellationError()
+                    }
+                    try? await Task.sleep(
+                        nanoseconds: 500_000_000)
+                })
+            confirmed = outcome.confirmed
+            lastConfirmState = outcome.state
+            lastConfirmFresh = outcome.lastFresh
+            if let snapshot = outcome.lastSnapshot {
+                lastComposerPresent = snapshot.composerPresent
+                lastComposerEmpty = snapshot.composerEmpty
+                lastUsers = snapshot.users
+                lastUserMatch = snapshot.userMatch
+                lastGenerating = snapshot.generating
+                lastQlBlank = snapshot.qlBlank
+            }
+            NSLog("WebSeatAsk: confirmLoop confirmed=%@ state=%d retries=%d users=%d beforeUsers=%d present=%@ empty=%@ userMatch=%@ generating=%@ fresh=%@",
+                  confirmed ? "true" : "false",
+                  lastConfirmState.rawValue, outcome.retries,
+                  lastUsers, beforeUsers,
+                  lastComposerPresent ? "true" : "false",
+                  lastComposerEmpty ? "true" : "false",
+                  lastUserMatch ? "true" : "false",
+                  lastGenerating ? "true" : "false",
+                  lastConfirmFresh ? "true" : "false")
+        } else {
+            // Non-Gemini seats keep the single confirm poll:
+            // user rows grew / path moved / composer cleared
+            // / blocks grew (WebSeatAskPolicy.confirmOk).
             var confirmPolls = 0
-            var emptySinceMs: Int64 = 0
-            let gemini = resolved.providerId == "gemini"
-            while confirmPolls < 12
-                || (gemini && confirmPolls < 24
-                    && lastConfirmState == .sentUncertain
-                    && (lastComposerEmpty
-                        || lastUsers > beforeUsers)) {
+            while confirmPolls < 12 {
                 if Task.isCancelled { throw CancellationError() }
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 confirmPolls += 1
                 guard let raw = await evalString(
                     scripts.confirmFor(
                         question: question,
-                        beforeUsers: beforeUsers))
-                else { lastConfirmFresh = false; continue }
-                guard let data = raw.data(using: .utf8),
-                      let obj = try? JSONSerialization.jsonObject(with: data),
+                        beforeUsers: beforeUsers)),
+                      let data = raw.data(using: .utf8),
+                      let obj = try? JSONSerialization
+                        .jsonObject(with: data),
                       let dict = obj as? [String: Any]
                 else { lastConfirmFresh = false; continue }
                 lastConfirmFresh = true
-                lastComposerPresent = dict["composerPresent"] as? Bool ?? false
-                lastComposerEmpty = dict["composerEmpty"] as? Bool ?? false
-                lastUsers = (dict["users"] as? NSNumber)?.intValue ?? 0
+                lastComposerPresent =
+                    dict["composerPresent"] as? Bool ?? false
+                lastComposerEmpty =
+                    dict["composerEmpty"] as? Bool ?? false
+                lastUsers =
+                    (dict["users"] as? NSNumber)?.intValue ?? 0
                 lastUserMatch = dict["userMatch"] as? Bool ?? false
-                lastGenerating = dict["generating"] as? Bool ?? false
+                lastGenerating =
+                    dict["generating"] as? Bool ?? false
                 lastQlBlank = dict["qlBlank"] as? Bool ?? false
                 NSLog("WebSeatAsk: confirmPoll polls=%d users=%d beforeUsers=%d present=%@ empty=%@ userMatch=%@ generating=%@",
                       confirmPolls, lastUsers, beforeUsers,
@@ -3882,117 +4171,18 @@ public final class WebSeatSession {
                 let pathChanged = target == "new"
                     && !beforePath.isEmpty && !path.isEmpty
                     && path != beforePath
-                if !gemini {
-                    if WebSeatAskPolicy.confirmOk(
-                        beforeBlocks: before.count,
-                        beforeUsers: beforeUsers,
-                        blocks: (dict["blocks"] as? NSNumber)?.intValue ?? 0,
-                        users: lastUsers,
-                        composerEmpty: lastComposerEmpty,
-                        pathChanged: pathChanged) {
-                        confirmed = true
-                        break
-                    }
-                    continue
-                }
-                let nowMs = Int64(
-                    Date().timeIntervalSince1970 * 1000)
-                if lastComposerPresent && lastComposerEmpty {
-                    if emptySinceMs == 0 { emptySinceMs = nowMs }
-                } else {
-                    emptySinceMs = 0
-                }
-                lastConfirmState = GeminiConfirmPolicy.decide(
-                    beforeUsers: beforeUsers, users: lastUsers,
-                    userMatch: lastUserMatch,
-                    generating: lastGenerating,
-                    composerPresent: lastComposerPresent,
-                    composerEmptyNorm: lastComposerEmpty,
-                    emptyStableMs: emptySinceMs == 0
-                        ? 0 : nowMs - emptySinceMs,
-                    pathChanged: pathChanged,
-                    blocksGrew: ((dict["blocks"] as? NSNumber)?
-                        .intValue ?? 0) > before.count,
-                    pollsExhausted: false)
-                if lastConfirmState == .sentConfirmed {
+                if WebSeatAskPolicy.confirmOk(
+                    beforeBlocks: before.count,
+                    beforeUsers: beforeUsers,
+                    blocks: (dict["blocks"] as? NSNumber)?
+                        .intValue ?? 0,
+                    users: lastUsers,
+                    composerEmpty: lastComposerEmpty,
+                    pathChanged: pathChanged) {
                     confirmed = true
                     break
                 }
             }
-            if resolved.providerId == "gemini" && !confirmed
-                && !lastConfirmFresh {
-                lastConfirmState = .sentUncertain
-            } else if resolved.providerId == "gemini" && !confirmed {
-                lastConfirmState = GeminiConfirmPolicy.decide(
-                    beforeUsers: beforeUsers, users: lastUsers,
-                    userMatch: lastUserMatch,
-                    generating: lastGenerating,
-                    composerPresent: lastComposerPresent,
-                    composerEmptyNorm: lastComposerEmpty,
-                    emptyStableMs: 0, pathChanged: false,
-                    blocksGrew: false, pollsExhausted: true)
-            }
-        }
-        try await confirmPoll()
-        // Gemini-only (346): evidence-free CONFIRM with the
-        // draft still present retries Enter, then send, each
-        // followed by a fresh confirm poll. Other seats keep
-        // the single-poll behaviour above.
-        var confirmRetries = 0
-        if GeminiConfirmPolicy.mayResend(lastConfirmState) {
-            let raw = await evalString(scripts.confirmFor(
-                question: question, beforeUsers: beforeUsers))
-            let dict = raw.flatMap { r -> [String: Any]? in
-                guard let data = r.data(using: .utf8),
-                      let obj = try? JSONSerialization
-                        .jsonObject(with: data)
-                else { return nil }
-                return obj as? [String: Any]
-            }
-            if let dict {
-                lastConfirmFresh = true
-                lastComposerPresent =
-                    dict["composerPresent"] as? Bool ?? false
-                lastComposerEmpty =
-                    dict["composerEmpty"] as? Bool ?? false
-                lastUsers =
-                    (dict["users"] as? NSNumber)?.intValue ?? 0
-                lastUserMatch = dict["userMatch"] as? Bool ?? false
-                lastGenerating =
-                    dict["generating"] as? Bool ?? false
-                lastConfirmState = GeminiConfirmPolicy.decide(
-                    beforeUsers: beforeUsers, users: lastUsers,
-                    userMatch: lastUserMatch,
-                    generating: lastGenerating,
-                    composerPresent: lastComposerPresent,
-                    composerEmptyNorm: lastComposerEmpty,
-                    emptyStableMs: 0, pathChanged: false,
-                    blocksGrew: false, pollsExhausted: true)
-                if lastConfirmState == .sentConfirmed {
-                    confirmed = true
-                }
-            } else {
-                lastConfirmFresh = false
-                lastConfirmState = .sentUncertain
-            }
-        }
-        while !confirmed
-            && GeminiConfirmPolicy.mayResend(lastConfirmState)
-            && WebSeatAskPolicy.geminiConfirmRetry(
-            providerId: resolved.providerId, confirmed: confirmed,
-            composerPresent: lastComposerPresent,
-            composerEmpty: lastComposerEmpty,
-            attempt: confirmRetries,
-            users: lastUsers, beforeUsers: beforeUsers,
-            userMatch: lastUserMatch,
-            generating: lastGenerating) {
-            if confirmRetries == 0 {
-                _ = await evalString(scripts.sendEnter)
-            } else {
-                _ = await evalString(scripts.send)
-            }
-            confirmRetries += 1
-            try await confirmPoll()
         }
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
