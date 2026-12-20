@@ -1323,6 +1323,76 @@ public enum WebSeatHealthPolicy {
     }
 }
 
+/// Pure diagnostic classification (351, mirror Android):
+/// counts and codes only, never the href/text itself.
+/// hrefClass: -1 no probe, 0 other, 1 Claude site, 2 login,
+/// 3 region-blocked, 4 blank.
+public enum WebSeatDiagPolicy {
+    public static func hrefClass(_ href: String?) -> Int {
+        guard let href else { return -1 }
+        if href.isEmpty || href == "about:blank" { return 4 }
+        if href.contains("app-unavailable-in-region") { return 3 }
+        if href.contains("/login") { return 2 }
+        if href.hasPrefix("https://claude.ai")
+            || href.hasPrefix("https://claude.com") { return 1 }
+        return 0
+    }
+
+    /// Ms since the last probeLogin finished; -1 = never ran.
+    /// Clamped to the diag count ceiling.
+    public static func msSinceProbeLogin(
+        lastProbeLoginAtMs: Int64, nowMs: Int64
+    ) -> Int {
+        if lastProbeLoginAtMs <= 0 { return -1 }
+        return Int(min(max(nowMs - lastProbeLoginAtMs, 0), 10_000_000))
+    }
+
+    /// Heartbeat diag rate limit: record only on state change
+    /// (the age count changes every beat and is not state).
+    public static func heartbeatShouldRecord(
+        previous: String?, state: String
+    ) -> Bool { previous != state }
+
+    /// Last send/enter return as a count code: 0 null/other,
+    /// 1 clicked, 2 no-send-btn, 3 no-composer, 4 enter.
+    public static func sendResultCode(_ result: String?) -> Int {
+        switch result {
+        case "clicked": return 1
+        case "no-send-btn": return 2
+        case "no-composer": return 3
+        case "enter": return 4
+        default: return 0
+        }
+    }
+
+    /// Parse a send/enter return: Gemini returns a JSON diag
+    /// object ({r, quill_reachable_before/after,
+    /// set_text_called, set_text_ok}); every other seat and
+    /// older driver packages return the plain result string.
+    public static func parseSendResult(
+        _ raw: String?
+    ) -> (result: String?, counts: [String: Int]) {
+        guard let raw, !raw.isEmpty else { return (nil, [:]) }
+        guard raw.hasPrefix("{"),
+              let data = raw.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else {
+            return (raw, [:])
+        }
+        func flag(_ key: String) -> Int {
+            (dict[key] as? Bool) == true ? 1 : 0
+        }
+        let counts = [
+            "quill_reachable_before": flag("quill_reachable_before"),
+            "quill_reachable_after": flag("quill_reachable_after"),
+            "set_text_called": flag("set_text_called"),
+            "set_text_ok": flag("set_text_ok"),
+        ]
+        let result = dict["r"] as? String
+        return ((result?.isEmpty == false) ? result : nil, counts)
+    }
+}
+
 /// Pending direct-DM outcomes keyed by message id. A generated
 /// reply AND a failure notice are both stored before posting,
 /// so a chunk post failing midway retries only the post (same
@@ -1854,7 +1924,6 @@ public enum ClaudeSeatScripts {
         composer && !href.contains("/login") && !href.contains("auth")
     }
 
-
     private static func jsonStringLiteral(_ value: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
         let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
@@ -2251,7 +2320,7 @@ public enum SiteSeatScripts {
         // Gemini-only Quill lookup (351, mirror Android):
         // instance may hang on .ql-container/ancestor/subtree.
         let geminiQuillJs = spec.gemini
-            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); if (!draft) return null; const quill = wcFindQuill(ce); if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { try { quill.setText(draft + '\\n', 'user'); } catch (e) {} } return quill; }; "
+            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); const diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (!draft) return diag; const quill = wcFindQuill(ce); diag.quill_reachable_before = !!quill; if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { diag.set_text_called = true; try { quill.setText(draft + '\\n', 'user'); diag.set_text_ok = true; } catch (e) {} } diag.quill_reachable_after = !!wcFindQuill(ce); return diag; }; "
             : ""
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
@@ -2270,10 +2339,10 @@ public enum SiteSeatScripts {
         // change event; Enter as keydown/keypress/keyup.
         // Every other seat keeps the original scripts.
         let sendScript = spec.gemini
-            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; wcGeminiResync(ce); ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; diag = wcGeminiResync(ce); ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } } const b = wcSendBtn(); var r = 'no-send-btn'; if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } diag.r = r; return JSON.stringify(diag); })()"
             : "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         let sendEnterScript = spec.gemini
-            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (!ce) return 'no-composer'; wcGeminiResync(ce); ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); return 'enter'; })()"
+            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (!ce) return JSON.stringify({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}); const diag = wcGeminiResync(ce); ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); diag.r = 'enter'; return JSON.stringify(diag); })()"
             : "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
@@ -2813,14 +2882,27 @@ public final class WebSeatSession {
         webView.resignFirstResponder()
     }
 
+    /// Last probe snapshot for health diagnostics (351).
+    /// Cleared at healthGate start and whenever a probe
+    /// returns nil/unparseable, so diagnostics never report
+    /// a stale snapshot as the current one.
     public private(set) var lastProbe: WebSeatProbe?
+    /// When the last probeLogin finished (epoch ms, 0 =
+    /// never) and how many polls it took; heartbeat/health
+    /// diagnostics report the age so a stale loggedIn
+    /// snapshot is visible.
+    public private(set) var lastProbeLoginAtMs: Int64 = 0
+    public private(set) var lastProbeLoginPolls: Int = 0
 
-    public func probe() async -> WebSeatProbe? {
-        guard let raw = await evalString(scripts.probe),
+    /// Parse one probe return; nil/unparseable stays nil
+    /// (the caller stores it as lastProbe, clearing any
+    /// stale snapshot instead of reporting it as current).
+    nonisolated public static func parseProbe(_ raw: String?) -> WebSeatProbe? {
+        guard let raw, !raw.isEmpty,
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
               let dict = obj as? [String: Any] else { return nil }
-        let parsed = WebSeatProbe(
+        return WebSeatProbe(
             href: dict["href"] as? String ?? "",
             composer: dict["composer"] as? Bool ?? false,
             messageCount: (dict["msgs"] as? NSNumber)?.intValue ?? 0,
@@ -2832,6 +2914,10 @@ public final class WebSeatSession {
             sendPresent: dict["sendPresent"] as? Bool,
             innerWidth: (dict["iw"] as? NSNumber)?.intValue ?? 0,
             innerHeight: (dict["ih"] as? NSNumber)?.intValue ?? 0)
+    }
+
+    public func probe() async -> WebSeatProbe? {
+        let parsed = Self.parseProbe(await evalString(scripts.probe))
         lastProbe = parsed
         return parsed
     }
@@ -2932,29 +3018,33 @@ public final class WebSeatSession {
 
     public func probeLogin() async -> Bool {
         await clearResidualDraft()
-        if !resolved.usesClaudeDriver {
-            // Probe the CURRENT page only: never navigate away
-            // from the user's conversation to check login state
-            // (GPT review P1).
-            for _ in 0..<20 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let st = await probe() else { continue }
-                if WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: st.href)
-                    && GenericSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
-                    return true
-                }
-            }
-            return false
+        var polls = 0
+        func finish(_ ok: Bool) -> Bool {
+            lastProbeLoginPolls = polls
+            lastProbeLoginAtMs = Int64(
+                Date().timeIntervalSince1970 * 1000)
+            return ok
         }
+        // Probe the CURRENT page only: never navigate away
+        // from the user's conversation to check login state
+        // (GPT review P1).
         for _ in 0..<20 {
             try? await Task.sleep(nanoseconds: 500_000_000)
+            polls += 1
             guard let st = await probe() else { continue }
-            if st.href.contains("/login") { return false }
-            if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
-                return true
+            if !resolved.usesClaudeDriver {
+                if WebSeatHostPolicy.isSameSite(homeURL: resolved.homeURL, href: st.href)
+                    && GenericSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
+                    return finish(true)
+                }
+            } else {
+                if st.href.contains("/login") { return finish(false) }
+                if ClaudeSeatScripts.probeLooksLoggedIn(href: st.href, composer: st.composer) {
+                    return finish(true)
+                }
             }
         }
-        return false
+        return finish(false)
     }
 
     public enum Health: Equatable, Sendable {
@@ -2969,6 +3059,9 @@ public final class WebSeatSession {
     /// briefly and re-checks; hard* = login page / region-blocked
     /// page / zero viewport — yield immediately.
     public func healthGate() async -> Health {
+        // B1: diagnostics after this gate must describe THIS
+        // gate's probe, never an older snapshot.
+        lastProbe = nil
         await clearResidualDraft()
         if !resolved.usesClaudeDriver { return await genericHealthGate() }
         guard var st = await probe() else { return .soft }
@@ -3447,12 +3540,42 @@ public final class WebSeatSession {
         setFailedAskDraft(question)
         // SEND
         var clicked = false
+        var sendTries = 0
+        var lastSendResult: String?
+        var lastSendCounts: [String: Int] = [:]
         for _ in 0..<10 {
             if Task.isCancelled { throw CancellationError() }
-            if await evalString(scripts.send) == "clicked" { clicked = true; break }
+            let parsed = WebSeatDiagPolicy.parseSendResult(
+                await evalString(scripts.send))
+            lastSendResult = parsed.result
+            if !parsed.counts.isEmpty { lastSendCounts = parsed.counts }
+            if lastSendResult == "clicked" { clicked = true; break }
+            sendTries += 1
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
-        if !clicked { _ = await evalString(scripts.sendEnter) }
+        if !clicked {
+            let parsed = WebSeatDiagPolicy.parseSendResult(
+                await evalString(scripts.sendEnter))
+            lastSendResult = parsed.result
+            if !parsed.counts.isEmpty { lastSendCounts = parsed.counts }
+        }
+        // SEND_RESULT mirror of Android: Gemini carries the
+        // resync before/after + setText + last return counts;
+        // other seats only tries/last result.
+        var sendDetail = "tries=\(sendTries)"
+            + " last_send_result="
+            + "\(WebSeatDiagPolicy.sendResultCode(lastSendResult))"
+        if resolved.providerId == "gemini" {
+            for key in ["quill_reachable_before",
+                        "quill_reachable_after",
+                        "set_text_called", "set_text_ok"] {
+                sendDetail += " \(key)=\(lastSendCounts[key] ?? 0)"
+            }
+        }
+        diag(phase: "SEND", event: "send_result",
+             status: clicked ? "OK" : "FAILED",
+             outcome: clicked ? "ok" : "fallback",
+             detail: sendDetail)
         // CONFIRM — user rows grew, the path moved to the new
         // conversation, the composer cleared, or new candidate
         // blocks appeared (WebSeatAskPolicy.confirmOk).

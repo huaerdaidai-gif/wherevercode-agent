@@ -611,6 +611,69 @@ object WebSeatHealthPolicy {
     }
 }
 
+/** Pure diagnostic classification (351, mirror iOS): counts and
+ * codes only, never the href/text itself. hrefClass: -1 no
+ * probe, 0 other, 1 Claude site, 2 login, 3 region-blocked,
+ * 4 blank. */
+object WebSeatDiagPolicy {
+    fun hrefClass(href: String?): Int = when {
+        href == null -> -1
+        href.isBlank() || href == "about:blank" -> 4
+        href.contains("app-unavailable-in-region") -> 3
+        href.contains("/login") -> 2
+        href.startsWith("https://claude.ai") ||
+            href.startsWith("https://claude.com") -> 1
+        else -> 0
+    }
+
+    /** Ms since the last probeLogin finished; -1 = never ran.
+     * Clamped to the diag count ceiling so an old snapshot
+     * cannot get the whole event rejected server-side. */
+    fun msSinceProbeLogin(lastProbeLoginAtMs: Long, nowMs: Long): Int =
+        if (lastProbeLoginAtMs <= 0L) -1
+        else (nowMs - lastProbeLoginAtMs).coerceIn(0L, 10_000_000L).toInt()
+
+    /** Heartbeat diag rate limit: record only on state change
+     * (the age count changes every beat and is not state). */
+    fun heartbeatShouldRecord(previous: String?, state: String): Boolean =
+        previous != state
+
+    /** Last send/enter return as a count code: 0 null/other,
+     * 1 clicked, 2 no-send-btn, 3 no-composer, 4 enter. */
+    fun sendResultCode(result: String?): Int = when (result) {
+        "clicked" -> 1
+        "no-send-btn" -> 2
+        "no-composer" -> 3
+        "enter" -> 4
+        else -> 0
+    }
+
+    /** Parse a send/enter return: Gemini returns a JSON diag
+     * object ({r, quill_reachable_before/after, set_text_called,
+     * set_text_ok}); every other seat and older driver packages
+     * return the plain result string. Returns result + counts. */
+    fun parseSendResult(raw: String?): Pair<String?, Map<String, Int>> {
+        if (raw.isNullOrBlank()) return null to emptyMap()
+        if (!raw.startsWith("{")) return raw to emptyMap()
+        val obj = try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            return raw to emptyMap()
+        }
+        val counts = mapOf(
+            "quill_reachable_before" to
+                if (obj.optBoolean("quill_reachable_before", false)) 1 else 0,
+            "quill_reachable_after" to
+                if (obj.optBoolean("quill_reachable_after", false)) 1 else 0,
+            "set_text_called" to
+                if (obj.optBoolean("set_text_called", false)) 1 else 0,
+            "set_text_ok" to
+                if (obj.optBoolean("set_text_ok", false)) 1 else 0,
+        )
+        return obj.optString("r", "").ifBlank { null } to counts
+    }
+}
+
 /** Pending direct-DM outcomes keyed by message id. A generated
  * reply AND a failure notice are both stored before posting,
  * so a chunk post failing midway retries only the post (same
@@ -1092,7 +1155,6 @@ object ClaudeSeatScripts {
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
         composer && !href.contains("/login") && !href.contains("auth")
-
 }
 
 // MARK: - 自助加站（公开版一期，与 iOS 同构）
@@ -2232,12 +2294,19 @@ object SiteSeatScripts {
                 "if (all[i].__quill) return all[i].__quill; } " +
                 "} catch (e) {} return null; }; " +
                 "const wcGeminiResync = ce => { const draft = wcText(ce); " +
-                "if (!draft) return null; const quill = wcFindQuill(ce); " +
+                "const diag = {quill_reachable_before: false, " +
+                "quill_reachable_after: false, set_text_called: false, " +
+                "set_text_ok: false}; if (!draft) return diag; " +
+                "const quill = wcFindQuill(ce); " +
+                "diag.quill_reachable_before = !!quill; " +
                 "if (quill && typeof quill.setText === 'function' && " +
                 "(typeof quill.getText !== 'function' || " +
                 "wcNorm(quill.getText()) !== draft)) { " +
-                "try { quill.setText(draft + '\\n', 'user'); } catch (e) {} } " +
-                "return quill; }; "
+                "diag.set_text_called = true; " +
+                "try { quill.setText(draft + '\\n', 'user'); " +
+                "diag.set_text_ok = true; } catch (e) {} } " +
+                "diag.quill_reachable_after = !!wcFindQuill(ce); " +
+                "return diag; }; "
         } else {
             ""
         }
@@ -2302,12 +2371,15 @@ object SiteSeatScripts {
         // Non-Gemini send keeps the previous click text.
         val send = if (spec.gemini) {
             "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
+                "var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; " +
                 "if (ce) { const host = ce.closest ? ce.closest('rich-textarea') : null; " +
-                "const draft = wcText(ce); wcGeminiResync(ce); " +
+                "const draft = wcText(ce); diag = wcGeminiResync(ce); " +
                 "ce.focus(); " +
                 "try { ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); } catch (e) {} " +
                 "if (host) { try { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} } } " +
-                "const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+                "const b = wcSendBtn(); var r = 'no-send-btn'; " +
+                "if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } " +
+                "diag.r = r; return JSON.stringify(diag); })()"
         } else {
             "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         }
@@ -2318,12 +2390,13 @@ object SiteSeatScripts {
         // the previous single-keydown text.
         val enter = if (spec.gemini) {
             "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
-                "if (!ce) return 'no-composer'; wcGeminiResync(ce); ce.focus(); " +
+                "if (!ce) return JSON.stringify({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}); " +
+                "const diag = wcGeminiResync(ce); ce.focus(); " +
                 "['keydown', 'keypress', 'keyup'].forEach(function (t) { " +
                 "var ev = new KeyboardEvent(t, {key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}); " +
                 "try { Object.defineProperty(ev, 'keyCode', {value: 13}); } catch (e) {} " +
                 "try { Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} " +
-                "ce.dispatchEvent(ev); }); return 'enter'; })()"
+                "ce.dispatchEvent(ev); }); diag.r = 'enter'; return JSON.stringify(diag); })()"
         } else {
             "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         }

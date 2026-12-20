@@ -191,6 +191,9 @@ public final class WebSeatEngine: ObservableObject {
     public private(set) var heartbeatTrackers: [String: SeatHeartbeatTracker] = [:]
     /// Last explicit heartbeat diagnostic per seat (never silent).
     @Published public private(set) var heartbeatDiagnostics: [String: String] = [:]
+    /// Last recorded heartbeat-diag state per seat: the diag
+    /// event fires only on state change, not every 15 s beat.
+    private var heartbeatDiagStates: [String: String] = [:]
     private var runtimes: [String: SeatRuntime] = [:]
     /// Diagnostic reporter: persistent queue + best-effort
     /// flush to agent_channel_seat_diagnostic (same fields /
@@ -378,7 +381,9 @@ public final class WebSeatEngine: ObservableObject {
             refreshStatus(seat)
             return
         }
-        let ok = await session(for: seat).probeLogin()
+        let session = session(for: seat)
+        let ok = await session.probeLogin()
+        diagProbeLogin(seat, session: session, ok: ok)
         if ok { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         if ok && !seat.verifiedLogin {
             var updated = seat
@@ -685,6 +690,7 @@ public final class WebSeatEngine: ObservableObject {
         heartbeatTasks.removeValue(forKey: seat.seatId)
         heartbeatTrackers.removeValue(forKey: seat.seatId)
         heartbeatDiagnostics.removeValue(forKey: seat.seatId)
+        heartbeatDiagStates.removeValue(forKey: seat.seatId)
         runtimes.removeValue(forKey: seat.seatId)
         sessions.removeValue(forKey: seat.seatId)
         statuses.removeValue(forKey: seat.seatId)
@@ -777,10 +783,10 @@ public final class WebSeatEngine: ObservableObject {
         session: WebSeatSession
     ) async {
         guard seat.requiresLiveVerification, let marks else { return }
-        // No probeLogin here: it navigates to the home page and
-        // polls for up to 10 s, which delayed the failure notice
-        // past the single-chat window. Health already proved
-        // login before ask; a reached send proves it too.
+        // No probeLogin here: it polls the current page for up
+        // to 10 s, which delayed the failure notice past the
+        // single-chat window. Health already proved login
+        // before ask; a reached send proves it too.
         let loggedIn = loggedInSeats.contains(seat.seatId) || marks.sendConfirmed
         mutateSeat(seat) { record in
             if loggedIn { record.verifiedLogin = true }
@@ -801,23 +807,48 @@ public final class WebSeatEngine: ObservableObject {
         let fresh = freshSeat(seat)
         let healthy = DirectDmPolicy.heartbeatHealthy(
             loggedIn: loggedInSeats.contains(seat.seatId))
+        let accepting = fresh.verificationReady && healthy
+        let msSinceProbeLogin = WebSeatDiagPolicy.msSinceProbeLogin(
+            lastProbeLoginAtMs: sessions[seat.seatId]?.lastProbeLoginAtMs ?? 0,
+            nowMs: Int64(Date().timeIntervalSince1970 * 1000))
         do {
             try await transport(for: seat).seatHeartbeat(
                 instance: seat.seatId, state: "online",
                 healthy: healthy,
-                accepting: fresh.verificationReady && healthy)
+                accepting: accepting)
+        } catch let error as CancellationError {
+            // Cancellation is not a heartbeat failure: no diag,
+            // never swallowed.
+            throw error
         } catch {
             if seat.effectiveProviderId.lowercased() == "claude" {
-                recordDiag(seat, phase: "HEALTH", event: "heartbeat",
-                    status: "FAILED", outcome: "heartbeat_failed",
-                    detail: "heartbeat_ok=0 healthy=\(healthy ? 1 : 0) healthy_source_snapshot=1 error=\(type(of: error))")
+                let state = "fail:\(healthy):\(accepting):\(type(of: error))"
+                if WebSeatDiagPolicy.heartbeatShouldRecord(
+                    previous: heartbeatDiagStates[seat.seatId],
+                    state: state) {
+                    heartbeatDiagStates[seat.seatId] = state
+                    recordDiag(seat, phase: "HEARTBEAT",
+                        event: "heartbeat_result",
+                        status: "FAILED", outcome: "fail",
+                        detail: "heartbeat_ok=0 healthy=\(healthy ? 1 : 0) healthy_source_snapshot=1 accepting=\(accepting ? 1 : 0) ms_since_probe_login=\(msSinceProbeLogin) error=\(type(of: error))")
+                }
             }
             throw error
         }
-        if !healthy && seat.effectiveProviderId.lowercased() == "claude" {
-            recordDiag(seat, phase: "HEALTH", event: "heartbeat",
-                status: "OK", outcome: "heartbeat_failed",
-                detail: "heartbeat_ok=1 healthy=0 healthy_source_snapshot=1 accepting=0")
+        if healthy {
+            // Recovered: next unhealthy/failing state records again.
+            heartbeatDiagStates.removeValue(forKey: seat.seatId)
+        } else if seat.effectiveProviderId.lowercased() == "claude" {
+            let state = "ok_unhealthy:\(accepting)"
+            if WebSeatDiagPolicy.heartbeatShouldRecord(
+                previous: heartbeatDiagStates[seat.seatId],
+                state: state) {
+                heartbeatDiagStates[seat.seatId] = state
+                recordDiag(seat, phase: "HEARTBEAT",
+                    event: "heartbeat_result",
+                    status: "OK", outcome: "ok",
+                    detail: "heartbeat_ok=1 healthy=0 healthy_source_snapshot=1 accepting=0 ms_since_probe_login=\(msSinceProbeLogin)")
+            }
         }
         // Recovered: a stale failure diagnostic must not linger.
         heartbeatDiagnostics.removeValue(forKey: seat.seatId)
@@ -886,6 +917,20 @@ public final class WebSeatEngine: ObservableObject {
             store.loadToken(seatId: seat.seatId)
         })
         return ChannelTransport(client: client)
+    }
+
+    /// HEALTH event at probeLogin end (runSeat start +
+    /// refreshLogin): result, poll count and the last probe
+    /// snapshot class, so a stale loggedIn snapshot behind a
+    /// healthy=false heartbeat is provable from diagnostics.
+    private func diagProbeLogin(
+        _ seat: WebSeatRecord, session: WebSeatSession, ok: Bool
+    ) {
+        let st = session.lastProbe
+        recordDiag(seat, phase: "HEALTH", event: "health",
+            status: ok ? "OK" : "FAILED",
+            outcome: ok ? "probe_login_ok" : "probe_login_fail",
+            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0)")
     }
 
     /// Record one engine-level diagnostic event (claim /
@@ -1039,7 +1084,9 @@ public final class WebSeatEngine: ObservableObject {
             pollFailures = 1
             retryAfterMs = initialDiscover.retryAfterMs
         }
-        let loggedIn = await session(for: seat).probeLogin()
+        let loginSession = session(for: seat)
+        let loggedIn = await loginSession.probeLogin()
+        diagProbeLogin(seat, session: loginSession, ok: loggedIn)
         if loggedIn { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         // An unverified seat (generic or dedicated) registers as
         // not-accepting: it observes only, until the live
@@ -1339,22 +1386,13 @@ public final class WebSeatEngine: ObservableObject {
         if seat.effectiveProviderId.lowercased() == "claude" {
             // 351 diagnosis only, no behaviour change.
             let st = seatSession.lastProbe
-            let hrefClass: Int
-            if let st {
-                if st.href.isEmpty || st.href == "about:blank" { hrefClass = 4 }
-                else if st.href.contains("app-unavailable-in-region") { hrefClass = 3 }
-                else if st.href.contains("/login") { hrefClass = 2 }
-                else if st.href.hasPrefix("https://claude.ai")
-                    || st.href.hasPrefix("https://claude.com") { hrefClass = 1 }
-                else { hrefClass = 0 }
-            } else { hrefClass = -1 }
             recordDiag(seat, channelId: channelId,
                 messageId: message.id, phase: "HEALTH",
                 event: "health",
                 status: health == .ok ? "OK" : "FAILED",
                 outcome: health == .ok ? "health_ok"
                     : (health == .hardLogin ? "health_hard_login" : "health_soft"),
-                detail: "href_class=\(hrefClass) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1")
+                detail: "probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1")
         }
         if health != .ok {
             if health == .soft {

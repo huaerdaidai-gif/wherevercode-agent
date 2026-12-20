@@ -190,7 +190,12 @@ class WebSeatFourSeats346RhinoTest {
                 return e.type; })})
             """.trimIndent(),
         )
-        assertEquals("clicked", out.getString("r"))
+        val sendDiag = inner(out)
+        assertEquals("clicked", sendDiag.getString("r"))
+        assertTrue(sendDiag.getBoolean("quill_reachable_before"))
+        assertTrue(sendDiag.getBoolean("quill_reachable_after"))
+        assertTrue(sendDiag.getBoolean("set_text_called"))
+        assertTrue(sendDiag.getBoolean("set_text_ok"))
         assertEquals(1, out.getInt("clicks"))
         val setCalls = out.getJSONArray("setCalls")
         assertEquals(1, setCalls.length())
@@ -223,7 +228,7 @@ class WebSeatFourSeats346RhinoTest {
               })})
             """.trimIndent(),
         )
-        assertEquals("enter", out.getString("r"))
+        assertEquals("enter", inner(out).getString("r"))
         val events = out.getJSONArray("events")
         assertEquals(3, events.length())
         assertEquals(
@@ -285,7 +290,8 @@ class WebSeatFourSeats346RhinoTest {
                   ':' + (e.data || ''); })})
             """.trimIndent(),
         )
-        assertEquals("clicked", out.getString("r"))
+        assertEquals("clicked", inner(out).getString("r"))
+        assertTrue(inner(out).getBoolean("set_text_called"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(1, out.getJSONArray("setCalls").length())
         assertEquals(
@@ -320,7 +326,8 @@ class WebSeatFourSeats346RhinoTest {
                 return e.type; })})
             """.trimIndent(),
         )
-        assertEquals("enter", out.getString("r"))
+        assertEquals("enter", inner(out).getString("r"))
+        assertTrue(inner(out).getBoolean("set_text_called"))
         assertEquals(
             "quill-set",
             out.getJSONArray("events").getString(0),
@@ -347,7 +354,11 @@ class WebSeatFourSeats346RhinoTest {
             SiteSeatScripts.scriptSet("gemini").send,
             "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
         )
-        assertEquals("no-send-btn", out.getString("r"))
+        val noQuillDiag = inner(out)
+        assertEquals("no-send-btn", noQuillDiag.getString("r"))
+        assertFalse(noQuillDiag.getBoolean("quill_reachable_before"))
+        assertFalse(noQuillDiag.getBoolean("quill_reachable_after"))
+        assertFalse(noQuillDiag.getBoolean("set_text_called"))
         assertEquals(0, out.getInt("clicks"))
         // Non-leak: GPT/Doubao/Grok send has no Quill code.
         for (provider in listOf("gpt", "doubao", "grok")) {
@@ -358,6 +369,179 @@ class WebSeatFourSeats346RhinoTest {
                 SiteSeatScripts.scriptSet(provider).sendEnter
                     .contains("__quill"))
         }
+    }
+
+    @Test
+    fun geminiAlreadySyncedQuillDoesNotSetText() {
+        // 351: model already equals the DOM draft -> resync
+        // must not call setText (it would reset selection /
+        // re-render), and the diag says so.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var host = el('rich-textarea', {}, [ce]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            var quill = {text: '草稿问题\\n', setCalls: [],
+              getText: function () { return this.text; },
+              setText: function (t, src) {
+                this.setCalls.push(t); this.text = t;
+              }};
+            ce.__quill = quill;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            """
+            JSON.stringify({r: __r, clicks: btn.clicked || 0,
+              setCalls: quill.setCalls})
+            """.trimIndent(),
+        )
+        val diag = inner(out)
+        assertEquals("clicked", diag.getString("r"))
+        assertTrue(diag.getBoolean("quill_reachable_before"))
+        assertTrue(diag.getBoolean("quill_reachable_after"))
+        assertFalse(diag.getBoolean("set_text_called"))
+        assertFalse(diag.getBoolean("set_text_ok"))
+        assertEquals(0, out.getJSONArray("setCalls").length())
+        assertEquals(1, out.getInt("clicks"))
+    }
+
+    @Test
+    fun geminiQuillOnHostSubtreeSiblingResyncs() {
+        // 351: __quill hangs on a rich-textarea subtree node
+        // that is neither ce nor its ancestor.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var wrap = el('div', {'class': 'wrap'}, [ce]);
+            var holder = el('div', {'class': 'ql-holder'}, []);
+            var host = el('rich-textarea', {}, [wrap, holder]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.disabled = true;
+            var quill = {text: '', setCalls: [],
+              getText: function () { return this.text; },
+              setText: function (t, src) {
+                this.setCalls.push(t + '|' + src);
+                this.text = t; btn.disabled = false;
+              }};
+            holder.__quill = quill;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            """
+            JSON.stringify({r: __r, clicks: btn.clicked || 0,
+              setCalls: quill.setCalls})
+            """.trimIndent(),
+        )
+        val diag = inner(out)
+        assertEquals("clicked", diag.getString("r"))
+        assertTrue(diag.getBoolean("quill_reachable_before"))
+        assertTrue(diag.getBoolean("set_text_called"))
+        assertTrue(diag.getBoolean("set_text_ok"))
+        assertEquals(1, out.getJSONArray("setCalls").length())
+        assertEquals(1, out.getInt("clicks"))
+    }
+
+    @Test
+    fun geminiInsertReportsQuillDiag() {
+        // 351 insert diag: quill_reachable/quill_len/sendReady
+        // ride the TYPE result so the next round can tell a
+        // Quill-unreachable insert from a disabled send.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor ql-blank',
+               'contenteditable': 'true'}, []);
+            var container = el('div',
+              {'class': 'ql-container'}, [ce]);
+            var host = el('rich-textarea', {}, [container]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.disabled = true;
+            var quill = {text: '', setCalls: [],
+              getText: function () { return this.text; },
+              setText: function (t, src) {
+                this.setCalls.push(t + '|' + src);
+                this.text = t;
+                ce.children = [{nodeValue: '插入问题',
+                  parentElement: ce}];
+                ce.attrs['class'] = 'ql-editor';
+                btn.disabled = false;
+              },
+              setSelection: function () {}};
+            container.__quill = quill;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").insert("插入问题"),
+            """
+            JSON.stringify({r: __r, setCalls: quill.setCalls})
+            """.trimIndent(),
+        )
+        val ins = inner(out)
+        assertTrue(ins.getBoolean("ok"))
+        assertTrue(ins.getBoolean("exact"))
+        assertTrue(ins.getBoolean("editorOk"))
+        assertTrue(ins.getBoolean("sendReady"))
+        assertTrue(ins.getBoolean("quill_reachable"))
+        assertEquals(4, ins.getInt("quill_len"))
+        assertEquals(1, out.getJSONArray("setCalls").length())
+    }
+
+    @Test
+    fun diagPolicyHrefClassLastProbeAndHeartbeat() {
+        // hrefClass: every class, null probe is -1 (never the
+        // previous snapshot's class).
+        assertEquals(-1, WebSeatDiagPolicy.hrefClass(null))
+        assertEquals(4, WebSeatDiagPolicy.hrefClass(""))
+        assertEquals(4, WebSeatDiagPolicy.hrefClass("about:blank"))
+        assertEquals(3, WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai/app-unavailable-in-region"))
+        assertEquals(2, WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai/login"))
+        assertEquals(1, WebSeatDiagPolicy.hrefClass(
+            "https://claude.ai/new"))
+        assertEquals(1, WebSeatDiagPolicy.hrefClass(
+            "https://claude.com/chat/x"))
+        assertEquals(0, WebSeatDiagPolicy.hrefClass(
+            "https://example.com/"))
+        // lastProbe parse: null/unparseable clears, valid keeps
+        // anyComposer apart from usable composer.
+        assertEquals(null, WebSeatSession.parseProbe(null))
+        assertEquals(null, WebSeatSession.parseProbe("not-json"))
+        val parsed = WebSeatSession.parseProbe(
+            "{\"href\":\"https://claude.ai/new\"," +
+                "\"composer\":false,\"anyComposer\":true," +
+                "\"visComposer\":false,\"iw\":0,\"ih\":0}")
+        assertEquals(false, parsed?.composer)
+        assertEquals(true, parsed?.anyComposer)
+        // Heartbeat diag: state change only; age -1 = never.
+        assertTrue(WebSeatDiagPolicy.heartbeatShouldRecord(
+            null, "ok_unhealthy:false"))
+        assertFalse(WebSeatDiagPolicy.heartbeatShouldRecord(
+            "ok_unhealthy:false", "ok_unhealthy:false"))
+        assertTrue(WebSeatDiagPolicy.heartbeatShouldRecord(
+            "ok_unhealthy:false", "fail:false:false:io_exception"))
+        assertEquals(-1, WebSeatDiagPolicy.msSinceProbeLogin(0L, 1000L))
+        assertEquals(500, WebSeatDiagPolicy.msSinceProbeLogin(500L, 1000L))
+        // Send result parse: Gemini JSON, plain legacy, null.
+        val gem = WebSeatDiagPolicy.parseSendResult(
+            "{\"r\":\"clicked\",\"quill_reachable_before\":true," +
+                "\"quill_reachable_after\":true," +
+                "\"set_text_called\":true,\"set_text_ok\":false}")
+        assertEquals("clicked", gem.first)
+        assertEquals(1, gem.second["quill_reachable_before"])
+        assertEquals(0, gem.second["set_text_ok"])
+        assertEquals("clicked",
+            WebSeatDiagPolicy.parseSendResult("clicked").first)
+        assertEquals(null, WebSeatDiagPolicy.parseSendResult(null).first)
+        assertEquals(1, WebSeatDiagPolicy.sendResultCode("clicked"))
+        assertEquals(2, WebSeatDiagPolicy.sendResultCode("no-send-btn"))
+        assertEquals(0, WebSeatDiagPolicy.sendResultCode(null))
     }
 
     @Test
@@ -602,6 +786,7 @@ class WebSeatFourSeats346RhinoTest {
               return out;
             }
             function matchPart(e, part) {
+              if (part === '*') return true;
               var rest = part;
               var m = rest.match(/^[a-zA-Z][\w-]*/);
               if (m) {
