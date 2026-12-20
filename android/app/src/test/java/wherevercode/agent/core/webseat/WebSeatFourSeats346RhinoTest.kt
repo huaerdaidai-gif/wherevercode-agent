@@ -384,7 +384,7 @@ class WebSeatFourSeats346RhinoTest {
             var host = el('rich-textarea', {}, [ce]);
             var btn = el('button',
               {'aria-label': 'Send message'}, []);
-            var quill = {text: '草稿问题\\n', setCalls: [],
+            var quill = {text: '草稿问题\n', setCalls: [],
               getText: function () { return this.text; },
               setText: function (t, src) {
                 this.setCalls.push(t); this.text = t;
