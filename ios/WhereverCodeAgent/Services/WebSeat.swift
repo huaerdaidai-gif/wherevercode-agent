@@ -1854,6 +1854,24 @@ public enum ClaudeSeatScripts {
         composer && !href.contains("/login") && !href.contains("auth")
     }
 
+    /// Claude-only health verdict (351 screen-off, mirror of
+    /// Android): usable composer on claude.ai/com is logged-in
+    /// evidence even at zero viewport; no composer is soft;
+    /// login/region stay hard. Generic policy unchanged.
+    public static func healthVerdict(
+        href: String, composer: Bool,
+        innerWidth: Int, innerHeight: Int
+    ) -> WebSeatHealthPolicy.Health {
+        if href.contains("app-unavailable-in-region") { return .hardBlocked }
+        if href.contains("/login") { return .hardLogin }
+        let claudePage = href.hasPrefix("https://claude.ai")
+            || href.hasPrefix("https://claude.com")
+        if !claudePage { return .soft }
+        if composer { return .ok }
+        _ = innerWidth; _ = innerHeight
+        return .soft
+    }
+
     private static func jsonStringLiteral(_ value: String) -> String {
         let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
         let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
@@ -2247,14 +2265,20 @@ public enum SiteSeatScripts {
         const wcGenerating = () => wcGeneratingSr && Array.from(document.querySelectorAll('.sr-only, .visually-hidden, [aria-live], [role="status"]')).some(el => { const t = (el.textContent || '').trim(); return t.length > 0 && t.length <= 80 && /(ChatGPT.*(正在回应|正在生成|思考中)|ChatGPT is (responding|generating|thinking))/i.test(t); }); \
         const wcStop = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)) || wcGenerating();
         """
+        // Gemini-only Quill lookup (351, mirror Android):
+        // instance may hang on .ql-container/ancestor/subtree.
+        let geminiQuillJs = spec.gemini
+            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); if (!draft) return null; const quill = wcFindQuill(ce); if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { try { quill.setText(draft + '\\n', 'user'); } catch (e) {} } return quill; }; "
+            : ""
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
-        const quill = ce.__quill || (host && host.__quill); \
+        const quill = wcFindQuill(ce); \
+        const quillReachable = !!quill; const quillLen = quill && typeof quill.getText === 'function' ? wcNorm(quill.getText()).length : -1; \
         const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q); \
         const editorOk = !ce.classList.contains('ql-blank') && quillOk;
-        """ : "const editorOk = true;"
+        """ : "const editorOk = true; const quillReachable = false; const quillLen = -1;"
         let geminiInsert = spec.gemini ? """
-        try { const host0 = ce.closest('rich-textarea'); const quill0 = ce.__quill || (host0 && host0.__quill); if (quill0 && typeof quill0.setText === 'function') { quill0.setText(q + '\\n', 'user'); if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user'); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } } catch (e) {}
+        try { const host0 = ce.closest('rich-textarea'); const quill0 = wcFindQuill(ce); if (quill0 && typeof quill0.setText === 'function') { quill0.setText(q + '\\n', 'user'); if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user'); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); if (host0) { host0.dispatchEvent(new Event('input', {bubbles: true})); host0.dispatchEvent(new Event('change', {bubbles: true})); } } } catch (e) {}
         """ : ""
         let confirmCe = spec.confirmAnyComposer
             ? "wcComposer() || wcAnyComposer()" : "wcComposer()"
@@ -2263,16 +2287,16 @@ public enum SiteSeatScripts {
         // change event; Enter as keydown/keypress/keyup.
         // Every other seat keeps the original scripts.
         let sendScript = spec.gemini
-            ? "(() => { \(pre) const ce = wcComposer() || wcAnyComposer(); if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; const quill = ce.__quill || (host && host.__quill); if (draft.length > 0 && quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { try { quill.setText(wcText(ce) + '\\n', 'user'); } catch (e) {} } ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) host.dispatchEvent(new Event('change', {bubbles: true})); } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; wcGeminiResync(ce); ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
             : "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         let sendEnterScript = spec.gemini
-            ? "(() => { \(pre) const ce = wcComposer() || wcAnyComposer(); if (!ce) return 'no-composer'; ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); return 'enter'; })()"
+            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (!ce) return 'no-composer'; wcGeminiResync(ce); ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); return 'enter'; })()"
             : "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
             insertTemplate: """
-            (() => { \(pre) const ce = wcComposer(); \
+            (() => { \(pre) \(geminiQuillJs) const ce = wcComposer(); \
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
             const q = __WC_QUESTION_JSON__; ce.focus(); \
             const exact = () => wcText(ce) === wcNorm(q); \
@@ -2290,7 +2314,7 @@ public enum SiteSeatScripts {
             const btn = wcSendBtn(); \
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'; \
             const ok = exact() && editorOk; \
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, actual: wcText(ce).length, diag: wcDiag()}); })()
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, diag: wcDiag()}); })()
             """,
             send: sendScript,
             sendEnter: sendEnterScript,
@@ -2971,13 +2995,14 @@ public final class WebSeatSession {
             guard let again = await probe() else { return .soft }
             st = again
         }
-        let href = st.href
-        if href.contains("app-unavailable-in-region") { return .hardBlocked }
-        if href.contains("/login") { return .hardLogin }
-        if href.hasPrefix("https://claude.ai") || href.hasPrefix("https://claude.com") {
-            return (st.innerWidth <= 0 || st.innerHeight <= 0) ? .hardBlocked : .ok
+        switch ClaudeSeatScripts.healthVerdict(
+            href: st.href, composer: st.composer,
+            innerWidth: st.innerWidth, innerHeight: st.innerHeight) {
+        case .ok: return .ok
+        case .hardLogin: return .hardLogin
+        case .hardBlocked: return .hardBlocked
+        case .soft: return .soft
         }
-        return .soft
     }
 
     /// Health gate for a generic-driver seat: same host as the

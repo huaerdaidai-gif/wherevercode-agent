@@ -387,6 +387,21 @@ final class WebSeatTests: XCTestCase {
             c("https://chatgpt.com/", composer: false, vis: false), .soft)
         XCTAssertEqual(c("https://chatgpt.com/", w: 0, h: 0), .hardBlocked)
         XCTAssertEqual(c("https://example.com/", same: false), .soft)
+        // 351 Claude-only: zero viewport + composer = ok;
+        // negatives soft/hard; generic above unchanged.
+        XCTAssertEqual(ClaudeSeatScripts.healthVerdict(
+            href: "https://claude.ai/new", composer: true,
+            innerWidth: 0, innerHeight: 0), .ok)
+        XCTAssertEqual(ClaudeSeatScripts.healthVerdict(
+            href: "https://claude.ai/new", composer: false,
+            innerWidth: 0, innerHeight: 0), .soft)
+        XCTAssertEqual(ClaudeSeatScripts.healthVerdict(
+            href: "https://claude.ai/login", composer: true,
+            innerWidth: 0, innerHeight: 0), .hardLogin)
+        XCTAssertEqual(ClaudeSeatScripts.healthVerdict(
+            href: "https://claude.ai/app-unavailable-in-region",
+            composer: true, innerWidth: 0, innerHeight: 0),
+            .hardBlocked)
         // Site probes report send presence; generic does not.
         XCTAssertTrue(
             WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
@@ -1455,7 +1470,12 @@ final class WebSeatTests: XCTestCase {
             XCTAssertTrue(set.confirm.contains(
                 "const ce = wcComposer() || wcAnyComposer();"))
         }
-        XCTAssertTrue(gemini.send.contains("quill.setText(wcText(ce)"))
+        XCTAssertTrue(gemini.send.contains("wcGeminiResync(ce)"))
+        XCTAssertTrue(gemini.send.contains("wcFindQuill"))
+        XCTAssertTrue(gemini.sendEnter.contains("wcGeminiResync(ce)"))
+        XCTAssertFalse(grok.send.contains("__quill"))
+        XCTAssertFalse(SiteSeatScripts.scriptSet(providerId: "gpt").send.contains("__quill"))
+        XCTAssertFalse(SiteSeatScripts.scriptSet(providerId: "doubao").send.contains("__quill"))
         XCTAssertTrue(gemini.send.contains("closest('rich-textarea')"))
         XCTAssertTrue(gemini.send.contains("new Event('change'"))
         XCTAssertTrue(gemini.sendEnter.contains("'keypress'"))

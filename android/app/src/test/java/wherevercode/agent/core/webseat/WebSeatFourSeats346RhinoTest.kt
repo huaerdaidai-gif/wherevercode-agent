@@ -247,6 +247,116 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun geminiQuillOnContainerAncestorResyncsAndClicks() {
+        // 351: __quill only on .ql-container ancestor; button
+        // disabled until setText (350 shape: tries=10).
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var container = el('div',
+              {'class': 'ql-container'}, [ce]);
+            var host = el('rich-textarea', {}, [container]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            btn.disabled = true;
+            var quill = {text: '', setCalls: [],
+              getText: function () { return this.text; },
+              setText: function (t, src) {
+                this.setCalls.push(t + '|' + src);
+                this.text = t; btn.disabled = false;
+              }};
+            container.__quill = quill;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            """
+            JSON.stringify({r: __r, clicks: btn.clicked || 0,
+              setCalls: quill.setCalls,
+              ceEvents: ce.events.map(function (e) {
+                return e.type + ':' + (e.inputType || '') +
+                  ':' + (e.data || ''); })})
+            """.trimIndent(),
+        )
+        assertEquals("clicked", out.getString("r"))
+        assertEquals(1, out.getInt("clicks"))
+        assertEquals(1, out.getJSONArray("setCalls").length())
+        assertEquals(
+            "input:insertText:草稿问题",
+            out.getJSONArray("ceEvents").getString(0),
+        )
+    }
+
+    @Test
+    fun geminiEnterResyncsQuillBeforeKeys() {
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var container = el('div',
+              {'class': 'ql-container'}, [ce]);
+            var host = el('rich-textarea', {}, [container]);
+            var quill = {text: '', setCalls: [],
+              getText: function () { return this.text; },
+              setText: function (t, src) {
+                this.setCalls.push(t);
+                ce.events.push({type: 'quill-set'});
+              }};
+            container.__quill = quill;
+            document.body = el('body', {}, [host]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").sendEnter,
+            """
+            JSON.stringify({r: __r,
+              events: ce.events.map(function (e) {
+                return e.type; })})
+            """.trimIndent(),
+        )
+        assertEquals("enter", out.getString("r"))
+        assertEquals(
+            "quill-set",
+            out.getJSONArray("events").getString(0),
+        )
+        assertEquals(
+            "keydown",
+            out.getJSONArray("events").getString(1),
+        )
+    }
+
+    @Test
+    fun geminiNoQuillDisabledButtonNeverForceClicked() {
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var host = el('rich-textarea', {}, [ce]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.disabled = true;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
+        )
+        assertEquals("no-send-btn", out.getString("r"))
+        assertEquals(0, out.getInt("clicks"))
+        // Non-leak: GPT/Doubao/Grok send has no Quill code.
+        for (provider in listOf("gpt", "doubao", "grok")) {
+            assertFalse(
+                SiteSeatScripts.scriptSet(provider).send
+                    .contains("__quill"))
+            assertFalse(
+                SiteSeatScripts.scriptSet(provider).sendEnter
+                    .contains("__quill"))
+        }
+    }
+
+    @Test
     fun geminiConfirmRetryPolicy() {
         fun retry(
             provider: String = "gemini",

@@ -528,17 +528,14 @@ class WebSeatSession(
             delay(1500)
             st = probe() ?: return Health.SOFT
         }
-        val href = st.href
-        return when {
-            href.contains("app-unavailable-in-region") -> Health.HARD_BLOCKED
-            href.contains("/login") -> Health.HARD_LOGIN
-            href.startsWith("https://claude.ai") || href.startsWith("https://claude.com") ->
-                if (st.innerWidth <= 0 || st.innerHeight <= 0) {
-                    Health.HARD_BLOCKED
-                } else {
-                    Health.OK
-                }
-            else -> Health.SOFT
+        // 351: Claude composer evidence beats zero viewport
+        // screen-off (ClaudeSeatScripts.healthVerdict).
+        return when (ClaudeSeatScripts.healthVerdict(
+            st.href, st.composer, st.innerWidth, st.innerHeight)) {
+            WebSeatHealthPolicy.Health.OK -> Health.OK
+            WebSeatHealthPolicy.Health.HARD_LOGIN -> Health.HARD_LOGIN
+            WebSeatHealthPolicy.Health.HARD_BLOCKED -> Health.HARD_BLOCKED
+            WebSeatHealthPolicy.Health.SOFT -> Health.SOFT
         }
     }
 
@@ -842,6 +839,14 @@ class WebSeatSession(
                     "question_chars" to question.length,
                 ),
             )
+                } else {
+                    mapOf(
+                        "typed_chars" to ins.optInt("typed", 0),
+                        "composer_len" to ins.optInt("composer_len", -1),
+                        "question_chars" to question.length,
+                    )
+                },
+            )
 
             // SEND：轮询等发送按钮出现且可用再点（按钮要在编辑器
             // 状态被页面接受后才亮）；实在没有按钮，用原生真实
@@ -1144,12 +1149,22 @@ class WebSeatSession(
             }
             diagTerminal(
                 WebSeatDiagEventType.TYPE_RESULT, "ok",
-                mapOf(
-                    "typed_chars" to ins.optInt("typed", 0),
-                    "composer_len" to ins.optInt("composer_len", -1),
-                    "question_chars" to question.length,
-                ),
-            )
+                if (resolved.providerId == "gemini") {
+                    // 351: distinguish send missing/disabled/
+                    // Quill-unreachable on the next probe;
+                    // other seats' counts unchanged.
+                    mapOf(
+                        "typed_chars" to ins.optInt("typed", 0),
+                        "composer_len" to ins.optInt("composer_len", -1),
+                        "question_chars" to question.length,
+                        "send_ready" to
+                            if (ins.optBoolean("sendReady", false)) 1 else 0,
+                        "send_count" to
+                            (ins.optJSONObject("diag")?.optInt("send", -1) ?: -1),
+                        "quill_reachable" to
+                            if (ins.optBoolean("quill_reachable", false)) 1 else 0,
+                        "quill_len" to ins.optInt("quill_len", -1),
+                    )
 
             markPhase("SEND")
             var clicked = false
@@ -3133,6 +3148,14 @@ class WebSeatEngine(
             return true
         }
 
+        // 351 Claude-only: health OK is fresh logged-in
+        // evidence; refresh the heartbeat snapshot before
+        // claim or the server duty gate reads the stale
+        // healthy=false snapshot and returns duty_offline.
+        if (seat.effectiveProviderId.lowercase() == "claude") {
+            loggedInSeats.add(seat.seatId)
+            runCatching { beatOnce(seat) }
+        }
         // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
         var claim = try {
             claimWithDiag(seat, transport, channelId, message.id, instance)

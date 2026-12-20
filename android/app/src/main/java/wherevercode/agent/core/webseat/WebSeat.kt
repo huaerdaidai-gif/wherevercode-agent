@@ -1092,6 +1092,33 @@ object ClaudeSeatScripts {
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
         composer && !href.contains("/login") && !href.contains("auth")
+
+    /** Claude-only health verdict (351 screen-off): a usable
+     * composer on a claude.ai/com page is positive logged-in
+     * evidence even when the screen-off WebView reports a
+     * zero viewport; viewport size alone must not hard-block
+     * Claude. No composer stays SOFT (page may still load),
+     * login/region pages stay hard. Generic seats keep
+     * WebSeatHealthPolicy unchanged. */
+    fun healthVerdict(
+        href: String,
+        composer: Boolean,
+        innerWidth: Int,
+        innerHeight: Int,
+    ): WebSeatHealthPolicy.Health {
+        if (href.contains("app-unavailable-in-region")) {
+            return WebSeatHealthPolicy.Health.HARD_BLOCKED
+        }
+        if (href.contains("/login")) {
+            return WebSeatHealthPolicy.Health.HARD_LOGIN
+        }
+        val claudePage = href.startsWith("https://claude.ai") ||
+            href.startsWith("https://claude.com")
+        if (!claudePage) return WebSeatHealthPolicy.Health.SOFT
+        if (composer) return WebSeatHealthPolicy.Health.OK
+        // No composer yet (any viewport): transient, retry.
+        return WebSeatHealthPolicy.Health.SOFT
+    }
 }
 
 // MARK: - 自助加站（公开版一期，与 iOS 同构）
@@ -2216,26 +2243,53 @@ object SiteSeatScripts {
         val pre = prelude(spec)
         val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"
+        // Gemini-only Quill lookup (351 screen-off): the
+        // instance may hang on .ql-container or another
+        // ancestor/subtree node, not ce/rich-textarea; the
+        // narrow lookup left DOM text the model never saw,
+        // so send stayed missing/disabled (350 tries=10).
+        val geminiQuillJs = if (spec.gemini) {
+            "const wcFindQuill = ce => { try { var n = ce; " +
+                "while (n) { if (n.__quill) return n.__quill; " +
+                "n = n.parentElement; } " +
+                "var host = ce.closest ? ce.closest('rich-textarea') : null; " +
+                "if (host) { var all = host.querySelectorAll('*'); " +
+                "for (var i = 0; i < all.length; i++) " +
+                "if (all[i].__quill) return all[i].__quill; } " +
+                "} catch (e) {} return null; }; " +
+                "const wcGeminiResync = ce => { const draft = wcText(ce); " +
+                "if (!draft) return null; const quill = wcFindQuill(ce); " +
+                "if (quill && typeof quill.setText === 'function' && " +
+                "(typeof quill.getText !== 'function' || " +
+                "wcNorm(quill.getText()) !== draft)) { " +
+                "try { quill.setText(draft + '\\n', 'user'); } catch (e) {} } " +
+                "return quill; }; "
+        } else {
+            ""
+        }
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');
-            const quill = ce.__quill || (host && host.__quill);
+            const quill = wcFindQuill(ce);
             const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q);
             const editorOk = !ce.classList.contains('ql-blank') && quillOk;
-        """ else "const editorOk = true;"
+            const quillReachable = !!quill;
+            const quillLen = quill && typeof quill.getText === 'function' ? wcNorm(quill.getText()).length : -1;
+        """ else "const editorOk = true; const quillReachable = false; const quillLen = -1;"
         val geminiInsert = if (spec.gemini) """
             /* 334 device: DOM text exact but Quill model blank
                (editorOk/sendReady false, draft never sends).
                Drive Quill itself first so its model, ql-blank
                class and the send button all agree. */
             try { const host0 = ce.closest('rich-textarea');
-              const quill0 = ce.__quill || (host0 && host0.__quill);
+              const quill0 = wcFindQuill(ce);
               if (quill0 && typeof quill0.setText === 'function') {
                 quill0.setText(q + '\n', 'user');
                 if (typeof quill0.setSelection === 'function') quill0.setSelection(q.length, 0, 'user');
                 ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true}));
+                if (host0) { host0.dispatchEvent(new Event('input', {bubbles: true})); host0.dispatchEvent(new Event('change', {bubbles: true})); }
               } } catch (e) {}
         """ else ""
-        val insert = """(() => { $pre const ce = wcComposer();
+        val insert = """(() => { $pre $geminiQuillJs const ce = wcComposer();
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});
             const q = __WC_QUESTION_JSON__; ce.focus();
             $geminiInsert
@@ -2264,7 +2318,7 @@ object SiteSeatScripts {
             const btn = wcSendBtn();
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
             const ok = exact() && editorOk;
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, actual: wcText(ce).length, diag: wcDiag()});
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, diag: wcDiag()});
           })()""".replace("\n", " ")
         // Gemini-only send (346 screen-off): the draft may sit
         // in a zero-size composer with Quill's model out of
@@ -2273,17 +2327,12 @@ object SiteSeatScripts {
         // then the same send-button click as every seat.
         // Non-Gemini send keeps the previous click text.
         val send = if (spec.gemini) {
-            "(() => { $pre const ce = wcComposer() || wcAnyComposer(); " +
+            "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
                 "if (ce) { const host = ce.closest ? ce.closest('rich-textarea') : null; " +
-                "if (wcText(ce).length > 0) { try { " +
-                "const quill = ce.__quill || (host && host.__quill); " +
-                "if (quill && typeof quill.getText === 'function' && " +
-                "typeof quill.setText === 'function' && " +
-                "wcNorm(quill.getText()) !== wcText(ce)) " +
-                "quill.setText(wcText(ce) + '\\n', 'user'); } catch (e) {} } " +
+                "const draft = wcText(ce); wcGeminiResync(ce); " +
                 "ce.focus(); " +
-                "try { ce.dispatchEvent(new InputEvent('input', {bubbles: true})); } catch (e) {} " +
-                "if (host) { try { host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} } } " +
+                "try { ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); } catch (e) {} " +
+                "if (host) { try { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} } } " +
                 "const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         } else {
             "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
@@ -2294,8 +2343,8 @@ object SiteSeatScripts {
         // key off different fields). Non-Gemini enter keeps
         // the previous single-keydown text.
         val enter = if (spec.gemini) {
-            "(() => { $pre const ce = wcComposer() || wcAnyComposer(); " +
-                "if (!ce) return 'no-composer'; ce.focus(); " +
+            "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
+                "if (!ce) return 'no-composer'; wcGeminiResync(ce); ce.focus(); " +
                 "['keydown', 'keypress', 'keyup'].forEach(function (t) { " +
                 "var ev = new KeyboardEvent(t, {key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}); " +
                 "try { Object.defineProperty(ev, 'keyCode', {value: 13}); } catch (e) {} " +

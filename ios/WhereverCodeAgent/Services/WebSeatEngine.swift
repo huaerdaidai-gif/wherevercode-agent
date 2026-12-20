@@ -1341,6 +1341,13 @@ public final class WebSeatEngine: ObservableObject {
             return true
         }
 
+        // 351 Claude-only: health OK refreshes heartbeat
+        // snapshot before claim (mirror Android), else the
+        // server duty gate reads stale healthy=false.
+        if seat.effectiveProviderId.lowercased() == "claude" {
+            loggedInSeats.insert(seat.seatId)
+            try? await beatOnce(seat)
+        }
         // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
         recordDiag(seat, channelId: channelId,
                    messageId: message.id, phase: "CLAIM",

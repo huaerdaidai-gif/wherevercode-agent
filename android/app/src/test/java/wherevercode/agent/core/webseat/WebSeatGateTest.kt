@@ -163,6 +163,29 @@ class WebSeatGateTest {
     }
 
     @Test
+    fun claudeHealthVerdictZeroViewportWithComposerOk() {
+        fun v(href: String, composer: Boolean = true,
+              w: Int = 0, h: Int = 0) =
+            ClaudeSeatScripts.healthVerdict(href, composer, w, h)
+        // 351 screen-off: composer evidence beats viewport.
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            v("https://claude.ai/new"))
+        assertEquals(WebSeatHealthPolicy.Health.OK,
+            v("https://claude.com/chat/abc", w = 390, h = 844))
+        // Negatives: no composer soft, login/region hard,
+        // off-site soft; generic policy still hard-blocks
+        // zero viewport (GPT path unchanged).
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            v("https://claude.ai/new", composer = false))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_LOGIN,
+            v("https://claude.ai/login"))
+        assertEquals(WebSeatHealthPolicy.Health.HARD_BLOCKED,
+            v("https://claude.ai/app-unavailable-in-region"))
+        assertEquals(WebSeatHealthPolicy.Health.SOFT,
+            v("https://example.com/"))
+    }
+
+    @Test
     fun pendingFailureNoticeRetriesPostWithoutReasking() =
         kotlinx.coroutines.runBlocking {
             // Async flow: ask fails after submit (CONFIRM), the
