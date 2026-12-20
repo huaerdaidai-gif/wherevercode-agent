@@ -97,8 +97,6 @@ class AgentService : Service() {
     }
 
     private fun refreshWakeLock() {
-        DutyPowerState.dutyWakeLockHeld =
-            wakeLock?.isHeld == true || keepAlive.held
         if (WebSeatEngine.hasDutySeatFromService()) {
             // Renew the bounded lock before it can expire; duty
             // ending stops renewal and releases it on the next check.
@@ -106,6 +104,10 @@ class AgentService : Service() {
         } else {
             keepAlive.stop()
         }
+        // Publish after acquire/renew/stop so the first
+        // duty check never reports a lagging 0.
+        DutyPowerState.dutyWakeLockHeld =
+            wakeLock?.isHeld == true || keepAlive.held
     }
 
     override fun onDestroy() {

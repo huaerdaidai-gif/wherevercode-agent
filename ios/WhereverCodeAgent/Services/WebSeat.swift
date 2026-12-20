@@ -1807,8 +1807,8 @@ public enum ClaudeSeatScripts {
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
         const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
         const wcShown = e => { if (!e) return false; try { const cs = getComputedStyle(e); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return (e.offsetWidth > 0 && e.offsetHeight > 0); }; \
-        const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown); \
-        const challenge = !!document.querySelector('iframe[src*="captcha" i], iframe[src*="turnstile" i], iframe[src*="challenge" i], [class*="captcha" i]'); \
+        const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); \
+        const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); \
         const composerEnabled = !!ce && ce.getAttribute('aria-disabled') !== 'true'; \
         return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
@@ -1973,14 +1973,18 @@ public enum ClaudeLoginPolicy {
         if h.contains("/login") || h.contains("/signin") {
             return Verdict(state: .loggedOut, reason: .loginURL)
         }
+        let claudeSite = h.hasPrefix("https://claude.ai")
+            || h.hasPrefix("https://claude.com")
+        if claudeSite && visibleComposer {
+            return Verdict(
+                state: .loggedIn, reason: .composerVisible)
+        }
         if challenge {
             return Verdict(state: .unknown, reason: .challenge)
         }
         if loginForm {
             return Verdict(state: .loggedOut, reason: .loginForm)
         }
-        let claudeSite = h.hasPrefix("https://claude.ai")
-            || h.hasPrefix("https://claude.com")
         if !claudeSite {
             return Verdict(
                 state: .unknown,
@@ -2001,11 +2005,14 @@ public enum ClaudeLoginPolicy {
                 ? .pageLoading : .domNotReady)
     }
     /// UNKNOWN never clears a known previous state.
+    public static let unknownStaleMs: Int64 = 600_000
     public static func merge(
-        previous: State?, next: State
+        previous: State?, next: State,
+        previousAgeMs: Int64 = 0
     ) -> State {
         if next == .unknown, let previous,
-           previous != .unknown {
+           previous != .unknown,
+           previousAgeMs <= unknownStaleMs {
             return previous
         }
         return next
@@ -2041,16 +2048,11 @@ public enum GeminiConfirmPolicy {
         if userMatch && users > beforeUsers {
             return .sentConfirmed
         }
-        if generating || pathChanged || blocksGrew {
-            return .sentConfirmed
-        }
-        if composerPresent && composerEmptyNorm
-            && emptyStableMs >= Self.emptyStableMs {
-            return .sentConfirmed
-        }
+        // Auxiliary signals never confirm alone.
         if !pollsExhausted { return .sentUncertain }
         if composerPresent && !composerEmptyNorm
-            && users <= beforeUsers && !userMatch {
+            && users <= beforeUsers && !userMatch
+            && !generating {
             return .submitFailed
         }
         return .sentUncertain
@@ -2470,10 +2472,10 @@ public enum SiteSeatScripts {
         // size. Non-Gemini confirm text unchanged.
         let geminiConfirmJs = spec.gemini
             ? "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); "
-                + "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') || wcStripZw(wcText(ce)).trim().length === 0); "
+                + "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') && wcStripZw(wcText(ce)).trim().length === 0); "
                 + "const wcPrompt = wcStripZw(wcNorm(__WC_QUESTION_JSON__)); "
                 + "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); "
-                + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
+                + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
                 + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
                 + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow}; "
             : "const wcGeminiConfirm = {}; "
@@ -2675,10 +2677,15 @@ public struct WebSeatScriptSet: Codable, Equatable, Sendable {
 
     /// 352: Gemini confirm carries the prompt placeholder
     /// for the user-node match; other seats unchanged.
-    public func confirmFor(question: String) -> String {
+    public func confirmFor(
+        question: String, beforeUsers: Int = 0
+    ) -> String {
         confirm.replacingOccurrences(
             of: "__WC_QUESTION_JSON__",
             with: Self.jsonStringLiteral(question))
+            .replacingOccurrences(
+                of: "__WC_BEFORE_USERS__",
+                with: String(max(0, beforeUsers)))
     }
 
     public static func jsonStringLiteral(_ value: String) -> String {
@@ -3061,6 +3068,7 @@ public final class WebSeatSession {
     /// unknown merges over (never clears) a known state.
     public private(set) var lastLoginState:
         ClaudeLoginPolicy.State?
+    public private(set) var lastLoginStateAtMs: Int64 = 0
     public private(set) var lastLoginReasonCode: Int = -1
 
     /// Parse one probe return; nil/unparseable stays nil
@@ -3233,7 +3241,15 @@ public final class WebSeatSession {
                 innerHeight: st?.innerHeight ?? 0)
             lastLoginReasonCode = verdict.reason.rawValue
             lastLoginState = ClaudeLoginPolicy.merge(
-                previous: lastLoginState, next: verdict.state)
+                previous: lastLoginState, next: verdict.state,
+                previousAgeMs: lastLoginStateAtMs == 0
+                    ? Int64.max
+                    : Int64(Date().timeIntervalSince1970 * 1000)
+                        - lastLoginStateAtMs)
+            if verdict.state != .unknown {
+                lastLoginStateAtMs = Int64(
+                    Date().timeIntervalSince1970 * 1000)
+            }
             switch verdict.state {
             case .loggedIn:
                 return finish(true)
@@ -3250,6 +3266,7 @@ public final class WebSeatSession {
                     if strongNegatives
                         >= ClaudeLoginPolicy
                             .strongNegativeEarlyStop {
+                        lastLoginState = .unknown
                         return finish(false)
                     }
                 } else {
@@ -3305,7 +3322,15 @@ public final class WebSeatSession {
             innerHeight: st.innerHeight)
         lastLoginReasonCode = verdict.reason.rawValue
         lastLoginState = ClaudeLoginPolicy.merge(
-            previous: lastLoginState, next: verdict.state)
+            previous: lastLoginState, next: verdict.state,
+            previousAgeMs: lastLoginStateAtMs == 0
+                ? Int64.max
+                : Int64(Date().timeIntervalSince1970 * 1000)
+                    - lastLoginStateAtMs)
+        if verdict.state != .unknown {
+            lastLoginStateAtMs = Int64(
+                Date().timeIntervalSince1970 * 1000)
+        }
         switch verdict.state {
         case .loggedOut: return .hardLogin
         case .unknown: return .soft
@@ -3818,6 +3843,7 @@ public final class WebSeatSession {
         var lastGenerating = false
         var lastQlBlank = false
         var lastConfirmState = GeminiConfirmPolicy.State.submitting
+        var lastConfirmFresh = false
         func confirmPoll() async throws {
             var confirmPolls = 0
             var emptySinceMs: Int64 = 0
@@ -3831,11 +3857,15 @@ public final class WebSeatSession {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 confirmPolls += 1
                 guard let raw = await evalString(
-                    scripts.confirmFor(question: question))
-                else { continue }
+                    scripts.confirmFor(
+                        question: question,
+                        beforeUsers: beforeUsers))
+                else { lastConfirmFresh = false; continue }
                 guard let data = raw.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data),
-                      let dict = obj as? [String: Any] else { continue }
+                      let dict = obj as? [String: Any]
+                else { lastConfirmFresh = false; continue }
+                lastConfirmFresh = true
                 lastComposerPresent = dict["composerPresent"] as? Bool ?? false
                 lastComposerEmpty = dict["composerEmpty"] as? Bool ?? false
                 lastUsers = (dict["users"] as? NSNumber)?.intValue ?? 0
@@ -3889,7 +3919,10 @@ public final class WebSeatSession {
                     break
                 }
             }
-            if resolved.providerId == "gemini" && !confirmed {
+            if resolved.providerId == "gemini" && !confirmed
+                && !lastConfirmFresh {
+                lastConfirmState = .sentUncertain
+            } else if resolved.providerId == "gemini" && !confirmed {
                 lastConfirmState = GeminiConfirmPolicy.decide(
                     beforeUsers: beforeUsers, users: lastUsers,
                     userMatch: lastUserMatch,
@@ -3906,7 +3939,45 @@ public final class WebSeatSession {
         // followed by a fresh confirm poll. Other seats keep
         // the single-poll behaviour above.
         var confirmRetries = 0
-        while GeminiConfirmPolicy.mayResend(lastConfirmState)
+        if GeminiConfirmPolicy.mayResend(lastConfirmState) {
+            let raw = await evalString(scripts.confirmFor(
+                question: question, beforeUsers: beforeUsers))
+            let dict = raw.flatMap { r -> [String: Any]? in
+                guard let data = r.data(using: .utf8),
+                      let obj = try? JSONSerialization
+                        .jsonObject(with: data)
+                else { return nil }
+                return obj as? [String: Any]
+            }
+            if let dict {
+                lastConfirmFresh = true
+                lastComposerPresent =
+                    dict["composerPresent"] as? Bool ?? false
+                lastComposerEmpty =
+                    dict["composerEmpty"] as? Bool ?? false
+                lastUsers =
+                    (dict["users"] as? NSNumber)?.intValue ?? 0
+                lastUserMatch = dict["userMatch"] as? Bool ?? false
+                lastGenerating =
+                    dict["generating"] as? Bool ?? false
+                lastConfirmState = GeminiConfirmPolicy.decide(
+                    beforeUsers: beforeUsers, users: lastUsers,
+                    userMatch: lastUserMatch,
+                    generating: lastGenerating,
+                    composerPresent: lastComposerPresent,
+                    composerEmptyNorm: lastComposerEmpty,
+                    emptyStableMs: 0, pathChanged: false,
+                    blocksGrew: false, pollsExhausted: true)
+                if lastConfirmState == .sentConfirmed {
+                    confirmed = true
+                }
+            } else {
+                lastConfirmFresh = false
+                lastConfirmState = .sentUncertain
+            }
+        }
+        while !confirmed
+            && GeminiConfirmPolicy.mayResend(lastConfirmState)
             && WebSeatAskPolicy.geminiConfirmRetry(
             providerId: resolved.providerId, confirmed: confirmed,
             composerPresent: lastComposerPresent,

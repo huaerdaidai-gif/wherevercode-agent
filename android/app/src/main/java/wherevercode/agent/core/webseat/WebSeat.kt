@@ -21,6 +21,8 @@ package wherevercode.agent.core.webseat
 
 import android.app.usage.UsageStatsManager
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.PowerManager
@@ -346,7 +348,47 @@ class WebSeatStore(
         } catch (_: Exception) {
             -1
         }
+        val lowPowerStandby = try {
+            if (Build.VERSION.SDK_INT >=
+                Build.VERSION_CODES.TIRAMISU) {
+                when (power?.isLowPowerStandbyEnabled) {
+                    true -> 1; false -> 0; null -> -1
+                }
+            } else {
+                -1
+            }
+        } catch (_: Exception) {
+            -1
+        }
+        var networkConnected = -1
+        var wifiConnected = -1
+        try {
+            val cm = appContext.getSystemService(
+                Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(
+                cm.activeNetwork)
+            networkConnected = if (caps != null &&
+                caps.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                1
+            } else {
+                0
+            }
+            wifiConnected = if (caps?.hasTransport(
+                    NetworkCapabilities.TRANSPORT_WIFI) == true) {
+                1
+            } else {
+                0
+            }
+        } catch (_: Exception) { }
         return mapOf(
+            "low_power_standby" to lowPowerStandby,
+            "network_connected" to networkConnected,
+            "wifi_connected" to wifiConnected,
+            // WIFI_MODE_FULL_LOW_LATENCY screen-off effect
+            // is unproven; never report it as solved.
+            "wifi_low_latency_unproven" to 1,
             "device_idle" to when (power?.isDeviceIdleMode) {
                 true -> 1; false -> 0; null -> -1
             },
@@ -414,6 +456,7 @@ class WebSeatStore(
         }
         val wakeLock = wake
         val wifiLock = wifi
+        val acquiredAtMs = System.currentTimeMillis()
         return AskWindowHandle(
             counts = mapOf(
                 "ask_wake_held" to
@@ -428,6 +471,27 @@ class WebSeatStore(
                 try {
                     if (wifiLock?.isHeld == true) wifiLock.release()
                 } catch (_: Exception) { }
+            },
+            renewAction = {
+                // Periodic renewal from the 2 s keep-alive
+                // loop, hard-capped; wifi lock has no
+                // timeout API, so its lifecycle is bounded
+                // by the same cap + finally release, and
+                // re-acquired here if it dropped.
+                if (AskKeepAlivePolicy.mayRenew(
+                        System.currentTimeMillis() -
+                            acquiredAtMs)) {
+                    try {
+                        wakeLock?.acquire(
+                            AskKeepAlivePolicy
+                                .ASK_WINDOW_LOCK_MS)
+                    } catch (_: Exception) { }
+                    try {
+                        if (wifiLock?.isHeld != true) {
+                            wifiLock?.acquire()
+                        }
+                    } catch (_: Exception) { }
+                }
             },
         )
     }
@@ -1152,8 +1216,8 @@ object ClaudeSeatScripts {
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
             """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
             """const wcShown = e => { if (!e) return false; try { const cs = getComputedStyle(e); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return (e.offsetWidth > 0 && e.offsetHeight > 0); }; """ +
-            """const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown); """ +
-            """const challenge = !!document.querySelector('iframe[src*="captcha" i], iframe[src*="turnstile" i], iframe[src*="challenge" i], [class*="captcha" i]'); """ +
+            """const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); """ +
+            """const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); """ +
             """const composerEnabled = !!pick.ce && pick.ce.getAttribute('aria-disabled') !== 'true'; """ +
             """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
@@ -1317,14 +1381,21 @@ object ClaudeLoginPolicy {
         if (h.contains("/login") || h.contains("/signin")) {
             return Verdict(State.LOGGED_OUT, Reason.LOGIN_URL)
         }
+        val claudeSite = h.startsWith("https://claude.ai") ||
+            h.startsWith("https://claude.com")
+        // Visible composer beats a resident challenge
+        // widget (Cloudflare/reCAPTCHA badge) and any
+        // login-form heuristic: it is positive evidence.
+        if (claudeSite && visibleComposer) {
+            return Verdict(
+                State.LOGGED_IN, Reason.COMPOSER_VISIBLE)
+        }
         if (challenge) {
             return Verdict(State.UNKNOWN, Reason.CHALLENGE)
         }
         if (loginForm) {
             return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
         }
-        val claudeSite = h.startsWith("https://claude.ai") ||
-            h.startsWith("https://claude.com")
         if (!claudeSite) {
             return Verdict(
                 State.UNKNOWN,
@@ -1359,9 +1430,16 @@ object ClaudeLoginPolicy {
 
     /** UNKNOWN never clears a known previous state (stale
      * beats false logout); a definite verdict replaces it. */
-    fun merge(previous: State?, next: State): State =
+    const val UNKNOWN_STALE_MS: Long = 600_000L
+
+    fun merge(
+        previous: State?,
+        next: State,
+        previousAgeMs: Long = 0L,
+    ): State =
         if (next == State.UNKNOWN && previous != null &&
-            previous != State.UNKNOWN) {
+            previous != State.UNKNOWN &&
+            previousAgeMs <= UNKNOWN_STALE_MS) {
             previous
         } else {
             next
@@ -1414,16 +1492,15 @@ object GeminiConfirmPolicy {
         blocksGrew: Boolean,
         pollsExhausted: Boolean,
     ): State = when {
+        // Strong confirmation only: this attempt's user
+        // node appeared. Auxiliary signals (generating,
+        // path, blocks, stable-empty) never confirm alone.
         userMatch && users > beforeUsers ->
-            State.SENT_CONFIRMED
-        generating -> State.SENT_CONFIRMED
-        pathChanged || blocksGrew -> State.SENT_CONFIRMED
-        composerPresent && composerEmptyNorm &&
-            emptyStableMs >= EMPTY_STABLE_MS ->
             State.SENT_CONFIRMED
         !pollsExhausted -> State.SENT_UNCERTAIN
         composerPresent && !composerEmptyNorm &&
-            users <= beforeUsers && !userMatch ->
+            users <= beforeUsers && !userMatch &&
+            !generating ->
             State.SUBMIT_FAILED
         else -> State.SENT_UNCERTAIN
     }
@@ -2706,10 +2783,10 @@ object SiteSeatScripts {
         // Non-Gemini confirm text is unchanged.
         val geminiConfirmJs = if (spec.gemini) {
             "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); " +
-                "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') || wcStripZw(wcText(ce)).trim().length === 0); " +
+                "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') && wcStripZw(wcText(ce)).trim().length === 0); " +
                 "const wcPrompt = wcStripZw(wcNorm(__WC_QUESTION_JSON__)); " +
                 "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); " +
-                "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); " +
+                "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); " +
                 "const wcGeneratingNow = ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); " +
                 "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow}; "
         } else {
@@ -2778,13 +2855,21 @@ data class WebSeatScriptSet(
     /** 352: Gemini confirm carries the prompt placeholder
      * for the user-node match; every other seat's confirm
      * has no placeholder and is returned unchanged. */
-    fun confirmFor(question: String): String = confirm.replace(
+    fun confirmFor(
+        question: String,
+        beforeUsers: Int = 0,
+    ): String = confirm.replace(
         QUESTION_PLACEHOLDER,
         jsonStringLiteral(question),
+    ).replace(
+        BEFORE_USERS_PLACEHOLDER,
+        beforeUsers.coerceAtLeast(0).toString(),
     )
 
     companion object {
         const val QUESTION_PLACEHOLDER = "__WC_QUESTION_JSON__"
+        const val BEFORE_USERS_PLACEHOLDER =
+            "__WC_BEFORE_USERS__"
 
         /** 问题文本 → JS 字符串字面量（含引号），与 ClaudeSeatScripts.insert 同法。 */
         fun jsonStringLiteral(value: String): String {

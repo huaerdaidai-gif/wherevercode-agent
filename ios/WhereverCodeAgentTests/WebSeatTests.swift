@@ -1618,23 +1618,31 @@ final class WebSeatTests: XCTestCase {
         func decide(
             users: Int = 0, match: Bool = false,
             generating: Bool = false, empty: Bool = false,
-            stableMs: Int64 = 0, exhausted: Bool = false
+            stableMs: Int64 = 0, exhausted: Bool = false,
+            pathChanged: Bool = false, blocksGrew: Bool = false
         ) -> GeminiConfirmPolicy.State {
             GeminiConfirmPolicy.decide(
                 beforeUsers: 0, users: users, userMatch: match,
                 generating: generating, composerPresent: true,
                 composerEmptyNorm: empty,
-                emptyStableMs: stableMs, pathChanged: false,
-                blocksGrew: false, pollsExhausted: exhausted)
+                emptyStableMs: stableMs, pathChanged: pathChanged,
+                blocksGrew: blocksGrew, pollsExhausted: exhausted)
         }
         XCTAssertEqual(
             decide(users: 1, match: true), .sentConfirmed)
         XCTAssertEqual(decide(match: true), .sentUncertain)
-        XCTAssertEqual(decide(generating: true), .sentConfirmed)
+        // Auxiliary signals never confirm alone.
+        XCTAssertEqual(decide(generating: true), .sentUncertain)
+        XCTAssertEqual(
+            decide(pathChanged: true), .sentUncertain)
+        XCTAssertEqual(decide(blocksGrew: true), .sentUncertain)
         XCTAssertEqual(
             decide(empty: true, stableMs: 499), .sentUncertain)
         XCTAssertEqual(
-            decide(empty: true, stableMs: 500), .sentConfirmed)
+            decide(empty: true, stableMs: 500), .sentUncertain)
+        XCTAssertEqual(
+            decide(generating: true, exhausted: true),
+            .sentUncertain)
         XCTAssertEqual(decide(exhausted: true), .submitFailed)
         XCTAssertTrue(
             GeminiConfirmPolicy.mayResend(.submitFailed))
@@ -1665,6 +1673,12 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(gemini.confirm.contains("userMatch"))
         XCTAssertTrue(
             gemini.confirm.contains("__WC_QUESTION_JSON__"))
+        XCTAssertTrue(
+            gemini.confirm.contains(
+                "slice(__WC_BEFORE_USERS__)"))
+        XCTAssertTrue(
+            gemini.confirm.contains(
+                "ql-blank') && wcStripZw"))
         for provider in ["gpt", "doubao", "grok"] {
             let confirm = SiteSeatScripts.scriptSet(
                 providerId: provider).confirm
@@ -1702,6 +1716,21 @@ final class WebSeatTests: XCTestCase {
             ClaudeLoginPolicy.merge(
                 previous: .loggedIn, next: probeNull.state),
             .loggedIn)
+        // Visible composer beats resident challenge/form.
+        let resident = ClaudeLoginPolicy.classify(
+            href: "https://claude.ai/new", anyComposer: true,
+            visibleComposer: true, loginForm: true,
+            challenge: true, readyState: "complete",
+            innerWidth: 392, innerHeight: 872)
+        XCTAssertEqual(resident.state, .loggedIn)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.merge(
+                previous: .loggedIn, next: .unknown,
+                previousAgeMs:
+                    ClaudeLoginPolicy.unknownStaleMs + 1),
+            .unknown)
+        XCTAssertFalse(
+            ClaudeSeatScripts.probe.contains("[class*=\"captcha\""))
         XCTAssertTrue(ClaudeSeatScripts.probe.contains("loginForm"))
         XCTAssertTrue(ClaudeSeatScripts.probe.contains("challenge"))
         XCTAssertTrue(

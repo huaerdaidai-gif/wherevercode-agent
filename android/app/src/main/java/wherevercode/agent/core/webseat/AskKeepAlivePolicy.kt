@@ -32,6 +32,14 @@ object AskKeepAlivePolicy {
      * coroutine dies without running its finally. */
     const val ASK_WINDOW_LOCK_MS: Long = 300_000L
 
+    /** Hard cap for ask-window lock renewal: renewals in
+     * the 2 s keep-alive loop may extend past one window
+     * but never past this total from acquire. */
+    const val ASK_WINDOW_LOCK_MAX_MS: Long = 900_000L
+
+    fun mayRenew(elapsedMs: Long): Boolean =
+        elapsedMs in 0 until ASK_WINDOW_LOCK_MAX_MS
+
     /** Periodic wake is allowed only for a live ask on an
      *  already-created WebView, and never after duty stopped
      *  mid-ask. */
@@ -134,6 +142,8 @@ object DutyPowerState {
 class AskWindowHandle(
     val counts: Map<String, Int>,
     private val close: () -> Unit,
+    private val renewAction: () -> Unit = {},
 ) : AutoCloseable {
     override fun close() = close.invoke()
+    fun renew() = renewAction.invoke()
 }

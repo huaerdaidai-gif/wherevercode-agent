@@ -90,14 +90,7 @@ internal const val WEB_SEAT_BLUR_SCRIPT: String =
  * visibility-driven page throttling (Gemini/Angular) does not
  * freeze the seat renderer while the host screen is off. */
 internal const val WEB_SEAT_WAKE_SCRIPT: String =
-    "(() => { try { Object.defineProperty(document, 'hidden', {get: () => false, configurable: true}); Object.defineProperty(document, 'visibilityState', {get: () => 'visible', configurable: true}); " +
-    // 352: swallow later real visibilitychange events at
-    // capture phase (once per document) so page frameworks
-    // never observe the screen-off transition and throttle
-    // timers/rAF; the synthetic event below still lets the
-    // page re-evaluate as visible. Guarded for fixtures.
-    "if (!window.__wcVisHold && document.addEventListener) { window.__wcVisHold = true; document.addEventListener('visibilitychange', e => { if (window.__wcVisHold) if (e.stopImmediatePropagation) e.stopImmediatePropagation(); }, true); } " +
-    "document.dispatchEvent(new Event('visibilitychange')); } catch (e) {} return 'woke'; })()"
+    "(() => { try { Object.defineProperty(document, 'hidden', {get: () => false, configurable: true}); Object.defineProperty(document, 'visibilityState', {get: () => 'visible', configurable: true}); document.dispatchEvent(new Event('visibilitychange')); } catch (e) {} return 'woke'; })()"
 
 /**
  * 一个席位的浏览器会话：持有它的 WebView，提问流程与 Mac 桥已
@@ -295,13 +288,16 @@ class WebSeatSession(
         block: suspend () -> T,
     ): T = coroutineScope {
         askKeepAliveGate.beginAsk()
+        var windowLock: AskWindowHandle? = null
+        var keepAlive: kotlinx.coroutines.Job? = null
+        try {
         // 352: task-window wake/wifi locks for the whole ask
         // plus a power snapshot diag (counts only) so a
         // screen-off failure names its layer: device idle,
         // battery exemption, standby bucket, FGS/duty/ask
         // locks, WebView geometry/visibility. Released in
         // finally on success, failure and cancellation.
-        val windowLock = try {
+        windowLock = try {
             askWindowLock()
         } catch (e: Exception) {
             Log.w(TAG, "ask window lock failed: " +
@@ -326,28 +322,35 @@ class WebSeatSession(
                     (windowLock?.counts ?: emptyMap()) + viewCounts,
             )
         } catch (e: CancellationException) {
-            windowLock?.close()
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "ask power snapshot failed: " +
                 "${e.javaClass.simpleName}: ${e.message}")
         }
-        val keepAlive = launch {
+        keepAlive = launch {
             runAskKeepAliveLoop(
                 shouldWake = {
                     askKeepAliveGate.shouldWake(
                         hasExistingWebView = existingWebView() != null)
                 },
-                wake = { wakeWebView() },
+                wake = { windowLock?.renew(); wakeWebView() },
                 sleep = { delay(it) },
                 onDiagnostic = { Log.w(TAG, it) },
             )
         }
-        try {
             block()
         } finally {
             askKeepAliveGate.endAsk()
-            keepAlive.cancel()
+            keepAlive?.cancel()
+            // Failure-terminal power re-sample (counts only).
+            try {
+                diagStage(
+                    WebSeatDiagEventType.HEALTH_RESULT,
+                    "ask_power_terminal",
+                    counts = powerDiag() +
+                        (windowLock?.counts ?: emptyMap()),
+                )
+            } catch (_: Exception) { }
             windowLock?.close()
         }
     }
@@ -485,6 +488,7 @@ class WebSeatSession(
     /** 352 Claude three-state login verdict + reason code;
      * UNKNOWN merges over (never clears) a known state. */
     @Volatile var lastLoginState: ClaudeLoginPolicy.State? = null
+    @Volatile var lastLoginStateAtMs: Long = 0L
     @Volatile var lastLoginReasonCode: Int = -1
 
     suspend fun probe(): Probe? {
@@ -587,7 +591,18 @@ class WebSeatSession(
             )
             lastLoginReasonCode = verdict.reason.code
             lastLoginState = ClaudeLoginPolicy.merge(
-                lastLoginState, verdict.state)
+                lastLoginState, verdict.state,
+                previousAgeMs = if (lastLoginStateAtMs == 0L) {
+                    Long.MAX_VALUE
+                } else {
+                    System.currentTimeMillis() -
+                        lastLoginStateAtMs
+                })
+            if (verdict.state !=
+                ClaudeLoginPolicy.State.UNKNOWN) {
+                lastLoginStateAtMs =
+                    System.currentTimeMillis()
+            }
             when (verdict.state) {
                 ClaudeLoginPolicy.State.LOGGED_IN ->
                     return finish(true)
@@ -606,6 +621,10 @@ class WebSeatSession(
                         if (strongNegatives >=
                             ClaudeLoginPolicy
                                 .STRONG_NEGATIVE_EARLY_STOP) {
+                            // probe_login_ok=0 must not leave
+                            // a stale LOGGED_IN behind.
+                            lastLoginState =
+                                ClaudeLoginPolicy.State.UNKNOWN
                             return finish(false)
                         }
                     } else {
@@ -668,7 +687,15 @@ class WebSeatSession(
         )
         lastLoginReasonCode = verdict.reason.code
         lastLoginState = ClaudeLoginPolicy.merge(
-            lastLoginState, verdict.state)
+            lastLoginState, verdict.state,
+            previousAgeMs = if (lastLoginStateAtMs == 0L) {
+                Long.MAX_VALUE
+            } else {
+                System.currentTimeMillis() - lastLoginStateAtMs
+            })
+        if (verdict.state != ClaudeLoginPolicy.State.UNKNOWN) {
+            lastLoginStateAtMs = System.currentTimeMillis()
+        }
         return when (verdict.state) {
             ClaudeLoginPolicy.State.LOGGED_OUT -> Health.HARD_LOGIN
             ClaudeLoginPolicy.State.UNKNOWN -> Health.SOFT
@@ -1364,6 +1391,7 @@ class WebSeatSession(
             var lastQlBlank = false
             var lastConfirmState =
                 GeminiConfirmPolicy.State.SUBMITTING
+            var lastConfirmFresh = false
             suspend fun confirmPoll(): Boolean {
                 var confirmPolls = 0
                 var emptySinceMs = 0L
@@ -1383,12 +1411,18 @@ class WebSeatSession(
                     delay(500)
                     confirmPolls += 1
                     val raw = evalString(
-                        scripts.confirmFor(question)) ?: continue
+                        scripts.confirmFor(question, beforeUsers))
+                    if (raw == null) {
+                        lastConfirmFresh = false
+                        continue
+                    }
                     val obj = try {
                         JSONObject(raw)
                     } catch (e: Exception) {
+                        lastConfirmFresh = false
                         continue
                     }
+                    lastConfirmFresh = true
                     lastComposerPresent =
                         obj.optBoolean("composerPresent", false)
                     lastComposerEmpty =
@@ -1453,7 +1487,13 @@ class WebSeatSession(
                         return true
                     }
                 }
-                if (resolved.providerId == "gemini") {
+                if (resolved.providerId == "gemini" &&
+                    !lastConfirmFresh) {
+                    // evalString null/unparseable: stale cache
+                    // must never terminal-judge or resend.
+                    lastConfirmState =
+                        GeminiConfirmPolicy.State.SENT_UNCERTAIN
+                } else if (resolved.providerId == "gemini") {
                     // Final verdict at poll exhaustion: only
                     // provably-unsubmitted is SUBMIT_FAILED
                     // (retryable); the rest stays UNCERTAIN
@@ -1483,7 +1523,49 @@ class WebSeatSession(
             // WebSeatAskPolicy.geminiConfirmRetry); every other
             // seat keeps the single-confirm behaviour.
             var retryAttempt = 1
-            while (GeminiConfirmPolicy.mayResend(lastConfirmState) &&
+            // Fresh snapshot immediately before any resend
+            // click: stale poll cache never authorises retry.
+            if (GeminiConfirmPolicy.mayResend(lastConfirmState)) {
+                val raw = evalString(
+                    scripts.confirmFor(question, beforeUsers))
+                val obj = raw?.let {
+                    try { JSONObject(it) } catch (_: Exception) { null }
+                }
+                if (obj == null) {
+                    lastConfirmFresh = false
+                    lastConfirmState =
+                        GeminiConfirmPolicy.State.SENT_UNCERTAIN
+                } else {
+                    lastConfirmFresh = true
+                    lastComposerPresent =
+                        obj.optBoolean("composerPresent", false)
+                    lastComposerEmpty =
+                        obj.optBoolean("composerEmpty", false)
+                    lastUsers = obj.optInt("users", 0)
+                    lastUserMatch =
+                        obj.optBoolean("userMatch", false)
+                    lastGenerating =
+                        obj.optBoolean("generating", false)
+                    lastConfirmState = GeminiConfirmPolicy.decide(
+                        beforeUsers = beforeUsers,
+                        users = lastUsers,
+                        userMatch = lastUserMatch,
+                        generating = lastGenerating,
+                        composerPresent = lastComposerPresent,
+                        composerEmptyNorm = lastComposerEmpty,
+                        emptyStableMs = 0L,
+                        pathChanged = false,
+                        blocksGrew = false,
+                        pollsExhausted = true,
+                    )
+                    if (lastConfirmState ==
+                        GeminiConfirmPolicy.State.SENT_CONFIRMED) {
+                        confirmed = true
+                    }
+                }
+            }
+            while (!confirmed &&
+                GeminiConfirmPolicy.mayResend(lastConfirmState) &&
                 WebSeatAskPolicy.geminiConfirmRetry(
                     providerId = resolved.providerId,
                     confirmed = confirmed,

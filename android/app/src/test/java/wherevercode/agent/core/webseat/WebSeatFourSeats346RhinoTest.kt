@@ -810,11 +810,13 @@ class WebSeatFourSeats346RhinoTest {
             generating: Boolean = false,
             empty: Boolean = false, stableMs: Long = 0,
             exhausted: Boolean = false,
+            pathChanged: Boolean = false,
+            blocksGrew: Boolean = false,
         ) = GeminiConfirmPolicy.decide(
             beforeUsers = 0, users = users, userMatch = match,
             generating = generating, composerPresent = true,
             composerEmptyNorm = empty, emptyStableMs = stableMs,
-            pathChanged = false, blocksGrew = false,
+            pathChanged = pathChanged, blocksGrew = blocksGrew,
             pollsExhausted = exhausted)
         // Strong: new user node carrying the prompt.
         assertEquals(
@@ -825,16 +827,21 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(
             GeminiConfirmPolicy.State.SENT_UNCERTAIN,
             decide(users = 0, match = true))
-        assertEquals(
-            GeminiConfirmPolicy.State.SENT_CONFIRMED,
-            decide(generating = true))
-        // Empty must be sustained >= 500 ms.
+        // Auxiliary signals never confirm alone.
+        for (aux in listOf(
+            decide(generating = true),
+            decide(pathChanged = true),
+            decide(blocksGrew = true),
+            decide(empty = true, stableMs = 500),
+            decide(empty = true, stableMs = 499),
+        )) {
+            assertEquals(
+                GeminiConfirmPolicy.State.SENT_UNCERTAIN, aux)
+        }
+        // Exhausted + generating is uncertain, not failed.
         assertEquals(
             GeminiConfirmPolicy.State.SENT_UNCERTAIN,
-            decide(empty = true, stableMs = 499))
-        assertEquals(
-            GeminiConfirmPolicy.State.SENT_CONFIRMED,
-            decide(empty = true, stableMs = 500))
+            decide(generating = true, exhausted = true))
         // Exhausted + draft present + no growth = failed,
         // the only resendable state.
         val failed = decide(exhausted = true)
@@ -969,7 +976,7 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
-    fun wakeScriptHoldsVisibilityAndIntercepts() {
+    fun wakeScriptRestores351SharedDefault() {
         val out = run(
             "document.hidden = true;",
             WEB_SEAT_WAKE_SCRIPT,
@@ -988,8 +995,63 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals("woke", out.getString("r"))
         assertFalse(out.getBoolean("hidden"))
         assertEquals("visible", out.getString("vis"))
-        assertEquals(1, out.getInt("listeners"))
-        assertEquals(1, out.getInt("stopped"))
+        // 351 shared default: no capture interceptor, the
+        // synthetic event is never swallowed.
+        assertEquals(0, out.getInt("listeners"))
+        assertEquals(0, out.getInt("stopped"))
+        assertFalse(WEB_SEAT_WAKE_SCRIPT.contains("__wcVisHold"))
+        assertFalse(
+            WEB_SEAT_WAKE_SCRIPT.contains("addEventListener"))
+    }
+
+    @Test
+    fun geminiConfirmSlicesHistoryAndQlBlankDraft() {
+        // History same-prefix node before beforeUsers must
+        // not match; draft text with lagging ql-blank is
+        // not empty (AND, not OR).
+        val out = inner(run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor ql-blank',
+               'contenteditable': 'true'}, ['还没发出的草稿']);
+            var host = el('rich-textarea', {}, [ce]);
+            var old = el('user-query', {}, ['352问题甲']);
+            document.body = el('body', {}, [old, host]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini")
+                .confirmFor("352问题甲", beforeUsers = 1),
+        ))
+        assertFalse(out.getBoolean("userMatch"))
+        assertTrue(out.getBoolean("qlBlank"))
+        assertFalse(out.getBoolean("composerEmpty"))
+    }
+
+    @Test
+    fun claudeVisibleComposerBeatsResidentChallenge() {
+        val v = ClaudeLoginPolicy.classify(
+            href = "https://claude.ai/new",
+            anyComposer = true, visibleComposer = true,
+            loginForm = true, challenge = true,
+            readyState = "complete",
+            innerWidth = 392, innerHeight = 872)
+        assertEquals(ClaudeLoginPolicy.State.LOGGED_IN, v.state)
+        // Stale UNKNOWN merge expires.
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN,
+            ClaudeLoginPolicy.merge(
+                ClaudeLoginPolicy.State.LOGGED_IN,
+                ClaudeLoginPolicy.State.UNKNOWN,
+                previousAgeMs =
+                    ClaudeLoginPolicy.UNKNOWN_STALE_MS + 1))
+    }
+
+    @Test
+    fun askWindowLockRenewalHardCap() {
+        assertTrue(AskKeepAlivePolicy.mayRenew(0))
+        assertTrue(AskKeepAlivePolicy.mayRenew(
+            AskKeepAlivePolicy.ASK_WINDOW_LOCK_MAX_MS - 1))
+        assertFalse(AskKeepAlivePolicy.mayRenew(
+            AskKeepAlivePolicy.ASK_WINDOW_LOCK_MAX_MS))
     }
 
     @Test
