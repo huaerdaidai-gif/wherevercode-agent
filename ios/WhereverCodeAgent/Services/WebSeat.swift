@@ -541,7 +541,7 @@ public enum WebSeatIsolationDescriptors {
     ]
     public static let all: [WebSeatIsolationDescriptor] = [
         .init(providerId: "claude", freshPaths: ["/new", "/new/"], userRowSelector: "[data-testid=\"user-message\"]", assistantRowSelector: "[data-testid=\"assistant-message\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
-        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
+        .init(providerId: "gemini", freshPaths: ["/app", "/app/"], userRowSelector: "user-query", assistantRowSelector: "model-response", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "quill", countReliable: true),
         .init(providerId: "gpt", freshPaths: ["/"], userRowSelector: "[data-message-author-role=\"user\"]", assistantRowSelector: "[data-message-author-role=\"assistant\"]", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "contenteditable", countReliable: true),
         .init(providerId: "meta", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: "", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "unknown", countReliable: false),
         .init(providerId: "grok", freshPaths: ["/"], userRowSelector: "", assistantRowSelector: ".message-bubble", pseudoTargetPatterns: ["/c/local-", "/chat/local_"], newChatSelectors: newChatSelectors, editorKind: "prosemirror", countReliable: false),
@@ -1179,12 +1179,56 @@ public enum SoftRetryPolicy {
 /// 180 s single-chat window. The old flow retried across 15 s poll
 /// cycles (soft x4, ask x3 at up to ~165 s each), so the notice
 /// arrived after the user had already timed out.
+/// Poll rate-limit policy (349, mirror Android).
+public enum WebSeatPollPolicy {
+    public static let discoverEveryCycles = 20
+    public static let maxBackoffMs: UInt64 = 60_000
+    public static let maxRetryAfterMs: UInt64 = 120_000
+    public static func delayMs(consecutiveFailures: Int, retryAfterMs: UInt64? = nil) -> UInt64 {
+        let backoff: UInt64
+        switch consecutiveFailures {
+        case ...0: backoff = DirectDmPolicy.pollIntervalMs
+        case 1: backoff = 5_000
+        case 2: backoff = 10_000
+        case 3: backoff = 20_000
+        case 4: backoff = 40_000
+        default: backoff = maxBackoffMs
+        }
+        return max(backoff, min(retryAfterMs ?? 0, maxRetryAfterMs))
+    }
+
+    /// A failed discover retries next cycle (after backoff), not
+    /// 20 cycles later; success returns to the 20-cycle cadence.
+    public static func discoverDue(cycle: Int, discoverPending: Bool) -> Bool {
+        discoverPending || (cycle - 1) % discoverEveryCycles == 0
+    }
+
+    /// Resolve one poll cycle. Any failure this cycle (discover
+    /// or any channel) keeps the failure streak and the largest
+    /// Retry-After seen this cycle: a successful poll of another
+    /// channel in the same cycle must not clear them (Claude
+    /// review blocker, 349). Only a fully clean cycle resets.
+    public static func resolveCycle(
+        previousFailures: Int,
+        failuresThisCycle: Int,
+        maxRetryAfterMs: UInt64?
+    ) -> (failures: Int, delayMs: UInt64) {
+        if failuresThisCycle <= 0 {
+            return (0, delayMs(consecutiveFailures: 0))
+        }
+        // One streak step per cycle however many channels failed.
+        let failures = previousFailures + 1
+        return (failures, delayMs(consecutiveFailures: failures,
+                                   retryAfterMs: maxRetryAfterMs))
+    }
+}
+
 public enum DirectDmPolicy {
     public static let softRechecks = 2
     public static let softRecheckMs: UInt64 = 800
     public static let maxAskAttempts = 2
     public static let retryBudgetSeconds: Double = 25
-    public static let pollIntervalMs: UInt64 = 2_000
+    public static let pollIntervalMs: UInt64 = 3_000
     /// Whole-round hard budget inside the bridge's 180 s window
     /// (budget table, mirror of Android DirectDmPolicy):
     ///   health gate (incl. soft rechecks)  <= 10 s cumulative:
@@ -1626,7 +1670,7 @@ public enum WebSeatGate {
         // Longest first: stripping @Claude before
         // @Claude（网页版） would leave the suffix behind.
         for handle in handles.sorted(by: { $0.count > $1.count }) {
-            out = out.replacingOccurrences(of: handle, with: "")
+            out = out.replacingOccurrences(of: handle, with: "", options: .caseInsensitive)
         }
         return out.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -1748,7 +1792,7 @@ public enum ClaudeSeatScripts {
         try { const dt = new DataTransfer(); dt.setData('text/plain', __WC_QUESTION_JSON__); \
         ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} \
         got = (ce.innerText || ''); } \
-        return JSON.stringify({ok: got.trim().length > 0, typed: got.length}); })()
+        const sendBtn = Array.from(document.querySelectorAll('button')).find(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); return JSON.stringify({ok: got.trim().length > 0, typed: got.length, composer_len: got.trim().length, send_disabled: !sendBtn || !!sendBtn.disabled}); })()
         """
 
     public static func insert(question: String) -> String {
@@ -1778,11 +1822,15 @@ public enum ClaudeSeatScripts {
         (() => { const stop = Array.from(document.querySelectorAll('button'))\
         .some(x => /stop|停止/i.test(x.getAttribute('aria-label') || '')); \
         const asst = document.querySelectorAll('[data-testid="assistant-message"]'); \
-        let last = ''; \
+        const users = document.querySelectorAll('[data-testid="user-message"]').length; \
+        const mdCount = document.querySelectorAll('[data-testid="assistant-message"] [class*="standard-markdown"], [data-testid="assistant-message"] .prose').length; \
+        let last = ''; let level = 'none'; \
         if (asst.length > 0) { const row = asst[asst.length - 1]; \
         const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); \
-        last = ((md ? md.innerText : '') || '').trim(); } \
-        return JSON.stringify({stop: stop, count: asst.length, text: last, href: location.href}); })()
+        last = ((md ? md.innerText : '') || '').trim(); if (last) level = 'markdown'; \
+        if (!last) { const parts = []; const walk = (node, skip) => { var kids = node.childNodes || []; for (var i = 0; i < kids.length; i++) { var c = kids[i]; if (c.nodeType === 3) { var t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; var tag = (c.tagName || '').toLowerCase(); var cls = (typeof c.className === 'string') ? c.className : ''; var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); \
+        last = parts.join('\\n').trim(); if (last) level = 'row-visible'; } } \
+        return JSON.stringify({stop: stop, count: asst.length, users: users, text: last, level: level, diag: {rows: asst.length, users: users, rowText: mdCount}, href: location.href}); })()
         """
 
     /// Logged-in heuristic on the /new page: a composer is present
@@ -2013,6 +2061,7 @@ public enum SiteSeatScripts {
         // zero-size while the screen is off.
         var sendAnySize: Bool = false
         var confirmAnyComposer: Bool = false
+        var rowVisibleFallback: Bool = false
     }
 
     private static func spec(_ providerId: String) -> Spec? {
@@ -2049,7 +2098,8 @@ public enum SiteSeatScripts {
                 rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
                 strictRowText: true,
                 countReliable: true,
-                gemini: false)
+                gemini: false,
+                rowVisibleFallback: true)
         }
         if providerId == "grok" {
             return Spec(
@@ -2122,6 +2172,9 @@ public enum SiteSeatScripts {
             send: ["button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
             stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
             replies: "model-response message-content, model-response .model-response-text, .model-response-text",
+            users: "user-query",
+            rows: "model-response",
+            rowText: "message-content, .model-response-text",
             countReliable: true,
                 gemini: true,
                 sendAnySize: true,
@@ -2161,12 +2214,15 @@ public enum SiteSeatScripts {
         const wcRowsSel = \(jsList([spec.rows]))[0]; \
         const wcRowTextSel = \(jsList([spec.rowText]))[0]; \
         const wcStrictRowText = \(spec.strictRowText); \
-        const wcRowText = row => { if (wcStrictRowText) { const boxes = []; if (row.matches && row.matches(wcRowTextSel)) boxes.push(row); row.querySelectorAll(wcRowTextSel).forEach(el => { if (!boxes.some(b => b.contains(el))) boxes.push(el); }); return boxes.map(el => (el.innerText || el.textContent || '').trim()).filter(t => t).join('\\n').trim(); } const md = row.querySelector(wcRowTextSel); const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; while (n = walker.nextNode()) { let e = n.parentElement, skip = false; while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; } try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} if (e === row) break; e = e.parentElement; } let t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } return parts.join('\\n').trim(); }; \
+        const wcRowVisibleFallback = \(spec.rowVisibleFallback); \
+        const wcVisibleText = row => { const parts = []; const walk = (node, skip) => { var kids = node.childNodes || []; for (var i = 0; i < kids.length; i++) { var c = kids[i]; if (c.nodeType === 3) { var t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; var tag = (c.tagName || '').toLowerCase(); var cls = (typeof c.className === 'string') ? c.className : ''; var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); return parts.join('\\n').trim(); }; \
+        const wcRowText = row => { if (wcStrictRowText) { const boxes = []; if (wcRowTextSel && row.matches && row.matches(wcRowTextSel)) boxes.push(row); if (wcRowTextSel) row.querySelectorAll(wcRowTextSel).forEach(el => { if (!boxes.some(b => b.contains(el))) boxes.push(el); }); const strict = boxes.map(el => (el.innerText || el.textContent || '').trim()).filter(t => t).join('\\n').trim(); if (strict) return strict; return wcRowVisibleFallback ? wcVisibleText(row) : ''; } const md = wcRowTextSel ? row.querySelector(wcRowTextSel) : null; const mt = md ? (md.innerText || '').trim() : ''; if (mt) return mt; return wcVisibleText(row); }; \
+        const wcDiag = () => { const q = sel => { if (!sel) return 0; try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const btn = wcSendBtn(); return {composer: q(\(jsList(spec.composer)).join(',')), send: q(\(jsList(spec.send)).join(',')), send_disabled: !btn || !!btn.disabled || btn.getAttribute('aria-disabled') === 'true', stop: q(\(jsList(spec.stop)).join(',')), users: q(wcUsersSel), rows: q(wcRowsSel), replies: q(wcRepliesSel), rowText: q(wcRowTextSel), strict: wcStrictRowText, fallback: wcRowVisibleFallback, visibleLen: (() => { try { const r = wcRowsSel ? document.querySelector(wcRowsSel) : null; return r ? wcVisibleText(r).length : -1; } catch (e) { return -2; } })(), kids: (() => { try { const r = wcRowsSel ? document.querySelector(wcRowsSel) : null; return r && r.childNodes ? r.childNodes.length : -1; } catch (e) { return -2; } })(), rowTextLen: (() => { try { const r = wcRowsSel ? document.querySelector(wcRowsSel) : null; return r ? ((r.innerText || r.textContent || "").length) : -1; } catch (e) { return -2; } })(), role: (() => { try { const r = wcRowsSel ? document.querySelector(wcRowsSel) : null; return r ? wcRole(r) : ""; } catch (e) { return "err"; } })()}; }; \
         const wcRepliesSel = \(jsList([spec.replies]))[0]; \
         const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
         const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"], [data-testid="assistant' + '-message"]'; \
         const wcRole = el => { try { let n = el; while (n && n !== document.body) { if (n.matches && n.matches(wcUserMark)) return 'user'; if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user'; if (n.matches && n.matches(wcAsstMark)) return 'assistant'; if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant'; n = n.parentElement; } const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null; if (turn) { if (turn.querySelector(wcUserMark)) return 'user'; if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user'; if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant'; } } catch (e) {} return ''; }; \
-        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* 332 Gemini: no users/rows spec yet (probe pending); turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } if (!(wcStrictRowText && wcRowsSel && document.querySelector(wcRowsSel))) { wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); } if (out.length) wcLevel = 'sr'; return out; }; \
+        const wcSrAsst = /(ChatGPT|Claude|Gemini|Grok|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; try { const cs = getComputedStyle(p); if (cs.display === 'none' || cs.visibility === 'hidden') continue; } catch (e) {} let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|Claude|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } if (!(wcStrictRowText && wcRowsSel && document.querySelector(wcRowsSel))) { wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); } if (out.length) wcLevel = 'sr'; return out; }; \
         const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const sized = (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); if (!sized) return false; try { const cs = window.getComputedStyle ? getComputedStyle(e) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return true; }; \
@@ -2219,12 +2275,12 @@ public enum SiteSeatScripts {
             const btn = wcSendBtn(); \
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'; \
             const ok = exact() && editorOk; \
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length}); })()
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, actual: wcText(ce).length, diag: wcDiag()}); })()
             """,
             send: sendScript,
             sendEnter: sendEnterScript,
-            confirm: "(() => { \(pre) const ce = \(confirmCe); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce}); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()",
+            confirm: "(() => { \(pre) const ce = \(confirmCe); return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: !!ce && wcText(ce).length === 0, composerPresent: !!ce, diag: wcDiag()}); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: \(spec.structureEmptyPolls), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
@@ -3114,12 +3170,19 @@ public final class WebSeatSession {
         let usersBefore = await userCountNow()
         // TYPE
         let insertRaw = await evalString(scripts.insert(question: question))
-        let insertOK: Bool = {
+        let insertDict: [String: Any] = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
-                  let dict = obj as? [String: Any] else { return false }
-            return dict["ok"] as? Bool ?? false
+                  let dict = obj as? [String: Any] else { return [:] }
+            return dict
         }()
+        // Mirror Android typeDiag: lengths/booleans only, no content.
+        NSLog("WebSeatAsk: typeDiag typed=%d composer_len=%d send_disabled=%@ diag=%@",
+              insertDict["typed"] as? Int ?? -1,
+              insertDict["composer_len"] as? Int ?? -1,
+              (insertDict["send_disabled"] as? Bool ?? true) ? "true" : "false",
+              String(describing: insertDict["diag"] ?? "nil"))
+        let insertOK = insertDict["ok"] as? Bool ?? false
         guard insertOK else {
             throw WebSeatError.phaseFailed(
                 phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
@@ -3150,8 +3213,9 @@ public final class WebSeatSession {
         for _ in 0..<6 {
             if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            guard let raw = await self.evalString(self.scripts.confirm),
-                  let data = raw.data(using: .utf8),
+            guard let raw = await self.evalString(self.scripts.confirm) else { continue }
+            NSLog("WebSeatAsk: confirmRaw %@", raw)
+            guard let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
                   let dict = obj as? [String: Any] else { continue }
             let path = dict["path"] as? String ?? ""
@@ -3266,12 +3330,19 @@ public final class WebSeatSession {
         let beforePath = beforeSnap.flatMap { URL(string: $0.href)?.path } ?? ""
         // TYPE
         let insertRaw = await evalString(scripts.insert(question: question))
-        let insertOK: Bool = {
+        let insertDict: [String: Any] = {
             guard let raw = insertRaw, let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
-                  let dict = obj as? [String: Any] else { return false }
-            return dict["ok"] as? Bool ?? false
+                  let dict = obj as? [String: Any] else { return [:] }
+            return dict
         }()
+        // Mirror Android typeDiag: lengths/booleans only, no content.
+        NSLog("WebSeatAsk: typeDiag typed=%d composer_len=%d send_disabled=%@ diag=%@",
+              insertDict["typed"] as? Int ?? -1,
+              insertDict["composer_len"] as? Int ?? -1,
+              (insertDict["send_disabled"] as? Bool ?? true) ? "true" : "false",
+              String(describing: insertDict["diag"] ?? "nil"))
+        let insertOK = insertDict["ok"] as? Bool ?? false
         guard insertOK else {
             throw WebSeatError.phaseFailed(
                 phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
@@ -3298,7 +3369,9 @@ public final class WebSeatSession {
             for _ in 0..<12 {
                 if Task.isCancelled { throw CancellationError() }
                 try? await Task.sleep(nanoseconds: 500_000_000)
-                guard let raw = await evalString(scripts.confirm),
+                guard let raw = await evalString(scripts.confirm) else { continue }
+                NSLog("WebSeatAsk: confirmRaw %@", raw)
+                guard let data = raw.data(using: .utf8),
                       let data = raw.data(using: .utf8),
                       let obj = try? JSONSerialization.jsonObject(with: data),
                       let dict = obj as? [String: Any] else { continue }
@@ -3402,7 +3475,7 @@ public final class WebSeatSession {
                 lastCandidateLength: snap?.candidates.last?.count ?? 0,
                 picked: pick != nil, stopVisible: stop,
                 stable: stable, href: href, decision: decision,
-                level: snap?.level ?? "", anchors: snap?.anchors ?? ""))
+                level: snap?.level ?? "", anchors: snap?.anchors ?? "") + " diag=\(snap?.diag ?? "")")
             switch decision {
             case .settled:
                 guard let pick else { continue }
@@ -3442,7 +3515,7 @@ public final class WebSeatSession {
     }
 
     private func extractCandidates() async
-        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, emptyPolls: Int)? {
+        -> (stop: Bool, candidates: [String], rows: Int, users: Int, href: String, level: String, anchors: String, diag: String, emptyPolls: Int)? {
         guard let raw = await evalString(scripts.extract),
               let data = raw.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data),
@@ -3455,6 +3528,7 @@ public final class WebSeatSession {
             href: dict["href"] as? String ?? "",
             level: dict["level"] as? String ?? "",
             anchors: (dict["anchors"] as? [String: Any]).map { "\($0)" } ?? "",
+            diag: (dict["diag"] as? [String: Any]).map { "\($0)" } ?? "",
             emptyPolls: {
                 let v = (dict["emptyPolls"] as? NSNumber)?.intValue ?? 20
                 return v > 0 ? v : 20

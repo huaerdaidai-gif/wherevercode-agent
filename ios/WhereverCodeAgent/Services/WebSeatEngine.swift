@@ -848,18 +848,35 @@ public final class WebSeatEngine: ObservableObject {
     private func discoverChannels(
         _ seat: WebSeatRecord, runtime: SeatRuntime,
         transport: ChannelTransport, watched: inout [String]
-    ) async {
+    ) async -> (ok: Bool, retryAfterMs: UInt64?) {
         // Refresh the server-canonical identity first: after a seat
         // merge the channel roster and structured mentions carry the
         // canonical id (chatgpt), not the preset id (gpt-web).
-        if let active = try? await transport.seatActiveInstance(),
-           !active.agentId.isEmpty {
-            runtime.canonicalAgentId = active.agentId
+        do {
+            let active = try await transport.seatActiveInstance()
+            if !active.agentId.isEmpty {
+                runtime.canonicalAgentId = active.agentId
+            }
+        } catch {
+            if let info = SupervisionRateLimitPolicy.detectRateLimit(error) {
+                return (false, info.retryAfterSeconds.map {
+                    UInt64(max(0, $0) * 1000) })
+            }
+            // Non-rate-limit identity refresh failure is non-fatal.
         }
         let selfIds: Set<String> = [seat.effectivePlatformAgentId,
                                     runtime.canonicalAgentId].compactMap { $0 }
             .reduce(into: Set<String>()) { $0.insert($1) }
-        guard let channels = try? await transport.listChannels() else { return }
+        let channels: [ChannelInfo]
+        do {
+            channels = try await transport.listChannels()
+        } catch {
+            // Report failure: caller retries next cycle after
+            // backoff instead of waiting 20 cycles (349 blocker).
+            let retry = SupervisionRateLimitPolicy.detectRateLimit(error)?
+                .retryAfterSeconds.map { UInt64(max(0, $0) * 1000) }
+            return (false, retry)
+        }
         runtime.dmChannels = Set(channels.filter {
             $0.kind == "dm"
                 && $0.participantIds.contains { selfIds.contains($0) }
@@ -889,6 +906,7 @@ public final class WebSeatEngine: ObservableObject {
             await initCursor(transport: transport, runtime: runtime, channelId: channelId)
             runtime.initializedChannels.insert(channelId)
         }
+        return (true, nil)
     }
 
     /// Initial cursor for a newly watched channel: stop at the
@@ -913,7 +931,15 @@ public final class WebSeatEngine: ObservableObject {
         guard let site = store.resolvedSite(for: seat) else { return }
         let transport = self.transport(for: seat)
         var watched: [String] = []
-        await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
+        var pollFailures = 0
+        var retryAfterMs: UInt64? = nil
+        let initialDiscover = await discoverChannels(
+            seat, runtime: runtime, transport: transport, watched: &watched)
+        var discoverPending = !initialDiscover.ok
+        if discoverPending {
+            pollFailures = 1
+            retryAfterMs = initialDiscover.retryAfterMs
+        }
         let loggedIn = await session(for: seat).probeLogin()
         if loggedIn { loggedInSeats.insert(seat.seatId) } else { loggedInSeats.remove(seat.seatId) }
         // An unverified seat (generic or dedicated) registers as
@@ -957,17 +983,48 @@ public final class WebSeatEngine: ObservableObject {
             }
         }
         var cycle = 0
+        if discoverPending {
+            try? await Task.sleep(nanoseconds: WebSeatPollPolicy.delayMs(
+                consecutiveFailures: pollFailures, retryAfterMs: retryAfterMs) * 1_000_000)
+        }
         while !Task.isCancelled && running {
             cycle += 1
-            // Discovery (channel list) every ~10 s; message poll
-            // every 2 s so a direct DM is picked up fast instead
-            // of waiting out the old 15 s cycle.
-            if cycle % 5 == 1 {
-                await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
+            var failuresThisCycle = 0
+            var maxRetryAfterMs: UInt64? = nil
+            // Discovery every 20 cycles (~60 s), sooner when the
+            // last discover failed; poll 3 s base with
+            // exponential / Retry-After backoff (349).
+            if WebSeatPollPolicy.discoverDue(
+                cycle: cycle, discoverPending: discoverPending) {
+                let result = await discoverChannels(
+                    seat, runtime: runtime, transport: transport, watched: &watched)
+                discoverPending = !result.ok
+                if discoverPending {
+                    failuresThisCycle += 1
+                    if let retry = result.retryAfterMs {
+                        maxRetryAfterMs = max(maxRetryAfterMs ?? 0, retry)
+                    }
+                }
             }
             for channelId in watched {
-                let fresh = (try? await transport.pollMessages(
-                    channelID: channelId, afterID: runtime.cursors[channelId])) ?? []
+                let fresh: [ChannelMessage]
+                do {
+                    fresh = try await transport.pollMessages(
+                        channelID: channelId, afterID: runtime.cursors[channelId])
+                    // Success here must not clear a failure or
+                    // Retry-After from earlier this cycle.
+                } catch {
+                    failuresThisCycle += 1
+                    if let info = SupervisionRateLimitPolicy.detectRateLimit(error),
+                       let secs = info.retryAfterSeconds {
+                        maxRetryAfterMs = max(maxRetryAfterMs ?? 0,
+                                              UInt64(max(0, secs) * 1000))
+                    }
+                    NSLog("WebSeatPoll: failures=%d retryAfterMs=%@ error=%@",
+                          failuresThisCycle,
+                          maxRetryAfterMs.map { "\($0)" } ?? "nil", "\(error)")
+                    fresh = []
+                }
                 for message in fresh {
                     // On failure the cursor does NOT advance: the
                     // next cycle re-reads the message and retries.
@@ -988,7 +1045,13 @@ public final class WebSeatEngine: ObservableObject {
             // (startHeartbeatLoop); it must not ride this
             // poll/answer cycle, whose length varies with channel
             // count and answering time.
-            try? await Task.sleep(nanoseconds: DirectDmPolicy.pollIntervalMs * 1_000_000)
+            let resolved = WebSeatPollPolicy.resolveCycle(
+                previousFailures: pollFailures,
+                failuresThisCycle: failuresThisCycle,
+                maxRetryAfterMs: maxRetryAfterMs)
+            pollFailures = resolved.failures
+            retryAfterMs = maxRetryAfterMs
+            try? await Task.sleep(nanoseconds: resolved.delayMs * 1_000_000)
         }
     }
 

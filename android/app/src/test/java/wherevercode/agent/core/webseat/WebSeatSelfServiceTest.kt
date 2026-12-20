@@ -1116,7 +1116,7 @@ class WebSeatSelfServiceTest {
             ) {
                 val ex = out.getJSONObject(name)
                 val cands = ex.getJSONArray("candidates")
-                assertEquals(name, candidates.size, cands.length())
+                assertEquals(name + " " + ex.toString(), candidates.size, cands.length())
                 candidates.forEachIndexed { i, t ->
                     assertEquals(name, t, cands.getString(i))
                 }
@@ -1137,6 +1137,7 @@ class WebSeatSelfServiceTest {
             check("emptyBodyThinking", emptyList(), "none", 1, 1, 0, 0)
             check("missingBodyThinking", emptyList(), "none", 1, 1, 0, 0)
             check("emptyBodySrThinking", emptyList(), "none", 1, 0, 1, 0)
+            check("rowVisible", listOf("Claude可见回复349"), "rows", 1, 1, 0, 0)
         } finally {
             org.mozilla.javascript.Context.exit()
         }
@@ -1161,7 +1162,8 @@ class WebSeatSelfServiceTest {
         assertFalse(gemini.extract.contains("n > 0 || !wcRowsSel"))
         assertFalse(gemini.extract.contains("for (const"))
         assertFalse(gemini.extract.contains("of turnSels"))
-        assertFalse(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("user-query"))
+        assertTrue(gemini.extract.contains("wcDiag"))
         assertTrue(gemini.extract.contains("path: location.pathname"))
         assertTrue(gemini.confirm.contains("users: wcUsers()"))
         // Other no-rows provider (Grok) shares the same guard
@@ -1212,11 +1214,12 @@ class WebSeatSelfServiceTest {
         // Negative: no role evidence -> zero candidates, none.
         check("noEvidence", emptyList(), "none", 0, 0, 0, 0)
         // Replies level when model-response is present.
-        check("replies", listOf("模型回复332"), "replies", 1, 0, 0, 0)
+        check("replies", listOf("模型回复332"), "rows", 1, 0, 0, 0)
         // Replies wins over sr anchors when both are present.
         check("repliesPriority", listOf("模型回复优先332"),
-            "replies", 1, 1, 1, 1)
+            "rows", 1, 1, 1, 1)
         // Consecutive turns: both replies, users/rows/anchors 2.
+        check("userQuery", listOf("Gemini回复349"), "rows", 1, 1, 0, 0)
         check("multiTurn", listOf("答一332", "答二332"),
             "sr", 2, 2, 2, 2)
         // Negative: sr-only noise anchors are not role evidence.
@@ -1607,17 +1610,17 @@ private val CLAUDE_FIXTURES = """function __runClaudeFixtures(extractScript) {
   out.emptyBodyThinking = run([
     userRow('用户原话332'),
     asstRow([
-      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'thinking' }, ['Thinking332']),
       h('div', { 'class': 'standard-markdown' }, []),
-      h('div', {}, ['ToolUse332'])
+      h('div', { 'class': 'tool-use' }, ['ToolUse332'])
     ])
   ]);
   // 8 P1-1 missing standard-markdown + Thinking/tool in row.
   out.missingBodyThinking = run([
     userRow('用户原话332'),
     asstRow([
-      h('div', {}, ['Thinking332']),
-      h('div', {}, ['ToolUse332'])
+      h('div', { 'class': 'thinking' }, ['Thinking332']),
+      h('div', { 'class': 'tool-use' }, ['ToolUse332'])
     ])
   ]);
   // 9 P1-1 empty body + Thinking + sr anchor: sr level must
@@ -1625,8 +1628,19 @@ private val CLAUDE_FIXTURES = """function __runClaudeFixtures(extractScript) {
   out.emptyBodySrThinking = run([
     h('h6', { 'class': 'sr-only' }, ['Claude said:']),
     asstRow([
-      h('div', {}, ['Thinking332']),
+      h('div', { 'class': 'thinking' }, ['Thinking332']),
       h('div', { 'class': 'standard-markdown' }, [])
+    ])
+  ]);
+  // 10 row-visible fallback: no markdown body, plain reply
+  // text counts; thinking/tool/button excluded.
+  out.rowVisible = run([
+    userRow('用户原话349'),
+    asstRow([
+      h('div', { 'class': 'thinking' }, ['Thinking349']),
+      h('p', {}, ['Claude可见回复349']),
+      h('div', { 'class': 'tool-use' }, ['Tool349']),
+      h('button', {}, ['Copy349'])
     ])
   ]);
   return JSON.stringify(out);
@@ -1659,6 +1673,10 @@ private val GEMINI_FIXTURES = """function __runGeminiFixtures(geminiExtract, gro
   out.multiTurn = run(geminiExtract, [
     sr('You said:'), p('问一332'), sr('Gemini said:'), p('答一332'),
     sr('You said:'), p('问二332'), sr('Gemini said:'), p('答二332')]);
+  out.userQuery = run(geminiExtract, [
+    h('user-query', {}, [p('Gemini问题349')]),
+    h('model-response', {}, [
+      h('message-content', {}, [p('Gemini回复349')])])]);
   out.noise = run(geminiExtract, [
     sr('Skip to content'), sr('Chat history'), p('噪声正文332')]);
   // Grok: another provider with no users/rows spec.

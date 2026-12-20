@@ -596,6 +596,33 @@ class WebSeatGateTest {
     @Test
     fun stripMentions() {
         assertEquals("在吗", WebSeatGate.stripMentions("@Claude（网页版）在吗", handles))
+        assertEquals("在吗", WebSeatGate.stripMentions("@claude（网页版）在吗", handles))
+        assertEquals("在吗", WebSeatGate.stripMentions("@CLAUDE 在吗", handles))
+    }
+
+    @Test
+    fun pollPolicyBackoffAndRetryAfter() {
+        assertEquals(3_000L, WebSeatPollPolicy.delayMs(0))
+        assertEquals(5_000L, WebSeatPollPolicy.delayMs(1))
+        assertEquals(60_000L, WebSeatPollPolicy.delayMs(9))
+        assertEquals(90_000L, WebSeatPollPolicy.delayMs(1, 90_000L))
+        assertEquals(20, WebSeatPollPolicy.DISCOVER_EVERY_CYCLES)
+        // Blocker 1: failed discover retries next cycle, not in 20.
+        assertEquals(true, WebSeatPollPolicy.discoverDue(2, true))
+        assertEquals(false, WebSeatPollPolicy.discoverDue(2, false))
+        assertEquals(true, WebSeatPollPolicy.discoverDue(21, false))
+        // Blocker 2 (negative): a same-cycle success must not
+        // clear the failure streak or Retry-After; only the
+        // failure count reaches resolveCycle.
+        assertEquals(1 to 90_000L, WebSeatPollPolicy.resolveCycle(0, 1, 90_000L))
+        assertEquals(3 to 20_000L, WebSeatPollPolicy.resolveCycle(2, 1, null))
+        // Fully clean cycle resets.
+        assertEquals(0 to 3_000L, WebSeatPollPolicy.resolveCycle(3, 0, 90_000L))
+        // Negative: 3 channels failing one cycle = one streak step.
+        assertEquals(1 to 5_000L, WebSeatPollPolicy.resolveCycle(0, 3, null))
+        // Retry-After capped at 120 s in delayMs itself.
+        assertEquals(120_000L, WebSeatPollPolicy.delayMs(1, 999_000L))
+        assertEquals(1 to 120_000L, WebSeatPollPolicy.resolveCycle(0, 2, 999_000L))
     }
 
     @Test
