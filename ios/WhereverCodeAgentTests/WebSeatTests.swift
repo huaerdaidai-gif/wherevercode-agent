@@ -1424,7 +1424,7 @@ final class WebSeatTests: XCTestCase {
         let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
         let grok = SiteSeatScripts.scriptSet(providerId: "grok")
         for set in [doubao, gemini] {
-            XCTAssertTrue(set.send.contains("for (var i"), set.send)
+            XCTAssertTrue(set.send.contains("for (var i = 0; i < sels.length"), set.send)
             XCTAssertTrue(set.confirm.contains(
                 "const ce = wcComposer() || wcAnyComposer();"))
         }
@@ -1435,7 +1435,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(gemini.sendEnter.contains("'keyup'"))
         XCTAssertTrue(gemini.sendEnter.contains(
             "Object.defineProperty(ev, 'keyCode', {value: 13})"))
-        XCTAssertFalse(grok.send.contains("for (var i"))
+        XCTAssertFalse(grok.send.contains("for (var i = 0; i < sels.length"))
         XCTAssertFalse(grok.confirm.contains("|| wcAnyComposer()"))
         XCTAssertFalse(grok.sendEnter.contains("keypress"))
 
