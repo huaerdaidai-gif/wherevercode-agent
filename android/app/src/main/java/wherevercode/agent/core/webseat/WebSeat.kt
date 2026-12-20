@@ -496,6 +496,29 @@ object WebSeatPollPolicy {
         }
         return maxOf(backoff, retryAfterMs ?: 0L)
     }
+
+    /** A failed discover retries next cycle (after backoff), not
+     *  20 cycles later; success returns to the 20-cycle cadence. */
+    fun discoverDue(cycle: Int, discoverPending: Boolean): Boolean =
+        discoverPending || (cycle - 1) % DISCOVER_EVERY_CYCLES == 0
+
+    /**
+     * Resolve one poll cycle. Any failure this cycle (discover or
+     * any channel) keeps the failure streak and the largest
+     * Retry-After seen this cycle: a successful poll of another
+     * channel in the same cycle must not clear them (Claude
+     * review blocker, 349). Only a fully clean cycle resets.
+     * Returns (newConsecutiveFailures, delayMs).
+     */
+    fun resolveCycle(
+        previousFailures: Int,
+        failuresThisCycle: Int,
+        maxRetryAfterMs: Long?,
+    ): Pair<Int, Long> {
+        if (failuresThisCycle <= 0) return 0 to delayMs(0)
+        val failures = previousFailures + failuresThisCycle
+        return failures to delayMs(failures, maxRetryAfterMs)
+    }
 }
 
 object DirectDmPolicy {

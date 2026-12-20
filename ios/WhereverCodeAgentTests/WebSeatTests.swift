@@ -287,6 +287,25 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(WebSeatPollPolicy.delayMs(consecutiveFailures: 0), 3_000)
         XCTAssertEqual(WebSeatPollPolicy.delayMs(consecutiveFailures: 1, retryAfterMs: 90_000), 90_000)
         XCTAssertEqual(WebSeatPollPolicy.discoverEveryCycles, 20)
+        // Blocker 1: failed discover retries next cycle, not in 20.
+        XCTAssertTrue(WebSeatPollPolicy.discoverDue(cycle: 2, discoverPending: true))
+        XCTAssertFalse(WebSeatPollPolicy.discoverDue(cycle: 2, discoverPending: false))
+        XCTAssertTrue(WebSeatPollPolicy.discoverDue(cycle: 21, discoverPending: false))
+        // Blocker 2 (negative): same-cycle success must not clear
+        // failure streak or Retry-After.
+        let kept = WebSeatPollPolicy.resolveCycle(
+            previousFailures: 0, failuresThisCycle: 1, maxRetryAfterMs: 90_000)
+        XCTAssertEqual(kept.failures, 1)
+        XCTAssertEqual(kept.delayMs, 90_000)
+        let streak = WebSeatPollPolicy.resolveCycle(
+            previousFailures: 2, failuresThisCycle: 1, maxRetryAfterMs: nil)
+        XCTAssertEqual(streak.failures, 3)
+        XCTAssertEqual(streak.delayMs, 20_000)
+        // Fully clean cycle resets.
+        let clean = WebSeatPollPolicy.resolveCycle(
+            previousFailures: 3, failuresThisCycle: 0, maxRetryAfterMs: 90_000)
+        XCTAssertEqual(clean.failures, 0)
+        XCTAssertEqual(clean.delayMs, 3_000)
     }
 
     // MARK: Chunking

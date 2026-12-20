@@ -2044,7 +2044,7 @@ class WebSeatEngine(
         runtime: SeatRuntime,
         transport: PlatformChannelMcpTransport,
         watched: MutableList<String>,
-    ) {
+    ): Boolean {
         // Refresh the server-canonical identity first: after a seat
         // merge the channel roster and structured mentions carry the
         // canonical id (chatgpt), not the preset id (gpt-web).
@@ -2063,9 +2063,9 @@ class WebSeatEngine(
             transport.listChannels()
         } catch (e: PlatformHttpException) {
             if (e.isRateLimited) throw e
-            return
+            return false
         } catch (e: Exception) {
-            return // 列表拿不到时只看已配置频道，下一轮再补。
+            return false // 列表拿不到：报失败，下一轮重试，不等 20 轮。
         }
         runtime.dmChannels = channels
             .filter {
@@ -2107,6 +2107,7 @@ class WebSeatEngine(
                 initCursor(transport, runtime, channelId)
             }
         }
+        return true
     }
 
     /**
@@ -2138,7 +2139,19 @@ class WebSeatEngine(
         val site = store.resolvedSite(seat) ?: return
         val transport = transportFor(seat)
         val watched = mutableListOf<String>()
-        discoverChannels(seat, runtime, transport, watched)
+        var pollFailures = 0
+        var retryAfterMs: Long? = null
+        var discoverPending = false
+        try {
+            discoverPending = !discoverChannels(seat, runtime, transport, watched)
+        } catch (e: PlatformHttpException) {
+            // Initial discover rate-limited must not kill the seat
+            // loop before it starts; retry next cycle after backoff.
+            discoverPending = true
+            pollFailures = 1
+            retryAfterMs = e.retryAfterMs
+            Log.w("WebSeatPoll", "initial discover rate-limited retryAfterMs=$retryAfterMs")
+        }
         val loggedIn = sessionFor(seat).probeLogin()
         if (loggedIn) loggedInSeats.add(seat.seatId) else loggedInSeats.remove(seat.seatId)
         // 未过实测的席位（通用或未验证专用）登记为不接单：只观察。
@@ -2185,18 +2198,24 @@ class WebSeatEngine(
             }
         }
         var cycle = 0
-        var pollFailures = 0
-        var retryAfterMs: Long? = null
+        if (discoverPending) {
+            delay(WebSeatPollPolicy.delayMs(pollFailures, retryAfterMs))
+        }
         while (running && loops[seat.seatId]?.isActive == true) {
             cycle += 1
+            var failuresThisCycle = 0
+            var maxRetryAfterMs: Long? = null
             try {
-                if ((cycle - 1) % WebSeatPollPolicy.DISCOVER_EVERY_CYCLES == 0) {
-                    discoverChannels(seat, runtime, transport, watched)
+                if (WebSeatPollPolicy.discoverDue(cycle, discoverPending)) {
+                    discoverPending = !discoverChannels(seat, runtime, transport, watched)
+                    if (discoverPending) failuresThisCycle += 1
                 }
             } catch (e: PlatformHttpException) {
-                pollFailures += 1
-                retryAfterMs = e.retryAfterMs
-                Log.w("WebSeatPoll", "discover rate-limited failures=$pollFailures retryAfterMs=$retryAfterMs")
+                discoverPending = true
+                failuresThisCycle += 1
+                maxRetryAfterMs = maxOf(maxRetryAfterMs ?: 0L, e.retryAfterMs ?: 0L)
+                    .takeIf { it > 0L }
+                Log.w("WebSeatPoll", "discover rate-limited failures=$failuresThisCycle retryAfterMs=${e.retryAfterMs}")
             }
             for (channelId in watched.toList()) {
                 val fresh = try {
@@ -2204,16 +2223,17 @@ class WebSeatEngine(
                         channelId = channelId, afterId = runtime.cursors[channelId],
                         limit = 50, onlyUnread = false, markRead = false,
                     )
-                    pollFailures = 0
-                    retryAfterMs = null
+                    // Success here must not clear a failure or
+                    // Retry-After from earlier this cycle.
                     page
                 } catch (e: PlatformHttpException) {
-                    pollFailures += 1
-                    retryAfterMs = e.retryAfterMs
-                    Log.w("WebSeatPoll", "poll http=${e.statusCode} failures=$pollFailures retryAfterMs=$retryAfterMs")
+                    failuresThisCycle += 1
+                    maxRetryAfterMs = maxOf(maxRetryAfterMs ?: 0L, e.retryAfterMs ?: 0L)
+                        .takeIf { it > 0L }
+                    Log.w("WebSeatPoll", "poll http=${e.statusCode} failures=$failuresThisCycle retryAfterMs=${e.retryAfterMs}")
                     emptyList()
                 } catch (e: Exception) {
-                    pollFailures += 1
+                    failuresThisCycle += 1
                     emptyList()
                 }
                 for (message in fresh) {
@@ -2232,7 +2252,11 @@ class WebSeatEngine(
             // Heartbeat lives on its own 15 s loop (startHeartbeatLoop);
             // it must not ride this poll/answer cycle, whose length
             // varies with channel count and answering time.
-            delay(WebSeatPollPolicy.delayMs(pollFailures, retryAfterMs))
+            val resolved = WebSeatPollPolicy.resolveCycle(
+                pollFailures, failuresThisCycle, maxRetryAfterMs)
+            pollFailures = resolved.first
+            retryAfterMs = maxRetryAfterMs
+            delay(resolved.second)
         }
     }
 

@@ -607,6 +607,17 @@ class WebSeatGateTest {
         assertEquals(60_000L, WebSeatPollPolicy.delayMs(9))
         assertEquals(90_000L, WebSeatPollPolicy.delayMs(1, 90_000L))
         assertEquals(20, WebSeatPollPolicy.DISCOVER_EVERY_CYCLES)
+        // Blocker 1: failed discover retries next cycle, not in 20.
+        assertEquals(true, WebSeatPollPolicy.discoverDue(2, true))
+        assertEquals(false, WebSeatPollPolicy.discoverDue(2, false))
+        assertEquals(true, WebSeatPollPolicy.discoverDue(21, false))
+        // Blocker 2 (negative): a same-cycle success must not
+        // clear the failure streak or Retry-After; only the
+        // failure count reaches resolveCycle.
+        assertEquals(1 to 90_000L, WebSeatPollPolicy.resolveCycle(0, 1, 90_000L))
+        assertEquals(3 to 20_000L, WebSeatPollPolicy.resolveCycle(2, 1, null))
+        // Fully clean cycle resets.
+        assertEquals(0 to 3_000L, WebSeatPollPolicy.resolveCycle(3, 0, 90_000L))
     }
 
     @Test

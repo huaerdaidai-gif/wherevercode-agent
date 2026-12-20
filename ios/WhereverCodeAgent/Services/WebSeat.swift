@@ -1195,6 +1195,30 @@ public enum WebSeatPollPolicy {
         }
         return max(backoff, retryAfterMs ?? 0)
     }
+
+    /// A failed discover retries next cycle (after backoff), not
+    /// 20 cycles later; success returns to the 20-cycle cadence.
+    public static func discoverDue(cycle: Int, discoverPending: Bool) -> Bool {
+        discoverPending || (cycle - 1) % discoverEveryCycles == 0
+    }
+
+    /// Resolve one poll cycle. Any failure this cycle (discover
+    /// or any channel) keeps the failure streak and the largest
+    /// Retry-After seen this cycle: a successful poll of another
+    /// channel in the same cycle must not clear them (Claude
+    /// review blocker, 349). Only a fully clean cycle resets.
+    public static func resolveCycle(
+        previousFailures: Int,
+        failuresThisCycle: Int,
+        maxRetryAfterMs: UInt64?
+    ) -> (failures: Int, delayMs: UInt64) {
+        if failuresThisCycle <= 0 {
+            return (0, delayMs(consecutiveFailures: 0))
+        }
+        let failures = previousFailures + failuresThisCycle
+        return (failures, delayMs(consecutiveFailures: failures,
+                                   retryAfterMs: maxRetryAfterMs))
+    }
 }
 
 public enum DirectDmPolicy {
