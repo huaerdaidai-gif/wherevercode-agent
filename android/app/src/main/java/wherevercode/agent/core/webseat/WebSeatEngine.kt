@@ -839,14 +839,6 @@ class WebSeatSession(
                     "question_chars" to question.length,
                 ),
             )
-                } else {
-                    mapOf(
-                        "typed_chars" to ins.optInt("typed", 0),
-                        "composer_len" to ins.optInt("composer_len", -1),
-                        "question_chars" to question.length,
-                    )
-                },
-            )
 
             // SEND：轮询等发送按钮出现且可用再点（按钮要在编辑器
             // 状态被页面接受后才亮）；实在没有按钮，用原生真实
@@ -1165,6 +1157,14 @@ class WebSeatSession(
                             if (ins.optBoolean("quill_reachable", false)) 1 else 0,
                         "quill_len" to ins.optInt("quill_len", -1),
                     )
+                } else {
+                    mapOf(
+                        "typed_chars" to ins.optInt("typed", 0),
+                        "composer_len" to ins.optInt("composer_len", -1),
+                        "question_chars" to question.length,
+                    )
+                },
+            )
 
             markPhase("SEND")
             var clicked = false
