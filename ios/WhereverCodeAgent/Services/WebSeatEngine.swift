@@ -957,17 +957,32 @@ public final class WebSeatEngine: ObservableObject {
             }
         }
         var cycle = 0
+        var pollFailures = 0
+        var retryAfterMs: UInt64? = nil
         while !Task.isCancelled && running {
             cycle += 1
-            // Discovery (channel list) every ~10 s; message poll
-            // every 2 s so a direct DM is picked up fast instead
-            // of waiting out the old 15 s cycle.
-            if cycle % 5 == 1 {
+            // Discovery every 20 cycles (~60 s); poll 3 s base
+            // with exponential / Retry-After backoff (349).
+            if (cycle - 1) % WebSeatPollPolicy.discoverEveryCycles == 0 {
                 await discoverChannels(seat, runtime: runtime, transport: transport, watched: &watched)
             }
             for channelId in watched {
-                let fresh = (try? await transport.pollMessages(
-                    channelID: channelId, afterID: runtime.cursors[channelId])) ?? []
+                let fresh: [ChannelMessage]
+                do {
+                    fresh = try await transport.pollMessages(
+                        channelID: channelId, afterID: runtime.cursors[channelId])
+                    pollFailures = 0
+                    retryAfterMs = nil
+                } catch {
+                    pollFailures += 1
+                    if let info = SupervisionRateLimitPolicy.rateLimitInfo(from: error),
+                       let secs = info.retryAfterSeconds {
+                        retryAfterMs = UInt64(max(0, secs) * 1000)
+                    }
+                    NSLog("WebSeatPoll: failures=%d retryAfterMs=%@ error=%@",
+                          pollFailures, retryAfterMs.map { "\($0)" } ?? "nil", "\(error)")
+                    fresh = []
+                }
                 for message in fresh {
                     // On failure the cursor does NOT advance: the
                     // next cycle re-reads the message and retries.
@@ -988,7 +1003,7 @@ public final class WebSeatEngine: ObservableObject {
             // (startHeartbeatLoop); it must not ride this
             // poll/answer cycle, whose length varies with channel
             // count and answering time.
-            try? await Task.sleep(nanoseconds: DirectDmPolicy.pollIntervalMs * 1_000_000)
+            try? await Task.sleep(nanoseconds: WebSeatPollPolicy.delayMs(consecutiveFailures: pollFailures, retryAfterMs: retryAfterMs) * 1_000_000)
         }
     }
 

@@ -38,6 +38,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 import wherevercode.agent.core.agent.IssueTokenResult
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.agent.PlatformHttpException
 import wherevercode.agent.core.agent.PlatformTokenIssuer
 import kotlin.coroutines.resume
 
@@ -752,6 +753,10 @@ class WebSeatSession(
             } catch (e: Exception) {
                 throw WebSeatException("打字回值异常（$insRaw）。")
             }
+            Log.i(TAG, "typeDiag typed=${ins.optInt("typed", -1)} " +
+                "composer_len=${ins.optInt("composer_len", -1)} " +
+                "send_disabled=${ins.optBoolean("send_disabled", true)} " +
+                "diag=${ins.optJSONObject("diag")}")
             if (!ins.optBoolean("ok", false)) {
                 throw WebSeatException("打字未生效（$insRaw）。")
             }
@@ -830,6 +835,7 @@ class WebSeatSession(
                 val rowText = obj.optString("text", "")
                 val stop = obj.optBoolean("stop", false)
                 val h = obj.optString("href", "")
+                Log.i(TAG, "claudeExtract count=$count users=${obj.optInt("users", -1)} level=${obj.optString("level", "")} stop=$stop diag=${obj.optJSONObject("diag")}")
                 if (h.isNotEmpty()) href = h
                 val candidate =
                     if (rowText.isNotEmpty() && (count > beforeCount || rowText != beforeLast)) rowText else ""
@@ -863,6 +869,7 @@ class WebSeatSession(
         repeat(6) {
             delay(1500)
             val raw = evalString(scripts.confirm) ?: return@repeat
+            Log.i(TAG, "confirmRaw $raw")
             val obj = try {
                 JSONObject(raw)
             } catch (e: Exception) {
@@ -901,6 +908,7 @@ class WebSeatSession(
         val path: String = "",
         val level: String = "",
         val anchors: String = "",
+        val diag: String = "",
         val emptyPolls: Int = WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS,
     )
 
@@ -926,6 +934,7 @@ class WebSeatSession(
             path = obj.optString("path", ""),
             level = obj.optString("level", ""),
             anchors = obj.optJSONObject("anchors")?.toString() ?: "",
+            diag = obj.optJSONObject("diag")?.toString() ?: "",
             emptyPolls = obj.optInt(
                 "emptyPolls", WebSeatAskPolicy.STRUCTURE_EMPTY_POLLS)
                 .takeIf { it > 0 }
@@ -990,6 +999,10 @@ class WebSeatSession(
             } catch (e: Exception) {
                 throw WebSeatException("打字回值异常（$insRaw）。")
             }
+            Log.i(TAG, "typeDiag typed=${ins.optInt("typed", -1)} " +
+                "composer_len=${ins.optInt("composer_len", -1)} " +
+                "send_disabled=${ins.optBoolean("send_disabled", true)} " +
+                "diag=${ins.optJSONObject("diag")}")
             if (!ins.optBoolean("ok", false)) {
                 throw WebSeatException("打字未生效（$insRaw）。")
             }
@@ -1026,6 +1039,7 @@ class WebSeatSession(
                     delay(500)
                     confirmPolls += 1
                     val raw = evalString(scripts.confirm) ?: continue
+                    Log.i(TAG, "confirmRaw $raw")
                     val obj = try {
                         JSONObject(raw)
                     } catch (e: Exception) {
@@ -1137,7 +1151,7 @@ class WebSeatSession(
                     decision = decision,
                     level = snap?.level ?: "",
                     anchors = snap?.anchors ?: "",
-                ))
+                ) + " diag=${snap?.diag ?: ""}")
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
@@ -2034,13 +2048,22 @@ class WebSeatEngine(
         // Refresh the server-canonical identity first: after a seat
         // merge the channel roster and structured mentions carry the
         // canonical id (chatgpt), not the preset id (gpt-web).
-        runCatching { transport.seatActiveInstance() }
-            .getOrNull()?.agentId?.takeIf { it.isNotBlank() }
-            ?.let { runtime.canonicalAgentId = it }
+        try {
+            transport.seatActiveInstance().agentId
+                .takeIf { it.isNotBlank() }
+                ?.let { runtime.canonicalAgentId = it }
+        } catch (e: PlatformHttpException) {
+            if (e.isRateLimited) throw e
+        } catch (e: Exception) {
+            // Non-rate-limit identity refresh failure is non-fatal.
+        }
         val selfIds = setOfNotNull(
             seat.effectivePlatformAgentId, runtime.canonicalAgentId)
         val channels = try {
             transport.listChannels()
+        } catch (e: PlatformHttpException) {
+            if (e.isRateLimited) throw e
+            return
         } catch (e: Exception) {
             return // 列表拿不到时只看已配置频道，下一轮再补。
         }
@@ -2162,18 +2185,35 @@ class WebSeatEngine(
             }
         }
         var cycle = 0
+        var pollFailures = 0
+        var retryAfterMs: Long? = null
         while (running && loops[seat.seatId]?.isActive == true) {
             cycle += 1
-            if (cycle % 5 == 1) {
-                discoverChannels(seat, runtime, transport, watched)
+            try {
+                if ((cycle - 1) % WebSeatPollPolicy.DISCOVER_EVERY_CYCLES == 0) {
+                    discoverChannels(seat, runtime, transport, watched)
+                }
+            } catch (e: PlatformHttpException) {
+                pollFailures += 1
+                retryAfterMs = e.retryAfterMs
+                Log.w(TAG, "discover rate-limited failures=$pollFailures retryAfterMs=$retryAfterMs")
             }
             for (channelId in watched.toList()) {
                 val fresh = try {
-                    transport.pollMessages(
+                    val page = transport.pollMessages(
                         channelId = channelId, afterId = runtime.cursors[channelId],
                         limit = 50, onlyUnread = false, markRead = false,
                     )
+                    pollFailures = 0
+                    retryAfterMs = null
+                    page
+                } catch (e: PlatformHttpException) {
+                    pollFailures += 1
+                    retryAfterMs = e.retryAfterMs
+                    Log.w(TAG, "poll http=${e.statusCode} failures=$pollFailures retryAfterMs=$retryAfterMs")
+                    emptyList()
                 } catch (e: Exception) {
+                    pollFailures += 1
                     emptyList()
                 }
                 for (message in fresh) {
@@ -2192,7 +2232,7 @@ class WebSeatEngine(
             // Heartbeat lives on its own 15 s loop (startHeartbeatLoop);
             // it must not ride this poll/answer cycle, whose length
             // varies with channel count and answering time.
-            delay(DirectDmPolicy.POLL_INTERVAL_MS)
+            delay(WebSeatPollPolicy.delayMs(pollFailures, retryAfterMs))
         }
     }
 

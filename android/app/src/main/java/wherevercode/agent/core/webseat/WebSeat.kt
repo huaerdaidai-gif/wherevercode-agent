@@ -479,12 +479,31 @@ object SoftRetryPolicy {
  * are enforced by the ask deadline, not by loop counts alone:
  * e.g. Claude EXTRACT 80x3 s and verifyPage 30 probes must
  * stop at the deadline instead of running past the window. */
+/** Poll rate-limit policy (349, mirror iOS): 3 s base,
+ * discover every 20 cycles (~60 s), exponential backoff on
+ * poll/discover failure, HTTP 429 honours Retry-After. */
+object WebSeatPollPolicy {
+    const val DISCOVER_EVERY_CYCLES = 20
+    const val MAX_BACKOFF_MS = 60_000L
+    fun delayMs(consecutiveFailures: Int, retryAfterMs: Long? = null): Long {
+        val backoff = when {
+            consecutiveFailures <= 0 -> DirectDmPolicy.POLL_INTERVAL_MS
+            consecutiveFailures == 1 -> 5_000L
+            consecutiveFailures == 2 -> 10_000L
+            consecutiveFailures == 3 -> 20_000L
+            consecutiveFailures == 4 -> 40_000L
+            else -> MAX_BACKOFF_MS
+        }
+        return maxOf(backoff, retryAfterMs ?: 0L)
+    }
+}
+
 object DirectDmPolicy {
     const val SOFT_RECHECKS = 2
     const val SOFT_RECHECK_MS = 800L
     const val MAX_ASK_ATTEMPTS = 2
     const val RETRY_BUDGET_SECONDS = 25.0
-    const val POLL_INTERVAL_MS = 2_000L
+    const val POLL_INTERVAL_MS = 3_000L
     const val WINDOW_SECONDS = 180L
     const val HEALTH_BUDGET_MS = 10_000L
     const val ASK_BUDGET_MS = 135_000L
@@ -831,7 +850,7 @@ object WebSeatGate {
         // Longest first: stripping @Claude before
         // @Claude（网页版） would leave the suffix behind.
         for (handle in handles.sortedByDescending { it.length }) {
-            out = out.replace(handle, "")
+            out = out.replace(handle, "", ignoreCase = true)
         }
         return out.trim()
     }
@@ -985,7 +1004,7 @@ object ClaudeSeatScripts {
             """got = (ce.innerText || ''); } """ +
             """const q = __WC_QUESTION_JSON__; """ +
             """const hit = got.indexOf(q.slice(0, 20)) >= 0 || got.trim().length >= q.trim().length; """ +
-            """return JSON.stringify({ok: hit && got.trim().length > 0, typed: got.length}); })()"""
+            """const sendBtn = Array.from(document.querySelectorAll('button')).find(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); return JSON.stringify({ok: hit && got.trim().length > 0, typed: got.length, composer_len: got.trim().length, send_disabled: !sendBtn || !!sendBtn.disabled}); })()"""
 
     fun insert(question: String): String = INSERT_TEMPLATE.replace(
         WebSeatScriptSet.QUESTION_PLACEHOLDER,
@@ -1012,11 +1031,21 @@ object ClaudeSeatScripts {
         """(() => { const stop = Array.from(document.querySelectorAll('button'))""" +
             """.some(x => /stop|停止/i.test(x.getAttribute('aria-label') || '')); """ +
             """const asst = document.querySelectorAll('[data-testid="assistant-message"]'); """ +
-            """let last = ''; """ +
+            """const users = document.querySelectorAll('[data-testid="user-message"]').length; """ +
+            """const mdCount = document.querySelectorAll('[data-testid="assistant-message"] [class*="standard-markdown"], [data-testid="assistant-message"] .prose').length; """ +
+            """let last = ''; let level = 'none'; """ +
             """if (asst.length > 0) { const row = asst[asst.length - 1]; """ +
             """const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); """ +
-            """last = ((md ? md.innerText : '') || '').trim(); } """ +
-            """return JSON.stringify({stop: stop, count: asst.length, text: last, href: location.href}); })()"""
+            """last = ((md ? md.innerText : '') || '').trim(); if (last) level = 'markdown'; """ +
+            """if (!last) { const parts = []; const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT); let n; """ +
+            """while (n = walker.nextNode()) { let e = n.parentElement, skip = false; """ +
+            """while (e) { const tag = (e.tagName || '').toLowerCase(); const cls = (typeof e.className === 'string') ? e.className : ''; """ +
+            """if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || /thinking|thought|tool-use|tool_use/i.test(cls) || /thinking|thought|tool/i.test(e.getAttribute('data-testid') || '')) { skip = true; break; } """ +
+            """try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {} """ +
+            """if (e === row) break; e = e.parentElement; } """ +
+            """let t = (n.nodeValue || '').trim(); if (!skip && t) parts.push(t); } """ +
+            """last = parts.join('\n').trim(); if (last) level = 'row-visible'; } } """ +
+            """return JSON.stringify({stop: stop, count: asst.length, users: users, text: last, level: level, diag: {rows: asst.length, users: users, rowText: mdCount}, href: location.href}); })()"""
 
     /** /new 页有输入框且没被弹去登录页，就算已登录（与 iOS 同判据）。 */
     fun probeLooksLoggedIn(href: String, composer: Boolean): Boolean =
@@ -1210,7 +1239,7 @@ object WebSeatIsolationDescriptors {
     )
     val ALL: List<WebSeatIsolationDescriptor> = listOf(
         WebSeatIsolationDescriptor("claude", listOf("/new", "/new/"), "[data-testid=\"user-message\"]", "[data-testid=\"assistant-message\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
-        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
+        WebSeatIsolationDescriptor("gemini", listOf("/app", "/app/"), "user-query", "model-response", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "quill", true),
         WebSeatIsolationDescriptor("gpt", listOf("/"), "[data-message-author-role=\"user\"]", "[data-message-author-role=\"assistant\"]", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "contenteditable", true),
         WebSeatIsolationDescriptor("meta", listOf("/"), "", "", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "unknown", false),
         WebSeatIsolationDescriptor("grok", listOf("/"), "", ".message-bubble", listOf("/c/local-", "/chat/local_"), NEW_CHAT_SELECTORS, "prosemirror", false),
@@ -1870,6 +1899,9 @@ object SiteSeatScripts {
         // Defaults keep every other seat's pick unchanged.
         val sendAnySize: Boolean = false,
         val confirmAnyComposer: Boolean = false,
+        // Claude-only: strict body missing/empty falls back to
+        // row visible text excluding thinking/tool/button nodes.
+        val rowVisibleFallback: Boolean = false,
     )
 
     private fun spec(providerId: String): Spec? = when (providerId) {
@@ -1903,6 +1935,7 @@ object SiteSeatScripts {
             rows = "[data-testid=\"assistant-message\"]",
             rowText = "[class*=\"standard-markdown\"], .markdown, .prose",
             strictRowText = true,
+            rowVisibleFallback = true,
         )
         "grok" -> Spec(
             composer = listOf(".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"),
@@ -1968,6 +2001,9 @@ object SiteSeatScripts {
             send = listOf("button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"),
             stop = listOf("button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"),
             replies = "model-response message-content, model-response .model-response-text, .model-response-text",
+            users = "user-query",
+            rows = "model-response",
+            rowText = "message-content, .model-response-text",
             gemini = true,
             countReliable = true,
             sendAnySize = true,
@@ -2018,19 +2054,8 @@ object SiteSeatScripts {
            whole script (327 SyntaxError, seat never healthy). */
         const wcRowTextSel = ${jsList(listOf(spec.rowText))}[0];
         const wcStrictRowText = ${spec.strictRowText};
-        const wcRowText = row => {
-          if (wcStrictRowText) {
-            const boxes = [];
-            if (row.matches && row.matches(wcRowTextSel)) boxes.push(row);
-            row.querySelectorAll(wcRowTextSel).forEach(el => {
-              if (!boxes.some(b => b.contains(el))) boxes.push(el);
-            });
-            return boxes.map(el => (el.innerText || el.textContent || '').trim())
-              .filter(t => t).join('\n').trim();
-          }
-          const md = row.querySelector(wcRowTextSel);
-          const mt = md ? (md.innerText || '').trim() : '';
-          if (mt) return mt;
+        const wcRowVisibleFallback = ${spec.rowVisibleFallback};
+        const wcVisibleText = row => {
           const parts = [];
           const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
           let n;
@@ -2039,7 +2064,7 @@ object SiteSeatScripts {
             while (e) {
               const tag = (e.tagName || '').toLowerCase();
               const cls = (typeof e.className === 'string') ? e.className : '';
-              if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0) { skip = true; break; }
+              if (tag === 'button' || tag === 'script' || tag === 'style' || e.getAttribute('role') === 'button' || e.getAttribute('role') === 'toolbar' || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true' || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || /thinking|thought|tool-use|tool_use/i.test(cls) || /thinking|thought|tool/i.test(e.getAttribute('data-testid') || '')) { skip = true; break; }
               try { const cs = getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden') { skip = true; break; } } catch (err) {}
               if (e === row) break;
               e = e.parentElement;
@@ -2049,6 +2074,24 @@ object SiteSeatScripts {
           }
           return parts.join('\n').trim();
         };
+        const wcRowText = row => {
+          if (wcStrictRowText) {
+            const boxes = [];
+            if (wcRowTextSel && row.matches && row.matches(wcRowTextSel)) boxes.push(row);
+            if (wcRowTextSel) row.querySelectorAll(wcRowTextSel).forEach(el => {
+              if (!boxes.some(b => b.contains(el))) boxes.push(el);
+            });
+            const strict = boxes.map(el => (el.innerText || el.textContent || '').trim())
+              .filter(t => t).join('\n').trim();
+            if (strict) return strict;
+            return wcRowVisibleFallback ? wcVisibleText(row) : '';
+          }
+          const md = wcRowTextSel ? row.querySelector(wcRowTextSel) : null;
+          const mt = md ? (md.innerText || '').trim() : '';
+          if (mt) return mt;
+          return wcVisibleText(row);
+        };
+        const wcDiag = () => { const q = sel => { if (!sel) return 0; try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const btn = wcSendBtn(); return {composer: q(${jsList(spec.composer)}.join(',')), send: q(${jsList(spec.send)}.join(',')), send_disabled: !btn || !!btn.disabled || btn.getAttribute('aria-disabled') === 'true', stop: q(${jsList(spec.stop)}.join(',')), users: q(wcUsersSel), rows: q(wcRowsSel), replies: q(wcRepliesSel), rowText: q(wcRowTextSel)}; };
         /* 330: rows=0 on device (assistant row selector dead,
            reply visible in page). Fall back in order: row
            selector, spec.replies, conversation-turn wrappers,
@@ -2175,7 +2218,7 @@ object SiteSeatScripts {
             const btn = wcSendBtn();
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
             const ok = exact() && editorOk;
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, actual: wcText(ce).length});
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, actual: wcText(ce).length, diag: wcDiag()});
           })()""".replace("\n", " ")
         // Gemini-only send (346 screen-off): the draft may sit
         // in a zero-size composer with Quill's model out of
@@ -2223,8 +2266,8 @@ object SiteSeatScripts {
         } else {
             "wcComposer()"
         }
-        val confirm = "(() => { $pre const ce = $confirmCe; return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0}); })()"
-        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), path: location.pathname, href: location.href}); })()"
+        val confirm = "(() => { $pre const ce = $confirmCe; return JSON.stringify({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: !!ce && wcText(ce).length === 0, diag: wcDiag()}); })()"
+        val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), emptyPolls: ${spec.structureEmptyPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }

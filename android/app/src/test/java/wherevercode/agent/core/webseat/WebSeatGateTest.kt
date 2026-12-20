@@ -596,6 +596,18 @@ class WebSeatGateTest {
     @Test
     fun stripMentions() {
         assertEquals("在吗", WebSeatGate.stripMentions("@Claude（网页版）在吗", handles))
+        assertEquals("在吗", WebSeatGate.stripMentions("@claude（网页版）在吗", handles))
+        assertEquals("在吗", WebSeatGate.stripMentions("@CLAUDE 在吗", handles))
+    }
+
+    @Test
+    @Test
+    fun pollPolicyBackoffAndRetryAfter() {
+        assertEquals(3_000L, WebSeatPollPolicy.delayMs(0))
+        assertEquals(5_000L, WebSeatPollPolicy.delayMs(1))
+        assertEquals(60_000L, WebSeatPollPolicy.delayMs(9))
+        assertEquals(90_000L, WebSeatPollPolicy.delayMs(1, 90_000L))
+        assertEquals(20, WebSeatPollPolicy.DISCOVER_EVERY_CYCLES)
     }
 
     @Test

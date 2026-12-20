@@ -282,6 +282,11 @@ final class WebSeatTests: XCTestCase {
         let out = WebSeatGate.stripMentions(
             "@Claude（网页版）帮我看看 @所有人", handles: claude.mentionHandles)
         XCTAssertEqual(out, "帮我看看")
+        XCTAssertEqual(WebSeatGate.stripMentions(
+            "@claude（网页版）帮我看看", handles: claude.mentionHandles), "帮我看看")
+        XCTAssertEqual(WebSeatPollPolicy.delayMs(consecutiveFailures: 0), 3_000)
+        XCTAssertEqual(WebSeatPollPolicy.delayMs(consecutiveFailures: 1, retryAfterMs: 90_000), 90_000)
+        XCTAssertEqual(WebSeatPollPolicy.discoverEveryCycles, 20)
     }
 
     // MARK: Chunking
@@ -1179,9 +1184,9 @@ final class WebSeatTests: XCTestCase {
         // empty, never TreeWalker-sweeps the row.
         try await load(page(
             "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
-            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div data-testid=\"assistant-message\"><div class=\"thinking\">Thinking332</div>"
             + "<div class=\"standard-markdown\"></div>"
-            + "<div>ToolUse332</div></div>"), into: web)
+            + "<div class=\"tool-use\">ToolUse332</div></div>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "none")
@@ -1191,8 +1196,8 @@ final class WebSeatTests: XCTestCase {
         // tool text in the row -> zero candidates, none.
         try await load(page(
             "<div data-testid=\"user-message\"><p>用户原话332</p></div>"
-            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
-            + "<div>ToolUse332</div></div>"), into: web)
+            + "<div data-testid=\"assistant-message\"><div class=\"thinking\">Thinking332</div>"
+            + "<div class=\"tool-use\">ToolUse332</div></div>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["level"] as? String, "none")
@@ -1203,7 +1208,7 @@ final class WebSeatTests: XCTestCase {
         // assistant row exists.
         try await load(page(
             "<h6 class=\"sr-only\">Claude said:</h6>"
-            + "<div data-testid=\"assistant-message\"><div>Thinking332</div>"
+            + "<div data-testid=\"assistant-message\"><div class=\"thinking\">Thinking332</div>"
             + "<div class=\"standard-markdown\"></div></div>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
@@ -1212,6 +1217,17 @@ final class WebSeatTests: XCTestCase {
         let anchors9 = ex["anchors"] as? [String: Any]
         XCTAssertEqual(anchors9?["srAsst"] as? Int, 1)
         XCTAssertEqual(anchors9?["srUser"] as? Int, 0)
+        // 10 row-visible fallback (349): no markdown body,
+        // plain reply counts; thinking/tool/button excluded.
+        try await load(page(
+            "<div data-testid=\"user-message\"><p>用户原话349</p></div>"
+            + "<div data-testid=\"assistant-message\"><div class=\"thinking\">Thinking349</div>"
+            + "<p>Claude可见回复349</p><div class=\"tool-use\">Tool349</div>"
+            + "<button>Copy349</button></div>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Claude可见回复349"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows")
+        XCTAssertNotNil(ex["diag"] as? [String: Any], "\(ex)")
     }
 
     /// 332 Gemini sr anchor: Spec has no users/rows yet
@@ -1248,12 +1264,12 @@ final class WebSeatTests: XCTestCase {
         try await load(page("<model-response><message-content><p>模型回复332</p></message-content></model-response>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual(ex["candidates"] as? [String], ["模型回复332"], "\(ex)")
-        XCTAssertEqual(ex["level"] as? String, "replies")
+        XCTAssertEqual(ex["level"] as? String, "rows")
         // 332r2: replies wins over sr anchors when both present.
         try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问332</p><h6 class=\"sr-only\">Gemini said:</h6><p>sr回复不应胜出</p><model-response><message-content><p>模型回复优先332</p></message-content></model-response>"), into: web)
         ex = try await evalJSON(web, set.extract)
         XCTAssertEqual(ex["candidates"] as? [String], ["模型回复优先332"], "\(ex)")
-        XCTAssertEqual(ex["level"] as? String, "replies")
+        XCTAssertEqual(ex["level"] as? String, "rows")
         XCTAssertEqual(ex["users"] as? Int, 1)
         // 332r2: consecutive sr turns, users/rows/anchors = 2.
         try await load(page("<h5 class=\"sr-only\">You said:</h5><p>问一332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答一332</p><h5 class=\"sr-only\">You said:</h5><p>问二332</p><h6 class=\"sr-only\">Gemini said:</h6><p>答二332</p>"), into: web)
@@ -1265,6 +1281,13 @@ final class WebSeatTests: XCTestCase {
         let anchors2 = ex["anchors"] as? [String: Any]
         XCTAssertEqual(anchors2?["srAsst"] as? Int, 2)
         XCTAssertEqual(anchors2?["srUser"] as? Int, 2)
+        // 349: user-query/model-response rows counted.
+        try await load(page("<user-query><p>Gemini问题349</p></user-query><model-response><message-content><p>Gemini回复349</p></message-content></model-response>"), into: web)
+        ex = try await evalJSON(web, set.extract)
+        XCTAssertEqual(ex["candidates"] as? [String], ["Gemini回复349"], "\(ex)")
+        XCTAssertEqual(ex["level"] as? String, "rows")
+        XCTAssertEqual(ex["users"] as? Int, 1)
+        XCTAssertEqual(ex["rows"] as? Int, 1)
         // 332r2 negative: sr-only noise is not role evidence.
         try await load(page("<span class=\"sr-only\">Skip to content</span><span class=\"sr-only\">Chat history</span><p>噪声正文332</p>"), into: web)
         ex = try await evalJSON(web, set.extract)
