@@ -862,7 +862,7 @@ public final class WebSeatEngine: ObservableObject {
         _ seat: WebSeatRecord, channelId: String? = nil,
         messageId: String? = nil, phase: String, event: String,
         status: String, outcome: String? = nil,
-        detail: String? = nil, submitted: Bool? = nil
+        submitted: Bool? = nil, detail: String? = nil
     ) {
         diagnostics.record(WebSeatDiagnosticEvent(
             seatId: seat.seatId, instanceId: seat.seatId,
@@ -1437,7 +1437,7 @@ public final class WebSeatEngine: ObservableObject {
                        event: "claim",
                        status: outcome == "submitted_unknown"
                            ? "UNKNOWN" : "FAILED",
-                       outcome: outcome, detail: "\(error)", submitted: submitted)
+                       outcome: outcome, submitted: submitted, detail: "\(error)")
             return outcome != "not_submitted"
         }
         renewTask.cancel()
@@ -1478,7 +1478,7 @@ public final class WebSeatEngine: ObservableObject {
             recordDiag(seat, channelId: channelId,
                        messageId: message.id, phase: "POST",
                        event: "post", status: "UNKNOWN",
-                       outcome: "post_failed", detail: "dedupe check failed: \(error)", submitted: true)
+                       outcome: "post_failed", submitted: true, detail: "dedupe check failed: \(error)")
             runtime.pendingChannelReplies[message.id] = (
                 chunks: chunks, claimVersion: claimVersion,
                 href: askOutcome.href, effectiveRoot: effectiveRoot,

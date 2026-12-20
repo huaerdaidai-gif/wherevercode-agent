@@ -2687,11 +2687,11 @@ public final class WebSeatSession {
     public var diagnosticMessageId: String?
 
     func diag(phase: String, event: String, status: String,
-              outcome: String? = nil, detail: String? = nil,
+              outcome: String? = nil,
               poll: Int? = nil, rows: Int? = nil,
               candidates: Int? = nil, stopVisible: Bool? = nil,
               stable: Int? = nil, submitted: Bool? = nil,
-              elapsedMs: Int? = nil) {
+              elapsedMs: Int? = nil, detail: String? = nil) {
         guard let onDiagnostic else { return }
         onDiagnostic(WebSeatDiagnosticEvent(
             seatId: seat.seatId, instanceId: seat.seatId,
@@ -3170,7 +3170,7 @@ public final class WebSeatSession {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             NSLog("WebSeatAsk: ask[\(phase)] \(what) (+\(ms)ms)")
             diag(phase: phase, event: "phase_succeeded",
-                 status: "OK", detail: what, elapsedMs: ms)
+                 status: "OK", elapsedMs: ms, detail: what)
         }
         diag(phase: "NAV", event: "phase_started", status: "UNKNOWN")
         // NAV — probe first; skip token + load when already on
@@ -3264,7 +3264,7 @@ public final class WebSeatSession {
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
-                 detail: "send unconfirmed", submitted: true)
+                 submitted: true, detail: "send unconfirmed")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
                 health: await healthSummary())
@@ -3323,12 +3323,12 @@ public final class WebSeatSession {
         if !lastText.isEmpty {
             diag(phase: "EXTRACT", event: "phase_succeeded",
                  status: "UNKNOWN", outcome: "timeout",
-                 detail: "polls exhausted, last text returned", submitted: true)
+                 submitted: true, detail: "polls exhausted, last text returned")
             return (lastText, href)
         }
         diag(phase: "EXTRACT", event: "phase_failed",
              status: "UNKNOWN", outcome: "submitted_unknown",
-             detail: "extract timeout", submitted: true)
+             submitted: true, detail: "extract timeout")
         throw WebSeatError.phaseFailed(
             phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
     }
@@ -3480,7 +3480,7 @@ public final class WebSeatSession {
         guard confirmed else {
             diag(phase: "CONFIRM", event: "phase_failed",
                  status: "UNKNOWN", outcome: "submitted_unknown",
-                 detail: "send unconfirmed", submitted: true)
+                 submitted: true, detail: "send unconfirmed")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
