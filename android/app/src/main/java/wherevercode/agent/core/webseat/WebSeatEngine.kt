@@ -2196,7 +2196,7 @@ class WebSeatEngine(
             } catch (e: PlatformHttpException) {
                 pollFailures += 1
                 retryAfterMs = e.retryAfterMs
-                Log.w(TAG, "discover rate-limited failures=$pollFailures retryAfterMs=$retryAfterMs")
+                Log.w("WebSeatPoll", "discover rate-limited failures=$pollFailures retryAfterMs=$retryAfterMs")
             }
             for (channelId in watched.toList()) {
                 val fresh = try {
@@ -2210,7 +2210,7 @@ class WebSeatEngine(
                 } catch (e: PlatformHttpException) {
                     pollFailures += 1
                     retryAfterMs = e.retryAfterMs
-                    Log.w(TAG, "poll http=${e.statusCode} failures=$pollFailures retryAfterMs=$retryAfterMs")
+                    Log.w("WebSeatPoll", "poll http=${e.statusCode} failures=$pollFailures retryAfterMs=$retryAfterMs")
                     emptyList()
                 } catch (e: Exception) {
                     pollFailures += 1
