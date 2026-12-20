@@ -618,6 +618,11 @@ class WebSeatGateTest {
         assertEquals(3 to 20_000L, WebSeatPollPolicy.resolveCycle(2, 1, null))
         // Fully clean cycle resets.
         assertEquals(0 to 3_000L, WebSeatPollPolicy.resolveCycle(3, 0, 90_000L))
+        // Negative: 3 channels failing one cycle = one streak step.
+        assertEquals(1 to 5_000L, WebSeatPollPolicy.resolveCycle(0, 3, null))
+        // Retry-After capped at 120 s in delayMs itself.
+        assertEquals(120_000L, WebSeatPollPolicy.delayMs(1, 999_000L))
+        assertEquals(1 to 120_000L, WebSeatPollPolicy.resolveCycle(0, 2, 999_000L))
     }
 
     @Test

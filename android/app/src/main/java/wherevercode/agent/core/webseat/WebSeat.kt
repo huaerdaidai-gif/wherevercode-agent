@@ -485,6 +485,7 @@ object SoftRetryPolicy {
 object WebSeatPollPolicy {
     const val DISCOVER_EVERY_CYCLES = 20
     const val MAX_BACKOFF_MS = 60_000L
+    const val MAX_RETRY_AFTER_MS = 120_000L
     fun delayMs(consecutiveFailures: Int, retryAfterMs: Long? = null): Long {
         val backoff = when {
             consecutiveFailures <= 0 -> DirectDmPolicy.POLL_INTERVAL_MS
@@ -494,7 +495,7 @@ object WebSeatPollPolicy {
             consecutiveFailures == 4 -> 40_000L
             else -> MAX_BACKOFF_MS
         }
-        return maxOf(backoff, retryAfterMs ?: 0L)
+        return maxOf(backoff, minOf(retryAfterMs ?: 0L, MAX_RETRY_AFTER_MS))
     }
 
     /** A failed discover retries next cycle (after backoff), not
@@ -516,7 +517,8 @@ object WebSeatPollPolicy {
         maxRetryAfterMs: Long?,
     ): Pair<Int, Long> {
         if (failuresThisCycle <= 0) return 0 to delayMs(0)
-        val failures = previousFailures + failuresThisCycle
+        // One streak step per cycle however many channels failed.
+        val failures = previousFailures + 1
         return failures to delayMs(failures, maxRetryAfterMs)
     }
 }
@@ -1060,7 +1062,7 @@ object ClaudeSeatScripts {
             """if (asst.length > 0) { const row = asst[asst.length - 1]; """ +
             """const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); """ +
             """last = ((md ? md.innerText : '') || '').trim(); if (last) level = 'markdown'; """ +
-            """if (!last) { const parts = []; const walk = (node, skip) => { var kids = node.childNodes || []; for (var i = 0; i < kids.length; i++) { var c = kids[i]; if (c.nodeType === 3) { var t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; var tag = (c.tagName || '').toLowerCase(); var cls = (typeof c.className === 'string') ? c.className : ''; var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; var s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); """ +
+            """if (!last) { const parts = []; const walk = (node, skip) => { var kids = node.childNodes || []; for (var i = 0; i < kids.length; i++) { var c = kids[i]; if (c.nodeType === 3) { var t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; var tag = (c.tagName || '').toLowerCase(); var cls = (typeof c.className === 'string') ? c.className : ''; var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0; try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {} walk(c, s2); } }; walk(row, false); """ +
             """last = parts.join('\n').trim(); if (last) level = 'row-visible'; } } """ +
             """return JSON.stringify({stop: stop, count: asst.length, users: users, text: last, level: level, diag: {rows: asst.length, users: users, rowText: mdCount}, href: location.href}); })()"""
 
@@ -2087,7 +2089,7 @@ object SiteSeatScripts {
               var tag = (c.tagName || '').toLowerCase();
               var cls = (typeof c.className === 'string') ? c.className : '';
               var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : '';
-              var s2 = skip || tag === 'button' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0;
+              var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0;
               try { var cs = getComputedStyle(c); if (cs.display === 'none' || cs.visibility === 'hidden') s2 = true; } catch (err) {}
               walk(c, s2);
             }
@@ -2149,7 +2151,7 @@ object SiteSeatScripts {
           if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
           grab(wcRepliesSel, !!wcRowsSel);
           if (out.length) { wcLevel = 'replies'; return out; }
-          /* 332 Gemini: no users/rows spec yet (probe pending); turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */
+          /* turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
           for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti];
             try { document.querySelectorAll(sel).forEach(turn => {

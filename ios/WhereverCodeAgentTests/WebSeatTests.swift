@@ -306,6 +306,14 @@ final class WebSeatTests: XCTestCase {
             previousFailures: 3, failuresThisCycle: 0, maxRetryAfterMs: 90_000)
         XCTAssertEqual(clean.failures, 0)
         XCTAssertEqual(clean.delayMs, 3_000)
+        // Negative: 3 channels failing one cycle = one streak step.
+        let multi = WebSeatPollPolicy.resolveCycle(
+            previousFailures: 0, failuresThisCycle: 3, maxRetryAfterMs: nil)
+        XCTAssertEqual(multi.failures, 1)
+        XCTAssertEqual(multi.delayMs, 5_000)
+        // Retry-After capped at 120 s in delayMs itself.
+        XCTAssertEqual(WebSeatPollPolicy.delayMs(
+            consecutiveFailures: 1, retryAfterMs: 999_000), 120_000)
     }
 
     // MARK: Chunking
