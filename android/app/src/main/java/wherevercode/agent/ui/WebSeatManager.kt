@@ -97,14 +97,46 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         (webView.parent as? ViewGroup)?.removeView(webView)
     }
 
-    override fun ensureGeometry(webView: WebView) {
-        if (!WebSeatGeometryPolicy.needsRecovery(
+    override fun geometryCounts(
+        webView: WebView,
+    ): Map<String, Int> {
+        val parent = webView.parent as? ViewGroup
+        val dm = activity.resources.displayMetrics
+        return mapOf(
+            "webview_w" to webView.width,
+            "webview_h" to webView.height,
+            "container_w" to (parent?.width ?: -1),
+            "container_h" to (parent?.height ?: -1),
+            "attached" to
+                if (webView.isAttachedToWindow) 1 else 0,
+            "display_w" to dm.widthPixels,
+            "display_h" to dm.heightPixels,
+        )
+    }
+
+    override fun ensureGeometry(
+        webView: WebView, force: Boolean,
+    ) {
+        // 353 B1: [force] means the page probe reported
+        // inner <= 0; native size may be non-zero while the
+        // renderer viewport is zero, so recovery must run
+        // regardless of webView.width/height then.
+        if (!force && !WebSeatGeometryPolicy.needsRecovery(
                 webView.width, webView.height)) return
         val parent = webView.parent as? ViewGroup
+        // Prefer the container's measured size, then the
+        // window visible frame (excludes system bars),
+        // then display metrics as last resort.
+        val visible = android.graphics.Rect()
+        activity.window.decorView
+            .getWindowVisibleDisplayFrame(visible)
         val dm = activity.resources.displayMetrics
         val (w, h) = WebSeatGeometryPolicy.resolveSize(
             parent?.width ?: 0, parent?.height ?: 0,
-            dm.widthPixels, dm.heightPixels)
+            if (visible.width() > 0) visible.width()
+            else dm.widthPixels,
+            if (visible.height() > 0) visible.height()
+            else dm.heightPixels)
         // Container first: MATCH_PARENT against an unlaid-out
         // decorView is how the seat ended up 0x0.
         if (parent != null &&
@@ -124,6 +156,18 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
                 h, android.view.View.MeasureSpec.EXACTLY))
         webView.layout(0, 0, w, h)
         webView.requestLayout()
+        // Next-frame verification via the normal layout
+        // schedule: if the system layout pass still leaves
+        // the view zero-sized, request layout again rather
+        // than trusting the manual pass above.
+        webView.post {
+            if (WebSeatGeometryPolicy.needsRecovery(
+                    webView.width, webView.height)) {
+                webView.requestLayout()
+                (webView.parent as? ViewGroup)
+                    ?.requestLayout()
+            }
+        }
     }
 }
 

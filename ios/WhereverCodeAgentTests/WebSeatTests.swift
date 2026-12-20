@@ -396,6 +396,40 @@ final class WebSeatTests: XCTestCase {
             c("https://chatgpt.com/app-unavailable-in-region",
               w: 0, h: 0), .hardBlocked)
         XCTAssertEqual(c("https://example.com/", same: false), .soft)
+        // 353 B3 geometry recovery: trigger is inner <= 0,
+        // size from real host/window/screen, restore only
+        // a usable original after a failed re-probe.
+        XCTAssertTrue(WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: 0, innerHeight: 0))
+        XCTAssertTrue(WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: 390, innerHeight: 0))
+        XCTAssertFalse(WebSeatGeometryPolicy.shouldRecover(
+            innerWidth: 390, innerHeight: 844))
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.resolveSize(
+                hostWidth: 800, hostHeight: 600,
+                windowWidth: 390, windowHeight: 844,
+                screenWidth: 390, screenHeight: 844)?.width,
+            800)
+        XCTAssertEqual(
+            WebSeatGeometryPolicy.resolveSize(
+                hostWidth: 0, hostHeight: 0,
+                windowWidth: 0, windowHeight: 0,
+                screenWidth: 430, screenHeight: 932)?.height,
+            932)
+        XCTAssertNil(WebSeatGeometryPolicy.resolveSize(
+            hostWidth: 0, hostHeight: 0,
+            windowWidth: 0, windowHeight: 0,
+            screenWidth: 0, screenHeight: 0))
+        XCTAssertTrue(WebSeatGeometryPolicy.shouldRestore(
+            originalWidth: 390, originalHeight: 844,
+            innerWidth: 0, innerHeight: 0))
+        XCTAssertFalse(WebSeatGeometryPolicy.shouldRestore(
+            originalWidth: 0, originalHeight: 0,
+            innerWidth: 0, innerHeight: 0))
+        XCTAssertFalse(WebSeatGeometryPolicy.shouldRestore(
+            originalWidth: 390, originalHeight: 844,
+            innerWidth: 390, innerHeight: 844))
         // Site probes report send presence; generic does not.
         XCTAssertTrue(
             WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")

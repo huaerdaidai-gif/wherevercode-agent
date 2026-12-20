@@ -907,14 +907,14 @@ object WebSeatHealthPolicy {
         }
         if (!composer) return Health.SOFT
         // 353: zero viewport is a layout state, not proof of
-        // logout/blocking. Fresh install restart + screen-off
-        // left every seat at inner 0x0 with same-site composer
-        // present, and HARD_BLOCKED skipped all four before
-        // claim (352 device run) while the Claude path already
-        // treats zero viewport as SOFT. SOFT retries while
-        // geometry recovery (host ensureGeometry on wake)
-        // re-lays-out the WebView; login/region above stay
-        // hard, so a truly logged-out seat still yields.
+        // logout/blocking (352 device run: inner 0x0, composer
+        // present, HARD_BLOCKED skipped all four pre-claim).
+        // Note the ordering: login/region above and the
+        // !composer SOFT above run first, so this branch is
+        // reached only with a composer present; it locks the
+        // fall-through to SOFT (never OK, never HARD), and
+        // the health gate actively recovers geometry and
+        // re-probes on this signal instead of only waiting.
         if (innerWidth <= 0 || innerHeight <= 0) {
             return Health.SOFT
         }
@@ -952,6 +952,52 @@ object WebSeatGeometryPolicy {
     }
     fun needsRecovery(width: Int, height: Int): Boolean =
         width <= 0 || height <= 0
+
+    /** 353 B1: the page viewport is the trigger, not only
+     * the native view size. A non-zero WebView can still
+     * report inner 0x0 (renderer viewport not rebuilt), and
+     * keying recovery on view size alone made it a no-op in
+     * exactly the 352 failure shape. */
+    fun needsRecovery(
+        viewWidth: Int, viewHeight: Int,
+        innerWidth: Int, innerHeight: Int,
+    ): Boolean = needsRecovery(viewWidth, viewHeight) ||
+        innerWidth <= 0 || innerHeight <= 0
+}
+
+/**
+ * 353 B1/B4 health-gate self-heal orchestration, pure and
+ * injectable so the load-bearing path is unit-testable with
+ * a fake host: when a probe reports a zero page viewport,
+ * actively run geometry recovery once, then re-probe; the
+ * SOFT verdict alone (passive waiting) never healed 352.
+ */
+object WebSeatGeometryRecovery {
+    fun shouldRecover(innerWidth: Int, innerHeight: Int): Boolean =
+        innerWidth <= 0 || innerHeight <= 0
+
+    /** Run [recover] once iff the viewport is zero, then
+     * return the re-probe; otherwise return [first] as-is
+     * without touching recovery. */
+    suspend fun <T> recoverAndReprobe(
+        first: T,
+        innerWidth: Int,
+        innerHeight: Int,
+        recover: suspend () -> Unit,
+        reprobe: suspend () -> T,
+    ): T {
+        if (!shouldRecover(innerWidth, innerHeight)) return first
+        recover()
+        return reprobe()
+    }
+
+    /** Claim-path decision for a SOFT health verdict: hold
+     * the cursor and retry (caller returns false, no
+     * probe-only skip registration) until the bounded
+     * rounds are exhausted. */
+    fun holdCursorForSoft(roundsSoFar: Int): Boolean =
+        SoftRetryPolicy.decide(roundsSoFar) ==
+            SoftRetryPolicy.Decision.RETRY
 }
 
 /**
