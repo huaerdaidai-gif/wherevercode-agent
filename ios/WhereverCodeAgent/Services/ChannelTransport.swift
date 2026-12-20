@@ -84,7 +84,8 @@ public struct ChannelTransport {
         claimVersion: Int? = nil,
         mentions: [String]? = nil,
         threadKey: String? = nil,
-        instance: String? = nil
+        instance: String? = nil,
+        logicalRequestID: String? = nil
     ) async throws -> String {
         guard text.count <= Self.maxPostLength else {
             throw McpError.transport("消息超过 \(Self.maxPostLength) 字，无法发送。")
@@ -99,6 +100,9 @@ public struct ChannelTransport {
         if let mentions { args["mentions"] = mentions }
         if let threadKey, !threadKey.isEmpty { args["thread_key"] = threadKey }
         if let instance, !instance.isEmpty { args["instance"] = instance }
+        if let logicalRequestID, !logicalRequestID.isEmpty {
+            args["logical_request_id"] = logicalRequestID
+        }
         let result = try await client.callTool(name: "agent_channel_post", arguments: args)
         if let id = result["id"] as? String, !id.isEmpty { return id }
         if let message = result["message"] as? [String: Any],

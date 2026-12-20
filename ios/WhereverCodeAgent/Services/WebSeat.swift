@@ -2677,6 +2677,34 @@ public final class WebSeatSession {
     /// Persist every marker change on the seat record; injected
     /// by the engine in session(for:). Nil in tests/headless.
     public let onFailedAskDraftChanged: (@MainActor (String?) -> Void)?
+    /// Diagnostic sink injected by the engine (stage + poll
+    /// events, sanitised/persisted/reported there). Nil in
+    /// tests/headless: emitting is then a no-op.
+    public var onDiagnostic: (@MainActor (WebSeatDiagnosticEvent) -> Void)?
+    /// Channel/message this session is currently answering;
+    /// set by the engine before ask so stage events correlate.
+    public var diagnosticChannelId: String?
+    public var diagnosticMessageId: String?
+
+    func diag(phase: String, event: String, status: String,
+              outcome: String? = nil, detail: String? = nil,
+              poll: Int? = nil, rows: Int? = nil,
+              candidates: Int? = nil, stopVisible: Bool? = nil,
+              stable: Int? = nil, submitted: Bool? = nil,
+              elapsedMs: Int? = nil) {
+        guard let onDiagnostic else { return }
+        onDiagnostic(WebSeatDiagnosticEvent(
+            seatId: seat.seatId, instanceId: seat.seatId,
+            providerId: seat.effectiveProviderId,
+            driverId: seat.effectiveDriverId,
+            channelId: diagnosticChannelId,
+            messageId: diagnosticMessageId,
+            phase: phase, event: event, status: status,
+            outcome: outcome, detail: detail, poll: poll,
+            rows: rows, candidates: candidates,
+            stopVisible: stopVisible, stable: stable,
+            submitted: submitted, elapsedMs: elapsedMs))
+    }
     public let seat: WebSeatRecord
     public let webView: WebSeatWebView
     /// The site this session points at (built-in or custom).
@@ -3141,7 +3169,10 @@ public final class WebSeatSession {
         func trace(_ phase: String, _ what: String) {
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             NSLog("WebSeatAsk: ask[\(phase)] \(what) (+\(ms)ms)")
+            diag(phase: phase, event: "phase_succeeded",
+                 status: "OK", detail: what, elapsedMs: ms)
         }
+        diag(phase: "NAV", event: "phase_started", status: "UNKNOWN")
         // NAV — probe first; skip token + load when already on
         // the fresh target page, else stamp the old document
         // and load.
@@ -3151,6 +3182,8 @@ public final class WebSeatSession {
         if await verifyPage(target: target, navStamp: stamp) == false {
             await reloadOrLoad(want: want)
             if await verifyPage(target: target, navStamp: stamp) == false {
+                diag(phase: "READY", event: "phase_failed",
+                     status: "FAILED", detail: "page not verified")
                 throw WebSeatError.phaseFailed(
                     phase: "READY", reason: "页面未就绪（新文档/目标页/焦点校验未通过）。",
                     health: await healthSummary())
@@ -3184,6 +3217,8 @@ public final class WebSeatSession {
               String(describing: insertDict["diag"] ?? "nil"))
         let insertOK = insertDict["ok"] as? Bool ?? false
         guard insertOK else {
+            diag(phase: "TYPE", event: "phase_failed",
+                 status: "FAILED", detail: "insert not ok")
             throw WebSeatError.phaseFailed(
                 phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
                 health: await healthSummary())
@@ -3227,6 +3262,9 @@ public final class WebSeatSession {
             }
         }
         guard confirmed else {
+            diag(phase: "CONFIRM", event: "phase_failed",
+                 status: "UNKNOWN", outcome: "submitted_unknown",
+                 submitted: true, detail: "send unconfirmed")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM", reason: "发送未确认（网址未变、无新用户消息行、输入框未清空）。",
                 health: await healthSummary())
@@ -3244,13 +3282,19 @@ public final class WebSeatSession {
         var lastText = ""
         var stable = 0
         var href = want
-        for _ in 0..<80 {
+        for poll in 1...80 {
             if Task.isCancelled { throw CancellationError() }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard let raw = await evalString(scripts.extract),
                   let data = raw.data(using: .utf8),
                   let obj = try? JSONSerialization.jsonObject(with: data),
-                  let dict = obj as? [String: Any] else { continue }
+                  let dict = obj as? [String: Any] else {
+                diag(phase: "EXTRACT", event: "poll",
+                     status: "UNKNOWN", poll: poll, rows: -1,
+                     candidates: -1, submitted: true,
+                     detail: "extract unreadable")
+                continue
+            }
             let count = (dict["count"] as? NSNumber)?.intValue ?? 0
             let rowText = dict["text"] as? String ?? ""
             let stop = dict["stop"] as? Bool ?? false
@@ -3260,15 +3304,33 @@ public final class WebSeatSession {
             if !candidate.isEmpty && candidate == lastText && !stop {
                 stable += 1
                 if stable >= 2 {
+                    diag(phase: "EXTRACT", event: "poll",
+                         status: "OK", outcome: "settled", poll: poll,
+                         rows: count, candidates: 1,
+                         stopVisible: stop, stable: stable,
+                         submitted: true)
                     trace("EXTRACT", "reply ready")
                     return (candidate, href)
                 }
             } else {
                 stable = 0
             }
+            diag(phase: "EXTRACT", event: "poll", status: "UNKNOWN",
+                 outcome: "wait", poll: poll, rows: count,
+                 candidates: candidate.isEmpty ? 0 : 1,
+                 stopVisible: stop, stable: stable, submitted: true)
             if !candidate.isEmpty { lastText = candidate }
         }
-        if !lastText.isEmpty { return (lastText, href) }
+        if !lastText.isEmpty {
+            diag(phase: "EXTRACT", event: "phase_succeeded",
+                 status: "UNKNOWN", outcome: "timeout",
+                 submitted: true,
+                 detail: "polls exhausted, last text returned")
+            return (lastText, href)
+        }
+        diag(phase: "EXTRACT", event: "phase_failed",
+             status: "UNKNOWN", outcome: "submitted_unknown",
+             submitted: true, detail: "extract timeout")
         throw WebSeatError.phaseFailed(
             phase: "EXTRACT", reason: "等待回复超时。", health: await healthSummary())
     }
@@ -3308,15 +3370,19 @@ public final class WebSeatSession {
         let target = WebSeatVerifyPolicy.effectiveTarget(target)
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
         let stamp = await navigateForAsk(target: target, want: want)
+        diag(phase: "NAV", event: "phase_started", status: "UNKNOWN")
         // READY
         if await verifyPage(target: target, navStamp: stamp) == false {
             await reloadOrLoad(want: want)
             if await verifyPage(target: target, navStamp: stamp) == false {
+                diag(phase: "READY", event: "phase_failed",
+                     status: "FAILED", detail: "page not verified")
                 throw WebSeatError.phaseFailed(
                     phase: "READY", reason: "页面未就绪（新文档/目标页/焦点校验未通过）。",
                     health: await healthSummary())
             }
         }
+        diag(phase: "READY", event: "phase_succeeded", status: "OK")
         // Residual draft from a failed ask must not append to
         // this question (Funk 2026-12-19).
         await clearAnyResidualDraft()
@@ -3344,6 +3410,8 @@ public final class WebSeatSession {
               String(describing: insertDict["diag"] ?? "nil"))
         let insertOK = insertDict["ok"] as? Bool ?? false
         guard insertOK else {
+            diag(phase: "TYPE", event: "phase_failed",
+                 status: "FAILED", detail: "insert not ok")
             throw WebSeatError.phaseFailed(
                 phase: "TYPE", reason: "输入问题失败（\(insertRaw ?? "nil")）。",
                 health: await healthSummary())
@@ -3412,11 +3480,16 @@ public final class WebSeatSession {
             try await confirmPoll()
         }
         guard confirmed else {
+            diag(phase: "CONFIRM", event: "phase_failed",
+                 status: "UNKNOWN", outcome: "submitted_unknown",
+                 submitted: true, detail: "send unconfirmed")
             throw WebSeatError.phaseFailed(
                 phase: "CONFIRM",
                 reason: "发送未确认（无新用户行、网址未变、输入框未清空、无新消息块）。",
                 health: await healthSummary())
         }
+        diag(phase: "CONFIRM", event: "phase_succeeded",
+             status: "OK", submitted: true)
         setFailedAskDraft(nil)
         marks?.sendConfirmed = true
         await blurAfterSend()
@@ -3476,6 +3549,19 @@ public final class WebSeatSession {
                 picked: pick != nil, stopVisible: stop,
                 stable: stable, href: href, decision: decision,
                 level: snap?.level ?? "", anchors: snap?.anchors ?? "") + " diag=\(snap?.diag ?? "")")
+            if poll % 5 == 0 || decision != .wait {
+                diag(phase: "EXTRACT", event: "poll",
+                     status: decision == .settled ? "OK" : "UNKNOWN",
+                     outcome: decision == .settled ? "settled"
+                        : decision == .structureChanged
+                            ? "structure_changed"
+                            : decision == .timeoutUnknown
+                                ? "submitted_unknown" : "wait",
+                     poll: poll, rows: snap?.rows ?? -1,
+                     candidates: snap?.candidates.count ?? -1,
+                     stopVisible: stop, stable: stable,
+                     submitted: true)
+            }
             switch decision {
             case .settled:
                 guard let pick else { continue }

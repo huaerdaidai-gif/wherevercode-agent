@@ -40,6 +40,8 @@ import wherevercode.agent.core.agent.IssueTokenResult
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformHttpException
 import wherevercode.agent.core.agent.PlatformTokenIssuer
+import wherevercode.agent.core.agent.UrlConnectionPlatformHttpClient
+import wherevercode.agent.core.platform.LocalPlatform
 import kotlin.coroutines.resume
 
 enum class WebSeatStatus(val label: String) {
@@ -104,7 +106,50 @@ class WebSeatSession(
     /** 当前生效的驱动脚本集（内置或脚本包覆盖后）。 */
     private val scripts: WebSeatScriptSet,
     private val onFailedAskDraftChanged: (String?) -> Unit = {},
+    /** 阶段诊断出口（350）：只记阶段/计数/耗时，不带原文。 */
+    private val diag: WebSeatDiagSink = WebSeatDiagSink.NONE,
 ) {
+    /**
+     * 提问失败/取消的阶段终局诊断：只认 TYPE/SEND/CONFIRM/
+     * EXTRACT 四阶段（NAV/READY 不在诊断阶段口径内，不冒名
+     * 其他阶段）；已发过终局事件的阶段不重复发。错误只记
+     * 异常类名，不记消息原文。
+     */
+    private fun diagAskFailure(
+        phase: String,
+        terminalEmitted: Boolean,
+        phaseStartedMs: Long,
+        outcome: String,
+        error: Throwable,
+        ref: WebSeatDiagRef?,
+    ) {
+        if (terminalEmitted) return
+        val type = when (phase) {
+            "TYPE" -> WebSeatDiagEventType.TYPE_RESULT
+            "SEND" -> WebSeatDiagEventType.SEND_RESULT
+            "CONFIRM" -> WebSeatDiagEventType.CONFIRM_RESULT
+            "EXTRACT" -> WebSeatDiagEventType.EXTRACT_RESULT
+            else -> return
+        }
+        diagStage(
+            type, outcome,
+            durationMs = System.currentTimeMillis() - phaseStartedMs,
+            errorCode = WebSeatDiagSanitize.errorCodeOf(error),
+            ref = ref,
+        )
+    }
+
+    /** 一条阶段终局诊断；sink 永不抛错（见 WebSeatDiagReporter）。 */
+    private fun diagStage(
+        type: WebSeatDiagEventType,
+        outcome: String,
+        counts: Map<String, Int> = emptyMap(),
+        durationMs: Long? = null,
+        errorCode: String? = null,
+        ref: WebSeatDiagRef? = null,
+    ) {
+        diag.record(type, outcome, counts, durationMs, errorCode, ref)
+    }
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
     // One ask at a time per seat session: concurrent App
@@ -693,8 +738,11 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
+        diagRef: WebSeatDiagRef? = null,
     ): Pair<String, String> = askMutex.withLock {
-        withAskKeepAlive { askLocked(question, target, onSubmitted, marks) }
+        withAskKeepAlive {
+            askLocked(question, target, onSubmitted, marks, diagRef)
+        }
     }
 
     private suspend fun askLocked(
@@ -702,17 +750,36 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
+        diagRef: WebSeatDiagRef? = null,
     ): Pair<String, String> {
         val target = WebSeatVerifyPolicy.effectiveTarget(target)
         // Non-Claude seats (dedicated site drivers + generic) run
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
         if (resolved.askFlow == WebSeatAskFlow.SITE) {
-            val outcome = askSiteLocked(question, target, onSubmitted, marks)
+            val outcome = askSiteLocked(
+                question, target, onSubmitted, marks, diagRef)
             return Pair(outcome.text, outcome.href)
         }
         val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
+        var phaseStarted = System.currentTimeMillis()
+        var diagTerminalEmitted = false
+        fun markPhase(name: String) {
+            phase = name
+            phaseStarted = System.currentTimeMillis()
+            diagTerminalEmitted = false
+        }
+        fun diagTerminal(
+            type: WebSeatDiagEventType,
+            outcome: String,
+            counts: Map<String, Int> = emptyMap(),
+            errorCode: String? = null,
+        ) {
+            diagTerminalEmitted = true
+            diagStage(type, outcome, counts,
+                System.currentTimeMillis() - phaseStarted, errorCode, diagRef)
+        }
         val started = System.currentTimeMillis()
         fun trace(message: String) {
             Log.i(TAG, "ask[$phase] $message (+${System.currentTimeMillis() - started}ms)")
@@ -727,7 +794,7 @@ class WebSeatSession(
             trace("navigation done want=$want")
 
             // READY：新文档 + 目标页特征 + 输入框真能拿到焦点。
-            phase = "READY"
+            markPhase("READY")
             if (!verifyPage(target, navStamp)) {
                 reloadOrLoad(want)
                 if (!verifyPage(target, navStamp)) {
@@ -745,7 +812,7 @@ class WebSeatSession(
             val beforeLast = lastAssistantText()
 
             // TYPE：可见输入框 + 选区置末尾 + insertText，读回核对。
-            phase = "TYPE"
+            markPhase("TYPE")
             val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
@@ -767,12 +834,20 @@ class WebSeatSession(
                 setFailedAskDraft(question)
             }
             trace("typed ${ins.optInt("typed", 0)} chars")
+            diagTerminal(
+                WebSeatDiagEventType.TYPE_RESULT, "ok",
+                mapOf(
+                    "typed_chars" to ins.optInt("typed", 0),
+                    "composer_len" to ins.optInt("composer_len", -1),
+                    "question_chars" to question.length,
+                ),
+            )
 
             // SEND：轮询等发送按钮出现且可用再点（按钮要在编辑器
             // 状态被页面接受后才亮）；实在没有按钮，用原生真实
             // 回车事件兜底——合成 KeyboardEvent 是 untrusted，
             // 站点可以忽略，245 版正是拿它当唯一兜底。
-            phase = "SEND"
+            markPhase("SEND")
             var sent = false
             var tries = 0
             while (!sent && tries < 10) {
@@ -797,12 +872,17 @@ class WebSeatSession(
                 }
                 trace("send fell back to native enter")
             }
+            diagTerminal(
+                WebSeatDiagEventType.SEND_RESULT,
+                if (sent) "ok" else "fallback",
+                mapOf("tries" to tries),
+            )
 
             // CONFIRM：发送成功的硬证据——新对话网址变 /chat/…、
             // 用户消息多一条、或输入框被清空，三者居一。都没有就
             // 重发一次，再没有就如实报「发送未确认」，与 EXTRACT
             // 的「发出去了但没取回」彻底分开。
-            phase = "CONFIRM"
+            markPhase("CONFIRM")
             if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
                 evalString(scripts.send)
                 if (!confirmSent(beforeUsers, expectPathChange = target == "new")) {
@@ -811,6 +891,7 @@ class WebSeatSession(
             }
             setFailedAskDraft(null)
             trace("send confirmed")
+            diagTerminal(WebSeatDiagEventType.CONFIRM_RESULT, "ok")
             blurAfterSend()
             // 已确认提交：立刻通知平台落「已提交」标记——之后本机
             // 就算被冻结、租约过期，别的设备也不许接手重复提问。
@@ -819,11 +900,13 @@ class WebSeatSession(
             // EXTRACT：新回复 = 发送后新出现的 assistant 行（行数
             // 变多或最后一行与快照不同），且停止按钮消失、正文
             // 连续两次轮询不变。
-            phase = "EXTRACT"
+            markPhase("EXTRACT")
             var lastText = ""
             var stable = 0
             var href = want
+            var extractPolls = 0
             repeat(80) {
+                extractPolls += 1
                 delay(3000)
                 val raw = evalString(scripts.extract) ?: return@repeat
                 val obj = try {
@@ -841,17 +924,45 @@ class WebSeatSession(
                     if (rowText.isNotEmpty() && (count > beforeCount || rowText != beforeLast)) rowText else ""
                 if (candidate.isNotEmpty() && candidate == lastText && !stop) {
                     stable += 1
-                    if (stable >= 2) return Pair(candidate, href)
+                    if (stable >= 2) {
+                        diagTerminal(
+                            WebSeatDiagEventType.EXTRACT_RESULT, "ok",
+                            mapOf(
+                                "polls" to extractPolls,
+                                "reply_chars" to candidate.length,
+                                "rows" to count,
+                            ),
+                        )
+                        return Pair(candidate, href)
+                    }
                 } else {
                     stable = 0
                 }
                 if (candidate.isNotEmpty()) lastText = candidate
             }
-            if (lastText.isNotEmpty()) return Pair(lastText, href)
+            if (lastText.isNotEmpty()) {
+                diagTerminal(
+                    WebSeatDiagEventType.EXTRACT_RESULT, "ok",
+                    mapOf(
+                        "polls" to extractPolls,
+                        "reply_chars" to lastText.length,
+                    ),
+                )
+                return Pair(lastText, href)
+            }
+            diagTerminal(
+                WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
+                mapOf("polls" to extractPolls),
+                errorCode = "extract_timeout",
+            )
             throw WebSeatException("等待回复超时。")
         } catch (e: CancellationException) {
+            diagAskFailure(phase, diagTerminalEmitted, phaseStarted,
+                "cancelled", e, diagRef)
             throw e
         } catch (e: Exception) {
+            diagAskFailure(phase, diagTerminalEmitted, phaseStarted,
+                "fail", e, diagRef)
             if (phase != "CONFIRM" && phase != "EXTRACT") {
                 clearAnyResidualDraft()
             }
@@ -955,11 +1066,12 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
+        diagRef: WebSeatDiagRef? = null,
     ): GenericAskOutcome = askMutex.withLock {
         withAskKeepAlive {
             askSiteLocked(question,
                 WebSeatVerifyPolicy.effectiveTarget(target),
-                onSubmitted, marks)
+                onSubmitted, marks, diagRef)
         }
     }
 
@@ -968,16 +1080,34 @@ class WebSeatSession(
         target: String,
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
+        diagRef: WebSeatDiagRef? = null,
     ): GenericAskOutcome {
         val want = if (target == "new") resolved.homeUrl else target
         var phase = "NAV"
+        var phaseStarted = System.currentTimeMillis()
+        var diagTerminalEmitted = false
+        fun markPhase(name: String) {
+            phase = name
+            phaseStarted = System.currentTimeMillis()
+            diagTerminalEmitted = false
+        }
+        fun diagTerminal(
+            type: WebSeatDiagEventType,
+            outcome: String,
+            counts: Map<String, Int> = emptyMap(),
+            errorCode: String? = null,
+        ) {
+            diagTerminalEmitted = true
+            diagStage(type, outcome, counts,
+                System.currentTimeMillis() - phaseStarted, errorCode, diagRef)
+        }
         try {
             withContext(Dispatchers.Main) {
                 wakeOnMain(webViewOnMain())
             }
             val navStamp = navigateForAsk(target, want)
 
-            phase = "READY"
+            markPhase("READY")
             if (!verifyPage(target, navStamp)) {
                 reloadOrLoad(want)
                 if (!verifyPage(target, navStamp)) {
@@ -991,7 +1121,7 @@ class WebSeatSession(
             val beforeRows = beforeSnap?.rows ?: before.size
             val beforePath = beforeSnap?.path ?: ""
 
-            phase = "TYPE"
+            markPhase("TYPE")
             val insRaw = evalString(scripts.insert(question))
                 ?: throw WebSeatException("打字无回值（页面无响应）。")
             val ins = try {
@@ -1012,8 +1142,16 @@ class WebSeatSession(
             if (!ins.has("exact") || ins.optBoolean("exact", false)) {
                 setFailedAskDraft(question)
             }
+            diagTerminal(
+                WebSeatDiagEventType.TYPE_RESULT, "ok",
+                mapOf(
+                    "typed_chars" to ins.optInt("typed", 0),
+                    "composer_len" to ins.optInt("composer_len", -1),
+                    "question_chars" to question.length,
+                ),
+            )
 
-            phase = "SEND"
+            markPhase("SEND")
             var clicked = false
             var sendTries = 0
             while (!clicked && sendTries < 10) {
@@ -1025,8 +1163,13 @@ class WebSeatSession(
                 delay(300)
             }
             if (!clicked) evalString(scripts.sendEnter)
+            diagTerminal(
+                WebSeatDiagEventType.SEND_RESULT,
+                if (clicked) "ok" else "fallback",
+                mapOf("tries" to sendTries),
+            )
 
-            phase = "CONFIRM"
+            markPhase("CONFIRM")
             // Last parsed confirm composer state, for the
             // Gemini-only retry gate below. Unparsed polls
             // leave it untouched; never seen = present=false,
@@ -1093,14 +1236,27 @@ class WebSeatSession(
                 retryAttempt += 1
             }
             if (!confirmed) {
+                diagTerminal(
+                    WebSeatDiagEventType.CONFIRM_RESULT, "fail",
+                    mapOf(
+                        "composer_present" to if (lastComposerPresent) 1 else 0,
+                        "composer_empty" to if (lastComposerEmpty) 1 else 0,
+                        "retry_attempts" to (retryAttempt - 1),
+                    ),
+                    errorCode = "confirm_unproven",
+                )
                 throw WebSeatException("发送未确认（无新用户行、网址未变、无新消息块、输入框未清空）。")
             }
+            diagTerminal(
+                WebSeatDiagEventType.CONFIRM_RESULT, "ok",
+                mapOf("retry_attempts" to (retryAttempt - 1)),
+            )
             setFailedAskDraft(null)
             marks?.sendConfirmed = true
             blurAfterSend()
             onSubmitted?.invoke()
 
-            phase = "EXTRACT"
+            markPhase("EXTRACT")
             var lastPick = ""
             var stable = 0
             var emptyStreak = 0
@@ -1155,24 +1311,58 @@ class WebSeatSession(
                 when (decision) {
                     WebSeatAskPolicy.ExtractDecision.SETTLED -> {
                         marks?.completionObserved = true
+                        diagTerminal(
+                            WebSeatDiagEventType.EXTRACT_RESULT, "ok",
+                            mapOf(
+                                "polls" to poll,
+                                "reply_chars" to lastPick.length,
+                                "rows" to (snap?.rows ?: -1),
+                                "candidates" to (snap?.candidates?.size ?: -1),
+                            ),
+                        )
                         return GenericAskOutcome(
                             text = lastPick, href = href,
                             sendConfirmed = true, extractOk = true, completionOk = true,
                         )
                     }
-                    WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED ->
+                    WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED -> {
+                        diagTerminal(
+                            WebSeatDiagEventType.EXTRACT_RESULT, "fail",
+                            mapOf(
+                                "polls" to poll,
+                                "rows" to (snap?.rows ?: -1),
+                                "candidates" to (snap?.candidates?.size ?: -1),
+                            ),
+                            errorCode = "structure_changed",
+                        )
                         throw WebSeatException(
                             "页面结构变化：已确认提交，但抽不到回复行（选择器失效）。")
-                    WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN ->
+                    }
+                    WebSeatAskPolicy.ExtractDecision.TIMEOUT_UNKNOWN -> {
+                        diagTerminal(
+                            WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
+                            mapOf("polls" to poll),
+                            errorCode = "extract_timeout",
+                        )
                         throw WebSeatException(
                             "等待回复超时（结果未知，不发半成品）。")
+                    }
                     WebSeatAskPolicy.ExtractDecision.WAIT -> Unit
                 }
             }
+            diagTerminal(
+                WebSeatDiagEventType.EXTRACT_RESULT, "unknown",
+                mapOf("polls" to WebSeatAskPolicy.EXTRACT_MAX_POLLS),
+                errorCode = "extract_timeout",
+            )
             throw WebSeatException("等待回复超时（结果未知，不发半成品）。")
         } catch (e: CancellationException) {
+            diagAskFailure(phase, diagTerminalEmitted, phaseStarted,
+                "cancelled", e, diagRef)
             throw e
         } catch (e: Exception) {
+            diagAskFailure(phase, diagTerminalEmitted, phaseStarted,
+                "fail", e, diagRef)
             if (phase != "CONFIRM" && phase != "EXTRACT") {
                 clearAnyResidualDraft()
             }
@@ -1246,6 +1436,168 @@ class WebSeatEngine(
      * poll and heartbeat running; [stopDuty] ends both.
      */
     private val dutyLifecycle = SeatDutyLifecycle()
+
+    /**
+     * 阶段诊断上报器（350）：事件先落 [WebSeatStore.diagDir]
+     * 持久队列，批量 POST /api/open/v1/webseat-diag（席位令牌
+     * 只进请求头），失败保留续传。本地平台端点不上传（进程内
+     * 平台没有诊断路由），队列保留等切回远程平台再传。
+     * record 永不抛错、永不联网；flush 只在轮询循环里异步触发，
+     * 不阻塞认领/回帖。
+     */
+    private val diagReporter: WebSeatDiagReporter by lazy {
+        val http = UrlConnectionPlatformHttpClient()
+        WebSeatDiagReporter(
+            queue = WebSeatDiagQueue(store.diagDir),
+            endpointProvider = {
+                endpointProvider()
+                    .takeUnless { LocalPlatform.isLocalEndpoint(it) }
+                    .orEmpty()
+            },
+            // 事件 seat_id 是平台席位身份（effectivePlatformAgentId，
+            // 服务端按令牌归属校验 reporter==seat）；令牌按本机
+            // 实例 seatId 存，这里按身份反查实例再取令牌。
+            bearerProvider = { wireSeatId ->
+                store.listSeats().firstOrNull {
+                    it.effectivePlatformAgentId == wireSeatId ||
+                        it.seatId == wireSeatId
+                }?.let { store.loadToken(it.seatId) }
+            },
+            sender = { url, bearer, body -> http.postJson(url, bearer, body) },
+            screenStateProvider = { store.screenState() },
+            retryAfterMsOf = { (it as? PlatformHttpException)?.retryAfterMs },
+        )
+    }
+
+    /** 记一条脱敏阶段事件（编号/计数/耗时，无原文无 cookie）。 */
+    private fun diag(
+        seat: WebSeatRecord,
+        type: WebSeatDiagEventType,
+        outcome: String = "unknown",
+        channelId: String? = null,
+        messageId: String? = null,
+        claimState: String? = null,
+        errorCode: String? = null,
+        durationMs: Long? = null,
+        counts: Map<String, Int> = emptyMap(),
+    ) {
+        diagReporter.record(
+            type = type,
+            // 线上 seat_id 用平台席位身份，不用本机实例 id：
+            // 服务端校验 reporter（令牌归属）== seat，实例 id
+            // 会被当不存在的席位整条拒绝。
+            seatId = seat.effectivePlatformAgentId,
+            providerId = seat.effectiveProviderId,
+            driverId = seat.effectiveDriverId,
+            outcome = outcome,
+            channelId = channelId,
+            messageId = messageId,
+            claimState = claimState,
+            errorCode = errorCode,
+            durationMs = durationMs,
+            counts = counts,
+        )
+    }
+
+    /** 会话层 TYPE/SEND/CONFIRM/EXTRACT 事件的席位上下文绑定。 */
+    private fun diagSinkFor(seat: WebSeatRecord): WebSeatDiagSink =
+        WebSeatDiagSink { type, outcome, counts, durationMs, errorCode, ref ->
+            diag(
+                seat, type, outcome,
+                channelId = ref?.channelId,
+                messageId = ref?.messageId,
+                errorCode = errorCode,
+                durationMs = durationMs,
+                counts = counts,
+            )
+        }
+
+    /** 异步 flush 诊断队列（节流/退避在 reporter 内）。 */
+    private fun flushDiagAsync() {
+        scope.launch {
+            runCatching { diagReporter.flushIfDue() }
+            val rejected = diagReporter.lastRejectedCount
+            if (rejected > 0) {
+                Log.w("WebSeatEngine",
+                    "webseat diag batch rejected=$rejected (dropped)")
+            }
+        }
+    }
+
+    /**
+     * 认领并记 CLAIM_SUBMITTED/CLAIM_RESULT（含 Claude 席位）。
+     * 异常原样上抛，调用方纪律不变。
+     */
+    private fun claimWithDiag(
+        seat: WebSeatRecord,
+        transport: PlatformChannelMcpTransport,
+        channelId: String,
+        messageId: String,
+        instance: String,
+        probeOnly: Boolean = false,
+    ): PlatformChannelMcpTransport.ClaimResult {
+        val probeCount = mapOf("probe_only" to if (probeOnly) 1 else 0)
+        diag(
+            seat, WebSeatDiagEventType.CLAIM_SUBMITTED,
+            outcome = "submitted",
+            channelId = channelId, messageId = messageId,
+            counts = probeCount,
+        )
+        return try {
+            val result = transport.claimMessage(
+                channelId, messageId, instance, probeOnly = probeOnly)
+            diag(
+                seat, WebSeatDiagEventType.CLAIM_RESULT,
+                outcome = "ok",
+                channelId = channelId, messageId = messageId,
+                claimState = result.state,
+                counts = probeCount + ("attempts" to result.attempts),
+            )
+            result
+        } catch (e: Exception) {
+            diag(
+                seat, WebSeatDiagEventType.CLAIM_RESULT,
+                outcome = "fail",
+                channelId = channelId, messageId = messageId,
+                errorCode = WebSeatDiagSanitize.errorCodeOf(e),
+                counts = probeCount,
+            )
+            throw e
+        }
+    }
+
+    /**
+     * 回帖前查已有回帖防重复：用现有 agent_channel_messages
+     * 接口读触发消息之后的消息，已有本席位（含 canonical id）
+     * 未撤回回复且分片数齐才跳过重发。查失败 fail-open 到
+     * effectKey 幂等，绝不吞回复。
+     */
+    private fun alreadyRepliedOnServer(
+        seat: WebSeatRecord,
+        runtime: SeatRuntime,
+        transport: PlatformChannelMcpTransport,
+        channelId: String,
+        messageId: String,
+        expectedChunks: Int,
+    ): Boolean {
+        val refs = try {
+            transport.fetchMessages(
+                channelId, limit = 100, afterId = messageId,
+            ).map { WebSeatReplyRef(it.replyTo, it.agentId, it.recalled) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("WebSeatEngine",
+                "reply dedup check failed, fall back to effectKey", e)
+            return false
+        }
+        val selfIds = setOfNotNull(
+            seat.effectivePlatformAgentId, runtime.canonicalAgentId,
+            seat.seatId,
+        )
+        return WebSeatReplyDedup.alreadyReplied(
+            refs, messageId, selfIds, expectedChunks)
+    }
 
     val dutyActive: Boolean get() = dutyLifecycle.dutyActive
     val hostForeground: Boolean get() = dutyLifecycle.hostForeground
@@ -1396,12 +1748,16 @@ class WebSeatEngine(
                 platformAgentId = seat.effectivePlatformAgentId,
                 isCustom = seat.customSiteId != null,
             )
-            WebSeatSession(seat, host, resolved,
-                store.scriptSet(resolved.driverId)) { draft ->
-                val fresh = freshSeat(seat)
-                fresh.failedAskDraft = draft ?: ""
-                store.saveSeat(fresh)
-            }
+            WebSeatSession(
+                seat, host, resolved,
+                store.scriptSet(resolved.driverId),
+                onFailedAskDraftChanged = { draft ->
+                    val fresh = freshSeat(seat)
+                    fresh.failedAskDraft = draft ?: ""
+                    store.saveSeat(fresh)
+                },
+                diag = diagSinkFor(seat),
+            )
         }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
@@ -2198,11 +2554,33 @@ class WebSeatEngine(
             }
         }
         var cycle = 0
+        // 上一轮/重启前积压的诊断事件先续传一轮（异步，不挡轮询）。
+        flushDiagAsync()
         if (discoverPending) {
-            delay(WebSeatPollPolicy.delayMs(pollFailures, retryAfterMs))
+            val initialDelay = WebSeatPollPolicy.delayMs(
+                pollFailures, retryAfterMs)
+            diag(
+                seat, WebSeatDiagEventType.POLL_SCHEDULED,
+                outcome = "scheduled",
+                counts = mapOf(
+                    "delay_ms" to initialDelay.toInt(),
+                    "failures" to pollFailures,
+                ),
+            )
+            delay(initialDelay)
         }
         while (running && loops[seat.seatId]?.isActive == true) {
             cycle += 1
+            val cycleStartedMs = System.currentTimeMillis()
+            var messagesThisCycle = 0
+            diag(
+                seat, WebSeatDiagEventType.POLL_STARTED,
+                outcome = "started",
+                counts = mapOf(
+                    "cycle" to cycle,
+                    "watched_channels" to watched.size,
+                ),
+            )
             var failuresThisCycle = 0
             var maxRetryAfterMs: Long? = null
             try {
@@ -2236,6 +2614,7 @@ class WebSeatEngine(
                     failuresThisCycle += 1
                     emptyList()
                 }
+                messagesThisCycle += fresh.size
                 for (message in fresh) {
                     // 处理失败时不推进游标：下一轮重新读到这条，
                     // 累计 3 次失败后 handle 会发明示失败通知。
@@ -2256,6 +2635,26 @@ class WebSeatEngine(
                 pollFailures, failuresThisCycle, maxRetryAfterMs)
             pollFailures = resolved.first
             retryAfterMs = maxRetryAfterMs
+            diag(
+                seat, WebSeatDiagEventType.POLL_RESPONSE,
+                outcome = if (failuresThisCycle == 0) "ok" else "fail",
+                durationMs = System.currentTimeMillis() - cycleStartedMs,
+                counts = mapOf(
+                    "cycle" to cycle,
+                    "watched_channels" to watched.size,
+                    "messages" to messagesThisCycle,
+                    "failures" to failuresThisCycle,
+                ),
+            )
+            diag(
+                seat, WebSeatDiagEventType.POLL_SCHEDULED,
+                outcome = "scheduled",
+                counts = mapOf(
+                    "delay_ms" to resolved.second.toInt(),
+                    "failures" to pollFailures,
+                ),
+            )
+            flushDiagAsync()
             delay(resolved.second)
         }
     }
@@ -2283,6 +2682,11 @@ class WebSeatEngine(
         // and record the gates reached. Never silently consume.
         val session = sessionFor(seat)
         val startedMs = System.currentTimeMillis()
+        // 回帖防重复（350）：首片发出前查已有回帖，分片齐则
+        // 整轮跳过重发；查失败 fail-open 到 effectKey 幂等。
+        var dmDedupSkipped = false
+        var dmReplyChunksPosted = 0
+        var dmFailureChunksPosted = 0
         // Pending-first ordering, notice/reply storage and the
         // post hard budget live in runDirectDmRound so tests can
         // drive the same coordinator with ask/health spies and
@@ -2362,6 +2766,8 @@ class WebSeatEngine(
                                         ?: freshSeat(seat).providerThreads[root]),
                                 onSubmitted = {},
                                 marks = marks,
+                                diagRef = WebSeatDiagRef(
+                                    channelId, message.id),
                             )
                         } ?: throw WebSeatException(
                             "[EXTRACT] 直连整轮超时（预算内未收尾）。")
@@ -2396,24 +2802,90 @@ class WebSeatEngine(
                 }
             },
             postFailure = { index, chunk ->
-                if (index == 0) beatBeforeReply(seat)
-                transport.postMessageEx(
-                    channelId = channelId, text = chunk,
-                    replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
-                    threadKey = message.threadKey,
-                )
+                if (index == 0 && !dmDedupSkipped) {
+                    val expected = runtime.pendingDirect.failure(message.id)
+                        ?.let { chunkWebSeatText(it).size } ?: 1
+                    if (alreadyRepliedOnServer(
+                            seat, runtime, transport,
+                            channelId, message.id, expected)) {
+                        dmDedupSkipped = true
+                        diag(
+                            seat,
+                            WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                            outcome = "skipped",
+                            channelId = channelId, messageId = message.id,
+                            counts = mapOf(
+                                "chunks" to expected,
+                                "failure_notice" to 1,
+                            ),
+                        )
+                    }
+                }
+                if (!dmDedupSkipped) {
+                    if (index == 0) beatBeforeReply(seat)
+                    transport.postMessageEx(
+                        channelId = channelId, text = chunk,
+                        replyTo = message.id,
+                        effectKey = "webseat-direct-${seat.seatId}-${message.id}-fail-$index",
+                        threadKey = message.threadKey,
+                    )
+                    dmFailureChunksPosted += 1
+                }
             },
             postReply = { index, chunk ->
-                if (index == 0) beatBeforeReply(seat)
-                transport.postMessageEx(
-                    channelId = channelId, text = chunk,
-                    replyTo = message.id,
-                    effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
-                    threadKey = message.threadKey,
-                )
+                if (index == 0 && !dmDedupSkipped) {
+                    val expected = runtime.pendingDirect.reply(message.id)
+                        ?.let { chunkWebSeatText(it).size } ?: 1
+                    if (alreadyRepliedOnServer(
+                            seat, runtime, transport,
+                            channelId, message.id, expected)) {
+                        dmDedupSkipped = true
+                        diag(
+                            seat,
+                            WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                            outcome = "skipped",
+                            channelId = channelId, messageId = message.id,
+                            counts = mapOf("chunks" to expected),
+                        )
+                    }
+                }
+                if (!dmDedupSkipped) {
+                    if (index == 0) beatBeforeReply(seat)
+                    transport.postMessageEx(
+                        channelId = channelId, text = chunk,
+                        replyTo = message.id,
+                        effectKey = "webseat-direct-${seat.seatId}-${message.id}-$index",
+                        threadKey = message.threadKey,
+                    )
+                    dmReplyChunksPosted += 1
+                }
             },
         )
+        if (!dmDedupSkipped) {
+            when (outcome) {
+                DirectDmRoundOutcome.REPLY_POSTED -> diag(
+                    seat, WebSeatDiagEventType.REPLY_POSTED,
+                    outcome = "ok",
+                    channelId = channelId, messageId = message.id,
+                    durationMs = System.currentTimeMillis() - startedMs,
+                    counts = mapOf("chunks" to dmReplyChunksPosted),
+                )
+                DirectDmRoundOutcome.FAILURE_NOTICE_POSTED -> diag(
+                    seat, WebSeatDiagEventType.REPLY_POSTED,
+                    outcome = "failure_notice",
+                    channelId = channelId, messageId = message.id,
+                    durationMs = System.currentTimeMillis() - startedMs,
+                    counts = mapOf("chunks" to dmFailureChunksPosted),
+                )
+                DirectDmRoundOutcome.RETRY_LATER -> diag(
+                    seat, WebSeatDiagEventType.REPLY_FAILED,
+                    outcome = "fail",
+                    channelId = channelId, messageId = message.id,
+                    durationMs = System.currentTimeMillis() - startedMs,
+                    counts = mapOf("pending" to 1),
+                )
+            }
+        }
         return when (outcome) {
             DirectDmRoundOutcome.REPLY_POSTED -> {
                 val fresh = freshSeat(seat)
@@ -2481,6 +2953,26 @@ class WebSeatEngine(
         // failed retries only the post (same effectKeys, claim
         // fields on chunk 0); the page is never re-asked (326).
         runtime.pendingChannel[message.id]?.let { pending ->
+            // 回帖前查已有回帖：上次其实已发齐（响应丢了）就
+            // 不重发，清 pending 越过游标。
+            if (alreadyRepliedOnServer(
+                    seat, runtime, transport, channelId, message.id,
+                    pending.chunks.size)) {
+                diag(
+                    seat, WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                    outcome = "skipped",
+                    channelId = channelId, messageId = message.id,
+                    counts = mapOf(
+                        "chunks" to pending.chunks.size,
+                        "pending_retry" to 1,
+                    ),
+                )
+                runtime.pendingChannel.remove(message.id)
+                runtime.msgRoot[message.id] = pending.effectiveRoot
+                statuses[seat.seatId] = WebSeatStatus.ONLINE
+                notifyChanged()
+                return true
+            }
             beatBeforeReply(seat)
             return try {
                 pending.chunks.forEachIndexed { index, chunk ->
@@ -2500,12 +2992,32 @@ class WebSeatEngine(
                 }
                 runtime.pendingChannel.remove(message.id)
                 runtime.msgRoot[message.id] = pending.effectiveRoot
+                diag(
+                    seat, WebSeatDiagEventType.REPLY_POSTED,
+                    outcome = "ok",
+                    channelId = channelId, messageId = message.id,
+                    counts = mapOf(
+                        "chunks" to pending.chunks.size,
+                        "reply_chars" to pending.chunks.sumOf { it.length },
+                        "pending_retry" to 1,
+                    ),
+                )
                 statuses[seat.seatId] = WebSeatStatus.ONLINE
                 notifyChanged()
                 true
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                diag(
+                    seat, WebSeatDiagEventType.REPLY_FAILED,
+                    outcome = "fail",
+                    channelId = channelId, messageId = message.id,
+                    errorCode = WebSeatDiagSanitize.errorCodeOf(e),
+                    counts = mapOf(
+                        "chunks" to pending.chunks.size,
+                        "pending_retry" to 1,
+                    ),
+                )
                 Log.e("WebSeatEngine", "pending channel post retry failed", e)
                 false
             }
@@ -2540,7 +3052,7 @@ class WebSeatEngine(
         val fresh = freshSeat(seat)
         if (!fresh.verificationReady) {
             try {
-                transport.claimMessage(channelId, message.id, instance, probeOnly = true)
+                claimWithDiag(seat, transport, channelId, message.id, instance, probeOnly = true)
             } catch (ignored: Exception) {
                 // 登记失败不致命：下一条消息继续，汇总通知最多迟到。
             }
@@ -2564,7 +3076,7 @@ class WebSeatEngine(
                     SoftRetryPolicy.Decision.RETRY) return false
             }
             try {
-                transport.claimMessage(channelId, message.id, instance, probeOnly = true)
+                claimWithDiag(seat, transport, channelId, message.id, instance, probeOnly = true)
             } catch (ignored: Exception) {
                 // 登记失败不致命：下一条消息继续，汇总通知最多迟到。
             }
@@ -2580,14 +3092,14 @@ class WebSeatEngine(
 
         // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
         var claim = try {
-            transport.claimMessage(channelId, message.id, instance)
+            claimWithDiag(seat, transport, channelId, message.id, instance)
         } catch (e: Exception) {
             return false
         }
         if (claim.state == "held" || claim.state == "priority_wait") {
             delay(claim.retryAfter.coerceIn(1, 50) * 1000L)
             claim = try {
-                transport.claimMessage(channelId, message.id, instance)
+                claimWithDiag(seat, transport, channelId, message.id, instance)
             } catch (e: Exception) {
                 return false
             }
@@ -2637,6 +3149,7 @@ class WebSeatEngine(
                         // 标记失败不致命：回帖时平台仍会校版本。
                     }
                 },
+                diagRef = WebSeatDiagRef(channelId, message.id),
             )
             renewJob.cancel()
             val chunks = chunkWebSeatText(reply)
@@ -2646,6 +3159,25 @@ class WebSeatEngine(
             runtime.pendingChannel[message.id] = PendingChannelReply(
                 chunks = chunks, claimVersion = claimVersion,
                 href = href, effectiveRoot = effectiveRoot)
+            // 回帖前查已有回帖防重复（已有接口
+            // agent_channel_messages）；已发齐就清 pending
+            // 不重发，查失败 fail-open 到 effectKey 幂等。
+            if (alreadyRepliedOnServer(
+                    seat, runtime, transport, channelId, message.id,
+                    chunks.size)) {
+                diag(
+                    seat, WebSeatDiagEventType.REPLY_DEDUP_SKIPPED,
+                    outcome = "skipped",
+                    channelId = channelId, messageId = message.id,
+                    counts = mapOf("chunks" to chunks.size),
+                )
+                runtime.pendingChannel.remove(message.id)
+                runtime.msgRoot[message.id] = effectiveRoot
+                runtime.softRounds.remove(message.id)
+                statuses[seat.seatId] = WebSeatStatus.ONLINE
+                notifyChanged()
+                return true
+            }
             beatBeforeReply(seat)
             try {
                 chunks.forEachIndexed { index, chunk ->
@@ -2664,9 +3196,25 @@ class WebSeatEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                diag(
+                    seat, WebSeatDiagEventType.REPLY_FAILED,
+                    outcome = "fail",
+                    channelId = channelId, messageId = message.id,
+                    errorCode = WebSeatDiagSanitize.errorCodeOf(e),
+                    counts = mapOf("chunks" to chunks.size),
+                )
                 Log.e("WebSeatEngine", "channel reply post failed; pending retained", e)
                 return false
             }
+            diag(
+                seat, WebSeatDiagEventType.REPLY_POSTED,
+                outcome = "ok",
+                channelId = channelId, messageId = message.id,
+                counts = mapOf(
+                    "chunks" to chunks.size,
+                    "reply_chars" to chunks.sumOf { it.length },
+                ),
+            )
             runtime.pendingChannel.remove(message.id)
             runtime.msgRoot[message.id] = effectiveRoot
             runtime.softRounds.remove(message.id)

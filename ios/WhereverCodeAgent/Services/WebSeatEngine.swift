@@ -192,6 +192,10 @@ public final class WebSeatEngine: ObservableObject {
     /// Last explicit heartbeat diagnostic per seat (never silent).
     @Published public private(set) var heartbeatDiagnostics: [String: String] = [:]
     private var runtimes: [String: SeatRuntime] = [:]
+    /// Diagnostic reporter: persistent queue + best-effort
+    /// flush to agent_channel_seat_diagnostic (same fields /
+    /// endpoint as Android). Injectable queue for tests.
+    public let diagnostics: WebSeatDiagnosticReporter
     public private(set) var running = false
 
     private final class SeatRuntime {
@@ -213,7 +217,8 @@ public final class WebSeatEngine: ObservableObject {
         /// not_submitted.
         var pendingChannelReplies: [String: (
             chunks: [String], claimVersion: Int,
-            href: String, effectiveRoot: String)] = [:]
+            href: String, effectiveRoot: String,
+            dedupeChecked: Bool)] = [:]
         var channelMemberIds: [String: Set<String>] = [:]
         /// Channels whose cursor was initialised (a nil cursor is
         /// a valid "nothing seen yet" state, so track this apart).
@@ -224,15 +229,24 @@ public final class WebSeatEngine: ObservableObject {
         var canonicalAgentId: String?
     }
 
-    public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil) {
+    public init(store: WebSeatStore, endpoint: URL, ownerAgentId: String, appClient: McpClient?, agentRegistry: AgentRegistryStore? = nil,
+                diagnosticQueue: WebSeatDiagnosticQueue = WebSeatDiagnosticQueue()) {
         self.store = store
         self.endpoint = endpoint
-        // The server canonicalises the owner to "app" (app/local-app
-        // are one machine owner); a registry-derived id such as
-        // "local-app" must not make DM discovery/gate miss owner DMs.
-        self.ownerAgentId = OwnerIdentity.normalize(ownerAgentId)
-        self.appClient = appClient
-        self.agentRegistry = agentRegistry
+        self.diagnostics = WebSeatDiagnosticReporter(
+            queue: diagnosticQueue,
+            sender: { event in
+                // Same endpoint/fields as Android, seat token
+                // as credential. Missing token is transient:
+                // the event stays queued for 续传.
+                guard let token = store.loadToken(seatId: event.seatId),
+                      !token.isEmpty else {
+                    throw McpError.transport(
+                        "diagnostic seat token missing")
+                }
+                try await WebSeatDiagnosticHTTPSender.send(
+                    mcpEndpoint: endpoint, token: token, event: event)
+            })
     }
 
     // MARK: - Sessions (the UI attaches these web views)
@@ -247,6 +261,9 @@ public final class WebSeatEngine: ObservableObject {
             onFailedAskDraftChanged: { [weak self] draft in
                 self?.persistFailedAskDraft(seatId: seatId, draft: draft)
             })
+        created.onDiagnostic = { [weak self] event in
+            self?.diagnostics.record(event)
+        }
         sessions[seat.seatId] = created
         return created
     }
@@ -271,6 +288,8 @@ public final class WebSeatEngine: ObservableObject {
     public func start() {
         guard !running else { return }
         running = true
+        // 续传: flush diagnostics queued by a previous run.
+        Task { await diagnostics.flush() }
         reloadSeats()
         // Startup clears persisted duty errors: they describe a
         // past attempt, not current state (Funk 2026-12-18).
@@ -837,6 +856,54 @@ public final class WebSeatEngine: ObservableObject {
         return ChannelTransport(client: client)
     }
 
+    /// Record one engine-level diagnostic event (claim /
+    /// health / poll / post / heartbeat) for a seat.
+    private func recordDiag(
+        _ seat: WebSeatRecord, channelId: String? = nil,
+        messageId: String? = nil, phase: String, event: String,
+        status: String, outcome: String? = nil,
+        detail: String? = nil, submitted: Bool? = nil
+    ) {
+        diagnostics.record(WebSeatDiagnosticEvent(
+            seatId: seat.seatId, instanceId: seat.seatId,
+            providerId: seat.effectiveProviderId,
+            driverId: seat.effectiveDriverId,
+            channelId: channelId, messageId: messageId,
+            phase: phase, event: event, status: status,
+            outcome: outcome, detail: detail, submitted: submitted))
+    }
+
+    /// Server dual-leg intercept (409 duplicate_reply): the
+    /// other leg already completed this logical request.
+    private func isDuplicateReplyError(_ error: Error) -> Bool {
+        let text = "\(error)"
+        return text.contains("duplicate_reply")
+            || text.contains("已被本席位回复")
+    }
+
+    /// 内嵌回帖前查防重复: has this seat identity already
+    /// fully replied to the trigger in this channel (at
+    /// least `expectedChunks` self replies)? Throws when the
+    /// check itself fails — callers fail open to effectKey
+    /// idempotency + the server duplicate intercept, never
+    /// swallow the reply because the check failed.
+    private func alreadyReplied(
+        _ seat: WebSeatRecord, runtime: SeatRuntime,
+        transport: ChannelTransport, channelId: String,
+        messageId: String, expectedChunks: Int = 1
+    ) async throws -> Bool {
+        let page = try await transport.pollMessages(
+            channelID: channelId, afterID: messageId, limit: 100)
+        var selfIds: Set<String> = [seat.seatId,
+                                    seat.effectivePlatformAgentId]
+        if let canonical = runtime.canonicalAgentId {
+            selfIds.insert(canonical)
+        }
+        return WebSeatReplyDedupe.alreadyReplied(
+            messages: page, triggerId: messageId, selfIds: selfIds,
+            expectedChunks: expectedChunks)
+    }
+
     /// Scan the platform channel list and add newly appeared DMs
     /// to the watched set. Only DMs between the owner and this
     /// seat count (the seat is not a member of other agents' DMs;
@@ -1100,6 +1167,11 @@ public final class WebSeatEngine: ObservableObject {
             runtime.msgRoot[message.id] = root
         }
         guard hit else { return true }
+        if !isDM {
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "POLL",
+                       event: "poll_response", status: "OK")
+        }
         // 单聊直连：owner 私聊不走 claim/派单/当值，直接喂本机内嵌页，
         // 回复贴回私聊留历史。频道消息仍走下面的 claim 纪律。
         if isDM {
@@ -1114,6 +1186,38 @@ public final class WebSeatEngine: ObservableObject {
         // chunk carries claim_message_id + claim_version +
         // instance. Never re-ask, never re-claim.
         if let pending = runtime.pendingChannelReplies[message.id] {
+            if !pending.dedupeChecked {
+                do {
+                    if try await alreadyReplied(
+                        seat, runtime: runtime, transport: transport,
+                        channelId: channelId, messageId: message.id,
+                        expectedChunks: pending.chunks.count) {
+                        runtime.pendingChannelReplies
+                            .removeValue(forKey: message.id)
+                        recordDiag(seat, channelId: channelId,
+                                   messageId: message.id, phase: "POST",
+                                   event: "post", status: "SKIPPED",
+                                   outcome: "duplicate_skipped",
+                                   submitted: true)
+                        return true
+                    }
+                    runtime.pendingChannelReplies[message.id] = (
+                        chunks: pending.chunks,
+                        claimVersion: pending.claimVersion,
+                        href: pending.href,
+                        effectiveRoot: pending.effectiveRoot,
+                        dedupeChecked: true)
+                } catch {
+                    // Check failed: fail open to effectKey
+                    // idempotency + server duplicate intercept.
+                    runtime.pendingChannelReplies[message.id] = (
+                        chunks: pending.chunks,
+                        claimVersion: pending.claimVersion,
+                        href: pending.href,
+                        effectiveRoot: pending.effectiveRoot,
+                        dedupeChecked: true)
+                }
+            }
             await beatBeforeReply(seat)
             do {
                 for (index, chunk) in pending.chunks.enumerated() {
@@ -1124,12 +1228,24 @@ public final class WebSeatEngine: ObservableObject {
                         claimMessageID: index == 0 ? message.id : nil,
                         claimVersion: index == 0 ? pending.claimVersion : nil,
                         threadKey: message.threadKey,
-                        instance: seat.seatId)
+                        instance: seat.seatId,
+                        logicalRequestID:
+                            "\(channelId):\(message.id):\(seat.seatId)")
                     if !postedId.isEmpty {
                         runtime.msgRoot[postedId] = rawRoot
                     }
                 }
             } catch {
+                if isDuplicateReplyError(error) {
+                    runtime.pendingChannelReplies
+                        .removeValue(forKey: message.id)
+                    recordDiag(seat, channelId: channelId,
+                               messageId: message.id, phase: "POST",
+                               event: "post", status: "SKIPPED",
+                               outcome: "duplicate_skipped",
+                               submitted: true)
+                    return true
+                }
                 // Keep pending; cursor must not advance.
                 NSLog("WebSeatEngine: pending channel reply re-post failed, retained")
                 return false
@@ -1138,6 +1254,10 @@ public final class WebSeatEngine: ObservableObject {
             runtime.msgRoot[message.id] = rawRoot
             runtime.softRounds.removeValue(forKey: message.id)
             statuses[seat.seatId] = .online
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "POST",
+                       event: "post", status: "OK",
+                       outcome: "posted", submitted: true)
             return true
         }
         // Duty gate first: standby instances must not touch composer.
@@ -1169,6 +1289,10 @@ public final class WebSeatEngine: ObservableObject {
                 channelID: channelId, messageID: message.id,
                 instance: instance, probeOnly: true)
             statuses[seat.seatId] = .needsVerify
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "HEALTH",
+                       event: "health", status: "SKIPPED",
+                       outcome: "unverified_skip")
             return true
         }
 
@@ -1190,10 +1314,18 @@ public final class WebSeatEngine: ObservableObject {
                 instance: instance, probeOnly: true)
             runtime.softRounds.removeValue(forKey: message.id)
             statuses[seat.seatId] = health == .hardLogin ? .needsLogin : .resting
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "HEALTH",
+                       event: "health", status: "FAILED",
+                       outcome: health == .hardLogin
+                           ? "health_hard_login" : "health_soft")
             return true
         }
 
         // 平台认领：同一席位身份同一时刻只许一台设备应答这条消息。
+        recordDiag(seat, channelId: channelId,
+                   messageId: message.id, phase: "CLAIM",
+                   event: "claim_submitted", status: "UNKNOWN")
         var claim: ChannelTransport.ClaimResult
         do {
             claim = try await transport.claimMessage(
@@ -1213,6 +1345,12 @@ public final class WebSeatEngine: ObservableObject {
         }
         switch claim.state {
         case "completed", "unknown", "exhausted", "standby":
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "CLAIM",
+                       event: "claim_result",
+                       status: claim.state == "unknown"
+                           ? "UNKNOWN" : "SKIPPED",
+                       outcome: claim.state)
             return true
         case "duty_offline", "instance_required",
              "instance_not_registered":
@@ -1225,6 +1363,9 @@ public final class WebSeatEngine: ObservableObject {
         default:
             return false
         }
+        recordDiag(seat, channelId: channelId,
+                   messageId: message.id, phase: "CLAIM",
+                   event: "claim_result", status: "OK", outcome: "claimed")
         let claimVersion = claim.claimVersion
         let sharedAttempts = claim.attempts
 
@@ -1242,6 +1383,8 @@ public final class WebSeatEngine: ObservableObject {
                 }
             }
         }
+        seatSession.diagnosticChannelId = channelId
+        seatSession.diagnosticMessageId = message.id
         let submittedFlag = ChannelClaimSubmittedFlag()
         let askOutcome: (text: String, href: String)
         do {
@@ -1289,6 +1432,13 @@ public final class WebSeatEngine: ObservableObject {
                 channelID: channelId, messageID: message.id,
                 claimVersion: claimVersion, outcome: outcome)
             NSLog("WebSeatEngine: seat answer failed outcome=%@", outcome)
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "CLAIM",
+                       event: "claim",
+                       status: outcome == "submitted_unknown"
+                           ? "UNKNOWN" : "FAILED",
+                       outcome: outcome, submitted: submitted,
+                       detail: "\(error)")
             return outcome != "not_submitted"
         }
         renewTask.cancel()
@@ -1299,7 +1449,43 @@ public final class WebSeatEngine: ObservableObject {
         let chunks = Self.chunkText(askOutcome.text)
         runtime.pendingChannelReplies[message.id] = (
             chunks: chunks, claimVersion: claimVersion,
-            href: askOutcome.href, effectiveRoot: effectiveRoot)
+            href: askOutcome.href, effectiveRoot: effectiveRoot,
+            dedupeChecked: false)
+        // 内嵌回帖前查防重复: if this seat identity already
+        // replied to the trigger (lost response, another
+        // instance, connector leg), do not post a second copy.
+        // A failed check retains pending for a checked retry.
+        do {
+            if try await alreadyReplied(
+                seat, runtime: runtime, transport: transport,
+                channelId: channelId, messageId: message.id,
+                expectedChunks: chunks.count) {
+                runtime.pendingChannelReplies
+                    .removeValue(forKey: message.id)
+                recordDiag(seat, channelId: channelId,
+                           messageId: message.id, phase: "POST",
+                           event: "post", status: "SKIPPED",
+                           outcome: "duplicate_skipped",
+                           submitted: true)
+                return true
+            }
+            runtime.pendingChannelReplies[message.id] = (
+                chunks: chunks, claimVersion: claimVersion,
+                href: askOutcome.href, effectiveRoot: effectiveRoot,
+                dedupeChecked: true)
+        } catch {
+            // Fail open: effectKey + server duplicate
+            // intercept still prevent a second copy.
+            recordDiag(seat, channelId: channelId,
+                       messageId: message.id, phase: "POST",
+                       event: "post", status: "UNKNOWN",
+                       outcome: "post_failed", submitted: true,
+                       detail: "dedupe check failed: \(error)")
+            runtime.pendingChannelReplies[message.id] = (
+                chunks: chunks, claimVersion: claimVersion,
+                href: askOutcome.href, effectiveRoot: effectiveRoot,
+                dedupeChecked: true)
+        }
         await beatBeforeReply(seat)
         do {
             for (index, chunk) in chunks.enumerated() {
@@ -1309,10 +1495,22 @@ public final class WebSeatEngine: ObservableObject {
                     claimMessageID: index == 0 ? message.id : nil,
                     claimVersion: index == 0 ? claimVersion : nil,
                     threadKey: message.threadKey,
-                    instance: seat.seatId)
+                    instance: seat.seatId,
+                    logicalRequestID:
+                        "\(channelId):\(message.id):\(seat.seatId)")
                 if !postedId.isEmpty { runtime.msgRoot[postedId] = rawRoot }
             }
         } catch {
+            if isDuplicateReplyError(error) {
+                runtime.pendingChannelReplies
+                    .removeValue(forKey: message.id)
+                recordDiag(seat, channelId: channelId,
+                           messageId: message.id, phase: "POST",
+                           event: "post", status: "SKIPPED",
+                           outcome: "duplicate_skipped",
+                           submitted: true)
+                return true
+            }
             NSLog("WebSeatEngine: channel reply post failed, pending retained")
             return false
         }
@@ -1320,6 +1518,10 @@ public final class WebSeatEngine: ObservableObject {
         runtime.msgRoot[message.id] = rawRoot
         runtime.softRounds.removeValue(forKey: message.id)
         statuses[seat.seatId] = .online
+        recordDiag(seat, channelId: channelId,
+                   messageId: message.id, phase: "POST",
+                   event: "post", status: "OK",
+                   outcome: "posted", submitted: true)
         return true
     }
 
@@ -1338,6 +1540,15 @@ public final class WebSeatEngine: ObservableObject {
         // and record the gates reached. Never silently consume.
         // (Channel @ stays observe-only until verified.)
         let seatSession = session(for: seat)
+        seatSession.diagnosticChannelId = channelId
+        seatSession.diagnosticMessageId = message.id
+        // A reply already pending at entry re-posts by
+        // effectKey (server dedupes landed chunks); the
+        // pre-post duplicate check only guards a fresh round
+        // whose previous life may already have posted.
+        let hadPendingReply =
+            runtime.pendingDirect.reply(message.id) != nil
+        let duplicateReply = ChannelClaimSubmittedFlag()
         let started = Date()
         // Pending-first ordering, notice/reply storage and the
         // post hard budget live in runDirectDmRound so tests can
@@ -1468,12 +1679,43 @@ public final class WebSeatEngine: ObservableObject {
                     threadKey: message.threadKey)
             },
             postReply: { [weak self] index, chunk in
-                if index == 0 { await self?.beatBeforeReply(seat) }
-                _ = try await transport.postMessageEx(
-                    channelID: channelId, text: chunk,
-                    replyTo: message.id,
-                    effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)",
-                    threadKey: message.threadKey)
+                guard let self else { throw CancellationError() }
+                if index == 0 && !hadPendingReply {
+                    // 内嵌回帖前查防重复 (DM): already replied
+                    // by this seat identity -> skip every chunk;
+                    // check failure throws -> pending retained.
+                    if try await self.alreadyReplied(
+                        seat, runtime: runtime, transport: transport,
+                        channelId: channelId, messageId: message.id) {
+                        duplicateReply.value = true
+                        self.recordDiag(
+                            seat, channelId: channelId,
+                            messageId: message.id, phase: "POST",
+                            event: "post", status: "SKIPPED",
+                            outcome: "duplicate_skipped",
+                            submitted: true)
+                    }
+                }
+                if duplicateReply.value { return }
+                if index == 0 { await self.beatBeforeReply(seat) }
+                do {
+                    _ = try await transport.postMessageEx(
+                        channelID: channelId, text: chunk,
+                        replyTo: message.id,
+                        effectKey: "webseat-direct-\(seat.seatId)-\(message.id)-\(index)",
+                        threadKey: message.threadKey,
+                        logicalRequestID:
+                            "\(channelId):\(message.id):\(seat.seatId)")
+                } catch {
+                    // Server intercepted a second leg: the
+                    // reply already exists, skip the rest.
+                    if index == 0
+                        && self.isDuplicateReplyError(error) {
+                        duplicateReply.value = true
+                        return
+                    }
+                    throw error
+                }
             })
         switch outcome {
         case .replyPosted:

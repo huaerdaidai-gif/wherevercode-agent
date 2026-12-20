@@ -20,6 +20,8 @@
 package wherevercode.agent.core.webseat
 
 import android.content.Context
+import android.os.PowerManager
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -296,8 +298,29 @@ class WebSeatStore(
     // 令牌仓库懒构造：背后的 BrainKeyStore 构造即碰 AndroidKeyStore，
     // 绝不能在 Activity 启动/恢复路径上触发（无 Keystore 的环境会直接抛）。
     private val secrets: AgentSecretStore by lazy { secretsProvider() }
-    private val prefs = context.applicationContext
+    private val appContext: Context = context.applicationContext
+    private val prefs = appContext
         .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    /** 诊断事件持久队列目录（WebSeatDiag.kt；只存脱敏阶段事件）。 */
+    val diagDir: File get() = File(appContext.filesDir, "webseat-diag")
+
+    /**
+     * 亮屏状态显式探测（诊断 screen_state）：只认
+     * PowerManager.isInteractive，拿不到/抛错一律 UNKNOWN，
+     * 绝不从前台后台或页面可见性推断。
+     */
+    fun screenState(): WebSeatScreenState = try {
+        val power = appContext.getSystemService(Context.POWER_SERVICE)
+            as? PowerManager
+        when (power?.isInteractive) {
+            true -> WebSeatScreenState.ON
+            false -> WebSeatScreenState.OFF
+            null -> WebSeatScreenState.UNKNOWN
+        }
+    } catch (_: Exception) {
+        WebSeatScreenState.UNKNOWN
+    }
 
     fun listSeats(): List<WebSeatRecord> {
         val raw = prefs.getString(KEY_RECORDS, null) ?: return emptyList()
