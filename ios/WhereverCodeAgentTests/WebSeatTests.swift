@@ -1377,7 +1377,7 @@ final class WebSeatTests: XCTestCase {
         var ex = try await evalJSON(web, gpt.extract)
         XCTAssertEqual((ex["candidates"] as? [String] ?? []).count, 0, "\(ex)")
         XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
-        XCTAssertEqual(ex["emptyPolls"] as? Int, 270, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 150, "\(ex)")
         let grok = SiteSeatScripts.scriptSet(providerId: "grok")
         try await load(
             "<html><body>"
@@ -1492,10 +1492,12 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(raw, "no-send-btn")
     }
 
-    /// 346 GPT: widened stop selectors + generating regex,
-    /// anchors diagnostics only under generatingSr.
+    /// GPT reverted to the 345 shape (347 widening broke
+    /// the short screen-off probe): 347-only stop/sr words
+    /// must not count as generating, threshold 150, no
+    /// anchors diagnostics.
     @MainActor
-    func testGptStopWidenedAnchorsDiagAndGrokNegative() async throws {
+    func testGptRevertedTo345StopGeneratingAndAnchors() async throws {
         let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
         for marker in [
             "停止流式传输", "Stop streaming", "停止回答",
@@ -1503,35 +1505,22 @@ final class WebSeatTests: XCTestCase {
             "streaming", "stopRaw", "segLensRaw", "genSr",
             "ignoreAriaHidden",
         ] {
-            XCTAssertTrue(gpt.extract.contains(marker), marker)
+            XCTAssertFalse(gpt.extract.contains(marker), marker)
         }
         let web = try await loadedWebView(
             "<html><body><main>"
-            + "<div aria-hidden='true'>"
-            + "<div class='sr-only'>ChatGPT 说</div><p>rawreply</p></div>"
+            + "<div data-message-author-role='user'><p>问题</p></div>"
             + "<div class='sr-only'>ChatGPT 正在思考</div>"
             + "<button aria-label='停止流式传输' "
             + "style='width:0;height:0;padding:0;border:0'></button>"
             + "</main></body></html>")
         let ex = try await evalJSON(web, gpt.extract)
-        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
-        XCTAssertEqual(ex["emptyPolls"] as? Int, 270, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 150, "\(ex)")
         let anchors = ex["anchors"] as? [String: Any] ?? [:]
-        XCTAssertEqual(anchors["genSr"] as? Bool, true, "\(anchors)")
-        XCTAssertGreaterThanOrEqual(
-            (anchors["stopRaw"] as? NSNumber)?.intValue ?? 0, 1)
-        let segLens = (anchors["segLens"] as? [NSNumber] ?? [])
-            .map { $0.intValue }
-        let segLensRaw = (anchors["segLensRaw"] as? [NSNumber] ?? [])
-            .map { $0.intValue }
-        XCTAssertEqual(segLens.first, 0, "\(anchors)")
-        XCTAssertEqual(segLensRaw.first, "rawreply".count, "\(anchors)")
-
-        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
-        let gex = try await evalJSON(web, grok.extract)
-        let ganchors = gex["anchors"] as? [String: Any] ?? [:]
-        XCTAssertNil(ganchors["stopRaw"], "\(ganchors)")
-        XCTAssertNil(ganchors["genSr"], "\(ganchors)")
+        XCTAssertNil(anchors["stopRaw"], "\(anchors)")
+        XCTAssertNil(anchors["segLensRaw"], "\(anchors)")
+        XCTAssertNil(anchors["genSr"], "\(anchors)")
     }
 
     /// 346 Gemini CONFIRM retry policy: only Gemini, only

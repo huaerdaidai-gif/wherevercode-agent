@@ -276,7 +276,17 @@ class WebSeatFourSeats346RhinoTest {
     // ---- GPT stop / generating / anchors ----
 
     @Test
-    fun gptNewStopSelectorThinkingSrAndAnchorsDiag() {
+    fun gptRevertedTo345StopGeneratingAndAnchors() {
+        // 347 widened GPT stop/generating and the short
+        // screen-off probe stopped replying; GPT is back to
+        // the 345 shape verbatim. The 347-only selector/sr
+        // words must not count as generating, threshold is
+        // 150 again, and there are no anchors diagnostics.
+        val extract = SiteSeatScripts.scriptSet("gpt").extract
+        assertFalse(extract.contains("停止流式传输"))
+        assertFalse(extract.contains("正在思考"))
+        assertFalse(extract.contains("stopRaw"))
+        assertFalse(extract.contains("segLensRaw"))
         val out = inner(run(
             """
             var stop = el('button',
@@ -285,29 +295,19 @@ class WebSeatFourSeats346RhinoTest {
             document.body = el('body', {}, [
               el('div', {'data-message-author-role': 'user'},
                 [el('p', {}, ['问题'])]),
-              el('h6', {'class': 'sr-only'},
-                ['ChatGPT said:']),
-              el('div', {'aria-hidden': 'true'},
-                [el('p', {}, ['隐藏回复文本'])]),
               el('div', {'class': 'sr-only'},
                 ['ChatGPT 正在思考']),
               stop,
             ]);
             """.trimIndent(),
-            SiteSeatScripts.scriptSet("gpt").extract,
+            extract,
         ))
-        assertTrue(out.getBoolean("stop"))
-        assertEquals(270, out.getInt("emptyPolls"))
+        assertFalse(out.getBoolean("stop"))
+        assertEquals(150, out.getInt("emptyPolls"))
         val anchors = out.getJSONObject("anchors")
-        assertEquals(1, anchors.getInt("stopRaw"))
-        assertEquals(1, anchors.getInt("genSr"))
-        // Normal segmentation skips the aria-hidden subtree;
-        // the raw diagnostic length includes it.
-        assertEquals(0, anchors.getJSONArray("segLens").getInt(0))
-        assertEquals(
-            "隐藏回复文本".length,
-            anchors.getJSONArray("segLensRaw").getInt(0),
-        )
+        assertFalse(anchors.has("stopRaw"))
+        assertFalse(anchors.has("segLensRaw"))
+        assertFalse(anchors.has("genSr"))
     }
 
     @Test
