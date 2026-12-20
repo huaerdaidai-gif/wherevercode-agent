@@ -226,7 +226,7 @@ GITHUB_READ_CACHE_MAX_BYTES = 64 * 1024 * 1024
 _GITHUB_READ_CACHE = OrderedDict()
 _GITHUB_READ_CACHE_BYTES = 0
 _GITHUB_READ_CACHE_LOCK = threading.RLock()
-RESULT_BUDGET_DIFF_CHARS = 50_000
+RESULT_BUDGET_DIFF_CHARS = 120_000  # compare/delivery diff: envelope must fit a 100k diff window
 RESULT_BUDGET_SESSION_LIVE_CHARS = 50_000
 RESULT_BUDGET_SUPERVISION_CHARS = 50_000
 RESULT_BUDGET_CHANNEL_CHARS = 50_000  # channel read/post: a 20000-char post must round-trip whole
@@ -10034,7 +10034,8 @@ def _github_repo_whitelist():
 GITHUB_PROTECTED_BRANCHES = ("main", "master")
 GITHUB_BRANCH_PREFIXES = ("feat/", "fix/", "docs/", "chore/", "test/")
 GITHUB_WORKFLOWS_PREFIX = ".github/workflows"
-GITHUB_MAX_TEXT_CHARS = 4000        # per-call cap: diff / log / comment text
+GITHUB_MAX_TEXT_CHARS = 4000        # per-call cap: log / comment text (compare diff has its own window below)
+GITHUB_COMPARE_MAX_CHARS = 100_000  # github_compare diff window cap; page with offset/limit beyond this
 GITHUB_READ_BLIND_MAX_CHARS = 32_768
 GITHUB_READ_RANGE_MAX_CHARS = 100_000
 GITHUB_READ_COORDINATOR_BLIND_MAX_CHARS = 65_536
@@ -11048,9 +11049,11 @@ def _github_list_tree(repo, ref, path, credential):
             "entries": entries[:GITHUB_MAX_TREE_ENTRIES]}
 
 
-def _github_compare(repo, base, head, credential):
+def _github_compare(repo, base, head, credential, offset=None, limit=None):
     base = _github_required_str(base, "base")
     head = _github_required_str(head, "head")
+    offset, limit, _tail = _github_parse_text_window(
+        offset, limit, max_limit=GITHUB_COMPARE_MAX_CHARS)
     data, _rate = _github_http(
         "GET", "/repos/" + repo + "/compare/"
         + urllib.parse.quote(base, safe="") + "..."
@@ -11065,7 +11068,8 @@ def _github_compare(repo, base, head, credential):
                         "（GitHub 未返回该文件的 patch："
                         "可能过大或为二进制）"))
     diff = "\n".join(parts)
-    cut, truncated = _github_truncate(diff)
+    cut = diff[offset:offset + limit]
+    truncated = offset + len(cut) < len(diff)
     return {"repo": repo, "base": base, "head": head,
             "status": data.get("status"),
             "ahead_by": data.get("ahead_by"),
@@ -11073,6 +11077,8 @@ def _github_compare(repo, base, head, credential):
             "total_commits": data.get("total_commits"),
             "files_changed": len(files),
             "total_chars": len(diff), "returned_chars": len(cut),
+            "offset": offset, "limit": limit,
+            "next_offset": (offset + len(cut)) if truncated else None,
             "truncated": truncated, "diff": cut}
 
 
@@ -13027,7 +13033,8 @@ def _github_dispatch(agent_id, name, a, store=None, agent=None):
                 repo, a.get("ref"), a.get("path"), credential)
         elif name == "github_compare":
             result = _github_compare(
-                repo, a.get("base"), a.get("head"), credential)
+                repo, a.get("base"), a.get("head"), credential,
+                offset=a.get("offset"), limit=a.get("limit"))
         elif name == "github_get_pr_checks":
             result = _github_get_pr_checks(
                 repo, a.get("pr_number"), credential)
@@ -13971,11 +13978,14 @@ AGENT_TOOL_DEFS = [
         ["repo", "ref"])},
     {"name": "github_compare",
      "description": "比较白名单仓库两个 ref（base...head），返回统一 diff 文本（只读）。"
-                    "diff 超单次上限会截断并标注 truncated 与总字符数。",
+                    "单次最多返回 100000 字符；超限标注 truncated 与 next_offset，"
+                    "用 offset=next_offset 分段续读。",
      "inputSchema": _schema({
          "repo": _string("仓库 owner/name（白名单内）", 120),
          "base": _string("基准分支名或 commit SHA", 200),
-         "head": _string("目标分支名或 commit SHA", 200)},
+         "head": _string("目标分支名或 commit SHA", 200),
+         "offset": _integer("diff 起始字符偏移（可选，默认 0）"),
+         "limit": _integer("最多返回字符数（可选，默认/上限 100000）")},
         ["repo", "base", "head"])},
     {"name": "github_get_pr_checks",
      "description": "读白名单仓库某个 PR 的 CI 检查状态（只读）："

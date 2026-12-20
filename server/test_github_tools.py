@@ -480,14 +480,33 @@ class TestReadTools(GitHubToolsBase):
         self.assertEqual(len(res["entries"]), vp.GITHUB_MAX_TREE_ENTRIES)
 
     def test_compare_truncation_is_labelled(self):
-        self.fake.compare_patch = "+y\n" * 3000
+        # 58832-char class diffs must come back whole (was cut at 4000).
+        self.fake.compare_patch = "+y\n" * 20000
+        is_err, res = self.call(
+            "github_compare",
+            {"repo": AGENT_REPO, "base": "main", "head": "feat/x"})
+        self.assertFalse(is_err, self.text(res))
+        self.assertFalse(res["truncated"])
+        self.assertEqual(res["returned_chars"], res["total_chars"])
+        self.assertGreater(res["total_chars"], 58832)
+        self.assertIsNone(res["next_offset"])
+        # Beyond the 100k window: labelled, paged via next_offset.
+        self.fake.compare_patch = "+y\n" * 40000
         is_err, res = self.call(
             "github_compare",
             {"repo": AGENT_REPO, "base": "main", "head": "feat/x"})
         self.assertFalse(is_err, self.text(res))
         self.assertTrue(res["truncated"])
-        self.assertEqual(res["returned_chars"], vp.GITHUB_MAX_TEXT_CHARS)
-        self.assertGreater(res["total_chars"], vp.GITHUB_MAX_TEXT_CHARS)
+        self.assertEqual(res["returned_chars"], vp.GITHUB_COMPARE_MAX_CHARS)
+        self.assertEqual(res["next_offset"], vp.GITHUB_COMPARE_MAX_CHARS)
+        is_err, page2 = self.call(
+            "github_compare",
+            {"repo": AGENT_REPO, "base": "main", "head": "feat/x",
+             "offset": res["next_offset"]})
+        self.assertFalse(is_err, self.text(page2))
+        self.assertFalse(page2["truncated"])
+        self.assertEqual(res["returned_chars"] + page2["returned_chars"],
+                         res["total_chars"])
         self.assertEqual(res["files_changed"], 1)
         self.assertEqual(res["ahead_by"], 2)
 
@@ -1792,8 +1811,8 @@ class TestReadFileLineAddressingAndBudgets(GitHubToolsBase):
     def test_tool_level_result_budgets_and_hard_cap(self):
         self.assertEqual(vp._result_budget_for_tool("list_my_tasks"), 6_000)
         self.assertEqual(vp._result_budget_for_tool("github_read_file"), 100_000)
-        self.assertEqual(vp._result_budget_for_tool("github_compare"), 50_000)
-        self.assertEqual(vp._result_budget_for_tool("get_delivery_diff"), 50_000)
+        self.assertEqual(vp._result_budget_for_tool("github_compare"), 120_000)
+        self.assertEqual(vp._result_budget_for_tool("get_delivery_diff"), 120_000)
         self.assertEqual(vp._result_budget_for_tool("agent_channel_messages"), 50_000)
         self.assertEqual(vp._result_budget_for_tool("agent_channel_post"), 50_000)
         self.assertEqual(vp._result_hard_cap(), 200_000)
