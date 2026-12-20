@@ -1729,13 +1729,14 @@ class WebSeatSession(
                             snap.candidates.map { it.length },
                         convBytes = snap.convBytes,
                         convHeaders = snap.convHeaders)
-                if (pick == null && snap != null &&
-                    snap.rows == 0 && progressSig.isNotEmpty() &&
-                    progressSig == lastProgressSig) {
-                    noProgressPolls += 1
-                } else {
-                    noProgressPolls = 0
-                }
+                noProgressPolls =
+                    WebSeatAskPolicy.noProgressPolls(
+                        pickEmpty = pick == null,
+                        rows = snap?.rows ?: Int.MAX_VALUE,
+                        beforeRows = beforeRows,
+                        signature = progressSig,
+                        lastSignature = lastProgressSig,
+                        current = noProgressPolls)
                 if (progressSig.isNotEmpty()) {
                     lastProgressSig = progressSig
                 }

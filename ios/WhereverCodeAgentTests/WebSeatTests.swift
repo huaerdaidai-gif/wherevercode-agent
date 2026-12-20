@@ -1673,8 +1673,14 @@ final class WebSeatTests: XCTestCase {
             WebSeatAskPolicy.geminiConfirmRetry(
                 providerId: provider, confirmed: confirmed,
                 composerPresent: present, composerEmpty: empty,
-                attempt: attempt)
+                attempt: attempt,
+                reliableUnsentEvidence: true)
         }
+        // 354 B5: default (production) is fail-closed.
+        XCTAssertFalse(WebSeatAskPolicy.geminiConfirmRetry(
+            providerId: "gemini", confirmed: false,
+            composerPresent: true, composerEmpty: false,
+            attempt: 0))
         XCTAssertTrue(retry("gemini"))
         XCTAssertTrue(retry("gemini", attempt: 1))
         XCTAssertFalse(retry("gemini", attempt: 2))
@@ -1740,7 +1746,8 @@ final class WebSeatTests: XCTestCase {
                 providerId: "gemini", confirmed: false,
                 composerPresent: true, composerEmpty: false,
                 attempt: 0, users: users, beforeUsers: 0,
-                userMatch: match, generating: generating)
+                userMatch: match, generating: generating,
+                reliableUnsentEvidence: true)
         }
         XCTAssertTrue(retry())
         XCTAssertFalse(retry(users: 1))
@@ -3298,6 +3305,36 @@ final class WebSeat326Tests: XCTestCase {
             providerId: "gemini")
         XCTAssertTrue(gem.confirm.contains(
             "streamGenerate: wcNet.streamGenerate"))
+        // 354 B2: passive counters only, no resident
+        // RAF loop / interval on opt-in seats.
+        for provider in ["gpt", "gemini"] {
+            let set = SiteSeatScripts.scriptSet(
+                providerId: provider)
+            XCTAssertFalse(set.extract.contains(
+                "requestAnimationFrame"), provider)
+            XCTAssertFalse(set.extract.contains(
+                "setInterval"), provider)
+            XCTAssertFalse(set.confirm.contains(
+                "requestAnimationFrame"), provider)
+            XCTAssertFalse(set.confirm.contains(
+                "setInterval"), provider)
+        }
+        // 354 B3: existing session rows=beforeRows=1
+        // accumulates; a new row resets.
+        XCTAssertEqual(WebSeatAskPolicy.noProgressPolls(
+            pickEmpty: true, rows: 1, beforeRows: 1,
+            signature: "s", lastSignature: "s", current: 0), 1)
+        XCTAssertEqual(WebSeatAskPolicy.noProgressPolls(
+            pickEmpty: true, rows: 2, beforeRows: 1,
+            signature: "s", lastSignature: "s", current: 5), 0)
+        // 354 B4: probe retired — zero net fields, no
+        // wcNet reference (no ReferenceError path).
+        let retired = SiteSeatScripts.scriptSet(
+            providerId: "gemini", netProbeOverride: false)
+        XCTAssertFalse(retired.confirm.contains("wcNet"))
+        XCTAssertTrue(retired.confirm.contains(
+            "streamGenerate: 0, hook: 0"))
+        XCTAssertFalse(retired.extract.contains("__wcNet"))
         XCTAssertTrue(gem.extract.contains(
             "stallPolls: 2147483647"))
         for provider in ["doubao", "claude", "grok"] {

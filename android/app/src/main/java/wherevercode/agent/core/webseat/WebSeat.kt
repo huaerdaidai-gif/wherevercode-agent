@@ -2376,7 +2376,7 @@ object WebSeatAskPolicy {
 
     /** 354r no-progress signature: only quantities that
      * represent page progress. Dynamic diagnostics
-     * (raf/driftMs/vis) are logged but never enter the
+     * (vis) is logged but never enters the
      * signature, or it changes every poll and the
      * watchdog can never fire (GPT/Claude B1). */
     fun progressSignature(
@@ -2494,14 +2494,13 @@ object WebSeatAskPolicy {
     ): Boolean = users > beforeUsers || pathChanged ||
         composerEmpty || blocks > beforeBlocks
 
-    /** Gemini-only CONFIRM retry (346 screen-off): no confirm
-     * evidence at all while the last confirm still sees a
-     * non-empty composer means the draft provably never left,
-     * so re-sending cannot duplicate the ask. An empty
-     * composer may already have submitted — never retry.
-     * [attempt] is the 1-based retry about to run; at most 2
-     * (enter first, then the send button). Every other seat
-     * keeps the single-confirm behaviour. */
+    /** Gemini-only CONFIRM retry gate. 354 B5: draft still
+     * present / users flat / not generating does NOT prove
+     * the request never left (hook-invisible send), so retry
+     * additionally requires [reliableUnsentEvidence], which
+     * production never sets today — default false keeps this
+     * fail-closed and consistent with GeminiConfirmPolicy.
+     * [attempt] is the 1-based retry about to run; at most 2. */
     fun geminiConfirmRetry(
         providerId: String,
         confirmed: Boolean,
@@ -2515,9 +2514,23 @@ object WebSeatAskPolicy {
         beforeUsers: Int = 0,
         userMatch: Boolean = false,
         generating: Boolean = false,
-    ): Boolean = providerId == "gemini" && !confirmed &&
+        reliableUnsentEvidence: Boolean = false,
+    ): Boolean = reliableUnsentEvidence &&
+        providerId == "gemini" && !confirmed &&
         composerPresent && !composerEmpty && attempt in 1..2 &&
         users <= beforeUsers && !userMatch && !generating
+
+    /** 354 B3: no-progress accumulation. Existing-session
+     * asks start with rows = beforeRows > 0, so the gate is
+     * rows <= beforeRows (no new assistant row), not
+     * rows == 0 — the old form never fired in DM reuse. */
+    fun noProgressPolls(
+        pickEmpty: Boolean, rows: Int, beforeRows: Int,
+        signature: String, lastSignature: String,
+        current: Int,
+    ): Int = if (pickEmpty && rows <= beforeRows &&
+        signature.isNotEmpty() && signature == lastSignature
+    ) current + 1 else 0
 
     enum class ExtractDecision { WAIT, SETTLED, STRUCTURE_CHANGED, STALLED_NO_ASSISTANT, TIMEOUT_UNKNOWN }
 
@@ -2536,7 +2549,7 @@ object WebSeatAskPolicy {
         // (zero-size stop / sr generating text) may not.
         stopStrong: Boolean = stopVisible,
         // 354 no-progress watchdog: consecutive polls with
-        // rows=0 and an unchanged DOM/net signature.
+        // no new row (rows<=beforeRows) and unchanged sig.
         noProgressPolls: Int = 0,
         stallPolls: Int = STALL_DISABLED,
     ): ExtractDecision = when {
@@ -3190,8 +3203,8 @@ object SiteSeatScripts {
         // netProbe opt-in seats (GPT/Gemini); other seats'
         // scripts contain no __wcNet at all.
         val wcNetJs = if (spec.netProbe) {
-            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, fetchTotal: 0, xhrOpenTotal: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { n.fetchTotal++; let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isPrepare = m === 'POST' && /\\/backend-api\\/conversation\\/prepare(\\?|$)/.test(u); const isConv = m === 'POST' && /\\/backend-api\\/conversation(\\?|$)/.test(u); const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const xo = XMLHttpRequest.prototype.open; if (xo && !xo.__wcWrapped) { const wo = function() { n.xhrOpenTotal++; return xo.apply(this, arguments); }; wo.__wcWrapped = true; XMLHttpRequest.prototype.open = wo; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); " +
-            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); " +
+            "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, fetchTotal: 0, xhrOpenTotal: 0}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { n.fetchTotal++; let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isPrepare = m === 'POST' && /\\/backend-api\\/conversation\\/prepare(\\?|$)/.test(u); const isConv = m === 'POST' && /\\/backend-api\\/conversation(\\?|$)/.test(u); const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const xo = XMLHttpRequest.prototype.open; if (xo && !xo.__wcWrapped) { const wo = function() { n.xhrOpenTotal++; return xo.apply(this, arguments); }; wo.__wcWrapped = true; XMLHttpRequest.prototype.open = wo; } } catch (e) {} return n; })(); " +
+            "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); " +
             "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; ${jsList(spec.stop)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
         } else {
             ""
@@ -3333,8 +3346,15 @@ object SiteSeatScripts {
     """.trimIndent().replace("\n", " ")
     }
 
-    fun scriptSet(providerId: String): WebSeatScriptSet {
-        val spec = spec(providerId)
+    fun scriptSet(
+        providerId: String,
+        // 354 B4 test hook: probe-retirement shape.
+        netProbeOverride: Boolean? = null,
+    ): WebSeatScriptSet {
+        val spec = spec(providerId)?.let {
+            if (netProbeOverride == null) it
+            else it.copy(netProbe = netProbeOverride)
+        }
             ?: return WebSeatScriptLibrary.genericSet()
         val pre = prelude(spec)
         val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
@@ -3483,7 +3503,12 @@ object SiteSeatScripts {
                 "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); " +
                 "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); " +
                 "const wcGeneratingNow = ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); " +
-                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
+                "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, " +
+                // 354 B4: probe retired (netProbe=false) must
+                // not ReferenceError on wcNet; zero fields keep
+                // confirm fail-closed (uncertain, no resend).
+                (if (spec.netProbe) "streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
+                 else "streamGenerate: 0, hook: 0, xhr: 0, xhrNative: 0, fetchTotal: 0, xhrOpenTotal: 0}; ")
         } else {
             "const wcGeminiConfirm = {}; "
         }

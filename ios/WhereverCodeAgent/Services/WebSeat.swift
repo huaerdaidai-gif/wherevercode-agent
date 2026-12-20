@@ -2836,9 +2836,16 @@ public enum SiteSeatScripts {
         }.joined(separator: ",") + "]"
     }
 
-    public static func scriptSet(providerId: String) -> WebSeatScriptSet {
-        guard let spec = spec(providerId) else {
+    public static func scriptSet(
+        providerId: String,
+        // 354 B4 test hook: probe-retirement shape.
+        netProbeOverride: Bool? = nil
+    ) -> WebSeatScriptSet {
+        guard var spec = spec(providerId) else {
             return WebSeatScriptLibrary.genericSet()
+        }
+        if let netProbeOverride {
+            spec.netProbe = netProbeOverride
         }
         // Non-opt-in seats keep the wcSendBtn line verbatim;
         // sendAnySize seats fall back to any-size matches
@@ -2858,8 +2865,8 @@ public enum SiteSeatScripts {
             ? "const wcStopStrong = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(e => wcShown(e) && !e.disabled && e.getAttribute('aria-disabled') !== 'true'));"
             : "const wcStopStrong = wcStop;"
         let netLine = spec.netProbe
-            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, fetchTotal: 0, xhrOpenTotal: 0, raf: 0, driftMs: -1, lastTick: Date.now()}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { n.fetchTotal++; let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isPrepare = m === 'POST' && /\\/backend-api\\/conversation\\/prepare(\\?|$)/.test(u); const isConv = m === 'POST' && /\\/backend-api\\/conversation(\\?|$)/.test(u); const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const xo = XMLHttpRequest.prototype.open; if (xo && !xo.__wcWrapped) { const wo = function() { n.xhrOpenTotal++; return xo.apply(this, arguments); }; wo.__wcWrapped = true; XMLHttpRequest.prototype.open = wo; } } catch (e) {} try { const loop = () => { n.raf++; requestAnimationFrame(loop); }; requestAnimationFrame(loop); } catch (e) {} try { setInterval(() => { const now = Date.now(); n.driftMs = Math.max(0, now - n.lastTick - 1000); n.lastTick = now; }, 1000); } catch (e) {} return n; })(); "
-                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal, raf: wcNet.raf, driftMs: wcNet.driftMs, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); "
+            ? "const wcNet = (() => { if (window.__wcNet) return window.__wcNet; const n = {convStarted: 0, convHeaders: 0, convBytes: 0, convPrepareStarted: 0, convPrepareHeaders: 0, convPrepareBytes: 0, streamGenerate: 0, fetchTotal: 0, xhrOpenTotal: 0}; window.__wcNet = n; try { const of = window.fetch; if (of && !of.__wcWrapped) { const wf = function(input, init) { n.fetchTotal++; let u = ''; let m = 'GET'; try { u = typeof input === 'string' ? input : (input && input.url) || ''; m = ((init && init.method) || (input && input.method) || 'GET').toUpperCase(); } catch (e) {} const isPrepare = m === 'POST' && /\\/backend-api\\/conversation\\/prepare(\\?|$)/.test(u); const isConv = m === 'POST' && /\\/backend-api\\/conversation(\\?|$)/.test(u); const isStream = u.indexOf('StreamGenerate') >= 0; if (isConv) n.convStarted++; if (isPrepare) n.convPrepareStarted++; if (isStream) n.streamGenerate++; const p = of.apply(this, arguments); if ((isConv || isPrepare) && p && p.then) p.then(r => { if (isConv) n.convHeaders++; else n.convPrepareHeaders++; try { const c = r.clone(); if (c.body && c.body.getReader) { const rd = c.body.getReader(); const step = () => rd.read().then(x => { if (x.done) return; if (isConv) n.convBytes += (x.value ? x.value.length : 0); else n.convPrepareBytes += (x.value ? x.value.length : 0); step(); }).catch(() => {}); step(); } } catch (e) {} }).catch(() => {}); return p; }; wf.__wcWrapped = true; window.fetch = wf; } } catch (e) {} try { const xo = XMLHttpRequest.prototype.open; if (xo && !xo.__wcWrapped) { const wo = function() { n.xhrOpenTotal++; return xo.apply(this, arguments); }; wo.__wcWrapped = true; XMLHttpRequest.prototype.open = wo; } } catch (e) {} return n; })(); "
+                + "const wcNetDiag = () => ({convStarted: wcNet.convStarted, convHeaders: wcNet.convHeaders, convBytes: wcNet.convBytes, convPrepareStarted: wcNet.convPrepareStarted, convPrepareHeaders: wcNet.convPrepareHeaders, convPrepareBytes: wcNet.convPrepareBytes, streamGenerate: wcNet.streamGenerate, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal, vis: document.visibilityState, hook: window.fetch && window.fetch.__wcWrapped ? 1 : 0, xhr: window.XMLHttpRequest && XMLHttpRequest.prototype.open && XMLHttpRequest.prototype.open.__wcWrapped ? 1 : 0, xhrNative: window.XMLHttpRequest && XMLHttpRequest.prototype.open && /\\[native code\\]/.test(String(XMLHttpRequest.prototype.open)) ? 1 : 0}); "
                 + "const wcSample = cs => { const q = sel => { try { return sel ? document.querySelectorAll(sel).length : 0; } catch (e) { return -1; } }; const stops = []; \(jsList(spec.stop)).forEach(sel => { try { document.querySelectorAll(sel).forEach(e => stops.push(e)); } catch (e) {} }); const a = wcAnchors(); return {primaryRows: q(wcRowsSel), fallbackRows: a.srAsst, turns: a.turns, markdown: a.mainMd, srAssistant: a.srAsst, generatingSr: wcGenerating() ? 1 : 0, stopCount: stops.length, stopDisabled: stops.filter(e => e.disabled || e.getAttribute('aria-disabled') === 'true').length, lastAssistantTextLength: cs && cs.length ? cs[cs.length - 1].length : 0, href: location.href}; };"
             : ""
         let extractNetJs = spec.netProbe
@@ -2926,7 +2933,13 @@ public enum SiteSeatScripts {
                 + "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); "
                 + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.innerText || n.textContent || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
                 + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
-                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
+                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, "
+                // 354 B4: probe retired (netProbe=false) must
+                // not ReferenceError on wcNet; zero fields keep
+                // confirm fail-closed (uncertain, no resend).
+                + (spec.netProbe
+                    ? "streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
+                    : "streamGenerate: 0, hook: 0, xhr: 0, xhrNative: 0, fetchTotal: 0, xhrOpenTotal: 0}; ")
             : "const wcGeminiConfirm = {}; "
         let confirmEmptyJs = spec.gemini
             ? "wcGeminiConfirm.composerEmpty"
@@ -3042,10 +3055,11 @@ public enum WebSeatAskPolicy {
             || blocks > beforeBlocks
     }
 
-    /// Gemini-only CONFIRM retry (346, mirror of Android
-    /// geminiConfirmRetry): no evidence at all and the draft
-    /// is still sitting in a present composer — retry at
-    /// most twice (Enter first, then send button).
+    /// Gemini-only CONFIRM retry gate (mirror Android).
+    /// 354 B5: draft present / users flat / not generating
+    /// does NOT prove unsent; retry additionally requires
+    /// reliableUnsentEvidence (production never sets it,
+    /// default false = fail-closed, as GeminiConfirmPolicy).
     public static func geminiConfirmRetry(
         providerId: String, confirmed: Bool,
         composerPresent: Bool, composerEmpty: Bool,
@@ -3053,18 +3067,33 @@ public enum WebSeatAskPolicy {
         // 352 pre-retry re-check evidence (defaults keep
         // legacy callers on the old gate).
         users: Int = 0, beforeUsers: Int = 0,
-        userMatch: Bool = false, generating: Bool = false
+        userMatch: Bool = false, generating: Bool = false,
+        reliableUnsentEvidence: Bool = false
     ) -> Bool {
-        providerId == "gemini" && !confirmed
+        reliableUnsentEvidence
+            && providerId == "gemini" && !confirmed
             && composerPresent && !composerEmpty && attempt < 2
             && users <= beforeUsers && !userMatch && !generating
+    }
+
+    /// 354 B3 mirror Android: existing-session asks start
+    /// rows = beforeRows > 0; gate is rows <= beforeRows,
+    /// not rows == 0, or DM reuse never accumulates.
+    public static func noProgressPolls(
+        pickEmpty: Bool, rows: Int, beforeRows: Int,
+        signature: String, lastSignature: String,
+        current: Int
+    ) -> Int {
+        pickEmpty && rows <= beforeRows
+            && !signature.isEmpty && signature == lastSignature
+            ? current + 1 : 0
     }
 
     /// 354r mirror Android: watchdog opt-in only.
     public static let stallDisabled = Int.max
 
     /// 354r no-progress signature: progress quantities
-    /// only; raf/driftMs/vis are diagnostics, never in
+    /// only; vis is a diagnostic, never in
     /// the signature (GPT/Claude B1).
     public static func progressSignature(
         rows: Int, users: Int, anchors: String,
@@ -4827,13 +4856,13 @@ public final class WebSeatSession {
                     convBytes: $0.convBytes,
                     convHeaders: $0.convHeaders)
             } ?? ""
-            if pick == nil, let snap, snap.rows == 0,
-               !progressSig.isEmpty,
-               progressSig == lastProgressSig {
-                noProgressPolls += 1
-            } else {
-                noProgressPolls = 0
-            }
+            noProgressPolls = WebSeatAskPolicy.noProgressPolls(
+                pickEmpty: pick == nil,
+                rows: snap?.rows ?? Int.max,
+                beforeRows: beforeRows,
+                signature: progressSig,
+                lastSignature: lastProgressSig,
+                current: noProgressPolls)
             if !progressSig.isEmpty {
                 lastProgressSig = progressSig
             }

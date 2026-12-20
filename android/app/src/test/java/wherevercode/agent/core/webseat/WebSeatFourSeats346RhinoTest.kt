@@ -554,8 +554,12 @@ class WebSeatFourSeats346RhinoTest {
             empty: Boolean = false,
             attempt: Int = 1,
         ) = WebSeatAskPolicy.geminiConfirmRetry(
-            provider, confirmed, present, empty, attempt)
-        // Draft provably unsent: both retries allowed.
+            provider, confirmed, present, empty, attempt,
+            reliableUnsentEvidence = true)
+        // 354 B5: without reliable unsent evidence the
+        // legacy gate is fail-closed (production default).
+        assertFalse(WebSeatAskPolicy.geminiConfirmRetry(
+            "gemini", false, true, false, 1))
         assertTrue(retry(attempt = 1))
         assertTrue(retry(attempt = 2))
         // Exhausted / not started.
@@ -873,7 +877,8 @@ class WebSeatFourSeats346RhinoTest {
             providerId = "gemini", confirmed = false,
             composerPresent = true, composerEmpty = false,
             attempt = 1, users = users, beforeUsers = 0,
-            userMatch = match, generating = generating)
+            userMatch = match, generating = generating,
+            reliableUnsentEvidence = true)
         assertTrue(retry())
         assertFalse(retry(users = 1))
         assertFalse(retry(match = true))

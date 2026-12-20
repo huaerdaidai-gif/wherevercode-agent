@@ -873,6 +873,38 @@ class WebSeatGateTest {
             .extract.contains("__wcNet"))
         assertTrue(SiteSeatScripts.scriptSet("gemini")
             .extract.contains("stallPolls: 2147483647"))
+        // 354 B2: probe is passive counters only — no
+        // resident RAF loop / interval on opt-in seats.
+        for (provider in listOf("gpt", "gemini")) {
+            val set = SiteSeatScripts.scriptSet(provider)
+            assertFalse(provider,
+                set.extract.contains("requestAnimationFrame"))
+            assertFalse(provider,
+                set.extract.contains("setInterval"))
+            assertFalse(provider,
+                set.confirm.contains("requestAnimationFrame"))
+            assertFalse(provider,
+                set.confirm.contains("setInterval"))
+        }
+        // 354 B3: existing session rows=beforeRows=1 still
+        // accumulates; a new row resets.
+        assertEquals(1, WebSeatAskPolicy.noProgressPolls(
+            pickEmpty = true, rows = 1, beforeRows = 1,
+            signature = "s", lastSignature = "s", current = 0))
+        assertEquals(0, WebSeatAskPolicy.noProgressPolls(
+            pickEmpty = true, rows = 2, beforeRows = 1,
+            signature = "s", lastSignature = "s", current = 5))
+        assertEquals(0, WebSeatAskPolicy.noProgressPolls(
+            pickEmpty = false, rows = 1, beforeRows = 1,
+            signature = "s", lastSignature = "s", current = 5))
+        // 354 B4: probe retired — Gemini confirm carries
+        // zero net fields and no wcNet reference at all.
+        val retired = SiteSeatScripts.scriptSet(
+            "gemini", netProbeOverride = false)
+        assertFalse(retired.confirm.contains("wcNet"))
+        assertTrue(retired.confirm.contains(
+            "streamGenerate: 0, hook: 0"))
+        assertFalse(retired.extract.contains("__wcNet"))
         // 354r B3: cumulative count needs this round's
         // delta; an old round's count must not block a
         // provably-unsent resend, growth must.
