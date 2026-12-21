@@ -92,7 +92,7 @@ object DoubaoSeatScripts {
             "const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
         }
         val wcSendBtnJs = if (spec.sendAnySize) {
-            "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' && !wcExplicitHidden(el)) return el; } } return null; };"
+            "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' && !wcExplicitHidden(el) && !(typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(el); return !!cs && cs.display === 'none'; } catch (e) { return false; } })())) return el; } } return null; };"
         } else {
             "const wcSendBtn = () => wcPick(${jsList(spec.send)});"
         }

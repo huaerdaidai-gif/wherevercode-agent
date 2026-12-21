@@ -92,7 +92,7 @@ public enum DoubaoSeatScripts {
         let netProbe = netProbeOverride ?? false
         // 346 screen-off: any-size send fallback.
         let sendBtnLine = spec.sendAnySize
-            ? "const wcSendBtn = () => { const v = wcPick(\(jsList(spec.send))); if (v) return v; const sels = \(jsList(spec.send)); for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' && !wcExplicitHidden(el)) return el; } } return null; };"
+            ? "const wcSendBtn = () => { const v = wcPick(\(jsList(spec.send))); if (v) return v; const sels = \(jsList(spec.send)); for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' && !wcExplicitHidden(el) && !(typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(el); return !!cs && cs.display === 'none'; } catch (e) { return false; } })())) return el; } } return null; };"
             : "const wcSendBtn = () => wcPick(\(jsList(spec.send)));"
         // stopStrong mirrors wcStop; net diagnostic
         // probe only when netProbe toggle is on.

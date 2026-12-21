@@ -98,7 +98,9 @@ class WebSeatDoubaoConfirm359RhinoTest {
         // 360: a new message_text_content block with
         // no receive row yet is transition evidence.
         val cf = sequence(
-            "document.body.appendChild(el('div', " +
+            "document.querySelector(" +
+                "'[data-testid=\"receive_message\"]')" +
+                ".appendChild(el('div', " +
                 "{'data-testid': 'message_text_content'}, " +
                 "['新块']));")
         assertFalse(cf.getBoolean("composerEmpty"))

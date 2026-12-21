@@ -200,7 +200,7 @@ public final class WebSeatEngine: ObservableObject {
     /// endpoint as Android). Injectable queue for tests.
     public let diagnostics: WebSeatDiagnosticReporter
     public private(set) var running = false
-    /// Monotonic per-engine instance id for diagnostics.
+    /// Monotonic per-engine instance id for diagnostics (360).
     public let engineId: Int
     private static var engineIdSeq = 0
 
