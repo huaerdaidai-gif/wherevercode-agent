@@ -3274,6 +3274,17 @@ final class WebSeatTests: XCTestCase {
         // 长度 8（Android Rhino 夹具 innerText 为 7；
         // Android muse/qwen 夹具用 textarea 首选选择器）。
         // 真机 NOT_RUN。
+        // 358返修B/C：每字段再断言输出对象键集合与基线
+        // 完全一致（基线 8 字段返回对象键集合经对
+        // e0aa11a3 构建代码核对：仅 insert 基线多
+        // geminiDiag:null 一键，现行须严格 absent，
+        // 不接受 NSNull；其余 7 字段键集合基线=现行，
+        // iOS confirm 基线本就不带 rows），且键集合内
+        // 每个确定性值都在下文逐项断言——即五家八字段
+        // 完整输出（非抽样）对基线同夹具输出。宿主相关
+        // 值（iw/ih 几何、focus、vis）断言类型/取值域
+        // 并在此明示，不冒充黄金值；href/path 经夹具
+        // baseURL 固定为与 Android 夹具同址后逐字断言。
         struct Golden {
             let msgsKnown: Bool
             let users: Int
@@ -3377,9 +3388,21 @@ final class WebSeatTests: XCTestCase {
                     role: "", level: "replies", mainMd: 1,
                     body: "黄金回复358")),
         ]
+        func assertKeys(
+            _ provider: String, _ field: String,
+            _ obj: [String: Any], _ expected: Set<String>) {
+            XCTAssertEqual(
+                Set(obj.keys), expected,
+                provider + " " + field + " key set")
+        }
         func assertDiag(
             _ provider: String, _ exp: Golden,
             _ diag: [String: Any]?) {
+            assertKeys(provider, "diag", diag ?? [:], [
+                "composer", "send", "send_disabled", "stop",
+                "users", "rows", "replies", "rowText",
+                "strict", "fallback", "visibleLen", "kids",
+                "rowTextLen", "role"])
             XCTAssertEqual(diag?["composer"] as? Int, 1,
                            provider + " diag.composer")
             XCTAssertEqual(diag?["send"] as? Int, 1,
@@ -3419,8 +3442,25 @@ final class WebSeatTests: XCTestCase {
             let set = SiteSeatScripts.scriptSet(
                 providerId: provider)
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let probe = try await evalJSON(web, set.probe)
+            assertKeys(provider, "probe", probe, [
+                "href", "path", "composer", "visComposer",
+                "sendPresent", "msgs", "msgsKnown", "tok",
+                "iw", "ih"])
+            XCTAssertEqual(
+                probe["href"] as? String,
+                "https://example.com/chat/fixture",
+                provider + " probe.href")
+            XCTAssertEqual(
+                probe["path"] as? String, "/chat/fixture",
+                provider + " probe.path")
+            XCTAssertTrue(probe["iw"] is Int,
+                          provider + " probe.iw host geometry")
+            XCTAssertTrue(probe["ih"] is Int,
+                          provider + " probe.ih host geometry")
             XCTAssertEqual(probe["composer"] as? Bool, true,
                            provider + " probe.composer \(probe)")
             XCTAssertEqual(probe["visComposer"] as? Bool, true,
@@ -3435,14 +3475,24 @@ final class WebSeatTests: XCTestCase {
             XCTAssertEqual(probe["tok"] as? String, "",
                            provider + " probe.tok")
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let focus = try await evalJSON(web, set.focusProbe)
+            assertKeys(provider, "focusProbe", focus, ["ok"])
             XCTAssertEqual(focus["ok"] as? Bool, true,
                            provider + " focus.ok \(focus)")
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let insert = try await evalJSON(
                 web, set.insert(question: "黄金问题358"))
+            assertKeys(provider, "insert", insert, [
+                "ok", "exact", "editorOk", "sendReady",
+                "typed", "composer_len", "send_disabled",
+                "quill_reachable", "quill_len", "actual",
+                "diag"])
             XCTAssertEqual(insert["ok"] as? Bool, true,
                            provider + " insert.ok \(insert)")
             XCTAssertEqual(insert["exact"] as? Bool, true,
@@ -3464,36 +3514,56 @@ final class WebSeatTests: XCTestCase {
                            provider + " insert.quill_len")
             XCTAssertEqual(insert["actual"] as? Int, 7,
                            provider + " insert.actual")
-            XCTAssertTrue(
-                insert["geminiDiag"] == nil
-                    || insert["geminiDiag"] is NSNull,
-                provider + " insert.geminiDiag absent-or-null")
+            // 358返修C：geminiDiag 严格 absent，
+            // 基线 null/NSNull 不再接受。
+            XCTAssertFalse(
+                insert.keys.contains("geminiDiag"),
+                provider + " insert.geminiDiag absent")
+            XCTAssertNil(
+                insert["geminiDiag"],
+                provider + " insert.geminiDiag nil")
             assertDiag(provider, exp,
                        insert["diag"] as? [String: Any])
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let send = try await evalJSON(
                 web,
                 "JSON.stringify({r: (" + set.send
                     + "), clicks: window.__clicks})")
+            assertKeys(provider, "send", send,
+                       ["r", "clicks"])
             XCTAssertEqual(send["r"] as? String, "clicked",
                            provider + " send \(send)")
             XCTAssertEqual(send["clicks"] as? Int, 1,
                            provider + " send.clicks")
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let enter = try await evalJSON(
                 web,
                 "JSON.stringify({r: (" + set.sendEnter
                     + "), keys: window.__keys})")
+            assertKeys(provider, "sendEnter", enter,
+                       ["r", "keys"])
             XCTAssertEqual(enter["r"] as? String, "enter",
                            provider + " sendEnter \(enter)")
             XCTAssertEqual(enter["keys"] as? [String],
                            ["keydown:Enter"],
                            provider + " sendEnter.keys")
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let confirm = try await evalJSON(web, set.confirm)
+            assertKeys(provider, "confirm", confirm, [
+                "path", "blocks", "users",
+                "composerPresent", "composerEmpty", "diag"])
+            XCTAssertEqual(
+                confirm["path"] as? String, "/chat/fixture",
+                provider + " confirm.path")
             XCTAssertEqual(confirm["blocks"] as? Int, 1,
                            provider + " confirm.blocks \(confirm)")
             XCTAssertEqual(confirm["users"] as? Int, exp.users,
@@ -3507,8 +3577,22 @@ final class WebSeatTests: XCTestCase {
             assertDiag(provider, exp,
                        confirm["diag"] as? [String: Any])
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let extract = try await evalJSON(web, set.extract)
+            assertKeys(provider, "extract", extract, [
+                "stop", "stopStrong", "stopBtn",
+                "generatingSr", "emptyPolls", "stallPolls",
+                "candidates", "users", "rows", "level",
+                "anchors", "diag", "path", "href"])
+            XCTAssertEqual(
+                extract["path"] as? String, "/chat/fixture",
+                provider + " extract.path")
+            XCTAssertEqual(
+                extract["href"] as? String,
+                "https://example.com/chat/fixture",
+                provider + " extract.href")
             XCTAssertEqual(extract["stop"] as? Bool, true,
                            provider + " extract.stop \(extract)")
             XCTAssertEqual(extract["stopStrong"] as? Bool, true,
@@ -3532,6 +3616,9 @@ final class WebSeatTests: XCTestCase {
             XCTAssertEqual(extract["level"] as? String,
                            exp.level, provider + " extract.level")
             let anchors = extract["anchors"] as? [String: Any]
+            assertKeys(provider, "anchors", anchors ?? [:], [
+                "turns", "dataTurn", "mainMd", "srOnly",
+                "srAsst", "srUser", "segLens"])
             XCTAssertEqual(anchors?["turns"] as? Int, 0,
                            provider + " anchors.turns")
             XCTAssertEqual(anchors?["dataTurn"] as? Int, 0,
@@ -3550,8 +3637,23 @@ final class WebSeatTests: XCTestCase {
             assertDiag(provider, exp,
                        extract["diag"] as? [String: Any])
 
-            try await load(html, into: web)
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
             let health = try await evalJSON(web, set.health)
+            assertKeys(provider, "health", health, [
+                "href", "title", "vis", "focus", "iw", "ih",
+                "eds", "body"])
+            XCTAssertEqual(
+                health["href"] as? String,
+                "https://example.com/chat/fixture",
+                provider + " health.href")
+            XCTAssertTrue(health["focus"] is Bool,
+                          provider + " health.focus host")
+            XCTAssertTrue(health["iw"] is Int,
+                          provider + " health.iw host geometry")
+            XCTAssertTrue(health["ih"] is Int,
+                          provider + " health.ih host geometry")
             XCTAssertEqual(health["title"] as? String, "fixture",
                            provider + " health.title \(health)")
             XCTAssertTrue(
@@ -3576,10 +3678,12 @@ final class WebSeatTests: XCTestCase {
     /// bounded so a wedged navigation fails fast instead of
     /// hanging the whole simulator suite.
     @MainActor
-    private func load(_ html: String, into web: WKWebView) async throws {
+    private func load(
+        _ html: String, into web: WKWebView,
+        baseURL: URL? = nil) async throws {
         let delegate = LoadWaiter()
         web.navigationDelegate = delegate
-        web.loadHTMLString(html, baseURL: nil)
+        web.loadHTMLString(html, baseURL: baseURL)
         try await delegate.wait()
     }
 
@@ -5371,5 +5475,405 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertEqual(dm.confirm, ClaudeSeatScripts.confirm)
         XCTAssertEqual(dm.extract, ClaudeSeatScripts.extractLast)
         XCTAssertEqual(dm.health, ClaudeSeatScripts.health)
+    }
+
+    func testIndependentLegSpecValuesMatchBaseline358()
+        throws {
+        // 358返修A（mirror Android
+        // independentLegSpecValuesMatchBaseline358）：四家
+        // 原有 Spec 字段值逐字段对基线 main
+        // e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
+        // (ios WhereverCodeAgent/Services/WebSeat.swift
+        // SiteSeatScripts Spec 声明默认值 + 各家实例赋值
+        // 合并后的有效值；四家基线值与 Android 端一致)。
+        // 下表为基线 21 字段全量有效值（列表以换行连接，
+        // null/MAX 为字面标记）。本测试解析现行各腿源码
+        // Spec 声明+实例，断言保留字段逐字段等于基线；
+        // 删除字段恰为 dropped 集合且基线均为惰性默认
+        // （false/null/20/MAX），唯一例外 netProbe 已迁
+        // 为 scriptSet(netProbeOverride:) 本腿默认
+        // （gpt/gemini=true，doubao/claude=false）；无新增
+        // 字段。真机 NOT_RUN。
+        let baseline: [String: [String: String]] = [
+            "gpt": [
+                "composer": "#prompt-textarea\n[data-testid=\"prompt-textarea\"]\ndiv[contenteditable=\"true\"]#prompt-textar" +
+                    "ea\nform div[contenteditable=\"true\"]",
+                "send": "button[data-testid=\"send-button\"]\n#composer-submit-button\nbutton[aria-label*=\"Send prompt\"" +
+                    " i]\nbutton[aria-label*=\"Send\" i]\nbutton[aria-label*=\"发送\"]",
+                "stop": "button[data-testid=\"stop-button\"]\nbutton[aria-label*=\"Stop generating\" i]\nbutton[aria-label*=\"停止生成\"]",
+                "replies": "[data-message-author-role=\"assistant\"] .markdown",
+                "gemini": "false",
+                "users": "[data-message-author-role=\"user\"]",
+                "rows": "[data-message-author-role=\"assistant\"]",
+                "rowText": ".markdown, .prose",
+                "strictRowText": "false",
+                "countReliable": "true",
+                "stopAnySize": "true",
+                "generatingSr": "true",
+                "structureEmptyPolls": "150",
+                "sendAnySize": "false",
+                "confirmAnyComposer": "false",
+                "sendBtnJs": "null",
+                "confirmNormalizedEmpty": "false",
+                "rowVisibleFallback": "false",
+                "netProbe": "true",
+                "stallPolls": "90",
+                "riskCircuit": "true",
+            ],
+            "doubao": [
+                "composer": ".ProseMirror[contenteditable=\"true\"]\ndiv.ProseMirror\ntextarea[placeholder*=\"发消息\"]\ndiv[cont" +
+                    "enteditable=\"true\"][aria-label*=\"发消息\"]",
+                "send": "button.bg-dbx-fill-highlight\nbutton[aria-label*=\"发送\"]\nbutton[data-testid*=\"send\" i]",
+                "stop": "button[aria-label*=\"停止生成\"]\nbutton[aria-label*=\"停止\"]\n[role=\"button\"][aria-label*=\"停止\"]\nbutt" +
+                    "on[data-testid*=\"stop\" i]",
+                "replies": "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
+                "gemini": "false",
+                "users": "",
+                "rows": "[data-testid=\"receive_message\"]",
+                "rowText": "[data-testid=\"message_text_content\"]",
+                "strictRowText": "true",
+                "countReliable": "true",
+                "stopAnySize": "true",
+                "generatingSr": "false",
+                "structureEmptyPolls": "75",
+                "sendAnySize": "true",
+                "confirmAnyComposer": "true",
+                "sendBtnJs": "null",
+                "confirmNormalizedEmpty": "true",
+                "rowVisibleFallback": "false",
+                "netProbe": "false",
+                "stallPolls": "MAX",
+                "riskCircuit": "false",
+            ],
+            "gemini": [
+                "composer": "rich-textarea .ql-editor\n.ql-editor[contenteditable=\"true\"]",
+                "send": "button[aria-label=\"Send message\"]\nbutton[aria-label*=\"发送消息\"]\nbutton[aria-label*=\"发送\"]\nbutt" +
+                    "on.send-button\nbutton[data-test-id=\"send-button\"]",
+                "stop": "button[aria-label*=\"Stop response\" i]\nbutton[aria-label*=\"停止生成\"]",
+                "replies": "model-response message-content, model-response .model-response-text, .model-response-text",
+                "gemini": "true",
+                "users": "user-query",
+                "rows": "model-response",
+                "rowText": "message-content, .model-response-text",
+                "strictRowText": "false",
+                "countReliable": "true",
+                "stopAnySize": "false",
+                "generatingSr": "false",
+                "structureEmptyPolls": "20",
+                "sendAnySize": "true",
+                "confirmAnyComposer": "true",
+                "sendBtnJs": "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute" +
+                    "('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; i" +
+                    "f (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closes" +
+                    "t('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { if ((n.has" +
+                    "Attribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && " +
+                    "n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n." +
+                    "style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !==" +
+                    " 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getCompute" +
+                    "dStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visib" +
+                    "ility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentEl" +
+                    "ement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_S" +
+                    "ELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.que" +
+                    "rySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGem" +
+                    "iniSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } re" +
+                    "turn fallback; };",
+                "confirmNormalizedEmpty": "false",
+                "rowVisibleFallback": "false",
+                "netProbe": "true",
+                "stallPolls": "MAX",
+                "riskCircuit": "false",
+            ],
+            "claude": [
+                "composer": "div[contenteditable=\"true\"]",
+                "send": "button[aria-label*=\"发送消息\"]\nbutton[aria-label*=\"Send message\" i]",
+                "stop": "button[aria-label*=\"Stop\" i]\nbutton[aria-label*=\"停止\"]",
+                "replies": "[data-testid=\"assistant-message\"] [class*=\"standard-markdown\"], [data-testid=\"assistant-message\"] .prose",
+                "gemini": "false",
+                "users": "[data-testid=\"user-message\"]",
+                "rows": "[data-testid=\"assistant-message\"]",
+                "rowText": "[class*=\"standard-markdown\"], .markdown, .prose",
+                "strictRowText": "true",
+                "countReliable": "true",
+                "stopAnySize": "false",
+                "generatingSr": "false",
+                "structureEmptyPolls": "20",
+                "sendAnySize": "false",
+                "confirmAnyComposer": "false",
+                "sendBtnJs": "null",
+                "confirmNormalizedEmpty": "false",
+                "rowVisibleFallback": "true",
+                "netProbe": "false",
+                "stallPolls": "MAX",
+                "riskCircuit": "false",
+            ],
+        ]
+        let dropped: [String: Set<String>] = [
+            "gpt": ["gemini", "strictRowText", "sendAnySize",
+                    "confirmAnyComposer", "sendBtnJs",
+                    "confirmNormalizedEmpty",
+                    "rowVisibleFallback", "netProbe"],
+            "doubao": ["gemini", "generatingSr", "sendBtnJs",
+                       "rowVisibleFallback", "netProbe",
+                       "stallPolls", "riskCircuit"],
+            "gemini": ["strictRowText", "stopAnySize",
+                       "generatingSr", "structureEmptyPolls",
+                       "confirmNormalizedEmpty",
+                       "rowVisibleFallback", "netProbe",
+                       "stallPolls", "riskCircuit"],
+            "claude": ["gemini", "stopAnySize",
+                       "generatingSr", "structureEmptyPolls",
+                       "sendAnySize", "confirmAnyComposer",
+                       "sendBtnJs", "confirmNormalizedEmpty",
+                       "netProbe", "stallPolls", "riskCircuit"],
+        ]
+        let netProbeDefault = [
+            "gpt": "true", "doubao": "false",
+            "gemini": "true", "claude": "false"]
+        let services = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "WhereverCodeAgent/Services")
+        func stripComments(_ s: String) -> String {
+            var out = ""
+            let chars = Array(s)
+            var i = 0
+            var inStr = false
+            while i < chars.count {
+                let c = chars[i]
+                if inStr {
+                    out.append(c)
+                    if c == "\\", i + 1 < chars.count {
+                        out.append(chars[i + 1]); i += 1
+                    } else if c == "\"" { inStr = false }
+                    i += 1
+                } else if c == "\"" {
+                    inStr = true; out.append(c); i += 1
+                } else if c == "/", i + 1 < chars.count,
+                          chars[i + 1] == "/" {
+                    while i < chars.count, chars[i] != "\n" {
+                        i += 1
+                    }
+                } else {
+                    out.append(c); i += 1
+                }
+            }
+            return out
+        }
+        func balancedBody(
+            _ s: String, _ openIdx: Int,
+            _ open: Character, _ close: Character
+        ) throws -> String {
+            let chars = Array(s)
+            var depth = 0
+            var inStr = false
+            var i = openIdx
+            while i < chars.count {
+                let c = chars[i]
+                if inStr {
+                    if c == "\\" { i += 1 }
+                    else if c == "\"" { inStr = false }
+                } else if c == "\"" { inStr = true }
+                else if c == open { depth += 1 }
+                else if c == close {
+                    depth -= 1
+                    if depth == 0 {
+                        return String(
+                            chars[(openIdx + 1)..<i])
+                    }
+                }
+                i += 1
+            }
+            throw NSError(
+                domain: "spec358", code: 1,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "unbalanced Spec body"])
+        }
+        func splitTop(_ s: String, _ sep: Character)
+            -> [String] {
+            var parts: [String] = []
+            var depth = 0
+            var inStr = false
+            var cur = ""
+            let chars = Array(s)
+            var i = 0
+            while i < chars.count {
+                let c = chars[i]
+                if inStr {
+                    cur.append(c)
+                    if c == "\\", i + 1 < chars.count {
+                        cur.append(chars[i + 1]); i += 1
+                    } else if c == "\"" { inStr = false }
+                } else if c == "\"" {
+                    inStr = true; cur.append(c)
+                } else if c == "(" || c == "[" || c == "{" {
+                    depth += 1; cur.append(c)
+                } else if c == ")" || c == "]" || c == "}" {
+                    depth -= 1; cur.append(c)
+                } else if c == sep, depth == 0 {
+                    parts.append(cur); cur = ""
+                } else { cur.append(c) }
+                i += 1
+            }
+            if !cur.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty {
+                parts.append(cur)
+            }
+            return parts.map {
+                $0.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+            }.filter { !$0.isEmpty }
+        }
+        func decodeString(_ lit: String) -> String {
+            let t = lit.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            let chars = Array(t)
+            guard chars.count >= 2, chars.first == "\"",
+                  chars.last == "\"" else {
+                XCTFail("string literal " + t)
+                return t
+            }
+            var out = ""
+            var i = 1
+            while i < chars.count - 1 {
+                let c = chars[i]
+                if c == "\\", i + 1 < chars.count - 1 {
+                    switch chars[i + 1] {
+                    case "n": out.append("\n")
+                    case "r": out.append("\r")
+                    case "t": out.append("\t")
+                    case "\"": out.append("\"")
+                    case "\\": out.append("\\")
+                    default: out.append(chars[i + 1])
+                    }
+                    i += 2
+                } else {
+                    out.append(c); i += 1
+                }
+            }
+            return out
+        }
+        func canonValue(_ raw: String) throws -> String {
+            let v = raw.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if v.hasPrefix("[") {
+                return try splitTop(
+                    balancedBody(v, 0, "[", "]"), ",")
+                    .map { decodeString($0) }
+                    .joined(separator: "\n")
+            }
+            if v.hasPrefix("\"") {
+                return splitTop(v, "+")
+                    .map { decodeString($0) }.joined()
+            }
+            if v == "Int.max" { return "MAX" }
+            if v == "nil" { return "null" }
+            return v
+        }
+        let legFiles = [
+            "gpt": "GptSeatScripts.swift",
+            "doubao": "DoubaoSeatScripts.swift",
+            "gemini": "GeminiSeatScripts.swift",
+            "claude": "ClaudeSeatScripts.swift"]
+        for (leg, fileName) in legFiles {
+            let text = try String(
+                contentsOf: services.appendingPathComponent(
+                    fileName),
+                encoding: .utf8)
+            let declMarker = "private struct Spec {"
+            let declRange = try XCTUnwrap(
+                text.range(of: declMarker),
+                leg + " Spec decl")
+            let declOpen = text.distance(
+                from: text.startIndex,
+                to: declRange.upperBound) - 1
+            let declBody = stripComments(try balancedBody(
+                text, declOpen, "{", "}"))
+            var defaults: [String: String] = [:]
+            var declared: Set<String> = []
+            for line in declBody.split(separator: "\n") {
+                let t = line.trimmingCharacters(
+                    in: .whitespaces)
+                guard t.hasPrefix("let ")
+                        || t.hasPrefix("var ") else {
+                    continue
+                }
+                let rest = String(t.dropFirst(4))
+                guard let colon = rest.firstIndex(of: ":")
+                else {
+                    XCTFail(leg + " decl parse " + t)
+                    continue
+                }
+                let name = String(rest[..<colon])
+                    .trimmingCharacters(in: .whitespaces)
+                declared.insert(name)
+                let after = String(
+                    rest[rest.index(after: colon)...])
+                if let eq = after.firstIndex(of: "=") {
+                    defaults[name] = try canonValue(
+                        String(after[after.index(
+                            after: eq)...]))
+                }
+            }
+            let instRange = try XCTUnwrap(
+                text.range(
+                    of: "return Spec(",
+                    range: declRange.upperBound
+                        ..<text.endIndex),
+                leg + " Spec instance")
+            let instOpen = text.distance(
+                from: text.startIndex,
+                to: instRange.upperBound) - 1
+            let instBody = stripComments(try balancedBody(
+                text, instOpen, "(", ")"))
+            var effective = defaults
+            for part in splitTop(instBody, ",") {
+                guard let colon = part.firstIndex(of: ":")
+                else {
+                    XCTFail(leg + " inst parse " + part)
+                    continue
+                }
+                let name = String(part[..<colon])
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                effective[name] = try canonValue(
+                    String(part[part.index(
+                        after: colon)...]))
+            }
+            let base = try XCTUnwrap(baseline[leg])
+            XCTAssertEqual(base.count, 21,
+                           leg + " baseline field count")
+            XCTAssertEqual(
+                declared.union(dropped[leg] ?? []),
+                Set(base.keys),
+                leg + " retained+dropped = baseline")
+            XCTAssertTrue(
+                declared.intersection(
+                    dropped[leg] ?? []).isEmpty,
+                leg + " retained/dropped disjoint")
+            for field in declared {
+                XCTAssertEqual(
+                    effective[field], base[field],
+                    leg + "." + field
+                        + " vs baseline e0aa11a3")
+            }
+            for field in dropped[leg] ?? [] {
+                if field == "netProbe" { continue }
+                XCTAssertTrue(
+                    ["false", "null", "20", "MAX"]
+                        .contains(base[field] ?? "?"),
+                    leg + "." + field
+                        + " dropped inert, baseline="
+                        + (base[field] ?? "?"))
+            }
+            XCTAssertEqual(
+                base["netProbe"], netProbeDefault[leg],
+                leg + ".netProbe baseline")
+            XCTAssertTrue(
+                text.contains(
+                    "let netProbe = netProbeOverride ?? "
+                        + (netProbeDefault[leg] ?? "?")),
+                leg + " netProbe relocated default")
+        }
     }
 }

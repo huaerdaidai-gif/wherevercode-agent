@@ -2449,6 +2449,13 @@ class WebSeatFourSeats346RhinoTest {
         // 基线带 geminiDiag:null、现行共享模板省略该键
         // (解析端缺省与 null 等价，仅 Gemini 读它)。
         // 其余断言字段须与基线输出一致。真机 NOT_RUN。
+        // 358返修B/C：每字段再断言输出对象键集合与基线
+        // 完全一致（基线 8 字段返回对象键集合经对
+        // e0aa11a3 构建代码核对：仅 insert 基线多
+        // geminiDiag:null 一键，现行须严格 absent，
+        // 不接受 null；其余 7 字段键集合基线=现行），
+        // 且键集合内每个值都在下文逐项断言——即五家
+        // 八字段完整输出（非抽样）对基线同夹具输出。
         val linkKids = """
             function linkKids(e) {
               e.nodeType = 1; e.childNodes = e.children;
@@ -2577,7 +2584,22 @@ class WebSeatFourSeats346RhinoTest {
                 false, 0, 0, 1, 1, -1, -1, -1, "",
                 "replies", 1, "黄金回复358"),
         )
+        fun assertKeys(
+            provider: String, field: String,
+            obj: JSONObject, expected: Set<String>) {
+            val actual = mutableSetOf<String>()
+            val it = obj.keys()
+            while (it.hasNext()) actual.add(it.next())
+            assertEquals(
+                provider + " " + field + " key set",
+                expected, actual)
+        }
         fun assertDiag(provider: String, diag: JSONObject) {
+            assertKeys(provider, "diag", diag, setOf(
+                "composer", "send", "send_disabled", "stop",
+                "users", "rows", "replies", "rowText",
+                "strict", "fallback", "visibleLen", "kids",
+                "rowTextLen", "role"))
             val exp = expected[provider]!!
             assertEquals(provider + " diag.composer",
                 1, diag.getInt("composer"))
@@ -2614,6 +2636,10 @@ class WebSeatFourSeats346RhinoTest {
             val set = SiteSeatScripts.scriptSet(provider)
 
             val probe = inner(run(body, set.probe))
+            assertKeys(provider, "probe", probe, setOf(
+                "href", "path", "composer", "visComposer",
+                "sendPresent", "msgs", "msgsKnown", "tok",
+                "iw", "ih"))
             assertEquals(provider + " probe.href",
                 "https://example.com/chat/fixture",
                 probe.getString("href"))
@@ -2637,6 +2663,8 @@ class WebSeatFourSeats346RhinoTest {
                 800, probe.getInt("ih"))
 
             val focus = inner(run(body, set.focusProbe))
+            assertKeys(provider, "focusProbe", focus,
+                setOf("ok"))
             assertTrue(provider + " focus.ok",
                 focus.getBoolean("ok"))
 
@@ -2644,6 +2672,11 @@ class WebSeatFourSeats346RhinoTest {
                 body,
                 set.insertTemplate.replace(
                     "__WC_QUESTION_JSON__", "\"黄金问题358\"")))
+            assertKeys(provider, "insert", insert, setOf(
+                "ok", "exact", "editorOk", "sendReady",
+                "typed", "composer_len", "send_disabled",
+                "quill_reachable", "quill_len", "actual",
+                "diag"))
             assertTrue(provider + " insert.ok",
                 insert.getBoolean("ok"))
             assertTrue(provider + " insert.exact",
@@ -2664,16 +2697,19 @@ class WebSeatFourSeats346RhinoTest {
                 -1, insert.getInt("quill_len"))
             assertEquals(provider + " insert.actual",
                 7, insert.getInt("actual"))
-            assertTrue(
-                provider + " insert.geminiDiag absent-or-null",
-                !insert.has("geminiDiag") ||
-                    insert.isNull("geminiDiag"))
+            // 358返修C：geminiDiag 严格 absent，
+            // 基线 null 不再接受。
+            assertFalse(
+                provider + " insert.geminiDiag absent",
+                insert.has("geminiDiag"))
             assertDiag(provider, insert.getJSONObject("diag"))
 
             val send = run(
                 body, set.send,
                 "JSON.stringify({r: __r, " +
                     "clicks: sendBtn.clicked || 0})")
+            assertKeys(provider, "send", send,
+                setOf("r", "clicks"))
             assertEquals(provider + " send",
                 "clicked", send.getString("r"))
             assertEquals(provider + " send.clicks",
@@ -2684,6 +2720,8 @@ class WebSeatFourSeats346RhinoTest {
                 "JSON.stringify({r: __r, events: " +
                     "ce.events.map(function(e) { return " +
                     "e.type + ':' + (e.key || ''); })})")
+            assertKeys(provider, "sendEnter", enter,
+                setOf("r", "events"))
             assertEquals(provider + " sendEnter",
                 "enter", enter.getString("r"))
             assertEquals(provider + " sendEnter.events",
@@ -2693,6 +2731,9 @@ class WebSeatFourSeats346RhinoTest {
                 1, enter.getJSONArray("events").length())
 
             val confirm = inner(run(body, set.confirm))
+            assertKeys(provider, "confirm", confirm, setOf(
+                "path", "blocks", "users", "rows",
+                "composerPresent", "composerEmpty", "diag"))
             assertEquals(provider + " confirm.path",
                 "/chat/fixture", confirm.getString("path"))
             assertEquals(provider + " confirm.blocks",
@@ -2708,6 +2749,11 @@ class WebSeatFourSeats346RhinoTest {
             assertDiag(provider, confirm.getJSONObject("diag"))
 
             val extract = inner(run(body, set.extract))
+            assertKeys(provider, "extract", extract, setOf(
+                "stop", "stopStrong", "stopBtn",
+                "generatingSr", "emptyPolls", "stallPolls",
+                "candidates", "users", "rows", "level",
+                "anchors", "diag", "path", "href"))
             assertTrue(provider + " extract.stop",
                 extract.getBoolean("stop"))
             assertTrue(provider + " extract.stopStrong",
@@ -2732,6 +2778,9 @@ class WebSeatFourSeats346RhinoTest {
             assertEquals(provider + " extract.level",
                 exp[9], extract.getString("level"))
             val anchors = extract.getJSONObject("anchors")
+            assertKeys(provider, "anchors", anchors, setOf(
+                "turns", "dataTurn", "mainMd", "srOnly",
+                "srAsst", "srUser", "segLens"))
             assertEquals(provider + " anchors.turns",
                 0, anchors.getInt("turns"))
             assertEquals(provider + " anchors.dataTurn",
@@ -2754,6 +2803,9 @@ class WebSeatFourSeats346RhinoTest {
                 extract.getString("href"))
 
             val health = inner(run(body, set.health))
+            assertKeys(provider, "health", health, setOf(
+                "href", "title", "vis", "focus", "iw", "ih",
+                "eds", "body"))
             assertEquals(provider + " health.href",
                 "https://example.com/chat/fixture",
                 health.getString("href"))
