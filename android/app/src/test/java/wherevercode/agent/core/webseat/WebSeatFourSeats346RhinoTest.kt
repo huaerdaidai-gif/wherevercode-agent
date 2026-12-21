@@ -475,6 +475,7 @@ class WebSeatFourSeats346RhinoTest {
         }
     }
 
+    // Mirror iOS testGeminiHiddenSendDecoysDoNotShadowFallback.
     @Test
     fun geminiHiddenSendDecoysDoNotShadowFallback() {
         // 355r G1: display:none / visibility:hidden /
