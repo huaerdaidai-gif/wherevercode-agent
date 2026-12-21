@@ -1474,8 +1474,14 @@ object ClaudeSeatScripts {
             """const wcShown = e => { if (!e) return false; try { const cs = getComputedStyle(e); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return (e.offsetWidth > 0 && e.offsetHeight > 0); }; """ +
             """const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); """ +
             """const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); """ +
+            // 355 Claude-only: a visible usage-limit notice
+            // (alert/dialog/live region, never message rows)
+            // or the usage/upgrade page is a limit page,
+            // distinct from a merely invisible composer.
+            """const limitRe = /hit your (usage )?limit|usage limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; """ +
+            """const limitPage = /\/(settings\/usage|upgrade)(\/|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.innerText || '')); """ +
             """const composerEnabled = !!pick.ce && pick.ce.getAttribute('aria-disabled') !== 'true'; """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -1614,6 +1620,12 @@ object ClaudeLoginPolicy {
         // Challenge widget coexisting with a composer:
         // explicitly NOT a strong negative (see classify).
         CHALLENGE_WITH_COMPOSER(11),
+        // 355: visible usage-limit page/notice. UNKNOWN,
+        // never LOGGED_OUT and never a quota verdict:
+        // login three-state does not judge quota, it only
+        // separates this from COMPOSER_HIDDEN so health
+        // stays SOFT instead of claiming into a limit page.
+        LIMIT_PAGE(12),
     }
 
     data class Verdict(val state: State, val reason: Reason) {
@@ -1635,6 +1647,9 @@ object ClaudeLoginPolicy {
         readyState: String,
         innerWidth: Int,
         innerHeight: Int,
+        // 355 Claude-only opt-in (probe limitPage); other
+        // drivers never emit it and keep the default.
+        limitPage: Boolean = false,
     ): Verdict {
         if (href == null) {
             return Verdict(State.UNKNOWN, Reason.PROBE_NULL)
@@ -1652,6 +1667,19 @@ object ClaudeLoginPolicy {
         // LOGGED_IN or UNKNOWN over a stale state.
         if (loginForm) {
             return Verdict(State.LOGGED_OUT, Reason.LOGIN_FORM)
+        }
+        // 355: limit page beats composer visibility (a
+        // hidden or even visible composer beside a limit
+        // notice is not ready), but it is not a logout and
+        // not a quota judgement: UNKNOWN, not strong
+        // negative, previous known state is preserved by
+        // merge. Off-site limit text never counts; the
+        // usage/upgrade path counts even if an older probe
+        // did not report limitPage.
+        val limitPath = h.contains("/settings/usage") ||
+            h.contains("/upgrade")
+        if (claudeSite && (limitPage || limitPath)) {
+            return Verdict(State.UNKNOWN, Reason.LIMIT_PAGE)
         }
         // Visible composer beats a resident challenge
         // widget (Cloudflare/reCAPTCHA badge): positive
