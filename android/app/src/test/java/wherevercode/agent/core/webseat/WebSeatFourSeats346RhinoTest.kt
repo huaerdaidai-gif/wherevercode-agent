@@ -577,6 +577,112 @@ class WebSeatFourSeats346RhinoTest {
         assertTrue(claudeProbe.getBoolean("visComposer"))
     }
 
+    // 356r: computed style + ancestor chain exclude
+    // truly hidden (CSS class / ancestor hidden /
+    // aria-hidden) while zero-size DOM still counts.
+    // Mirror iOS testCssHiddenStopExcludedZeroSizeCounts.
+    @Test
+    fun cssHiddenStopExcludedZeroSizeCounts() {
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        val zeroStop = inner(run(
+            """
+            var btn = el('button',
+              {'data-testid': 'stop-button'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {}, [btn]);
+            """.trimIndent(),
+            gpt.extract,
+        ))
+        assertTrue(zeroStop.getBoolean("stop"))
+        assertTrue(zeroStop.getBoolean("stopBtn"))
+        assertTrue(zeroStop.getBoolean("stopStrong"))
+        val wraps = listOf(
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', {'hidden': ''}, [btn]); " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', " +
+                "{'aria-hidden': 'true'}, [btn]); " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', " +
+                "{'class': 'css-gone'}, [btn]); " +
+                "wrap.__computed = {display: 'none', " +
+                "visibility: 'visible'}; " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', " +
+                "{'class': 'css-invis'}, [btn]); " +
+                "wrap.__computed = {display: 'block', " +
+                "visibility: 'hidden'}; " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button', " +
+                "'class': 'css-gone'}, []); " +
+                "btn.__computed = {display: 'none', " +
+                "visibility: 'visible'}; " +
+                "document.body = el('body', {}, [btn]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button', " +
+                "'class': 'css-invis'}, []); " +
+                "btn.__computed = {display: 'block', " +
+                "visibility: 'hidden'}; " +
+                "document.body = el('body', {}, [btn]);",
+        )
+        for ((idx, body) in wraps.withIndex()) {
+            val out = inner(run(body, gpt.extract))
+            assertFalse("wrap $idx $out",
+                out.getBoolean("stop"))
+            assertFalse("wrap $idx $out",
+                out.getBoolean("stopBtn"))
+            assertFalse("wrap $idx $out",
+                out.getBoolean("stopStrong"))
+        }
+        // CSS-hidden composer/send never picked.
+        val hiddenBody = """
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true',
+               'class': 'css-gone'}, []);
+            ce.__computed = {display: 'none',
+              visibility: 'visible'};
+            var btn = el('button',
+              {'data-testid': 'send-button',
+               'class': 'css-invis'}, []);
+            btn.__computed = {display: 'block',
+              visibility: 'hidden'};
+            document.body = el('body', {}, [ce, btn]);
+            """.trimIndent()
+        val probe = inner(run(hiddenBody, gpt.probe))
+        assertFalse(probe.getBoolean("visComposer"))
+        val send = run(hiddenBody, gpt.send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0})")
+        assertEquals("no-send-btn", send.getString("r"))
+        assertEquals(0, send.getInt("clicks"))
+        // Any-size fallback must not click CSS-hidden.
+        val doubao = run(
+            """
+            var btn = el('button',
+              {'class': 'bg-dbx-fill-highlight css-gone'},
+              []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            btn.__computed = {display: 'none',
+              visibility: 'visible'};
+            document.body = el('body', {}, [btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("doubao").send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0})",
+        )
+        assertEquals("no-send-btn", doubao.getString("r"))
+        assertEquals(0, doubao.getInt("clicks"))
+    }
+
     @Test
     fun geminiOnlyHiddenSendNeverForceClicked() {
         // 355r G1 negative: only hidden buttons exist ->

@@ -2892,6 +2892,97 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(send["clicks"] as? Int, 1)
     }
 
+    /// 356r: computed style + ancestor chain exclude
+    /// truly hidden (CSS class / ancestor hidden /
+    /// aria-hidden) while zero-size DOM still counts.
+    /// Mirror Android cssHiddenStopExcludedZeroSizeCounts.
+    @MainActor
+    func testCssHiddenStopExcludedZeroSizeCounts()
+        async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        let style = "<style>.css-gone{display:none}"
+            + ".css-invis{visibility:hidden}</style>"
+        func page(_ inner: String) -> String {
+            "<html><head>" + style + "</head><body>"
+                + inner + "</body></html>"
+        }
+        let stopBtn = "<button data-testid='stop-button'"
+            + " style='width:0;height:0'></button>"
+        let web = try await loadedWebView(page(stopBtn))
+        var extract = try await evalJSON(web, gpt.extract)
+        XCTAssertEqual(extract["stop"] as? Bool, true,
+                       "\(extract)")
+        XCTAssertEqual(extract["stopBtn"] as? Bool, true,
+                       "\(extract)")
+        XCTAssertEqual(
+            extract["stopStrong"] as? Bool, true,
+            "\(extract)")
+        let hiddenStops = [
+            "<div hidden>" + stopBtn + "</div>",
+            "<div aria-hidden='true'>" + stopBtn + "</div>",
+            "<div class='css-gone'>" + stopBtn + "</div>",
+            "<div class='css-invis'>" + stopBtn + "</div>",
+            "<button data-testid='stop-button'"
+                + " class='css-gone'></button>",
+            "<button data-testid='stop-button'"
+                + " class='css-invis'></button>",
+        ]
+        for inner in hiddenStops {
+            try await load(page(inner), into: web)
+            extract = try await evalJSON(web, gpt.extract)
+            XCTAssertEqual(extract["stop"] as? Bool, false,
+                           "\(inner) \(extract)")
+            XCTAssertEqual(
+                extract["stopBtn"] as? Bool, false,
+                "\(inner) \(extract)")
+            XCTAssertEqual(
+                extract["stopStrong"] as? Bool, false,
+                "\(inner) \(extract)")
+        }
+        // CSS-hidden composer/send never picked.
+        try await load(
+            page("<div id='prompt-textarea'"
+                + " contenteditable='true'"
+                + " class='css-gone'></div>"
+                + "<button id='send'"
+                + " data-testid='send-button'"
+                + " class='css-invis'></button>"
+                + "<script>window.__clicks=0;"
+                + "document.getElementById('send')"
+                + ".addEventListener('click',"
+                + "()=>{window.__clicks++;});</script>"),
+            into: web)
+        let probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(
+            probe["visComposer"] as? Bool, false, "\(probe)")
+        let send = try await evalJSON(
+            web,
+            "JSON.stringify({r: (" + gpt.send
+                + "), clicks: window.__clicks})")
+        XCTAssertEqual(send["r"] as? String, "no-send-btn",
+                       "\(send)")
+        XCTAssertEqual(send["clicks"] as? Int, 0)
+        // Any-size fallback must not click CSS-hidden.
+        let doubao = SiteSeatScripts.scriptSet(
+            providerId: "doubao")
+        try await load(
+            page("<button id='send'"
+                + " class='bg-dbx-fill-highlight css-gone'"
+                + " style='width:0;height:0'></button>"
+                + "<script>window.__clicks=0;"
+                + "document.getElementById('send')"
+                + ".addEventListener('click',"
+                + "()=>{window.__clicks++;});</script>"),
+            into: web)
+        let dSend = try await evalJSON(
+            web,
+            "JSON.stringify({r: (" + doubao.send
+                + "), clicks: window.__clicks})")
+        XCTAssertEqual(dSend["r"] as? String, "no-send-btn",
+                       "\(dSend)")
+        XCTAssertEqual(dSend["clicks"] as? Int, 0)
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
@@ -4257,11 +4348,12 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(gpt.extract.contains(".markdown"))
         XCTAssertFalse(gpt.extract.contains(
             ".markdown, [data-message-author-role"))
-        // 356: stop counts on DOM presence + explicit
-        // hidden marks only; no geometry/computed gating
+        // 356r: stop counts on DOM presence at zero
+        // geometry; computed style + ancestor chain
+        // exclude truly CSS-hidden, geometry never gates
         // (screen-off rendering must not hide it).
         for script in [gpt.extract, GenericSeatScripts.extract] {
-            XCTAssertFalse(script.contains("getComputedStyle"))
+            XCTAssertTrue(script.contains("getComputedStyle"))
             XCTAssertFalse(script.contains("offsetWidth > 0"))
             XCTAssertFalse(script.contains("getBoundingClientRect"))
             XCTAssertTrue(script.contains("aria-hidden"))
