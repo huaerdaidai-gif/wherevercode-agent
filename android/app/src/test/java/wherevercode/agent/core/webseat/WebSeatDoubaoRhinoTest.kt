@@ -151,7 +151,8 @@ class WebSeatDoubaoRhinoTest {
         assertFalse(ex.getBoolean("stop"))
     }
 
-    // 355: ProseMirror empty editor carrying placeholder /
+    // 355: generating is diagnostics only, never confirm
+    // evidence. ProseMirror empty editor carrying placeholder /
     // zero-width text must confirm as empty (354 first
     // round confirm_unproven while blocks had not grown);
     // a real draft stays non-empty even with a zero-size
