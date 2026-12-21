@@ -3025,10 +3025,12 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(probe["rejInlineDisplay"] as? Int, 1)
         XCTAssertEqual(
             probe["rejInlineVisibility"] as? Int, 1)
+        // Real DOM: hidden/inline also compute hidden,
+        // so computed counts include those editors.
         XCTAssertEqual(
-            probe["rejComputedDisplay"] as? Int, 2)
+            probe["rejComputedDisplay"] as? Int, 4)
         XCTAssertEqual(
-            probe["rejComputedVisibility"] as? Int, 1)
+            probe["rejComputedVisibility"] as? Int, 2)
 
         let gemini = SiteSeatScripts.scriptSet(
             providerId: "gemini")
@@ -3059,8 +3061,9 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(send["btn_mic_label"] as? Int, 1)
         XCTAssertEqual(send["btn_disabled"] as? Int, 1)
         XCTAssertEqual(send["btn_hidden"] as? Int, 1)
+        // hidden button also computes display:none.
         XCTAssertEqual(
-            send["btn_computed_hidden"] as? Int, 1)
+            send["btn_computed_hidden"] as? Int, 2)
         XCTAssertEqual(send["btn_submit"] as? Int, 1)
         XCTAssertNotNil(send["visibility_state"] as? Int)
         XCTAssertNotNil(send["raf_count"] as? Int)
