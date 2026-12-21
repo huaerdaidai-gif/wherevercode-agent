@@ -812,12 +812,12 @@ class WebSeatFourSeats346RhinoTest {
                 "var banner = el('div', " +
                 "{'aria-hidden': 'true'}, [inner]);",
         )
-        for (wrap in wraps) {
+        for ((idx, wrap) in wraps.withIndex()) {
             val probe = inner(run(
                 gptRiskBody(wrap, "用户草稿"),
                 SiteSeatScripts.scriptSet("gpt").probe,
             ))
-            assertFalse(probe.getBoolean("risk"))
+            assertFalse("wrap $idx $probe", probe.getBoolean("risk"))
             val out = run(
                 gptRiskBody(wrap, "用户草稿"),
                 SiteSeatScripts.scriptSet("gpt").send,
