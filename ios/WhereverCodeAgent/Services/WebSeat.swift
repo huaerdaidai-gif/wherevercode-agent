@@ -2707,6 +2707,13 @@ public enum SiteSeatScripts {
         // Gemini probe only.
         var netProbe: Bool = false
         var stallPolls: Int = Int.max
+        // 355 GPT-only risk circuit (mirror Android):
+        // Unusual-activity banner latches a 10-minute
+        // page-local breaker; insert/send/enter refuse
+        // (no blind retry), residual draft cleared before
+        // typing and on trip, confirm never treats that
+        // cleared composer as sent evidence. Default OFF.
+        var riskCircuit: Bool = false
     }
 
     private static func spec(_ providerId: String) -> Spec? {
@@ -2726,7 +2733,8 @@ public enum SiteSeatScripts {
                 generatingSr: true,
                 structureEmptyPolls: 150,
                 netProbe: true,
-                stallPolls: 90)
+                stallPolls: 90,
+                riskCircuit: true)
         }
         // Claude channel spec (332, mirror of Android): same
         // frozen extract contract as GPT (rows|replies|turn|
@@ -2875,6 +2883,21 @@ public enum SiteSeatScripts {
             : ""
         let extractNetJs = spec.netProbe
             ? "net: wcNetDiag(), sample: wcSample(wcCs), " : ""
+        // 355 GPT-only snippets; empty for every other seat.
+        let riskLine = spec.riskCircuit
+            ? "const wcRiskRe = /(unusual activity|异常活动|活动异常)/i; const wcRiskBanner = () => { try { return Array.from(document.querySelectorAll('[role=\"alert\"], [role=\"alertdialog\"], [role=\"dialog\"], [role=\"status\"], [aria-live=\"assertive\"], [data-testid*=\"toast\" i], [class*=\"toast\" i], [class*=\"banner\" i]')).some(el => { if (!el || el.hasAttribute('hidden') || el.getAttribute('aria-hidden') === 'true') return false; if (el.closest && el.closest('[data-message-author-role], [data-testid^=\"conversation-turn\"], form, [contenteditable]')) return false; const cs = window.getComputedStyle ? getComputedStyle(el) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; const t = (el.innerText || el.textContent || '').trim(); return t.length > 0 && t.length <= 500 && wcRiskRe.test(t); }); } catch (e) { return false; } }; const wcRiskLatched = () => { try { const t = window.__wcRiskCircuitAt || 0; return t > 0 && (Date.now() - t) < 600000; } catch (e) { return false; } }; const wcRiskCheck = () => { const b = wcRiskBanner(); if (b) { try { window.__wcRiskCircuitAt = Date.now(); } catch (e) {} } return b || wcRiskLatched(); }; const wcDraftLen = ce => ce ? wcText(ce).replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, '').trim().length : -1; const wcClearDraft = ce => { if (!ce) return false; if (wcDraftLen(ce) === 0) return true; try { ce.focus(); } catch (e) {} if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { try { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); } catch (e) { ce.value = ''; } } else { try { const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); } catch (e) {} try { document.execCommand('delete', false, null); } catch (e) {} if (wcDraftLen(ce) > 0) { try { ce.innerHTML = ''; } catch (e) {} } } try { ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); } catch (e) {} try { ce.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} return wcDraftLen(ce) === 0; };" : ""
+        let riskProbeField = spec.riskCircuit
+            ? "risk: wcRiskCheck(), " : ""
+        let riskInsertJs = spec.riskCircuit
+            ? "if (wcRiskCheck()) { const cleared = wcClearDraft(ce); return JSON.stringify({ok: false, err: 'risk-circuit', risk: true, exact: false, editorOk: false, sendReady: false, typed: 0, composer_len: wcText(ce).length, send_disabled: true, draft_cleared: cleared, diag: wcDiag()}); } if (!exact() && wcDraftLen(ce) > 0 && !wcClearDraft(ce)) { return JSON.stringify({ok: false, err: 'draft-clear-failed', risk: false, exact: false, editorOk: false, sendReady: false, typed: 0, composer_len: wcText(ce).length, send_disabled: true, draft_cleared: false, diag: wcDiag()}); }" : ""
+        let riskInsertField = spec.riskCircuit
+            ? "risk: false, " : ""
+        let riskConfirmJs = spec.riskCircuit
+            ? "const wcRiskNow = wcRiskCheck();" : ""
+        let riskConfirmObj = spec.riskCircuit
+            ? ", {risk: wcRiskNow}" : ""
+        let riskExtractField = spec.riskCircuit
+            ? "risk: wcRiskCheck(), " : ""
         let pre = """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; const r = e.getBoundingClientRect ? e.getBoundingClientRect() : null; return (e.offsetWidth > 0 && e.offsetHeight > 0) || (!!r && r.width > 0 && r.height > 0); }; \
         const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
@@ -2906,7 +2929,7 @@ public enum SiteSeatScripts {
         const wcStopBtn = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAnySize ? wcStopAny : wcShown)); \
         const wcStop = () => wcStopBtn() || wcGenerating(); \
         \(stopStrongLine) \
-        \(netLine)
+        \(netLine) \(riskLine)
         """
         // Gemini-only Quill lookup (351, mirror Android):
         // instance may hang on .ql-container/ancestor/subtree.
@@ -2947,19 +2970,30 @@ public enum SiteSeatScripts {
             : "const wcGeminiConfirm = {}; "
         let confirmEmptyJs = spec.gemini
             ? "wcGeminiConfirm.composerEmpty"
-            : "!!ce && wcText(ce).length === 0"
+            : (spec.riskCircuit
+                // 355 GPT: breaker-cleared draft is not sent
+                // evidence; user-row/path/blocks still confirm.
+                ? "!!ce && wcText(ce).length === 0 && !wcRiskNow"
+                : "!!ce && wcText(ce).length === 0")
         // Gemini-only send/enter (346): any-size composer,
         // Quill model resync from a non-empty draft, host
         // change event; Enter as keydown/keypress/keyup.
         // Every other seat keeps the original scripts.
         let sendScript = spec.gemini
             ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; diag = wcGeminiResync(ce); ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } } const b = wcSendBtn(); var r = 'no-send-btn'; if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } diag.r = r; return JSON.stringify(diag); })()"
-            : "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+            : (spec.riskCircuit
+                // 355 GPT: risk banner/latch -> clear draft,
+                // no click, explicit refusal (no blind send).
+                ? "(() => { \(pre) if (wcRiskCheck()) { const ce = wcComposer() || wcAnyComposer(); if (ce) wcClearDraft(ce); return 'risk-circuit'; } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+                : "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()")
         let sendEnterScript = spec.gemini
             ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (!ce) return JSON.stringify({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}); const diag = wcGeminiResync(ce); ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); diag.r = 'enter'; return JSON.stringify(diag); })()"
-            : "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
+            : (spec.riskCircuit
+                // 355 GPT: Enter fallback is circuit-broken.
+                ? "(() => { \(pre) if (wcRiskCheck()) { const ce = wcComposer() || wcAnyComposer(); if (ce) wcClearDraft(ce); return 'risk-circuit'; } const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
+                : "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()")
         return WebSeatScriptSet(
-            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
+            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', \(riskProbeField)iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
             insertTemplate: """
             (() => { \(pre) \(geminiQuillJs) const ce = wcComposer(); \
@@ -2968,6 +3002,7 @@ public enum SiteSeatScripts {
             const exact = () => wcText(ce) === wcNorm(q); \
             \(geminiInsert) \
             const selectAll = () => { const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); }; \
+            \(riskInsertJs) \
             if (exact()) { } else if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { \
             const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; \
             setter.call(ce, q); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); \
@@ -2980,12 +3015,12 @@ public enum SiteSeatScripts {
             const btn = wcSendBtn(); \
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'; \
             const ok = exact() && editorOk; \
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, diag: wcDiag()}); })()
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, \(riskInsertField)diag: wcDiag()}); })()
             """,
             send: sendScript,
             sendEnter: sendEnterScript,
-            confirm: "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()",
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: \(spec.structureEmptyPolls), stallPolls: \(min(spec.stallPolls, 2147483647)), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
+            confirm: "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) \(riskConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm\(riskConfirmObj))); })()",
+            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)\(riskExtractField)emptyPolls: \(spec.structureEmptyPolls), stallPolls: \(min(spec.stallPolls, 2147483647)), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
