@@ -2390,6 +2390,68 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ins["quill_len"] as? Int, 4)
     }
 
+    /// 355 Gemini: a visible aria-disabled send button must
+    /// not shadow the usable any-size fallback; with no
+    /// usable button the send never force-clicks.
+    @MainActor
+    func testGeminiAriaDisabledSendDoesNotShadowFallback() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='decoy' aria-label='Send message'"
+            + " aria-disabled='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<button id='real' aria-label='Send message'"
+            + " style='width:0;height:0'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={decoy:0,real:0};"
+            + "document.getElementById('decoy').addEventListener("
+            + "'click',()=>{window.__clicks.decoy++;});"
+            + "document.getElementById('real').addEventListener("
+            + "'click',()=>{window.__clicks.real++;});"
+            + "</script></body></html>")
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        var clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["real"] as? Int, 1)
+        XCTAssertEqual(clicks["decoy"] as? Int, 0)
+
+        // Negative: only an aria-disabled button exists.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='only' aria-label='Send message'"
+            + " aria-disabled='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={only:0};"
+            + "document.getElementById('only').addEventListener("
+            + "'click',()=>{window.__clicks.only++;});"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["only"] as? Int, 0)
+        // Non-leak: picker stays Gemini-only.
+        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady"))
+        for provider in ["gpt", "doubao", "grok"] {
+            XCTAssertFalse(
+                SiteSeatScripts.scriptSet(providerId: provider)
+                    .send.contains("wcGeminiSendReady"))
+        }
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
