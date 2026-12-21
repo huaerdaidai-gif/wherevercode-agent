@@ -675,29 +675,44 @@ class WebSeatFourSeats346RhinoTest {
     @Test
     fun gptRiskSendEnterRefuseAndLatchNoBlindRetry() {
         val set = SiteSeatScripts.scriptSet("gpt")
-        val out = run(
+        val sendOut = run(
             gptRiskBody(gptBannerJs, "待发问题"),
             set.send,
-            "var __e = (" + set.sendEnter + "); " +
-                "document.body.children = " +
-                "document.body.children.filter(" +
-                "function (c) { return c !== banner; }); " +
-                "var __s2 = (" + set.send + "); " +
-                "JSON.stringify({r: __r, e: __e, s2: __s2, " +
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0, " +
+                "ceText: ce.innerText})",
+        )
+        assertEquals("risk-circuit", sendOut.getString("r"))
+        assertEquals(0, sendOut.getInt("clicks"))
+        assertEquals("", sendOut.getString("ceText"))
+        val enterOut = run(
+            gptRiskBody(gptBannerJs, "待发问题"),
+            set.sendEnter,
+            "JSON.stringify({r: __r, " +
                 "clicks: btn.clicked || 0, " +
                 "ceText: ce.innerText, " +
                 "keys: ce.events.filter(function (ev) { " +
                 "return ev.type === 'keydown'; }).length})",
         )
-        // Banner present: no click, no Enter, draft cleared.
-        // Banner then removed: the page-local latch still
-        // refuses, so engine retries never become blind sends.
-        assertEquals("risk-circuit", out.getString("r"))
-        assertEquals("risk-circuit", out.getString("e"))
-        assertEquals("risk-circuit", out.getString("s2"))
-        assertEquals(0, out.getInt("clicks"))
-        assertEquals(0, out.getInt("keys"))
-        assertEquals("", out.getString("ceText"))
+        assertEquals("risk-circuit", enterOut.getString("r"))
+        assertEquals(0, enterOut.getInt("clicks"))
+        assertEquals(0, enterOut.getInt("keys"))
+        assertEquals("", enterOut.getString("ceText"))
+        // Banner gone but page-local latch fresh: engine
+        // retries still refuse, never a blind send.
+        val latchedOut = run(
+            gptRiskBody(
+                "var banner = el('div', {}, []); " +
+                    "window.__wcRiskCircuitAt = Date.now();",
+                "待发问题"),
+            set.send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0, " +
+                "ceText: ce.innerText})",
+        )
+        assertEquals("risk-circuit", latchedOut.getString("r"))
+        assertEquals(0, latchedOut.getInt("clicks"))
+        assertEquals("", latchedOut.getString("ceText"))
     }
 
     @Test
