@@ -789,6 +789,305 @@ class WebSeatGateTest {
         assertTrue(grok.contains("emptyPolls: 20"))
     }
     @Test
+    fun weakStopDoesNotShieldStructureAndStallWatchdogFires() {
+        // 354: weak stop (zero-size/sr) + empty streak ->
+        // structure verdict; strong stop shields it.
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.STRUCTURE_CHANGED,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 20, poll = 20,
+                stopStrong = false))
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 20, poll = 20,
+                stopStrong = true))
+        // No-progress watchdog at 90 polls even with
+        // strong stop; below threshold waits.
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 0, poll = 89,
+                stopStrong = true, noProgressPolls = 89,
+                stallPolls = 90))
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.STALLED_NO_ASSISTANT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 0, poll = 90,
+                stopStrong = true, noProgressPolls = 90,
+                stallPolls = 90))
+        val gpt = SiteSeatScripts.scriptSet("gpt").extract
+        assertTrue(gpt.contains("stopStrong: wcStopStrong()"))
+        assertTrue(gpt.contains("convBytes"))
+        val gem = SiteSeatScripts.scriptSet("gemini").confirm
+        assertTrue(gem.contains("streamGenerate: wcNet.streamGenerate"))
+        // StreamGenerate observed -> uncertain, never resend.
+        val st = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 1)
+        assertEquals(GeminiConfirmPolicy.State.SENT_UNCERTAIN, st)
+        assertFalse(GeminiConfirmPolicy.mayResend(st))
+        // 354r watchdog default OFF: no opt-in, no stall
+        // verdict however long the page sits still.
+        assertEquals(
+            WebSeatAskPolicy.ExtractDecision.WAIT,
+            WebSeatAskPolicy.extractDecision(
+                pickEmpty = true, stopVisible = true,
+                stableCount = 0, emptyStreak = 0, poll = 200,
+                stopStrong = true, noProgressPolls = 100000))
+        // 354r B1: signature ignores dynamic diagnostics;
+        // only progress quantities move it.
+        val sig = WebSeatAskPolicy.progressSignature(
+            rows = 0, users = 1, anchors = "{\"turns\":1}",
+            candidateLengths = emptyList(),
+            convBytes = 10, convHeaders = 1)
+        assertEquals(sig, WebSeatAskPolicy.progressSignature(
+            rows = 0, users = 1, anchors = "{\"turns\":1}",
+            candidateLengths = emptyList(),
+            convBytes = 10, convHeaders = 1))
+        assertTrue(sig != WebSeatAskPolicy.progressSignature(
+            rows = 0, users = 1, anchors = "{\"turns\":1}",
+            candidateLengths = emptyList(),
+            convBytes = 11, convHeaders = 1))
+        // 354r B2: probe/watchdog opt-in only. Non-opt-in
+        // seats carry no __wcNet and stopStrong mirrors
+        // wcStop (pre-354 semantics).
+        for (provider in listOf("doubao", "claude", "grok")) {
+            val set = SiteSeatScripts.scriptSet(provider)
+            assertFalse(provider, set.extract.contains("__wcNet"))
+            assertFalse(provider, set.confirm.contains("__wcNet"))
+            assertTrue(provider, set.extract.contains(
+                "const wcStopStrong = wcStop;"))
+            assertTrue(provider, set.extract.contains(
+                "stallPolls: 2147483647"))
+        }
+        assertTrue(gpt.contains("__wcNet"))
+        assertTrue(gpt.contains("stallPolls: 90"))
+        assertTrue(SiteSeatScripts.scriptSet("gemini")
+            .extract.contains("__wcNet"))
+        assertTrue(SiteSeatScripts.scriptSet("gemini")
+            .extract.contains("stallPolls: 2147483647"))
+        // 354 B2: probe is passive counters only — no
+        // resident RAF loop / interval on opt-in seats.
+        for (provider in listOf("gpt", "gemini")) {
+            val set = SiteSeatScripts.scriptSet(provider)
+            assertFalse(provider,
+                set.extract.contains("requestAnimationFrame"))
+            assertFalse(provider,
+                set.extract.contains("setInterval"))
+            assertFalse(provider,
+                set.confirm.contains("requestAnimationFrame"))
+            assertFalse(provider,
+                set.confirm.contains("setInterval"))
+        }
+        // 354 B3: existing session rows=beforeRows=1 still
+        // accumulates; a new row resets.
+        assertEquals(1, WebSeatAskPolicy.noProgressPolls(
+            pickEmpty = true, rows = 1, beforeRows = 1,
+            signature = "s", lastSignature = "s", current = 0))
+        assertEquals(0, WebSeatAskPolicy.noProgressPolls(
+            pickEmpty = true, rows = 2, beforeRows = 1,
+            signature = "s", lastSignature = "s", current = 5))
+        assertEquals(0, WebSeatAskPolicy.noProgressPolls(
+            pickEmpty = false, rows = 1, beforeRows = 1,
+            signature = "s", lastSignature = "s", current = 5))
+        // 354 B4: probe retired — Gemini confirm carries
+        // zero net fields and no wcNet reference at all.
+        val retired = SiteSeatScripts.scriptSet(
+            "gemini", netProbeOverride = false)
+        assertFalse(retired.confirm.contains("wcNet"))
+        assertTrue(retired.confirm.contains(
+            "streamGenerate: 0, hook: 0"))
+        assertFalse(retired.extract.contains("__wcNet"))
+        // 354r B3: cumulative count needs this round's
+        // delta; an old round's count must not block a
+        // provably-unsent resend, growth must.
+        // 354r3 GPT B1: request may have left via a
+        // hook-invisible path while draft remains, users
+        // flat, not generating, count flat -> uncertain,
+        // never resend without reliable unsent evidence.
+        val oldRound = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 5, beforeStreamGenerate = 5)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN, oldRound)
+        assertFalse(GeminiConfirmPolicy.mayResend(oldRound))
+        val reliableUnsent = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 5, beforeStreamGenerate = 5,
+            reliableUnsentEvidence = true)
+        assertEquals(
+            GeminiConfirmPolicy.State.SUBMIT_FAILED,
+            reliableUnsent)
+        assertTrue(
+            GeminiConfirmPolicy.mayResend(reliableUnsent))
+        val grew = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 6, beforeStreamGenerate = 5)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN, grew)
+        assertFalse(GeminiConfirmPolicy.mayResend(grew))
+        val noBaseline = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 5, beforeStreamGenerate = null)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            noBaseline)
+        // 354r soft-refresh identity per site.
+        assertTrue(WebSeatAskPolicy.stallRefreshAllowed(
+            "gpt", "https://chatgpt.com/c/abc123"))
+        assertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            "gpt", "https://chatgpt.com/"))
+        assertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            "gpt", "https://evil.example/c/abc123"))
+        assertTrue(WebSeatAskPolicy.stallRefreshAllowed(
+            "gemini", "https://gemini.google.com/app/abc123"))
+        assertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            "gemini", "https://gemini.google.com/app"))
+        assertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            "doubao", "https://chatgpt.com/c/abc123"))
+        assertFalse(WebSeatAskPolicy.stallRefreshAllowed(
+            "gpt", "not a url"))
+        // 354r2 GPT B1: null baseline at count 0 is
+        // unconditionally uncertain, never resend.
+        val nullZero = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 0, beforeStreamGenerate = null)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN, nullZero)
+        assertFalse(GeminiConfirmPolicy.mayResend(nullZero))
+        // 354r2 Claude B1: counter regression (document
+        // replaced) is uncertain, never resend.
+        val regressed = GeminiConfirmPolicy.decide(
+            beforeUsers = 1, users = 1, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            streamGenerate = 0, beforeStreamGenerate = 5)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            regressed)
+        assertFalse(GeminiConfirmPolicy.mayResend(regressed))
+        // 354r2 probe liveness + POST/prepare split in
+        // generated scripts; confirm carries hook fields.
+        assertTrue(gpt.contains("hook: window.fetch"))
+        assertTrue(gpt.contains("__wcWrapped"))
+        assertTrue(gpt.contains("xhrNative"))
+        assertTrue(gpt.contains("m === 'POST'"))
+        assertTrue(gpt.contains("convPrepareBytes"))
+        assertTrue(gem.contains("hook: wcNetDiag().hook"))
+        assertTrue(gem.contains("xhr: wcNetDiag().xhr"))
+        // 354r3 pure counters + tightened conv endpoint.
+        assertTrue(gpt.contains("n.fetchTotal++"))
+        assertTrue(gpt.contains("n.xhrOpenTotal++"))
+        assertTrue(gpt.contains(
+            "XMLHttpRequest.prototype.open = wo"))
+        assertTrue(gpt.contains(
+            "fetchTotal: wcNet.fetchTotal"))
+        assertTrue(gpt.contains(
+            "xhrOpenTotal: wcNet.xhrOpenTotal"))
+        assertTrue(gem.contains(
+            "fetchTotal: wcNet.fetchTotal"))
+        assertTrue(gem.contains(
+            "xhrOpenTotal: wcNet.xhrOpenTotal"))
+        assertTrue(gpt.contains(
+            "backend-api\\/conversation(\\?|$)"))
+        assertFalse(gpt.contains("isConvPost"))
+        // 354 GPT B2: probe is request counting only;
+        // never clone/read the response body.
+        for (script in listOf(gpt, gem,
+            SiteSeatScripts.scriptSet("gemini").extract)) {
+            assertFalse(script.contains(".clone("))
+            assertFalse(script.contains("getReader"))
+        }
+        // 354r2 signature strips srOnly, keeps the rest;
+        // sortedJson is insertion-order stable.
+        assertEquals(
+            WebSeatAskPolicy.progressSignature(
+                rows = 0, users = 1,
+                anchors = "{\"srOnly\":5,\"turns\":1}",
+                candidateLengths = emptyList(),
+                convBytes = 10, convHeaders = 1),
+            WebSeatAskPolicy.progressSignature(
+                rows = 0, users = 1,
+                anchors = "{\"srOnly\":9,\"turns\":1}",
+                candidateLengths = emptyList(),
+                convBytes = 10, convHeaders = 1))
+        assertTrue(
+            WebSeatAskPolicy.signatureAnchors(
+                "{\"srOnly\":5,\"turns\":1}")
+                .contains("turns"))
+        assertFalse(
+            WebSeatAskPolicy.signatureAnchors(
+                "{\"srOnly\":5,\"turns\":1}")
+                .contains("srOnly"))
+        assertEquals(
+            WebSeatAskPolicy.sortedJson(
+                org.json.JSONObject(
+                    "{\"b\":1,\"a\":{\"d\":4,\"c\":3}}")),
+            WebSeatAskPolicy.sortedJson(
+                org.json.JSONObject(
+                    "{\"a\":{\"c\":3,\"d\":4},\"b\":1}")))
+        // 354r2 stall gate as an engine-loop sequence:
+        // refresh once, second stall terminal; changed
+        // URL terminal; failed navigation terminal.
+        val gate = WebSeatAskPolicy.StallRefreshGate()
+        gate.observe("gpt", "https://chatgpt.com/c/abc")
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .REFRESH_ONCE,
+            gate.onStalled(
+                "gpt", "https://chatgpt.com/c/abc"))
+        assertTrue(gate.refreshed)
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            gate.onStalled(
+                "gpt", "https://chatgpt.com/c/abc"))
+        val changed = WebSeatAskPolicy.StallRefreshGate()
+        changed.observe("gpt", "https://chatgpt.com/c/abc")
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            changed.onStalled(
+                "gpt", "https://chatgpt.com/c/other"))
+        assertFalse(changed.refreshed)
+        val navFailed = WebSeatAskPolicy.StallRefreshGate()
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .REFRESH_ONCE,
+            navFailed.onStalled(
+                "gemini",
+                "https://gemini.google.com/app/abc"))
+        navFailed.markNavigationFailed()
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            navFailed.onStalled(
+                "gemini",
+                "https://gemini.google.com/app/abc"))
+        val invalid = WebSeatAskPolicy.StallRefreshGate()
+        assertEquals(
+            WebSeatAskPolicy.StallRefreshGate.Action
+                .TERMINAL_UNKNOWN,
+            invalid.onStalled("gpt", "https://chatgpt.com/"))
+    }
+    @Test
     fun claudeInsertTemplatePlaceholderIsBareNotQuoted() {
         // 334 device: template built via insert(placeholder)
         // quoted it; substitution then produced ""question"",

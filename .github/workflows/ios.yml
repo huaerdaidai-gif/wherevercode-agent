@@ -725,7 +725,9 @@ jobs:
   package-ipa:
     name: iOS Package Unsigned IPA
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # 354 B1: never package/upload an IPA from an unmerged
+    # branch, workflow_dispatch included; main/tags only.
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:

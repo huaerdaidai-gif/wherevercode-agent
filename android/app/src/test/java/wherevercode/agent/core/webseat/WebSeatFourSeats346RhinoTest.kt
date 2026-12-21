@@ -554,8 +554,12 @@ class WebSeatFourSeats346RhinoTest {
             empty: Boolean = false,
             attempt: Int = 1,
         ) = WebSeatAskPolicy.geminiConfirmRetry(
-            provider, confirmed, present, empty, attempt)
-        // Draft provably unsent: both retries allowed.
+            provider, confirmed, present, empty, attempt,
+            reliableUnsentEvidence = true)
+        // 354 B5: without reliable unsent evidence the
+        // legacy gate is fail-closed (production default).
+        assertFalse(WebSeatAskPolicy.geminiConfirmRetry(
+            "gemini", false, true, false, 1))
         assertTrue(retry(attempt = 1))
         assertTrue(retry(attempt = 2))
         // Exhausted / not started.
@@ -838,9 +842,20 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(
             GeminiConfirmPolicy.State.SENT_UNCERTAIN,
             decide(generating = true, exhausted = true))
-        // Exhausted + draft present + no growth = failed,
-        // the only resendable state.
-        val failed = decide(exhausted = true)
+        // 354r3: exhausted + draft present + no growth is
+        // uncertain without reliable unsent evidence
+        // (hook-invisible send cannot be excluded); only
+        // reliable evidence yields the resendable state.
+        val noEvidence = decide(exhausted = true)
+        assertEquals(
+            GeminiConfirmPolicy.State.SENT_UNCERTAIN,
+            noEvidence)
+        assertFalse(GeminiConfirmPolicy.mayResend(noEvidence))
+        val failed = GeminiConfirmPolicy.decide(
+            beforeUsers = 0, users = 0, userMatch = false,
+            generating = false, composerPresent = true,
+            composerEmptyNorm = false, pollsExhausted = true,
+            reliableUnsentEvidence = true)
         assertEquals(
             GeminiConfirmPolicy.State.SUBMIT_FAILED, failed)
         assertTrue(GeminiConfirmPolicy.mayResend(failed))
@@ -862,7 +877,8 @@ class WebSeatFourSeats346RhinoTest {
             providerId = "gemini", confirmed = false,
             composerPresent = true, composerEmpty = false,
             attempt = 1, users = users, beforeUsers = 0,
-            userMatch = match, generating = generating)
+            userMatch = match, generating = generating,
+            reliableUnsentEvidence = true)
         assertTrue(retry())
         assertFalse(retry(users = 1))
         assertFalse(retry(match = true))
@@ -1124,6 +1140,10 @@ class WebSeatFourSeats346RhinoTest {
                 List(11) { confirmSnap() } + listOf(null))
             val outcome = runGeminiConfirmLoop(
                 beforeUsers = 0,
+                // 354r3 loop mechanics under reliable
+                // unsent evidence; production default
+                // false never resends.
+                reliableUnsentEvidence = true,
                 evalConfirm = host.evalConfirm,
                 resend = host.resend,
                 sleep = { },
@@ -1142,6 +1162,10 @@ class WebSeatFourSeats346RhinoTest {
                 List(12) { confirmSnap() } + listOf(null))
             val outcome2 = runGeminiConfirmLoop(
                 beforeUsers = 0,
+                // 354r3 loop mechanics under reliable
+                // unsent evidence; production default
+                // false never resends.
+                reliableUnsentEvidence = true,
                 evalConfirm = host2.evalConfirm,
                 resend = host2.resend,
                 sleep = { },
@@ -1161,6 +1185,7 @@ class WebSeatFourSeats346RhinoTest {
             List(24) { confirmSnap(empty = true) })
         val outcome = runGeminiConfirmLoop(
             beforeUsers = 0,
+            reliableUnsentEvidence = true,
             evalConfirm = host.evalConfirm,
             resend = host.resend,
             sleep = { },
@@ -1181,6 +1206,7 @@ class WebSeatFourSeats346RhinoTest {
                 listOf(confirmSnap(generating = true)))
         val outcome = runGeminiConfirmLoop(
             beforeUsers = 0,
+            reliableUnsentEvidence = true,
             evalConfirm = host.evalConfirm,
             resend = host.resend,
             sleep = { },
@@ -1199,6 +1225,7 @@ class WebSeatFourSeats346RhinoTest {
                 listOf(confirmSnap(users = 1)))
         val outcome2 = runGeminiConfirmLoop(
             beforeUsers = 0,
+            reliableUnsentEvidence = true,
             evalConfirm = host2.evalConfirm,
             resend = host2.resend,
             sleep = { },
@@ -1219,6 +1246,7 @@ class WebSeatFourSeats346RhinoTest {
                 List(12) { confirmSnap() })
         val outcome = runGeminiConfirmLoop(
             beforeUsers = 0,
+            reliableUnsentEvidence = true,
             evalConfirm = host.evalConfirm,
             resend = host.resend,
             sleep = { },
@@ -1241,6 +1269,10 @@ class WebSeatFourSeats346RhinoTest {
                         empty = true, users = 1, match = true)))
             val outcome = runGeminiConfirmLoop(
                 beforeUsers = 0,
+                // 354r3 loop mechanics under reliable
+                // unsent evidence; production default
+                // false never resends.
+                reliableUnsentEvidence = true,
                 evalConfirm = host.evalConfirm,
                 resend = host.resend,
                 sleep = { },
@@ -1263,6 +1295,7 @@ class WebSeatFourSeats346RhinoTest {
                 List(12) { null })
         val outcome = runGeminiConfirmLoop(
             beforeUsers = 0,
+            reliableUnsentEvidence = true,
             evalConfirm = host.evalConfirm,
             resend = host.resend,
             sleep = { },
