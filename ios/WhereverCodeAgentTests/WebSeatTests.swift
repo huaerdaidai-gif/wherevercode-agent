@@ -3669,7 +3669,6 @@ final class WebSeatTests: XCTestCase {
         }
     }
 
-    @MainActor
     /// 359 GPT: health-gate composer is DOM evidence
     /// (enabled, no explicit hidden mark); a CSS-hidden
     /// (computed) ancestor only drops visComposer, it
@@ -3991,6 +3990,7 @@ final class WebSeatTests: XCTestCase {
                        "\(probe)")
     }
 
+    @MainActor
     private func loadedWebView(_ html: String) async throws -> WKWebView {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         try await load(html, into: web)

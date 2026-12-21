@@ -33,7 +33,7 @@ class WebSeatDoubaoConfirm359RhinoTest {
               {'class': 'ProseMirror', 'contenteditable': 'true',
                'data-placeholder': '发消息或按住说话'},
               ['359口令测试']);
-            var btn = el('button', {'aria-label': '发送'}, []);
+            var btn = el('button', {'class': 'bg-dbx-fill-highlight', 'aria-label': '发送'}, []);
             btn.onClick = function () { $onSendJs };
             var kids = [mkRow('旧回复'), ce, btn];
             ${if (stopBefore) "kids.push(mkStop());" else ""}
