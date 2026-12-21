@@ -473,7 +473,37 @@ class WebSeatSession(
         // the default and are never judged by it.
         val limitPage: Boolean = false,
         val readyState: String = "",
-    )
+        // 357 Claude rejection counts (other drivers
+        // leave -1; never judged, diag only).
+        val edsCount: Int = -1,
+        val usableCount: Int = -1,
+        val rejAriaDisabled: Int = -1,
+        val rejInert: Int = -1,
+        val rejAriaHidden: Int = -1,
+        val rejHidden: Int = -1,
+        val rejInlineDisplay: Int = -1,
+        val rejInlineVisibility: Int = -1,
+        val rejComputedDisplay: Int = -1,
+        val rejComputedVisibility: Int = -1,
+    ) {
+        /** 357 HEALTH counts (shared by both HEALTH
+         * emitters so the keys never drift). */
+        fun claudeRejCounts(): Map<String, Int> = mapOf(
+            "claude_eds" to edsCount,
+            "claude_usable" to usableCount,
+            "claude_rej_aria_disabled" to rejAriaDisabled,
+            "claude_rej_inert" to rejInert,
+            "claude_rej_aria_hidden" to rejAriaHidden,
+            "claude_rej_hidden" to rejHidden,
+            "claude_rej_inline_display" to rejInlineDisplay,
+            "claude_rej_inline_visibility" to
+                rejInlineVisibility,
+            "claude_rej_computed_display" to
+                rejComputedDisplay,
+            "claude_rej_computed_visibility" to
+                rejComputedVisibility,
+        )
+    }
 
     /**
      * Screen-off keep-alive wake (Funk 2026-12-19: only Gemini
@@ -1441,7 +1471,13 @@ class WebSeatSession(
                         "quill_reachable" to
                             if (ins.optBoolean("quill_reachable", false)) 1 else 0,
                         "quill_len" to ins.optInt("quill_len", -1),
-                    )
+                    ) + WebSeatDiagPolicy
+                        .GEMINI_DIAG_COUNT_KEYS
+                        .mapNotNull { key ->
+                            ins.optJSONObject("geminiDiag")
+                                ?.takeIf { it.has(key) }
+                                ?.let { key to it.optInt(key, -1) }
+                        }.toMap()
                 } else {
                     mapOf(
                         "typed_chars" to ins.optInt("typed", 0),
@@ -1948,6 +1984,22 @@ class WebSeatSession(
                 limitPage =
                     obj.optBoolean("limitPage", false),
                 readyState = obj.optString("readyState", ""),
+                edsCount = obj.optInt("edsCount", -1),
+                usableCount = obj.optInt("usableCount", -1),
+                rejAriaDisabled =
+                    obj.optInt("rejAriaDisabled", -1),
+                rejInert = obj.optInt("rejInert", -1),
+                rejAriaHidden =
+                    obj.optInt("rejAriaHidden", -1),
+                rejHidden = obj.optInt("rejHidden", -1),
+                rejInlineDisplay =
+                    obj.optInt("rejInlineDisplay", -1),
+                rejInlineVisibility =
+                    obj.optInt("rejInlineVisibility", -1),
+                rejComputedDisplay =
+                    obj.optInt("rejComputedDisplay", -1),
+                rejComputedVisibility =
+                    obj.optInt("rejComputedVisibility", -1),
             )
         }
 
@@ -2128,7 +2180,7 @@ class WebSeatEngine(
                 "login_reason" to session.lastLoginReasonCode,
                 "inner_w" to (st?.innerWidth ?: -1),
                 "inner_h" to (st?.innerHeight ?: -1),
-            ),
+            ) + (st?.claudeRejCounts() ?: emptyMap()),
         )
     }
 
@@ -3822,7 +3874,8 @@ class WebSeatEngine(
                     "healthy_snapshot" to
                         if (loggedInSeats.contains(seat.seatId)) 1 else 0,
                     "healthy_source_snapshot" to 1,
-                ) + session.geometryDiagCounts(),
+                ) + (st?.claudeRejCounts() ?: emptyMap()) +
+                    session.geometryDiagCounts(),
             )
         }
         if (health != WebSeatSession.Health.OK) {

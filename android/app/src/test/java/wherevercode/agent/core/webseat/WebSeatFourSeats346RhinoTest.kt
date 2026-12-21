@@ -683,6 +683,105 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(0, doubao.getInt("clicks"))
     }
 
+    // 357 diag only: Claude rejection counts per reason
+    // (overlap counted under each) + Gemini button
+    // inventory/visibility/rAF. Mirror iOS
+    // testDiag357ClaudeRejAndGeminiButtons.
+    @Test
+    fun diag357ClaudeRejAndGeminiButtons() {
+        val claude = inner(run(
+            """
+            function ed(attrs) {
+              attrs = attrs || {};
+              attrs['contenteditable'] = 'true';
+              return el('div', attrs, []);
+            }
+            var eAd = ed({'aria-disabled': 'true'});
+            var eInert = ed({});
+            var wInert = el('div', {'inert': ''}, [eInert]);
+            var eAh = ed({});
+            var wAh = el('div', {'aria-hidden': 'true'}, [eAh]);
+            var eHid = ed({'hidden': ''});
+            var eId = ed({}); eId.style = {display: 'none'};
+            var eIv = ed({});
+            eIv.style = {visibility: 'collapse'};
+            var eCd = ed({});
+            eCd.__computed = {display: 'none',
+              visibility: 'visible'};
+            var eCv = ed({});
+            eCv.__computed = {display: 'block',
+              visibility: 'hidden'};
+            var eBoth = ed({'aria-disabled': 'true'});
+            eBoth.__computed = {display: 'none',
+              visibility: 'visible'};
+            document.body = el('body', {},
+              [eAd, wInert, wAh, eHid, eId, eIv, eCd, eCv,
+               eBoth]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(claude.getBoolean("composer"))
+        assertEquals(9, claude.getInt("edsCount"))
+        assertEquals(0, claude.getInt("usableCount"))
+        assertEquals(2, claude.getInt("rejAriaDisabled"))
+        assertEquals(1, claude.getInt("rejInert"))
+        assertEquals(1, claude.getInt("rejAriaHidden"))
+        assertEquals(1, claude.getInt("rejHidden"))
+        assertEquals(1, claude.getInt("rejInlineDisplay"))
+        assertEquals(1, claude.getInt("rejInlineVisibility"))
+        assertEquals(2, claude.getInt("rejComputedDisplay"))
+        assertEquals(1, claude.getInt("rejComputedVisibility"))
+        val parsed = WebSeatSession.parseProbe(claude.toString())
+        assertEquals(2, parsed?.rejComputedDisplay)
+        assertEquals(
+            2, parsed?.claudeRejCounts()
+                ?.get("claude_rej_computed_display"))
+
+        val gem = run(
+            """
+            var requestAnimationFrame = function (cb) { cb(); };
+            document.visibilityState = 'hidden';
+            document.hidden = true;
+            var ce = el('div',
+              {'class': 'ql-editor',
+               'contenteditable': 'true'}, ['草稿']);
+            var host = el('rich-textarea', {}, [ce]);
+            var send = el('button',
+              {'aria-label': 'Send message'}, []);
+            var mic = el('button',
+              {'aria-label': 'Use microphone'}, []);
+            var dis = el('button', {'type': 'submit'}, []);
+            dis.disabled = true;
+            var hid = el('button', {'hidden': ''}, []);
+            var comp = el('button', {}, []);
+            comp.__computed = {display: 'none',
+              visibility: 'visible'};
+            document.body = el('body', {},
+              [host, send, mic, dis, hid, comp]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, rafAfter: " +
+                "(window.__wcRaf || {}).count || 0})",
+        )
+        val diag = inner(gem)
+        assertEquals("clicked", diag.getString("r"))
+        assertEquals(5, diag.getInt("btn_total"))
+        assertEquals(1, diag.getInt("btn_send_label"))
+        assertEquals(1, diag.getInt("btn_mic_label"))
+        assertEquals(1, diag.getInt("btn_disabled"))
+        assertEquals(1, diag.getInt("btn_hidden"))
+        assertEquals(1, diag.getInt("btn_computed_hidden"))
+        assertEquals(1, diag.getInt("btn_submit"))
+        assertEquals(2, diag.getInt("visibility_state"))
+        assertEquals(1, diag.getInt("doc_hidden"))
+        assertEquals(0, diag.getInt("raf_count"))
+        assertEquals(1, gem.getInt("rafAfter"))
+        val counts = WebSeatDiagPolicy.parseSendResult(
+            diag.toString()).second
+        assertEquals(5, counts["btn_total"])
+        assertEquals(2, counts["visibility_state"])
+    }
+
     @Test
     fun geminiOnlyHiddenSendNeverForceClicked() {
         // 355r G1 negative: only hidden buttons exist ->

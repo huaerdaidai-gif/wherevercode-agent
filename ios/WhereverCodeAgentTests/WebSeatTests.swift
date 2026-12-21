@@ -2983,6 +2983,92 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(dSend["clicks"] as? Int, 0)
     }
 
+    /// 357 diag only: Claude rejection counts per reason
+    /// (overlap under each) + Gemini button inventory /
+    /// visibilityState / rAF. Mirror Android
+    /// diag357ClaudeRejAndGeminiButtons.
+    @MainActor
+    func testDiag357ClaudeRejAndGeminiButtons()
+        async throws {
+        let style = "<style>.css-gone{display:none}"
+            + ".css-invis{visibility:hidden}</style>"
+        let eds = "<div contenteditable='true'"
+            + " aria-disabled='true'></div>"
+            + "<div inert><div contenteditable='true'>"
+            + "</div></div>"
+            + "<div aria-hidden='true'>"
+            + "<div contenteditable='true'></div></div>"
+            + "<div contenteditable='true' hidden></div>"
+            + "<div contenteditable='true'"
+            + " style='display:none'></div>"
+            + "<div contenteditable='true'"
+            + " style='visibility:collapse'></div>"
+            + "<div contenteditable='true'"
+            + " class='css-gone'></div>"
+            + "<div contenteditable='true'"
+            + " class='css-invis'></div>"
+            + "<div contenteditable='true'"
+            + " aria-disabled='true' class='css-gone'></div>"
+        let web = try await loadedWebView(
+            "<html><head>" + style + "</head><body>"
+                + eds + "</body></html>")
+        let probe = try await evalJSON(
+            web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["edsCount"] as? Int, 9)
+        XCTAssertEqual(probe["usableCount"] as? Int, 0)
+        XCTAssertEqual(probe["rejAriaDisabled"] as? Int, 2)
+        XCTAssertEqual(probe["rejInert"] as? Int, 1)
+        XCTAssertEqual(probe["rejAriaHidden"] as? Int, 1)
+        XCTAssertEqual(probe["rejHidden"] as? Int, 1)
+        XCTAssertEqual(probe["rejInlineDisplay"] as? Int, 1)
+        XCTAssertEqual(
+            probe["rejInlineVisibility"] as? Int, 1)
+        XCTAssertEqual(
+            probe["rejComputedDisplay"] as? Int, 2)
+        XCTAssertEqual(
+            probe["rejComputedVisibility"] as? Int, 1)
+
+        let gemini = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        try await load(
+            "<html><head>" + style + "</head><body>"
+                + "<rich-textarea><div class='ql-editor'"
+                + " contenteditable='true'>draft</div>"
+                + "</rich-textarea>"
+                + "<button aria-label='Send message'>"
+                + "</button>"
+                + "<button aria-label='Use microphone'>"
+                + "</button>"
+                + "<button type='submit' disabled></button>"
+                + "<button hidden></button>"
+                + "<button class='css-gone'></button>"
+                + "</body></html>",
+            into: web)
+        let sendRaw = try await web.evaluateJavaScript(
+            gemini.send) as? String ?? ""
+        let sendData = Data(sendRaw.utf8)
+        let send = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: sendData)
+                as? [String: Any])
+        XCTAssertEqual(send["r"] as? String, "clicked",
+                       "\(send)")
+        XCTAssertEqual(send["btn_total"] as? Int, 5)
+        XCTAssertEqual(send["btn_send_label"] as? Int, 1)
+        XCTAssertEqual(send["btn_mic_label"] as? Int, 1)
+        XCTAssertEqual(send["btn_disabled"] as? Int, 1)
+        XCTAssertEqual(send["btn_hidden"] as? Int, 1)
+        XCTAssertEqual(
+            send["btn_computed_hidden"] as? Int, 1)
+        XCTAssertEqual(send["btn_submit"] as? Int, 1)
+        XCTAssertNotNil(send["visibility_state"] as? Int)
+        XCTAssertNotNil(send["raf_count"] as? Int)
+        let counts = WebSeatDiagPolicy
+            .parseSendResult(sendRaw).counts
+        XCTAssertEqual(counts["btn_total"], 5)
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor

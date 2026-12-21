@@ -1082,6 +1082,18 @@ object WebSeatDiagPolicy {
      * object ({r, quill_reachable_before/after, set_text_called,
      * set_text_ok}); every other seat and older driver packages
      * return the plain result string. Returns result + counts. */
+    /** 357 Gemini diag count keys (mirror iOS). */
+    val GEMINI_DIAG_COUNT_KEYS: List<String> = listOf(
+        "btn_total", "role_btn_total", "btn_enabled",
+        "btn_disabled", "btn_aria_disabled",
+        "btn_send_label", "btn_mic_label", "btn_hidden",
+        "btn_aria_hidden", "btn_inert",
+        "btn_inline_hidden", "btn_computed_hidden",
+        "btn_submit", "visibility_state", "doc_hidden",
+        "doc_focus", "raf_count", "raf_pending",
+        "raf_age_ms",
+    )
+
     fun parseSendResult(raw: String?): Pair<String?, Map<String, Int>> {
         if (raw.isNullOrBlank()) return null to emptyMap()
         if (!raw.startsWith("{")) return raw to emptyMap()
@@ -1090,7 +1102,7 @@ object WebSeatDiagPolicy {
         } catch (e: Exception) {
             return raw to emptyMap()
         }
-        val counts = mapOf(
+        val counts = mutableMapOf(
             "quill_reachable_before" to
                 if (obj.optBoolean("quill_reachable_before", false)) 1 else 0,
             "quill_reachable_after" to
@@ -1100,6 +1112,12 @@ object WebSeatDiagPolicy {
             "set_text_ok" to
                 if (obj.optBoolean("set_text_ok", false)) 1 else 0,
         )
+        // 357 Gemini button inventory + visibility/rAF
+        // (counts only; absent on older returns -> omitted,
+        // never invented as zero).
+        for (key in GEMINI_DIAG_COUNT_KEYS) {
+            if (obj.has(key)) counts[key] = obj.optInt(key, -1)
+        }
         return obj.optString("r", "").ifBlank { null } to counts
     }
 }
@@ -1445,14 +1463,34 @@ object ClaudeSeatScripts {
      * Zero-size usable composers still pick (screen-off),
      * they just score below any sized one. Returns the pick
      * plus raw eds count and usable-geometry count. */
+    // 357: rejection counts per reason (each editor counted
+    // under every reason that rejects it, so overlap is
+    // visible); usable semantics unchanged from 356r.
+    // Counts only, no text. Mirror iOS pickJS.
     const val PICK_JS: String =
         """const wcClaudePick = () => { """ +
             """const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
+            """const rej = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; """ +
             """const usable = eds.filter(e => { """ +
-            """if (e.getAttribute('aria-disabled') === 'true') return false; """ +
-            """if (e.closest && e.closest('[inert],[aria-hidden="true"],[hidden]')) return false; """ +
-            """var n = e; while (n) { if ((n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } """ +
-            """return true; }); """ +
+            """var bad = false; """ +
+            """if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; bad = true; } """ +
+            """var n = e; while (n) { """ +
+            """if (n.hasAttribute && n.hasAttribute('inert')) { rej.inert++; bad = true; break; } n = n.parentElement; } """ +
+            """n = e; while (n) { """ +
+            """if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; bad = true; break; } n = n.parentElement; } """ +
+            """n = e; while (n) { """ +
+            """if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; bad = true; break; } n = n.parentElement; } """ +
+            """n = e; while (n) { """ +
+            """if (n.style && n.style.display === 'none') { rej.inlineDisplay++; bad = true; break; } n = n.parentElement; } """ +
+            """n = e; while (n) { """ +
+            """if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; bad = true; break; } n = n.parentElement; } """ +
+            """n = e; while (n) { """ +
+            """var cs1 = null; try { cs1 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} """ +
+            """if (cs1 && cs1.display === 'none') { rej.computedDisplay++; bad = true; break; } n = n.parentElement; } """ +
+            """n = e; while (n) { """ +
+            """var cs2 = null; try { cs2 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} """ +
+            """if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { rej.computedVisibility++; bad = true; break; } n = n.parentElement; } """ +
+            """return !bad; }); """ +
             """const scored = usable.map((e, i) => { """ +
             """const label = (e.getAttribute('aria-label') || '').toLowerCase(); """ +
             """const score = """ +
@@ -1461,7 +1499,7 @@ object ClaudeSeatScripts {
             """return {e: e, score: score, i: i}; }); """ +
             """scored.sort((a, b) => (b.score - a.score) || (a.i - b.i)); """ +
             """return {ce: scored.length ? scored[0].e : null, eds: eds.length, """ +
-            """vis: usable.length}; }; """
+            """vis: usable.length, rej: rej}; }; """
 
     const val PROBE: String =
         """(() => { """ + PICK_JS +
@@ -1478,7 +1516,7 @@ object ClaudeSeatScripts {
             """const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; """ +
             """const limitPage = /\/(settings\/usage|upgrade)(\/|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.textContent || e.innerText || '')); """ +
             """const composerEnabled = !!pick.ce && pick.ce.getAttribute('aria-disabled') !== 'true'; """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: pick.eds, usableCount: pick.vis, rejAriaDisabled: pick.rej.ariaDisabled, rejInert: pick.rej.inert, rejAriaHidden: pick.rej.ariaHidden, rejHidden: pick.rej.hidden, rejInlineDisplay: pick.rej.inlineDisplay, rejInlineVisibility: pick.rej.inlineVisibility, rejComputedDisplay: pick.rej.computedDisplay, rejComputedVisibility: pick.rej.computedVisibility}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -3482,7 +3520,39 @@ object SiteSeatScripts {
                 "try { quill.setText(draft + '\\n', 'user'); " +
                 "diag.set_text_ok = true; } catch (e) {} } " +
                 "diag.quill_reachable_after = !!wcFindQuill(ce); " +
-                "return diag; }; "
+                "return diag; }; " +
+                // 357 Gemini-only diag: button inventory
+                // (counts by state/label class/hidden chain),
+                // visibilityState code and one-shot rAF
+                // liveness. Snapshot reads the previous
+                // kick's pending/count, then kicks once
+                // (never recursive; 354 removed the loop).
+                "const wcGeminiBtnDiag = () => { try { " +
+                "const btns = Array.from(document.querySelectorAll('button')); " +
+                "const chain = (e, pred) => { var n = e; while (n) { if (pred(n)) return true; n = n.parentElement; } return false; }; " +
+                "const cnt = f => btns.filter(f).length; " +
+                "const label = e => (e.getAttribute && e.getAttribute('aria-label')) || ''; " +
+                "const raf = window.__wcRaf || {count: 0, pending: 0, last: 0}; " +
+                "const out = {btn_total: btns.length, " +
+                "role_btn_total: document.querySelectorAll('[role=\"button\"]').length, " +
+                "btn_enabled: cnt(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true'), " +
+                "btn_disabled: cnt(e => !!e.disabled), " +
+                "btn_aria_disabled: cnt(e => e.getAttribute('aria-disabled') === 'true'), " +
+                "btn_send_label: cnt(e => /send|发送/i.test(label(e))), " +
+                "btn_mic_label: cnt(e => /mic|microphone|语音|麦克风/i.test(label(e))), " +
+                "btn_hidden: cnt(e => chain(e, n => !!(n.hasAttribute && n.hasAttribute('hidden')))), " +
+                "btn_aria_hidden: cnt(e => chain(e, n => !!(n.getAttribute && n.getAttribute('aria-hidden') === 'true'))), " +
+                "btn_inert: cnt(e => chain(e, n => !!(n.hasAttribute && n.hasAttribute('inert')))), " +
+                "btn_inline_hidden: cnt(e => chain(e, n => !!(n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')))), " +
+                "btn_computed_hidden: cnt(e => chain(e, n => { try { var cs = window.getComputedStyle ? window.getComputedStyle(n) : null; return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })), " +
+                "btn_submit: cnt(e => ((e.getAttribute('type') || '').toLowerCase() === 'submit')), " +
+                "visibility_state: document.visibilityState === 'visible' ? 1 : document.visibilityState === 'hidden' ? 2 : document.visibilityState === 'prerender' ? 3 : 0, " +
+                "doc_hidden: document.hidden ? 1 : 0, " +
+                "doc_focus: document.hasFocus && document.hasFocus() ? 1 : 0, " +
+                "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, " +
+                "raf_age_ms: raf.last ? Math.max(0, Math.round(Date.now() - raf.last)) : -1}; " +
+                "if (!raf.pending && typeof requestAnimationFrame === 'function') { raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } " +
+                "return out; } catch (e) { return {btn_total: -1}; } }; "
         } else {
             ""
         }
@@ -3538,7 +3608,7 @@ object SiteSeatScripts {
             const btn = wcSendBtn();
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
             const ok = exact() && editorOk;
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, ${riskInsertField}diag: wcDiag()});
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, ${riskInsertField}geminiDiag: ${if (spec.gemini) "wcGeminiBtnDiag()" else "null"}, diag: wcDiag()});
           })()""".replace("\n", " ")
         // Gemini-only send (346 screen-off): the draft may sit
         // in a zero-size composer with Quill's model out of
@@ -3556,7 +3626,7 @@ object SiteSeatScripts {
                 "if (host) { try { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} } } " +
                 "const b = wcSendBtn(); var r = 'no-send-btn'; " +
                 "if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } " +
-                "diag.r = r; return JSON.stringify(diag); })()"
+                "Object.assign(diag, wcGeminiBtnDiag()); diag.r = r; return JSON.stringify(diag); })()"
         } else if (spec.riskCircuit) {
             // 355 GPT: risk banner/latch -> clear draft, no
             // click, explicit refusal (engine retries then
@@ -3572,13 +3642,13 @@ object SiteSeatScripts {
         // the previous single-keydown text.
         val enter = if (spec.gemini) {
             "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
-                "if (!ce) return JSON.stringify({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}); " +
+                "if (!ce) return JSON.stringify(Object.assign({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}, wcGeminiBtnDiag())); " +
                 "const diag = wcGeminiResync(ce); ce.focus(); " +
                 "['keydown', 'keypress', 'keyup'].forEach(function (t) { " +
                 "var ev = new KeyboardEvent(t, {key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}); " +
                 "try { Object.defineProperty(ev, 'keyCode', {value: 13}); } catch (e) {} " +
                 "try { Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} " +
-                "ce.dispatchEvent(ev); }); diag.r = 'enter'; return JSON.stringify(diag); })()"
+                "ce.dispatchEvent(ev); }); Object.assign(diag, wcGeminiBtnDiag()); diag.r = 'enter'; return JSON.stringify(diag); })()"
         } else if (spec.riskCircuit) {
             // 355 GPT: Enter fallback is also circuit-broken.
             "(() => { $pre if (wcRiskCheck()) { const wcRiskCe = wcComposer() || wcAnyComposer(); if (wcRiskCe) wcClearDraft(wcRiskCe); return 'risk-circuit'; } const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
