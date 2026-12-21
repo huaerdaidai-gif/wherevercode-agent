@@ -1540,7 +1540,8 @@ final class WebSeatTests: XCTestCase {
 
     /// 344 GPT opt-in in a real DOM: zero-size stop plus the
     /// sr generating status count as generating with no
-    /// assistant row yet; Grok negative guard stays false/20.
+    /// assistant row yet; 356 Grok zero-size stop also
+    /// counts (DOM-only), emptyPolls stays 20.
     @MainActor
     func testGptGeneratingOptInRealDOMAndGrokNegative() async throws {
         let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
@@ -1563,13 +1564,13 @@ final class WebSeatTests: XCTestCase {
             + "style='width:0;height:0;padding:0;border:0'></button>"
             + "</body></html>", into: web)
         ex = try await evalJSON(web, grok.extract)
-        XCTAssertEqual(ex["stop"] as? Bool, false, "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
         XCTAssertEqual(ex["emptyPolls"] as? Int, 20, "\(ex)")
     }
 
 
     /// 346 screen-off: Doubao/Gemini send+confirm accept
-    /// zero-size controls; Grok negative keeps visible-only.
+    /// zero-size controls; 356 Grok zero-size also works.
     /// Gemini send resyncs Quill + host change; Enter is the
     /// keydown/keypress/keyup triple with keyCode 13.
     @MainActor
@@ -1670,7 +1671,7 @@ final class WebSeatTests: XCTestCase {
         raw = try await web.evaluateJavaScript("window.__sent") as? String
         XCTAssertEqual(raw, "gem")
 
-        // Grok negative: zero-size send/composer stay invisible.
+        // 356: Grok zero-size send/composer count (DOM-only).
         try await load(
             "<html><body>"
             + "<div class='ProseMirror' contenteditable='true' "
@@ -1679,9 +1680,9 @@ final class WebSeatTests: XCTestCase {
             + "style='width:0;height:0;padding:0;border:0'></button>"
             + "</body></html>", into: web)
         cf = try await evalJSON(web, grok.confirm)
-        XCTAssertEqual(cf["composerPresent"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["composerPresent"] as? Bool, true, "\(cf)")
         raw = try await web.evaluateJavaScript(grok.send) as? String
-        XCTAssertEqual(raw, "no-send-btn")
+        XCTAssertEqual(raw, "clicked")
     }
 
     /// GPT reverted to the 345 shape (347 widening broke
