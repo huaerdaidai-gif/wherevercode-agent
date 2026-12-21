@@ -1008,6 +1008,13 @@ class WebSeatGateTest {
         assertTrue(gpt.contains(
             "backend-api\\/conversation(\\?|$)"))
         assertFalse(gpt.contains("isConvPost"))
+        // 354 GPT B2: probe is request counting only;
+        // never clone/read the response body.
+        for (script in listOf(gpt, gem,
+            SiteSeatScripts.scriptSet("gemini").extract)) {
+            assertFalse(script.contains(".clone("))
+            assertFalse(script.contains("getReader"))
+        }
         // 354r2 signature strips srOnly, keeps the rest;
         // sortedJson is insertion-order stable.
         assertEquals(

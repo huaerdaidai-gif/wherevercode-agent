@@ -245,7 +245,10 @@ jobs:
   package-apk:
     name: Android Package APKs
     needs: [gate]
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # 354 B1: never package/upload APKs from an unmerged
+    # branch, workflow_dispatch included; main/tags only
+    # (mirrors ios.yml package-ipa).
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -286,7 +289,10 @@ jobs:
   emulator-capture:
     name: Android Emulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    # 354 B1: never package/upload APKs from an unmerged
+    # branch, workflow_dispatch included; main/tags only
+    # (mirrors ios.yml package-ipa).
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

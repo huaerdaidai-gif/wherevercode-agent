@@ -3440,6 +3440,14 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(gem.confirm.contains(
             "xhrOpenTotal: wcNet.xhrOpenTotal"))
         XCTAssertFalse(gpt.extract.contains("isConvPost"))
+        // 354 GPT B2: probe is request counting only;
+        // never clone/read the response body.
+        for script in [gpt.extract, gem.confirm,
+                       SiteSeatScripts.scriptSet("gemini")
+                           .extract] {
+            XCTAssertFalse(script.contains(".clone("))
+            XCTAssertFalse(script.contains("getReader"))
+        }
         // 354r2 signature strips srOnly; sortedJson stable.
         XCTAssertEqual(
             WebSeatAskPolicy.progressSignature(
