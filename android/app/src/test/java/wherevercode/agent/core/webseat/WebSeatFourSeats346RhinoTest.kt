@@ -410,6 +410,72 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun geminiVisibleAriaDisabledSendDoesNotShadowFallback() {
+        // 355: visible aria-disabled button shadowed the
+        // any-size fallback (send_ready=0, click no-op).
+        // The usable zero-size button must be clicked.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var host = el('rich-textarea', {}, [ce]);
+            var quill = {text: '草稿问题\n',
+              getText: function () { return this.text; },
+              setText: function (t) { this.text = t; }};
+            ce.__quill = quill;
+            var decoy = el('button',
+              {'aria-label': 'Send message',
+               'aria-disabled': 'true'}, []);
+            decoy.offsetWidth = 40; decoy.offsetHeight = 40;
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {}, [host, decoy, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0," +
+                " decoyClicks: decoy.clicked || 0})",
+        )
+        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals(1, out.getInt("clicks"))
+        assertEquals(0, out.getInt("decoyClicks"))
+    }
+
+    @Test
+    fun geminiAllAriaDisabledSendNeverForceClicked() {
+        // 355 negative: no usable button -> no-send-btn,
+        // never force-click an aria-disabled button.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var host = el('rich-textarea', {}, [ce]);
+            var btn = el('button',
+              {'aria-label': 'Send message',
+               'aria-disabled': 'true'}, []);
+            btn.offsetWidth = 40; btn.offsetHeight = 40;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
+        )
+        assertEquals("no-send-btn", inner(out).getString("r"))
+        assertEquals(0, out.getInt("clicks"))
+        // Non-leak: the Gemini picker stays Gemini-only.
+        assertTrue(
+            SiteSeatScripts.scriptSet("gemini").send
+                .contains("wcGeminiSendReady"))
+        for (provider in listOf("gpt", "doubao", "grok")) {
+            assertFalse(
+                SiteSeatScripts.scriptSet(provider).send
+                    .contains("wcGeminiSendReady"))
+        }
+    }
+
+    @Test
     fun geminiQuillOnHostSubtreeSiblingResyncs() {
         // 351: __quill hangs on a rich-textarea subtree node
         // that is neither ce nor its ancestor.
