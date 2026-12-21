@@ -1690,8 +1690,10 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(
             raw,
             "keydown:Enter:13:13,keypress:Enter:13:13,keyup:Enter:13:13")
+        _ = try await web.evaluateJavaScript(
+            "window.__wcGeminiSubmit = null")
         sendDiag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(sendDiag["r"] as? String, "clicked", "\(sendDiag)")
+        XCTAssertEqual(sendDiag["r"] as? String, "no-send-btn", "\(sendDiag)")
         XCTAssertEqual(sendDiag["quill_reachable_after"] as? Bool, true)
         XCTAssertEqual(sendDiag["set_text_ok"] as? Bool, true)
         raw = try await web.evaluateJavaScript(
@@ -2681,7 +2683,7 @@ final class WebSeatTests: XCTestCase {
             + "'click',()=>{window.__sent='gem';});"
             + "</script></body></html>")
         var diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         XCTAssertEqual(diag["quill_reachable_before"] as? Bool, true)
         XCTAssertEqual(diag["set_text_called"] as? Bool, false)
         var raw = try await web.evaluateJavaScript(
@@ -2704,7 +2706,7 @@ final class WebSeatTests: XCTestCase {
             + "btn.addEventListener('click',()=>{window.__sent='gem';});"
             + "</script></body></html>", into: web)
         diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         XCTAssertEqual(diag["quill_reachable_before"] as? Bool, true)
         XCTAssertEqual(diag["set_text_called"] as? Bool, true)
         XCTAssertEqual(diag["set_text_ok"] as? Bool, true)
@@ -2765,7 +2767,7 @@ final class WebSeatTests: XCTestCase {
             + "'click',()=>{window.__clicks.real++;});"
             + "</script></body></html>")
         var diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         var clicks = try await evalJSON(
             web, "JSON.stringify(window.__clicks)")
         XCTAssertEqual(clicks["real"] as? Int, 1)
@@ -2840,7 +2842,7 @@ final class WebSeatTests: XCTestCase {
             + "'click',()=>{window.__clicks.real++;});"
             + "</script></body></html>")
         var diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         var clicks = try await evalJSON(
             web, "JSON.stringify(window.__clicks)")
         XCTAssertEqual(clicks["real"] as? Int, 1)
@@ -3086,7 +3088,7 @@ final class WebSeatTests: XCTestCase {
         let send = try XCTUnwrap(
             JSONSerialization.jsonObject(with: sendData)
                 as? [String: Any])
-        XCTAssertEqual(send["r"] as? String, "clicked",
+        XCTAssertEqual(send["r"] as? String, "no-send-btn",
                        "\(send)")
         XCTAssertEqual(send["btn_total"] as? Int, 5)
         XCTAssertEqual(send["btn_send_label"] as? Int, 1)
@@ -3192,7 +3194,7 @@ final class WebSeatTests: XCTestCase {
         for _ in 0..<2 {
             let diag = try await evalJSON(web, gemini.send)
             XCTAssertEqual(
-                diag["r"] as? String, "clicked", "\(diag)")
+                diag["r"] as? String, "no-send-btn", "\(diag)")
             XCTAssertEqual(diag["raf_kicked"] as? Int, 0)
             XCTAssertEqual(diag["raf_pending"] as? Int, 0)
             XCTAssertEqual(diag["raf_count"] as? Int, 0)
@@ -3668,6 +3670,327 @@ final class WebSeatTests: XCTestCase {
     }
 
     @MainActor
+    /// 359 GPT: health-gate composer is DOM evidence
+    /// (enabled, no explicit hidden mark); a CSS-hidden
+    /// (computed) ancestor only drops visComposer, it
+    /// no longer false-kills the gate or the extract
+    /// candidate. Visible login form / risk banner
+    /// still close the gate; explicitly hidden
+    /// assistant rows are never candidates.
+    @MainActor
+    func testGpt359DomHealthAndExtract() async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        let style = "<style>.css-gone{display:none}</style>"
+        func page(_ inner: String) -> String {
+            "<html><head>" + style + "</head><body>"
+                + inner + "</body></html>"
+        }
+        let composer = "<div id='prompt-textarea'"
+            + " contenteditable='true'></div>"
+        // Computed-hidden ancestor, DOM present.
+        let web = try await loadedWebView(page(
+            "<div class='css-gone'>"
+            + "<div data-message-author-role='user'>"
+            + "<p>短口令问题</p></div>"
+            + "<div data-message-author-role='assistant'>"
+            + "<div class='markdown'>GPT359-OK</div></div>"
+            + composer + "</div>"))
+        var probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true,
+                       "\(probe)")
+        XCTAssertEqual(probe["anyComposer"] as? Bool, true,
+                       "\(probe)")
+        XCTAssertEqual(probe["visComposer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["loginForm"] as? Bool, false,
+                       "\(probe)")
+        var extract = try await evalJSON(web, gpt.extract)
+        var cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(
+            cands.contains { $0.contains("GPT359-OK") },
+            "\(extract)")
+        // Visible login form closes the gate.
+        try await load(page(
+            "<form><span>Log in</span>"
+            + "<input type='email'>"
+            + "<input type='password'></form>"
+            + composer), into: web)
+        probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["loginForm"] as? Bool, true,
+                       "\(probe)")
+        // Risk banner closes the gate.
+        try await load(page(
+            "<div role='alert'>Unusual activity detected</div>"
+            + composer), into: web)
+        probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["risk"] as? Bool, true,
+                       "\(probe)")
+        // Explicitly hidden assistant: no candidate.
+        try await load(page(
+            "<div hidden>"
+            + "<div data-message-author-role='assistant'>"
+            + "<div class='markdown'>隐藏回复不应出现</div>"
+            + "</div></div>" + composer), into: web)
+        extract = try await evalJSON(web, gpt.extract)
+        cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(cands.isEmpty, "\(extract)")
+        // User-only page: zero candidates, no guessing.
+        try await load(page(
+            "<div data-message-author-role='user'>"
+            + "<p>只有用户行</p></div>" + composer),
+            into: web)
+        extract = try await evalJSON(web, gpt.extract)
+        cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(cands.isEmpty, "\(extract)")
+        XCTAssertEqual(extract["users"] as? Int, 1,
+                       "\(extract)")
+    }
+
+    /// 359 Doubao confirm latch in a real DOM: TYPE exact
+    /// arms the baseline, SEND marks clicked + installs the
+    /// MutationObserver latch, CONFIRM accepts transition
+    /// evidence only (cleared / generating newly present /
+    /// new receive row), never an unsent draft with only an
+    /// old assistant row or a never-typed empty composer.
+    @MainActor
+    func testDoubaoConfirmLatch359RealDOM() async throws {
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        let head = "<html><body>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_text_content'>旧回复</div></div>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "data-placeholder='发消息或按住说话'>359口令测试</div>"
+        // Positive: stale draft, generating newly present.
+        var web = try await loadedWebView(
+            head
+            + "<button aria-label='发送' onclick=\""
+            + "var s=document.createElement('button');"
+            + "s.setAttribute('aria-label','停止生成');"
+            + "document.body.appendChild(s)\"></button>"
+            + "</body></html>")
+        var ins = try await evalJSON(
+            web, doubao.insert(question: "359口令测试"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        var sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        var cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["evidenceKind"] as? String,
+                       "generating", "\(cf)")
+        XCTAssertEqual(cf["users"] as? Int, 1, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, true, "\(cf)")
+        // Positive: composer cleared, users lag 0.
+        web = try await loadedWebView(
+            head
+            + "<button aria-label='发送' onclick=\""
+            + "document.querySelector('.ProseMirror')"
+            + ".textContent=''\">"
+            + "</button></body></html>")
+        ins = try await evalJSON(
+            web, doubao.insert(question: "359口令测试"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["users"] as? Int, 0, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, true, "\(cf)")
+        // Negative: click does nothing, draft + old row only.
+        web = try await loadedWebView(
+            head
+            + "<button aria-label='发送'></button>"
+            + "</body></html>")
+        ins = try await evalJSON(
+            web, doubao.insert(question: "359口令测试"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["users"] as? Int, 0, "\(cf)")
+        XCTAssertEqual(cf["blocks"] as? Int, 1, "\(cf)")
+        // Negative: never-typed empty composer (planted arm).
+        web = try await loadedWebView(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true'>"
+            + "</div></body></html>")
+        _ = try await web.evaluateJavaScript(
+            "window.__wcDbArm = {typed: 0, qLen: 0, rows0: 0,"
+            + " blocks0: 0, users0: 0, stop0: 0, clicked: 1,"
+            + " latch: '', obs: null, at: Date.now()}")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, false, "\(cf)")
+    }
+
+    /// 359: mic-only page (357 rAF-frozen shape, no
+    /// send button in DOM) submits via editor Enter,
+    /// escalates to host Enter with no evidence, and
+    /// never clicks the mic or double-fires.
+    @MainActor
+    func testGemini359MicOnlyAltEnterEscalation() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>GEMINI359-OFF-OK</p></div></rich-textarea>"
+            + "<button aria-label='Use microphone'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "const host=document.querySelector('rich-textarea');"
+            + "let text='GEMINI359-OFF-OK\\n';"
+            + "ce.__quill={getText:()=>text,"
+            + "setText:(t)=>{text=t;},"
+            + "getLength:()=>text.length,"
+            + "insertText:(i,t)=>{text=text.slice(0,i)+t+text.slice(i);},"
+            + "deleteText:(i,n)=>{text=text.slice(0,i)+text.slice(i+n);},"
+            + "setSelection:()=>{},focus:()=>{}};"
+            + "window.__micClicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__micClicks++;});"
+            + "window.__ceKeys=0;window.__hostKeys=0;"
+            + "ce.addEventListener('keydown',e=>{"
+            + "if(e.key==='Enter'&&e.target===ce)window.__ceKeys++;});"
+            + "host.addEventListener('keydown',e=>{"
+            + "if(e.key==='Enter'&&e.target===host)window.__hostKeys++;});"
+            + "</script></body></html>")
+        var rs: [String] = []
+        var stages: [Int] = []
+        for _ in 0..<8 {
+            let diag = try await evalJSON(web, gemini.send)
+            rs.append(diag["r"] as? String ?? "?")
+            stages.append((diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
+            if rs.last == "clicked" { break }
+        }
+        XCTAssertEqual(rs, ["no-send-btn", "no-send-btn", "no-send-btn",
+                            "no-send-btn", "no-send-btn", "no-send-btn",
+                            "no-send-btn", "clicked"])
+        XCTAssertEqual(stages, [2, 2, 2, 2, 3, 3, 3, 9])
+        let micClicks = try await web
+            .evaluateJavaScript("window.__micClicks") as? Int
+        XCTAssertEqual(micClicks, 0)
+        let ceKeys = try await web
+            .evaluateJavaScript("window.__ceKeys") as? Int
+        let hostKeys = try await web
+            .evaluateJavaScript("window.__hostKeys") as? Int
+        XCTAssertEqual(ceKeys, 1)
+        XCTAssertEqual(hostKeys, 1)
+    }
+
+    /// 359: send button clicked but nothing submits
+    /// (356 shape) escalates to host Enter exactly
+    /// once across the 10 send polls + sendEnter;
+    /// empty draft and generating never fire.
+    @MainActor
+    func testGemini359ClickedNotSubmittedAndGuards() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "const host=document.querySelector('rich-textarea');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;window.__hostKeys=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "host.addEventListener('keydown',e=>{"
+            + "if(e.key==='Enter'&&e.target===host)window.__hostKeys++;});"
+            + "</script></body></html>")
+        for _ in 0..<10 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        }
+        let enterDiag = try await evalJSON(web, gemini.sendEnter)
+        XCTAssertEqual(enterDiag["r"] as? String, "enter", "\(enterDiag)")
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        let hostKeys = try await web
+            .evaluateJavaScript("window.__hostKeys") as? Int
+        XCTAssertEqual(clicks, 1)
+        XCTAssertEqual(hostKeys, 1)
+
+        // Empty draft: blocked, no click, no Enter.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor ql-blank' contenteditable='true'>"
+            + "<p><br></p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>window.__clicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>", into: web)
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        diag = try await evalJSON(web, gemini.sendEnter)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        let emptyClicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(emptyClicks, 0)
+
+        // Generating (stop control present): blocked.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<button aria-label='Stop response'></button>"
+            + "<script>window.__clicks=0;"
+            + "document.querySelectorAll('button')[0]"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        let genClicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(genClicks, 0)
+    }
+
+    /// 359 Claude: ancestor computed-hidden editor is
+    /// degraded-picked only in a hidden/unfocused
+    /// document with strong identity and no hard
+    /// marks; same DOM bright stays dead.
+    @MainActor
+    func testClaude359DegradedAncestorComputed() async throws {
+        let body = "<div class='gone'>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "aria-label='Write your prompt to Claude'>"
+            + "</div></div>"
+        let style = "<style>.gone{display:none}</style>"
+        let web = try await loadedWebView(
+            "<html><head>" + style + "</head><body>" + body
+            + "<script>Object.defineProperty(document,"
+            + "'visibilityState',{get:()=>'hidden'});"
+            + "Object.defineProperty(document,'hasFocus',"
+            + "{value:()=>false});</script></body></html>")
+        var probe = try await evalJSON(
+            web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true,
+                       "\(probe)")
+        XCTAssertEqual(
+            probe["degradedComposer"] as? Bool, true,
+            "\(probe)")
+        XCTAssertEqual(probe["usableCount"] as? Int, 0,
+                       "\(probe)")
+        try await load(
+            "<html><head>" + style + "</head><body>" + body
+            + "</body></html>", into: web)
+        probe = try await evalJSON(
+            web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+    }
+
     private func loadedWebView(_ html: String) async throws -> WKWebView {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         try await load(html, into: web)

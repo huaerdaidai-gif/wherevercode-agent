@@ -228,6 +228,199 @@ object GeminiSeatScripts {
         // ancestor/subtree node, not ce/rich-textarea; the
         // narrow lookup left DOM text the model never saw,
         // so send stayed missing/disabled (350 tries=10).
+        // 359 submit machine (mirror iOS, JS text
+        // identical both ends): button first, else
+        // editor Enter, evidence-verified escalation
+        // across the consumer send polls, draft latch
+        // against double-send. See JS header comment.
+        val geminiSubmitJs = """
+/* 359 Gemini submit machine. Screen-off evidence
+   (357): rAF callbacks frozen, mic button never
+   toggles to a send button, so the send button may
+   not exist in the DOM at all; 356: a clicked send
+   button still may not submit. Neither path may
+   depend on rAF or on the button being rendered.
+   Order: usable send button first (full pointer
+   sequence + click), else Enter on the editor
+   (never click the mic button). Firing is not
+   proof: the consumer polls send up to 10 times,
+   so later polls verify evidence (composer
+   emptied, new user-query, StreamGenerate count
+   grew, stop control appeared) and only escalate
+   when there is none and the draft is intact:
+   editor Enter, then host rich-textarea Enter
+   with beforeinput insertParagraph, then form
+   submit if a form ancestor exists. A page latch
+   keyed by the draft makes every stage fire at
+   most once across send/sendEnter polls, so the
+   fallback can never double-send the same draft;
+   insert clears the latch for the next ask, and
+   a finished latch older than 5s may re-fire for
+   a confirm-resend. Before firing, a non-
+   destructive Quill insert/delete cycle forces a
+   synchronous text-change so the host component
+   state syncs even when the model already equals
+   the draft (resync alone is then a no-op); event
+   dispatch runs handlers synchronously in this
+   call stack, unlike the rAF-driven mic/send
+   toggle. Empty draft or already generating
+   never fires. Stage codes: 0 blocked, 1 button
+   clicked awaiting evidence, 2 editor Enter
+   awaiting evidence, 3 escalation awaiting
+   evidence, 4 form submit awaiting evidence,
+   9 evidence seen or attempts exhausted. */
+const wcGeminiStopSels = __WC_STOP_SELS__;
+const wcGeminiGenerating = () => wcGeminiStopSels.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny));
+const wcGeminiStream = () => { try { return (typeof wcNet !== 'undefined' && wcNet) ? wcNet.streamGenerate : -1; } catch (e) { return -1; } };
+const wcGeminiUsers = () => { try { return document.querySelectorAll('user-query').length; } catch (e) { return 0; } };
+const wcGeminiDraft = ce => wcText(ce).split('').filter(ch => [8203, 8204, 8205, 65279, 160].indexOf(ch.charCodeAt(0)) < 0).join('').trim();
+const wcGeminiForceSync = (ce, draft) => {
+  var diag = wcGeminiResync(ce);
+  diag.force_sync = 0;
+  try {
+    const quill = wcFindQuill(ce);
+    if (quill && typeof quill.getLength === 'function' && typeof quill.insertText === 'function' && typeof quill.deleteText === 'function') {
+      const len = quill.getLength();
+      if (len > 1) {
+        quill.insertText(len - 1, ' ', 'user');
+        quill.deleteText(len - 1, 1, 'user');
+        diag.force_sync = 1;
+        if (typeof quill.setSelection === 'function') quill.setSelection(len - 1, 0, 'user');
+        if (typeof quill.focus === 'function') quill.focus();
+      }
+    }
+  } catch (e) {}
+  return diag;
+};
+const wcGeminiKey = (target, type) => {
+  var ev = null;
+  try { ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}); } catch (e) { ev = null; }
+  if (!ev) { ev = new Event(type, {bubbles: true, cancelable: true}); ev.key = 'Enter'; ev.code = 'Enter'; }
+  try { Object.defineProperty(ev, 'keyCode', {value: 13}); } catch (e) {}
+  try { Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {}
+  target.dispatchEvent(ev);
+};
+const wcGeminiEnterOn = target => { ['keydown', 'keypress', 'keyup'].forEach(t => wcGeminiKey(target, t)); };
+const wcGeminiPointer = (b, type) => {
+  var ev = null;
+  try { if (typeof PointerEvent !== 'undefined') ev = new PointerEvent(type, {bubbles: true, cancelable: true, button: 0, pointerId: 1, pointerType: 'mouse', isPrimary: true}); } catch (e) { ev = null; }
+  if (!ev) { try { ev = new MouseEvent(type, {bubbles: true, cancelable: true, button: 0}); } catch (e) { ev = new Event(type, {bubbles: true, cancelable: true}); } }
+  b.dispatchEvent(ev);
+};
+const wcGeminiClickBtn = b => {
+  wcGeminiPointer(b, 'pointerdown');
+  wcGeminiPointer(b, 'mousedown');
+  wcGeminiPointer(b, 'pointerup');
+  wcGeminiPointer(b, 'mouseup');
+  b.click();
+};
+const wcGeminiInputEvents = (ce, host, draft, includeCe) => {
+  if (includeCe) { try { ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); } catch (e) {} }
+  if (host) {
+    try { host.dispatchEvent(new Event('input', {bubbles: true})); } catch (e) {}
+    try { host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {}
+  }
+};
+const wcGeminiEvidence = (ce, latch) => {
+  if (!ce) return 1;
+  if (!wcGeminiDraft(ce)) return 1;
+  if (wcGeminiUsers() > latch.users0) return 1;
+  const s = wcGeminiStream();
+  if (s >= 0 && latch.stream0 >= 0 && s > latch.stream0) return 1;
+  if (wcGeminiGenerating()) return 1;
+  return 0;
+};
+const wcGeminiSubmitRun = mode => {
+  const ce = wcComposer() || wcAnyComposer();
+  var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false, force_sync: 0, alt_fired: 0, submit_stage: 0, submit_evidence: 0};
+  const finish = r => { Object.assign(diag, wcGeminiBtnDiag()); diag.r = r; return diag; };
+  if (!ce) return finish(mode === 'enter' ? 'no-composer' : 'no-send-btn');
+  const host = ce.closest ? ce.closest('rich-textarea') : null;
+  const draft = wcGeminiDraft(ce);
+  var latch = window.__wcGeminiSubmit || null;
+  if (latch && draft && latch.draft !== draft) latch = null;
+  if (latch && latch.stage === 9 && Date.now() - latch.at > 5000) latch = null;
+  if (!draft) {
+    if (latch) {
+      latch.stage = 9; window.__wcGeminiSubmit = latch;
+      diag.submit_stage = 9; diag.submit_evidence = 1;
+      return finish(mode === 'enter' ? 'enter' : 'clicked');
+    }
+    return finish('no-send-btn');
+  }
+  if (latch) {
+    diag.submit_stage = latch.stage;
+    if (wcGeminiEvidence(ce, latch)) {
+      latch.stage = 9; window.__wcGeminiSubmit = latch;
+      diag.submit_stage = 9; diag.submit_evidence = 1;
+      return finish(mode === 'enter' ? 'enter' : 'clicked');
+    }
+    if (mode === 'enter') return finish('enter');
+    if (latch.stage === 9) { diag.submit_stage = 9; return finish('clicked'); }
+    latch.polls += 1;
+    if (latch.polls <= latch.wait) { window.__wcGeminiSubmit = latch; return finish('no-send-btn'); }
+    if (latch.stage === 1 || latch.stage === 2) {
+      try { ce.focus(); } catch (e) {}
+      Object.assign(diag, wcGeminiForceSync(ce, draft));
+      wcGeminiInputEvents(ce, host, draft, true);
+      const lateBtn = latch.stage === 2 ? wcSendBtn() : null;
+      if (lateBtn && !lateBtn.disabled && lateBtn.getAttribute('aria-disabled') !== 'true') {
+        wcGeminiClickBtn(lateBtn);
+      } else {
+        if (host) {
+          try { host.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertParagraph', bubbles: true, cancelable: true})); } catch (e) {}
+          wcGeminiEnterOn(host);
+        } else {
+          wcGeminiEnterOn(ce);
+        }
+        diag.alt_fired = 1;
+      }
+      latch.stage = 3; latch.polls = 0; latch.wait = 2;
+      diag.submit_stage = 3; window.__wcGeminiSubmit = latch;
+      return finish('no-send-btn');
+    }
+    if (latch.stage === 3) {
+      const form = ce.closest ? ce.closest('form') : null;
+      if (form && !latch.formTried) {
+        latch.formTried = 1; diag.alt_fired = 1;
+        var submitted = 0;
+        try { if (typeof form.requestSubmit === 'function') { form.requestSubmit(); submitted = 1; } } catch (e) {}
+        if (!submitted) { try { form.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true})); submitted = 1; } catch (e) {} }
+        latch.stage = 4; latch.polls = 0; latch.wait = 1;
+        diag.submit_stage = 4; window.__wcGeminiSubmit = latch;
+        return finish('no-send-btn');
+      }
+      latch.stage = 9; diag.submit_stage = 9; window.__wcGeminiSubmit = latch;
+      return finish('clicked');
+    }
+    latch.stage = 9; diag.submit_stage = 9; window.__wcGeminiSubmit = latch;
+    return finish('clicked');
+  }
+  if (wcGeminiGenerating()) return finish('no-send-btn');
+  try { ce.focus(); } catch (e) {}
+  Object.assign(diag, wcGeminiForceSync(ce, draft));
+  latch = {draft: draft, stage: 0, polls: 0, wait: 3, at: Date.now(), users0: wcGeminiUsers(), stream0: wcGeminiStream(), formTried: 0};
+  if (mode === 'enter') {
+    wcGeminiInputEvents(ce, host, draft, false);
+    wcGeminiEnterOn(ce);
+    latch.stage = 2; latch.wait = 3;
+    diag.alt_fired = 1; diag.submit_stage = 2; window.__wcGeminiSubmit = latch;
+    return finish('enter');
+  }
+  wcGeminiInputEvents(ce, host, draft, true);
+  const b = wcSendBtn();
+  if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') {
+    wcGeminiClickBtn(b);
+    latch.stage = 1; latch.wait = 7;
+    diag.submit_stage = 1; window.__wcGeminiSubmit = latch;
+    return finish('no-send-btn');
+  }
+  wcGeminiEnterOn(ce);
+  latch.stage = 2; latch.wait = 3;
+  diag.alt_fired = 1; diag.submit_stage = 2; window.__wcGeminiSubmit = latch;
+  return finish('no-send-btn');
+};
+""".replace("__WC_STOP_SELS__", jsList(spec.stop))
         val geminiQuillJs = if (spec.gemini) {
             "const wcFindQuill = ce => { try { var n = ce; " +
                 "while (n) { if (n.__quill) return n.__quill; " +
@@ -285,7 +478,7 @@ object GeminiSeatScripts {
                 "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, raf_kicked: raf.kicked ? 1 : 0, " +
                 "raf_age_ms: raf.last ? Math.max(0, Math.round(Date.now() - raf.last)) : -1}; " +
                 "if (!raf.kicked && !raf.pending && typeof requestAnimationFrame === 'function') { raf.kicked = 1; raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } " +
-                "return out; } catch (e) { return {btn_total: -1}; } }; "
+                "return out; } catch (e) { return {btn_total: -1}; } }; " + geminiSubmitJs
         } else {
             ""
         }
@@ -313,7 +506,7 @@ object GeminiSeatScripts {
         """ else ""
         val insert = """(() => { $pre $geminiQuillJs const ce = wcComposer();
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});
-            const q = __WC_QUESTION_JSON__; ce.focus();
+            const q = __WC_QUESTION_JSON__; window.__wcGeminiSubmit = null; ce.focus();
             $geminiInsert
             /* 357 device: multiline q lands as <p> per line;
                textContent concatenates blocks with no newline
@@ -347,30 +540,17 @@ object GeminiSeatScripts {
             const ok = exact() && editorOk;
             return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, geminiDiag: wcGeminiBtnDiag(), diag: wcDiag()});
           })()""".replace("\n", " ")
-        // Send (346 screen-off): re-sync Quill from
-        // the DOM draft, focus, input/change, click.
+        // Send/enter (359): submit machine above.
+        // Button first, else editor Enter; later
+        // send polls verify evidence and escalate
+        // only with none (356 clicked-not-submitted,
+        // 357 mic-only no send button). r stays in
+        // the consumer vocabulary (clicked /
+        // no-send-btn / no-composer / enter).
         val send =
-            "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
-                "var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; " +
-                "if (ce) { const host = ce.closest ? ce.closest('rich-textarea') : null; " +
-                "const draft = wcText(ce); diag = wcGeminiResync(ce); " +
-                "ce.focus(); " +
-                "try { ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); } catch (e) {} " +
-                "if (host) { try { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } catch (e) {} } } " +
-                "const b = wcSendBtn(); var r = 'no-send-btn'; " +
-                "if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } " +
-                "Object.assign(diag, wcGeminiBtnDiag()); diag.r = r; return JSON.stringify(diag); })()"
-        // Enter (346): any-size composer plus the
-        // full keydown/keypress/keyup sequence.
+            "(() => { $pre $geminiQuillJs return JSON.stringify(wcGeminiSubmitRun('send')); })()"
         val enter =
-            "(() => { $pre $geminiQuillJs const ce = wcComposer() || wcAnyComposer(); " +
-                "if (!ce) return JSON.stringify(Object.assign({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}, wcGeminiBtnDiag())); " +
-                "const diag = wcGeminiResync(ce); ce.focus(); " +
-                "['keydown', 'keypress', 'keyup'].forEach(function (t) { " +
-                "var ev = new KeyboardEvent(t, {key: 'Enter', code: 'Enter', bubbles: true, cancelable: true}); " +
-                "try { Object.defineProperty(ev, 'keyCode', {value: 13}); } catch (e) {} " +
-                "try { Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} " +
-                "ce.dispatchEvent(ev); }); Object.assign(diag, wcGeminiBtnDiag()); diag.r = 'enter'; return JSON.stringify(diag); })()"
+            "(() => { $pre $geminiQuillJs return JSON.stringify(wcGeminiSubmitRun('enter')); })()"
         // confirmAnyComposer: a zero-size composer
         // still proves present/empty.
         val confirmCe = if (spec.confirmAnyComposer) {

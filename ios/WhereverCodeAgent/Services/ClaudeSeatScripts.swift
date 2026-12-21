@@ -28,26 +28,37 @@ public enum ClaudeSeatScripts {
     /// then score geometry (offset or rect) 4 + ProseMirror 2
     /// + prompt/claude aria-label 1. A zero-size but usable
     /// editor still wins over none (screen-off degraded).
-    // 357: rejection counts per reason (each editor
-    // counted under every reason that rejects it);
-    // usable semantics unchanged. Mirror Android.
+    // 359: screen-off degraded tier (mirror Android
+    // PICK_JS): tier 1 strict usable unchanged; tier 2
+    // only when tier 1 empty + document hidden/unfocused
+    // + no hard mark (aria-disabled/inert/aria-hidden/
+    // hidden/inline) + rejection is computed display/
+    // visibility on an ancestor only (self computed
+    // display:none, or self visibility with no hidden
+    // ancestor, still rejects) + strong identity
+    // (ProseMirror + prompt/claude label) + no hard-shown
+    // login form / limit notice. Bright documents never
+    // take tier 2; truly hidden editors stay dead.
     private static let pickJS = """
-        const wcClaudePick = () => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-        const rej = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; \
-        const usable = eds.filter(e => { var bad = false; \
-        if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; bad = true; } \
-        var n = e; while (n) { if (n.hasAttribute && n.hasAttribute('inert')) { rej.inert++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.style && n.style.display === 'none') { rej.inlineDisplay++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { var cs1 = null; try { cs1 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} if (cs1 && cs1.display === 'none') { rej.computedDisplay++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { var cs2 = null; try { cs2 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { rej.computedVisibility++; bad = true; break; } n = n.parentElement; } \
-        return !bad; }); \
-        const score = e => (e.classList && e.classList.contains('ProseMirror') ? 2 : 0) \
-        + (/prompt|claude/i.test(e.getAttribute('aria-label') || '') ? 1 : 0); \
-        let best = null, bestScore = -1; usable.forEach(e => { const sc = score(e); if (sc > bestScore) { best = e; bestScore = sc; } }); \
-        return {ce: best, vis: usable.length, total: eds.length, usable: usable.length, rej: rej}; };
+        const wcClaudeDocHidden = () => document.visibilityState === 'hidden' || document.hidden === true || !!(document.hasFocus && !document.hasFocus()); const wcClaudeHardShown = e => { if (!e) return false; var n = e; while \
+        (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hi\
+        dden' || n.style.visibility === 'collapse'))) return false; n = n.parentElement; } return true; }; const wcClaudeBlocked = () => { try { const login = Array.from(document.querySelectorAll('input[type="password"]')).some(\
+        wcClaudeHardShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcClaudeHardShown(e) && e.closest && !!e.closest('form') && /log in|sign in|continue with/i.test(((e.closest('form').innerText \
+        || '') + ' ' + (e.closest('form').action || '')))); if (login) return true; const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i;\
+         return (typeof location !== 'undefined' && /[/](settings[/]usage|upgrade)([/]|$)/.test(location.pathname || '')) || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcClaudeH\
+        ardShown(e) && limitRe.test(e.textContent || e.innerText || '')); } catch (err) { return false; } }; const wcClaudePick = () => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); const re\
+        j = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; const csOf = n => { try { return window.getComputedStyle ? window.getComputedSt\
+        yle(n) : null; } catch (err) { return null; } }; const rows = eds.map((e, i) => { var hard = false; if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; hard = true; } var n = e; while (n) { if (n.hasAtt\
+        ribute && n.hasAttribute('inert')) { rej.inert++; hard = true; break; } n = n.parentElement; } n = e; while (n) { if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; hard = true; break; } \
+        n = n.parentElement; } n = e; while (n) { if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; hard = true; break; } n = n.parentElement; } n = e; while (n) { if (n.style && n.style.display === 'none') { rej.i\
+        nlineDisplay++; hard = true; break; } n = n.parentElement; } n = e; while (n) { if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; hard = true; break; } n = n\
+        .parentElement; } var selfDisp = false, ancDisp = false, selfVis = false, ancVis = false; n = e; while (n) { var cs1 = csOf(n); if (cs1 && cs1.display === 'none') { if (n === e) selfDisp = true; else ancDisp = true; } n \
+        = n.parentElement; } if (selfDisp || ancDisp) rej.computedDisplay++; n = e; while (n) { var cs2 = csOf(n); if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { if (n === e) selfVis = true; else an\
+        cVis = true; } n = n.parentElement; } if (selfVis || ancVis) rej.computedVisibility++; const score = (e.classList && e.classList.contains('ProseMirror') ? 2 : 0) + (/prompt|claude/i.test(e.getAttribute('aria-label') || '\
+        ') ? 1 : 0); return {e: e, i: i, hard: hard, selfDisp: selfDisp, ancDisp: ancDisp, selfVis: selfVis, ancVis: ancVis, score: score}; }); const usable = rows.filter(r => !r.hard && !r.selfDisp && !r.ancDisp && !r.selfVis &\
+        & !r.ancVis); const degraded = (!usable.length && wcClaudeDocHidden() && !wcClaudeBlocked()) ? rows.filter(r => !r.hard && (r.ancDisp || r.ancVis) && !r.selfDisp && !(r.selfVis && !r.ancVis) && r.score >= 3) : []; const \
+        pool = usable.length ? usable : degraded; let best = null, bestScore = -1; pool.forEach(r => { if (r.score > bestScore) { best = r.e; bestScore = r.score; } }); return {ce: best, vis: usable.length, total: eds.length, ed\
+        s: eds.length, usable: usable.length, degraded: usable.length ? 0 : degraded.length, rej: rej}; };
         """
 
     /// Page probe — same contract as Android: identity (href/path),
@@ -58,13 +69,13 @@ public enum ClaudeSeatScripts {
         (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; const vis = p.vis; \
         const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
         const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        const wcShown = e => { if (!e) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; \
+        const wcShown = e => { if (!e) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (!wcClaudeDocHidden() && typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; \
         const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); \
         const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); \
         const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; \
         const limitPage = /[/](settings[/]usage|upgrade)([/]|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.textContent || e.innerText || '')); \
         const composerEnabled = !!ce && ce.getAttribute('aria-disabled') !== 'true'; \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: p.total, usableCount: p.usable, rejAriaDisabled: p.rej.ariaDisabled, rejInert: p.rej.inert, rejAriaHidden: p.rej.ariaHidden, rejHidden: p.rej.hidden, rejInlineDisplay: p.rej.inlineDisplay, rejInlineVisibility: p.rej.inlineVisibility, rejComputedDisplay: p.rej.computedDisplay, rejComputedVisibility: p.rej.computedVisibility}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0 || p.degraded > 0, degradedComposer: p.degraded > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: p.total, usableCount: p.usable, rejAriaDisabled: p.rej.ariaDisabled, rejInert: p.rej.inert, rejAriaHidden: p.rej.ariaHidden, rejHidden: p.rej.hidden, rejInlineDisplay: p.rej.inlineDisplay, rejInlineVisibility: p.rej.inlineVisibility, rejComputedDisplay: p.rej.computedDisplay, rejComputedVisibility: p.rej.computedVisibility}); })()
         """
 
     public static let assistantCount = """
@@ -87,16 +98,16 @@ public enum ClaudeSeatScripts {
     /// here, during verification, not after "sending".
     public static let focusProbe = """
         (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; \
-        if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', vis: p.vis, total: p.total, usable: p.usable, hasFocus: document.hasFocus()}); \
+        if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', vis: p.vis, total: p.total, usable: p.usable, degradedComposer: p.degraded, hasFocus: document.hasFocus()}); \
         ce.focus(); \
         const stuck = document.activeElement === ce || ce.contains(document.activeElement); \
-        return JSON.stringify({ok: stuck || !document.hasFocus(), stuck: stuck, hasFocus: document.hasFocus(), vis: p.vis, total: p.total, usable: p.usable}); })()
+        return JSON.stringify({ok: stuck || !document.hasFocus(), stuck: stuck, hasFocus: document.hasFocus(), vis: p.vis, total: p.total, usable: p.usable, degradedComposer: p.degraded}); })()
         """
 
     /// Send confirmation: path moved / user rows grew / composer
     /// cleared — any one of the three means the question left.
     public static let confirm = """
-        (() => { const ce = document.querySelector('div[contenteditable="true"]'); \
+        (() => { \(pickJS) const ce = wcClaudePick().ce || document.querySelector('div[contenteditable="true"]'); \
         const txt = ce ? (ce.textContent || ce.innerText || '').trim() : ''; \
         const users = document.querySelectorAll('[data-testid="user-message"]').length; \
         return JSON.stringify({path: location.pathname, users: users, composerEmpty: txt.length === 0}); })()
@@ -150,7 +161,7 @@ public enum ClaudeSeatScripts {
         """
 
     public static let sendByEnter = """
-        (() => { const ce = document.querySelector('div[contenteditable="true"]'); \
+        (() => { \(pickJS) const ce = wcClaudePick().ce || document.querySelector('div[contenteditable="true"]'); \
         if (!ce) return 'no-ce'; ce.focus(); \
         ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); \
         return 'enter'; })()
@@ -251,8 +262,10 @@ public enum ClaudeSeatScripts {
         // leg, overridable via netProbeOverride
         // (354 B4 probe-retirement shape).
         let netProbe = netProbeOverride ?? false
+        // 359: degraded-context send fallback, mirror
+        // Android wcSendBtnJs.
         let sendBtnLine =
-            "const wcSendBtn = () => wcPick(\(jsList(spec.send)));"
+            "const wcSendBtn = () => wcPick(\(jsList(spec.send))) || (wcClaudeDocHidden() && !wcClaudeBlocked() ? (Array.from(document.querySelectorAll(\(jsList(spec.send)).join(','))).find(x => !x.disabled && x.getAttribute('aria-disabled') !== 'true' && wcClaudeHardShown(x)) || null) : null);"
         // stopStrong mirrors wcStop; net diagnostic
         // probe only when netProbe toggle is on.
         let stopStrongLine = "const wcStopStrong = wcStop;"
@@ -264,10 +277,11 @@ public enum ClaudeSeatScripts {
         let extractNetJs = netProbe
             ? "net: wcNetDiag(), sample: wcSample(wcCs), " : ""
         let pre = """
+        \(pickJS) \
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; \
         const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; }; \
-        const wcComposer = () => wcPick(\(jsList(spec.composer))); \
-        const wcAnyComposer = () => { const sels = \(jsList(spec.composer)); for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly && wcVis(el)) return el; } return null; }; \
+        const wcComposer = () => wcClaudePick().ce; \
+        const wcAnyComposer = () => wcClaudePick().ce; \
         \(sendBtnLine) \
         const wcNorm = s => (s || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(x => x.trim()).filter(x => x.length).join('\\n'); \
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.textContent || ce.innerText || '')); \
@@ -302,8 +316,8 @@ public enum ClaudeSeatScripts {
         let sendScript = "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         let sendEnterScript = "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         return WebSeatScriptSet(
-            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
-            focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
+            probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: !!ce, sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
+            focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement) || !!(document.hasFocus && !document.hasFocus())}); })()",
             insertTemplate: """
             (() => { \(pre) const ce = wcComposer(); \
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \

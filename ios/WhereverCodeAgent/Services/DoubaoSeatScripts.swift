@@ -135,6 +135,25 @@ public enum DoubaoSeatScripts {
         \(stopStrongLine) \
         \(netLine)
         """
+        // 359 confirm latch (mirror Android): TYPE
+        // exact arms a baseline (rows/blocks/users/
+        // stop) on window; SEND marks clicked and
+        // installs a MutationObserver latch; CONFIRM
+        // accepts only transition evidence after the
+        // click (composer cleared / generating newly
+        // present / new receive row / latched
+        // transition), never a stale draft, an old
+        // assistant row, or an originally-empty
+        // composer. No arm (raw confirm probe) keeps
+        // the pre-359 normalized-empty reading.
+        let armJs =
+            "const wcDbStopNow = () => \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
+            + "const wcDbRowsNow = () => { try { return wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; } catch (e) { return 0; } }; "
+            + "const wcDbEmptyNow = () => { const ce = wcComposer() || wcAnyComposer(); if (!ce) return false; const strip = t => (t || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, '').trim(); const cur = strip(wcText(ce)); if (!cur) return true; const ph = strip(ce.getAttribute('data-placeholder') || ce.getAttribute('aria-placeholder') || ce.getAttribute('placeholder') || ''); return !!ph && cur === ph; }; "
+            + "const wcDbArm = () => { try { return window.__wcDbArm || null; } catch (e) { return null; } }; "
+            + "const wcDbLatchCheck = () => { const a = wcDbArm(); if (!a || !a.typed || !a.clicked || a.latch) return; try { if (wcDbRowsNow() > a.rows0) a.latch = 'row-added'; else if (!a.stop0 && wcDbStopNow()) a.latch = 'generating'; else if (wcDbEmptyNow()) a.latch = 'composer-cleared'; if (a.latch && a.obs) { try { a.obs.disconnect(); } catch (e) {} a.obs = null; } } catch (e) {} }; "
+            + "const wcDbObserve = () => { const a = wcDbArm(); if (!a || a.obs) return; try { if (typeof MutationObserver === 'undefined' || !document.body) return; const obs = new MutationObserver(() => wcDbLatchCheck()); obs.observe(document.body, {childList: true, subtree: true, characterData: true}); a.obs = obs; } catch (e) {} }; "
+            + "const wcDbMarkClicked = () => { const a = wcDbArm(); if (!a || !a.typed) return; try { if (!a.clicked) { a.rows0 = wcDbRowsNow(); a.blocks0 = wcCands().length; a.users0 = wcUsers(); a.stop0 = wcDbStopNow() ? 1 : 0; } } catch (e) {} a.clicked = 1; wcDbObserve(); }; "
         let editorStateJs =
             "const editorOk = true; const quillReachable = false; const quillLen = -1;"
         let confirmCe = spec.confirmAnyComposer
@@ -149,16 +168,45 @@ public enum DoubaoSeatScripts {
                 + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
                 + "const wcDoubaoConfirm = {composerEmpty: wcEmptyNorm, composerLenNorm: ce ? wcComposerNorm.length : -1, generating: wcGeneratingNow}; "
             : ""
-        let confirmEmptyJs = "wcDoubaoConfirm.composerEmpty"
+        // 359: confirm reads the arm latch (mirror
+        // Android). Evidence kinds map onto the
+        // shared confirmOk fields only when the
+        // composer still reads non-empty (stale
+        // draft): a new receive row counts as the
+        // new block whose text lags; newly-present
+        // generating / a latched clear counts as the
+        // accepted user message whose row lags
+        // (users=0 on device). composerEmpty stays
+        // truthful, except a fresh arm never typed
+        // or never clicked reports false.
+        let confirmEvidenceJs =
+            "const wcDbA = wcDbArm(); "
+            + "const wcDbFresh = !!wcDbA && (Date.now() - (wcDbA.at || 0) < 240000); "
+            + "const wcDbRows = wcDbRowsNow(); "
+            + "const wcDbBlocks = wcCands().length; "
+            + "const wcDbUsers = wcUsers(); "
+            + "let wcDbKind = ''; "
+            + "if (wcDbFresh && wcDbA.typed && wcDbA.clicked) { "
+            + "if (wcDbA.latch) wcDbKind = wcDbA.latch; "
+            + "else if (wcDbRows > wcDbA.rows0) wcDbKind = 'row-added'; "
+            + "else if (!wcDbA.stop0 && wcGeneratingNow) wcDbKind = 'generating'; "
+            + "else if (wcEmptyNorm) wcDbKind = 'composer-cleared'; } "
+            + "const wcDbEvidence = !!wcDbKind; "
+            + "const wcDbComposerEmpty = wcEmptyNorm && !(wcDbFresh && (!wcDbA.typed || !wcDbA.clicked)); "
+            + "let wcDbBlocksOut = wcDbBlocks; "
+            + "let wcDbUsersOut = wcDbUsers; "
+            + "if (wcDbEvidence && !wcDbComposerEmpty) { "
+            + "if (wcDbKind === 'row-added') wcDbBlocksOut = Math.max(wcDbBlocks, wcDbA.blocks0 + 1); "
+            + "else wcDbUsersOut = Math.max(wcDbUsers, wcDbA.users0 + 1); } "
         let confirmScript =
-            "(() => { \(pre) const ce = \(confirmCe); \(doubaoConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcDoubaoConfirm)); })()"
-        let sendScript = "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
-        let sendEnterScript = "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
+            "(() => { \(pre) \(armJs) const ce = \(confirmCe); \(doubaoConfirmJs) \(confirmEvidenceJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcDbBlocksOut, users: wcDbUsersOut, rows: wcRows(), composerPresent: !!ce, composerEmpty: wcDbComposerEmpty, diag: wcDiag()}, wcDoubaoConfirm, {composerEmpty: wcDbComposerEmpty, sentEvidence: wcDbEvidence, evidenceKind: wcDbKind, armClicked: wcDbFresh && wcDbA.clicked ? 1 : 0, rowsBefore: wcDbFresh ? wcDbA.rows0 : -1, rowsNow: wcDbRows, blocksBefore: wcDbFresh ? wcDbA.blocks0 : -1, generatingBefore: wcDbFresh ? wcDbA.stop0 : -1})); })()"
+        let sendScript = "(() => { \(pre) \(armJs) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { wcDbMarkClicked(); b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+        let sendEnterScript = "(() => { \(pre) \(armJs) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); wcDbMarkClicked(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
             focusProbe: "(() => { \(pre) const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()",
             insertTemplate: """
-            (() => { \(pre) const ce = wcComposer(); \
+            (() => { \(pre) \(armJs) const ce = wcComposer(); \
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
             const q = __WC_QUESTION_JSON__; ce.focus(); \
             const wcFoldWs = t => wcNorm(t).replace(/\\s+/g, ''); \
@@ -172,6 +220,7 @@ public enum DoubaoSeatScripts {
             if (!exact()) { try { const dt = new DataTransfer(); dt.setData('text/plain', q); selectAll(); ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} } \
             if (!exact()) { try { selectAll(); ce.dispatchEvent(new InputEvent('beforeinput', {inputType: 'insertText', data: q, bubbles: true, cancelable: true})); } catch (e) {} } \
             if (!exact()) { ce.innerHTML = q.split('\\n').map(line => '<p>' + line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</p>').join(''); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); } } \
+            try { if (exact() && wcFoldWs(q).length > 0) { const wcDbOld = wcDbArm(); if (wcDbOld && wcDbOld.obs) { try { wcDbOld.obs.disconnect(); } catch (e) {} } window.__wcDbArm = {typed: 1, qLen: wcFoldWs(q).length, rows0: wcDbRowsNow(), blocks0: wcCands().length, users0: wcUsers(), stop0: wcDbStopNow() ? 1 : 0, clicked: 0, latch: '', obs: null, at: Date.now()}; } } catch (e) {} \
             \(editorStateJs) \
             const btn = wcSendBtn(); \
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'; \

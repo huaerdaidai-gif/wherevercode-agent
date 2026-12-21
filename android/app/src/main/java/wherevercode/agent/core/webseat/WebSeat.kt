@@ -1463,50 +1463,56 @@ object ClaudeSeatScripts {
      * Zero-size usable composers still pick (screen-off),
      * they just score below any sized one. Returns the pick
      * plus raw eds count and usable-geometry count. */
-    // 357: rejection counts per reason (each editor counted
-    // under every reason that rejects it, so overlap is
-    // visible); usable semantics unchanged from 356r.
-    // Counts only, no text. Mirror iOS pickJS.
+    // 359: screen-off degraded tier. 356 device: any=1
+    // usable=0 (reason COMPOSER_HIDDEN), bright screen
+    // composer=1 -- the only editor was rejected by the
+    // usable filter while the document was hidden, but
+    // which of the 8 reasons fired is unproven (357 rej
+    // counts had not shipped in that round). Tier 1 is
+    // the unchanged strict usable set. Tier 2 fires only
+    // when tier 1 is empty AND the document is hidden /
+    // unfocused AND no hard mark rejects the editor
+    // (aria-disabled/inert/aria-hidden/hidden/inline
+    // display/visibility anywhere in the chain) AND the
+    // only rejection is computed display/visibility on
+    // an ANCESTOR (self computed display:none, or self
+    // computed visibility with no hidden ancestor, still
+    // rejects: a truly hidden editor stays dead) AND
+    // identity is strong (ProseMirror class + prompt/
+    // claude aria-label, score 3) AND no hard-shown
+    // login form / limit notice / usage-upgrade path
+    // (wcClaudeBlocked, computed ignored there too so a
+    // computed-hidden ancestor cannot mask a login or
+    // limit page). Bright/focused documents never take
+    // tier 2. Insert readback + send confirm still guard
+    // the typing path. Mirror iOS pickJS.
     const val PICK_JS: String =
-        """const wcClaudePick = () => { """ +
-            """const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); """ +
-            """const rej = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; """ +
-            """const usable = eds.filter(e => { """ +
-            """var bad = false; """ +
-            """if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; bad = true; } """ +
-            """var n = e; while (n) { """ +
-            """if (n.hasAttribute && n.hasAttribute('inert')) { rej.inert++; bad = true; break; } n = n.parentElement; } """ +
-            """n = e; while (n) { """ +
-            """if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; bad = true; break; } n = n.parentElement; } """ +
-            """n = e; while (n) { """ +
-            """if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; bad = true; break; } n = n.parentElement; } """ +
-            """n = e; while (n) { """ +
-            """if (n.style && n.style.display === 'none') { rej.inlineDisplay++; bad = true; break; } n = n.parentElement; } """ +
-            """n = e; while (n) { """ +
-            """if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; bad = true; break; } n = n.parentElement; } """ +
-            """n = e; while (n) { """ +
-            """var cs1 = null; try { cs1 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} """ +
-            """if (cs1 && cs1.display === 'none') { rej.computedDisplay++; bad = true; break; } n = n.parentElement; } """ +
-            """n = e; while (n) { """ +
-            """var cs2 = null; try { cs2 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} """ +
-            """if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { rej.computedVisibility++; bad = true; break; } n = n.parentElement; } """ +
-            """return !bad; }); """ +
-            """const scored = usable.map((e, i) => { """ +
-            """const label = (e.getAttribute('aria-label') || '').toLowerCase(); """ +
-            """const score = """ +
-            """(String(e.className || '').indexOf('ProseMirror') >= 0 ? 2 : 0) + """ +
-            """((label.indexOf('prompt') >= 0 || label.indexOf('claude') >= 0) ? 1 : 0); """ +
-            """return {e: e, score: score, i: i}; }); """ +
-            """scored.sort((a, b) => (b.score - a.score) || (a.i - b.i)); """ +
-            """return {ce: scored.length ? scored[0].e : null, eds: eds.length, """ +
-            """vis: usable.length, rej: rej}; }; """
+        """const wcClaudeDocHidden = () => document.visibilityState === 'hidden' || document.hidden === true || !!(document.hasFocus && !document.hasFocus()); const wcClaudeHardShown = e => { if (!e) return false; var n = e; while """ +
+            """(n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hi""" +
+            """dden' || n.style.visibility === 'collapse'))) return false; n = n.parentElement; } return true; }; const wcClaudeBlocked = () => { try { const login = Array.from(document.querySelectorAll('input[type="password"]')).some(""" +
+            """wcClaudeHardShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcClaudeHardShown(e) && e.closest && !!e.closest('form') && /log in|sign in|continue with/i.test(((e.closest('form').innerText """ +
+            """|| '') + ' ' + (e.closest('form').action || '')))); if (login) return true; const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i;""" +
+            """ return (typeof location !== 'undefined' && /[/](settings[/]usage|upgrade)([/]|$)/.test(location.pathname || '')) || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcClaudeH""" +
+            """ardShown(e) && limitRe.test(e.textContent || e.innerText || '')); } catch (err) { return false; } }; const wcClaudePick = () => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); const re""" +
+            """j = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; const csOf = n => { try { return window.getComputedStyle ? window.getComputedSt""" +
+            """yle(n) : null; } catch (err) { return null; } }; const rows = eds.map((e, i) => { var hard = false; if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; hard = true; } var n = e; while (n) { if (n.hasAtt""" +
+            """ribute && n.hasAttribute('inert')) { rej.inert++; hard = true; break; } n = n.parentElement; } n = e; while (n) { if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; hard = true; break; } """ +
+            """n = n.parentElement; } n = e; while (n) { if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; hard = true; break; } n = n.parentElement; } n = e; while (n) { if (n.style && n.style.display === 'none') { rej.i""" +
+            """nlineDisplay++; hard = true; break; } n = n.parentElement; } n = e; while (n) { if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; hard = true; break; } n = n""" +
+            """.parentElement; } var selfDisp = false, ancDisp = false, selfVis = false, ancVis = false; n = e; while (n) { var cs1 = csOf(n); if (cs1 && cs1.display === 'none') { if (n === e) selfDisp = true; else ancDisp = true; } n """ +
+            """= n.parentElement; } if (selfDisp || ancDisp) rej.computedDisplay++; n = e; while (n) { var cs2 = csOf(n); if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { if (n === e) selfVis = true; else an""" +
+            """cVis = true; } n = n.parentElement; } if (selfVis || ancVis) rej.computedVisibility++; const score = (String(e.className || '').indexOf('ProseMirror') >= 0 ? 2 : 0) + (((e.getAttribute('aria-label') || '').toLowerCase().""" +
+            """indexOf('prompt') >= 0 || (e.getAttribute('aria-label') || '').toLowerCase().indexOf('claude') >= 0) ? 1 : 0); return {e: e, i: i, hard: hard, selfDisp: selfDisp, ancDisp: ancDisp, selfVis: selfVis, ancVis: ancVis, score""" +
+            """: score}; }); const usable = rows.filter(r => !r.hard && !r.selfDisp && !r.ancDisp && !r.selfVis && !r.ancVis); const degraded = (!usable.length && wcClaudeDocHidden() && !wcClaudeBlocked()) ? rows.filter(r => !r.hard &&""" +
+            """ (r.ancDisp || r.ancVis) && !r.selfDisp && !(r.selfVis && !r.ancVis) && r.score >= 3) : []; const pool = usable.length ? usable : degraded; let best = null, bestScore = -1; pool.forEach(r => { if (r.score > bestScore) { """ +
+            """best = r.e; bestScore = r.score; } }); return {ce: best, vis: usable.length, total: eds.length, eds: eds.length, usable: usable.length, degraded: usable.length ? 0 : degraded.length, rej: rej}; };"""
 
     const val PROBE: String =
         """(() => { """ + PICK_JS +
             """const pick = wcClaudePick(); """ +
             """const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; """ +
             """const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); """ +
-            """const wcShown = e => { if (!e) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; """ +
+            """const wcShown = e => { if (!e) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (!wcClaudeDocHidden() && typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; """ +
             """const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); """ +
             """const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); """ +
             // 355 Claude-only: a visible usage-limit notice
@@ -1516,7 +1522,7 @@ object ClaudeSeatScripts {
             """const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; """ +
             """const limitPage = /\/(settings\/usage|upgrade)(\/|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.textContent || e.innerText || '')); """ +
             """const composerEnabled = !!pick.ce && pick.ce.getAttribute('aria-disabled') !== 'true'; """ +
-            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: pick.eds, usableCount: pick.vis, rejAriaDisabled: pick.rej.ariaDisabled, rejInert: pick.rej.inert, rejAriaHidden: pick.rej.ariaHidden, rejHidden: pick.rej.hidden, rejInlineDisplay: pick.rej.inlineDisplay, rejInlineVisibility: pick.rej.inlineVisibility, rejComputedDisplay: pick.rej.computedDisplay, rejComputedVisibility: pick.rej.computedVisibility}); })()"""
+            """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0 || pick.degraded > 0, degradedComposer: pick.degraded > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: pick.eds, usableCount: pick.vis, rejAriaDisabled: pick.rej.ariaDisabled, rejInert: pick.rej.inert, rejAriaHidden: pick.rej.ariaHidden, rejHidden: pick.rej.hidden, rejInlineDisplay: pick.rej.inlineDisplay, rejInlineVisibility: pick.rej.inlineVisibility, rejComputedDisplay: pick.rej.computedDisplay, rejComputedVisibility: pick.rej.computedVisibility}); })()"""
 
     const val ASSISTANT_COUNT: String =
         """document.querySelectorAll('[data-testid="assistant-message"]').length"""
@@ -1536,18 +1542,19 @@ object ClaudeSeatScripts {
     const val FOCUS_PROBE: String =
         """(() => { """ + PICK_JS +
             """const pick = wcClaudePick(); const ce = pick.ce; """ +
-            """if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', eds: pick.eds, vis: pick.vis}); """ +
+            """if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', eds: pick.eds, vis: pick.vis, degradedComposer: pick.degraded}); """ +
             """ce.focus(); """ +
             """const stuck = document.activeElement === ce || """ +
             """(!!ce.contains && ce.contains(document.activeElement)); """ +
             """const docFocus = document.hasFocus ? document.hasFocus() : true; """ +
             """return JSON.stringify({ok: stuck || !docFocus, stuck: stuck, """ +
             """degraded: !stuck && !docFocus, docFocus: docFocus, """ +
-            """eds: pick.eds, vis: pick.vis}); })()"""
+            """eds: pick.eds, vis: pick.vis, degradedComposer: pick.degraded}); })()"""
 
     /** 发送确认探针：网址 / 用户消息数 / 输入框是否已清空，三者居一即算发出。 */
     const val CONFIRM: String =
-        """(() => { const ce = document.querySelector('div[contenteditable="true"]'); """ +
+        """(() => { """ + PICK_JS +
+            """const ce = wcClaudePick().ce || document.querySelector('div[contenteditable="true"]'); """ +
             """const txt = ce ? (ce.textContent || ce.innerText || '').trim() : ''; """ +
             """const users = document.querySelectorAll('[data-testid="user-message"]').length; """ +
             """return JSON.stringify({path: location.pathname, users: users, composerPresent: !!ce, composerEmpty: !!ce && txt.length === 0}); })()"""
@@ -1599,7 +1606,8 @@ object ClaudeSeatScripts {
 
     /** 回车兜底发送（与 iOS ClaudeSeatScripts.sendByEnter 同一份脚本）。 */
     const val SEND_BY_ENTER: String =
-        """(() => { const ce = document.querySelector('div[contenteditable="true"]');         if (!ce) return 'no-ce'; ce.focus();         ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true}));         return 'enter'; })()"""
+        """(() => { """ + PICK_JS +
+            """const ce = wcClaudePick().ce || document.querySelector('div[contenteditable="true"]'); if (!ce) return 'no-ce'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"""
 
     const val SEND: String =
         """(() => { const b = Array.from(document.querySelectorAll('button'))""" +
@@ -1693,8 +1701,12 @@ object ClaudeSeatScripts {
         // Visible-first composer/send pick.
         val wcPickJs =
             "const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
+        // 359: same degraded context as the composer
+        // tier -- a label-matched, enabled, hard-shown
+        // send button counts when computed ancestor
+        // hiding is the only thing wcVis rejected.
         val wcSendBtnJs =
-            "const wcSendBtn = () => wcPick(${jsList(spec.send)});"
+            "const wcSendBtn = () => wcPick(${jsList(spec.send)}) || (wcClaudeDocHidden() && !wcClaudeBlocked() ? (Array.from(document.querySelectorAll(${jsList(spec.send)}.join(','))).find(x => !x.disabled && x.getAttribute('aria-disabled') !== 'true' && wcClaudeHardShown(x)) || null) : null);"
         // stopStrong mirrors wcStop exactly.
         val wcStopStrongJs =
             "const wcStopStrong = wcStop;"
@@ -1710,10 +1722,11 @@ object ClaudeSeatScripts {
             ""
         }
         return """
+        $PICK_JS
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; };
         $wcPickJs
-        const wcComposer = () => wcPick(${jsList(spec.composer)});
-        const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly && wcVis(el)) return el; } return null; };
+        const wcComposer = () => wcClaudePick().ce;
+        const wcAnyComposer = () => wcClaudePick().ce;
         $wcSendBtnJs
         const wcNorm = s => (s || '').replace(/\r\n?/g, '\n').split('\n').map(x => x.trim()).filter(x => x.length).join('\n');
         const wcText = ce => wcNorm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.textContent || ce.innerText || ''));
@@ -1844,8 +1857,8 @@ object ClaudeSeatScripts {
         // (354 B4 probe-retirement shape).
         val netProbe = netProbeOverride ?: false
         val pre = prelude(spec, netProbe)
-        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
-        val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"
+        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: !!ce, sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
+        val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement) || !!(document.hasFocus && !document.hasFocus())}); })()"
         val editorStateJs =
             "const editorOk = true; const quillReachable = false; const quillLen = -1;"
         val insert = """(() => { $pre const ce = wcComposer();

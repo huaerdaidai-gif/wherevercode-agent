@@ -10,6 +10,11 @@
 // 不再声称逐字等价。
 // SiteSeatScripts.scriptSet("gpt") 仅作兼容分发入口，
 // WebSeatScriptLibrary 直连本对象。
+// 359 GPT 腿：健康门 composer 改 DOM 判定（启用且无
+// 显式隐藏标记；祖先 computed 异常只降 visComposer
+// 诊断、不再误杀健康门，356r 的 send/stop computed
+// 排除不变）；可见登录表单/风控仍关门。EXTRACT 候选
+// 去 computed 误杀，显式隐藏 assistant 行仍排除。
 
 package wherevercode.agent.core.webseat
 
@@ -96,6 +101,14 @@ object GptSeatScripts {
         }
         return """
         const wcVis = e => { if (!e || e.disabled || e.readOnly) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; };
+        /* 359: explicit hidden marks only (hidden/inert/
+           aria-hidden/inline display/visibility on self or
+           ancestor). Computed style and geometry are NOT
+           explicit: screen-off ancestor computed anomalies
+           must not false-kill the health gate or an
+           assistant row that exists in the DOM; wcVis keeps
+           the computed judgement for visComposer/send/stop. */
+        const wcExplicitHidden = e => { var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse'))) return true; n = n.parentElement; } return false; };
         $wcPickJs
         const wcComposer = () => wcPick(${jsList(spec.composer)});
         const wcAnyComposer = () => { const sels = ${jsList(spec.composer)}; for (let i = 0; i < sels.length; i++) { const el = document.querySelector(sels[i]); if (el && !el.disabled && !el.readOnly && wcVis(el)) return el; } return null; };
@@ -124,7 +137,7 @@ object GptSeatScripts {
               var tag = (c.tagName || '').toLowerCase();
               var cls = (typeof c.className === 'string') ? c.className : '';
               var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : '';
-              var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0 || (c.style && (c.style.display === 'none' || c.style.visibility === 'hidden' || c.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(c); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })());
+              var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && (c.hasAttribute('hidden') || c.hasAttribute('inert'))) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0 || (c.style && (c.style.display === 'none' || c.style.visibility === 'hidden' || c.style.visibility === 'collapse'));
               walk(c, s2);
             }
           };
@@ -133,7 +146,7 @@ object GptSeatScripts {
         };
         const wcRowText = row => {
           const md = wcRowTextSel ? row.querySelector(wcRowTextSel) : null;
-          const mt = md ? (md.textContent || md.innerText || '').trim() : '';
+          const mt = md && !wcExplicitHidden(md) ? (md.textContent || md.innerText || '').trim() : '';
           if (mt) return mt;
           return wcVisibleText(row);
         };
@@ -168,9 +181,9 @@ object GptSeatScripts {
             if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(ChatGPT|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant';
           }
         } catch (e) {} return ''; };
-        const wcSrAsst = /(ChatGPT|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; if ((p.style && (p.style.display === 'none' || p.style.visibility === 'hidden' || p.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(p); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) continue; let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
+        const wcSrAsst = /(ChatGPT|assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; if (p.style && (p.style.display === 'none' || p.style.visibility === 'hidden' || p.style.visibility === 'collapse')) continue; let t = (n.nodeValue || '').trim(); if (/^(ChatGPT|AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
           const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
-          const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
+          const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { if (wcExplicitHidden(el)) return; const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
           if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
           grab(wcRepliesSel, !!wcRowsSel);
           if (out.length) { wcLevel = 'replies'; return out; }
@@ -178,6 +191,7 @@ object GptSeatScripts {
           const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]'];
           for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti];
             try { document.querySelectorAll(sel).forEach(turn => {
+              if (wcExplicitHidden(turn)) return;
               if (wcRole(turn) !== 'assistant') return;
               if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
               push(wcRowText(turn));
@@ -222,13 +236,25 @@ object GptSeatScripts {
         val pre = prelude(spec, netProbe)
         // 355 risk-circuit snippets for this leg.
         // 355 risk-circuit snippets for this leg.
-        val riskProbeField = if (spec.riskCircuit) "risk: wcRiskCheck(), " else ""
+        val riskNowJs = if (spec.riskCircuit) {
+            "const wcRiskNow = wcRiskCheck();"
+        } else {
+            "const wcRiskNow = false;"
+        }
         val riskInsertJs = if (spec.riskCircuit) "if (wcRiskCheck()) { const cleared = wcClearDraft(ce); return JSON.stringify({ok: false, err: 'risk-circuit', risk: true, exact: false, editorOk: false, sendReady: false, typed: 0, composer_len: wcText(ce).length, send_disabled: true, draft_cleared: cleared, diag: wcDiag()}); } if (!exact() && wcDraftLen(ce) > 0 && !wcClearDraft(ce)) { return JSON.stringify({ok: false, err: 'draft-clear-failed', risk: false, exact: false, editorOk: false, sendReady: false, typed: 0, composer_len: wcText(ce).length, send_disabled: true, draft_cleared: false, diag: wcDiag()}); }" else ""
         val riskInsertField = if (spec.riskCircuit) "risk: false, " else ""
         val riskConfirmJs = if (spec.riskCircuit) "const wcRiskNow = wcRiskCheck();" else ""
         val riskConfirmObj = if (spec.riskCircuit) ", {risk: wcRiskNow}" else ""
         val riskExtractField = if (spec.riskCircuit) "risk: wcRiskCheck(), " else ""
-        val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', ${riskProbeField}iw: window.innerWidth, ih: window.innerHeight}); })()"
+        // 359 health gate: composer is DOM evidence
+        // (enabled, no explicit hidden mark), matching
+        // WebSeatHealthPolicy (visibleComposer is a
+        // diagnostic, never the gate). A visible login
+        // form or the risk circuit still closes the
+        // gate; anyComposer/composerEnabled/loginForm
+        // are emitted so HEALTH distinguishes DOM-absent
+        // from computed-rejected from strong-negative.
+        val probe = "(() => { $pre const ce = wcAnyComposer(); const wcCeAll = []; const wcCeSeen = new Set(); ${jsList(spec.composer)}.forEach(sel => { try { document.querySelectorAll(sel).forEach(el => { if (!wcCeSeen.has(el)) { wcCeSeen.add(el); wcCeAll.push(el); } }); } catch (e) {} }); const wcCeDom = wcCeAll.filter(el => !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true' && !wcExplicitHidden(el)); const wcLoginForm = Array.from(document.querySelectorAll('input[type=\"password\"]')).some(wcVis) || Array.from(document.querySelectorAll('input[type=\"email\"]')).some(e => wcVis(e) && !!e.closest('form') && /log in|sign in|continue with|登录/i.test(((e.closest('form').innerText || e.closest('form').textContent || '') + ' ' + (e.closest('form').action || '')))); $riskNowJs const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: wcCeDom.length > 0 && !wcLoginForm && !wcRiskNow, anyComposer: wcCeAll.length > 0, visComposer: !!ce || wcCeAll.some(wcVis), composerEnabled: wcCeDom.length > 0, loginForm: wcLoginForm, sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', risk: wcRiskNow, iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"
         val editorStateJs =
             "const editorOk = true; const quillReachable = false; const quillLen = -1;"
@@ -291,7 +317,7 @@ object GptSeatScripts {
         }
         val extract = "(() => { $pre const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), $extractNetJs" +
             "${riskExtractField}emptyPolls: ${spec.structureEmptyPolls}, stallPolls: ${spec.stallPolls}, candidates: wcCs, users: wcUsers(), rows: wcRows(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
-        val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.textContent : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
+        val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: document.querySelectorAll(${jsList(spec.composer)}.join(',')).length, body: (document.body ? document.body.textContent : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }
 }

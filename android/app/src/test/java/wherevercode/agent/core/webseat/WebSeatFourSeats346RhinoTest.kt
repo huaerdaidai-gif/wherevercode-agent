@@ -192,7 +192,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
         )
         val sendDiag = inner(out)
-        assertEquals("clicked", sendDiag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             sendDiag.getString("r"))
         assertTrue(sendDiag.getBoolean("quill_reachable_before"))
         assertTrue(sendDiag.getBoolean("quill_reachable_after"))
         assertTrue(sendDiag.getBoolean("set_text_called"))
@@ -291,7 +292,8 @@ class WebSeatFourSeats346RhinoTest {
                   ':' + (e.data || ''); })})
             """.trimIndent(),
         )
-        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             inner(out).getString("r"))
         assertTrue(inner(out).getBoolean("set_text_called"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(1, out.getJSONArray("setCalls").length())
@@ -400,7 +402,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
         )
         val diag = inner(out)
-        assertEquals("clicked", diag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
         assertTrue(diag.getBoolean("quill_reachable_before"))
         assertTrue(diag.getBoolean("quill_reachable_after"))
         assertFalse(diag.getBoolean("set_text_called"))
@@ -438,7 +441,8 @@ class WebSeatFourSeats346RhinoTest {
             "JSON.stringify({r: __r, clicks: btn.clicked || 0," +
                 " decoyClicks: decoy.clicked || 0})",
         )
-        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             inner(out).getString("r"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(0, out.getInt("decoyClicks"))
     }
@@ -523,7 +527,8 @@ class WebSeatFourSeats346RhinoTest {
                 " (dHidden.clicked || 0) +" +
                 " (dAria.clicked || 0)})",
         )
-        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             inner(out).getString("r"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(0, out.getInt("decoys"))
     }
@@ -764,7 +769,8 @@ class WebSeatFourSeats346RhinoTest {
                 "(window.__wcRaf || {}).count || 0})",
         )
         val diag = inner(gem)
-        assertEquals("clicked", diag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
         assertEquals(5, diag.getInt("btn_total"))
         assertEquals(1, diag.getInt("btn_send_label"))
         assertEquals(1, diag.getInt("btn_mic_label"))
@@ -877,7 +883,8 @@ class WebSeatFourSeats346RhinoTest {
         )
         for (key in listOf("r", "r2")) {
             val diag = JSONObject(none.getString(key))
-            assertEquals("clicked", diag.getString("r"))
+            assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
             assertEquals(0, diag.getInt("raf_kicked"))
             assertEquals(0, diag.getInt("raf_pending"))
             assertEquals(0, diag.getInt("raf_count"))
@@ -961,7 +968,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
         )
         val diag = inner(out)
-        assertEquals("clicked", diag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
         assertTrue(diag.getBoolean("quill_reachable_before"))
         assertTrue(diag.getBoolean("set_text_called"))
         assertTrue(diag.getBoolean("set_text_ok"))
