@@ -94,17 +94,14 @@ class WebSeatDoubaoConfirm359RhinoTest {
     }
 
     @Test
-    fun staleDraftPlusNewBlockConfirms360() {
-        // 360: a new message_text_content block with
-        // no receive row yet is transition evidence.
+    fun staleDraftPlusNewUserTurnConfirms360() {
+        // 360: a new user turn with rows lagging is
+        // transition evidence (users0 -> users).
         val cf = sequence(
-            "document.querySelector(" +
-                "'[data-testid=\"receive_message\"]')" +
-                ".appendChild(el('div', " +
-                "{'data-testid': 'message_text_content'}, " +
-                "['新块']));")
+            "document.body.appendChild(el('div', " +
+                "{'data-turn': 'user'}, ['359口令测试']));")
         assertFalse(cf.getBoolean("composerEmpty"))
-        assertEquals("block-added",
+        assertEquals("user-added",
             cf.getString("evidenceKind"))
         assertTrue(cf.getBoolean("sentEvidence"))
         assertTrue(confirmOk(cf))

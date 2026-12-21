@@ -2795,7 +2795,7 @@ final class WebSeatTests: XCTestCase {
             web, "JSON.stringify(window.__clicks)")
         XCTAssertEqual(clicks["only"] as? Int, 0)
         // Non-leak: picker stays Gemini-only.
-        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady"))
+        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady")) // 360 dual-engine
         for provider in ["gpt", "doubao", "grok"] {
             XCTAssertFalse(
                 SiteSeatScripts.scriptSet(providerId: provider)
