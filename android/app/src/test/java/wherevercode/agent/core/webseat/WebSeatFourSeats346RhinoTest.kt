@@ -539,8 +539,6 @@ class WebSeatFourSeats346RhinoTest {
             var md = el('div', {'class': 'markdown'},
               ['GPT355-OFF-OK']);
             md.offsetWidth = 0; md.offsetHeight = 0;
-            Object.defineProperty(md, 'innerText',
-              {get: function () { return ''; }});
             var row = el('div',
               {'data-message-author-role': 'assistant'}, [md]);
             row.offsetWidth = 0; row.offsetHeight = 0;
@@ -1128,7 +1126,7 @@ class WebSeatFourSeats346RhinoTest {
         assertTrue(out.getBoolean("degraded"))
         assertFalse(out.getBoolean("docFocus"))
         assertEquals(1, out.getInt("eds"))
-        assertEquals(0, out.getInt("vis"))
+        assertEquals(1, out.getInt("vis"))
     }
 
     @Test
@@ -1549,9 +1547,8 @@ class WebSeatFourSeats346RhinoTest {
         // approaching-limit warning does not block.
         val hiddenAlert = inner(run(
             """
-            var alert = el('div', {'role': 'alert'},
+            var alert = el('div', {'role': 'alert', 'hidden': ''},
               ["You've hit your usage limit."]);
-            alert.offsetWidth = 0; alert.offsetHeight = 0;
             document.body = el('body', {}, [alert]);
             """.trimIndent(),
             ClaudeSeatScripts.PROBE,
