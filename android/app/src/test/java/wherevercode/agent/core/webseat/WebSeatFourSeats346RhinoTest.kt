@@ -716,6 +716,11 @@ class WebSeatFourSeats346RhinoTest {
             SiteSeatScripts.scriptSet("gpt").probe,
         ))
         assertTrue(probe.getBoolean("risk"))
+        val extract = inner(run(
+            gptRiskBody(gptBannerJs, ""),
+            SiteSeatScripts.scriptSet("gpt").extract,
+        ))
+        assertTrue(extract.getBoolean("risk"))
     }
 
     @Test

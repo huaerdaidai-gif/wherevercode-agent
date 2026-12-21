@@ -59,3 +59,8 @@ let package = Package(
 
 // Heartbeat keepalive: independent 15s seat heartbeat; iOS screen-off
 // standby stays within official background limits (not claimed as on).
+
+// 355 GPT risk-circuit fixtures live in
+// WebSeatTests.swift (WKWebView DOM, mirror of the
+// Android Rhino fixtures) and run in the SPM and
+// Xcode simulator jobs; no SPM exclude entry needed.
