@@ -2457,6 +2457,7 @@ final class WebSeatTests: XCTestCase {
     /// shadow the usable zero-size non-hidden fallback;
     /// with only hidden buttons, never force-click.
     @MainActor
+    // Mirror Android geminiHiddenSendDecoysDoNotShadowFallback.
     func testGeminiHiddenSendDecoysDoNotShadowFallback()
         async throws {
         let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
