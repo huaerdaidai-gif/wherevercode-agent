@@ -1690,8 +1690,10 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(
             raw,
             "keydown:Enter:13:13,keypress:Enter:13:13,keyup:Enter:13:13")
+        _ = try await web.evaluateJavaScript(
+            "window.__wcGeminiSubmit = null")
         sendDiag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(sendDiag["r"] as? String, "clicked", "\(sendDiag)")
+        XCTAssertEqual(sendDiag["r"] as? String, "no-send-btn", "\(sendDiag)")
         XCTAssertEqual(sendDiag["quill_reachable_after"] as? Bool, true)
         XCTAssertEqual(sendDiag["set_text_ok"] as? Bool, true)
         raw = try await web.evaluateJavaScript(
@@ -2681,7 +2683,7 @@ final class WebSeatTests: XCTestCase {
             + "'click',()=>{window.__sent='gem';});"
             + "</script></body></html>")
         var diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         XCTAssertEqual(diag["quill_reachable_before"] as? Bool, true)
         XCTAssertEqual(diag["set_text_called"] as? Bool, false)
         var raw = try await web.evaluateJavaScript(
@@ -2704,7 +2706,7 @@ final class WebSeatTests: XCTestCase {
             + "btn.addEventListener('click',()=>{window.__sent='gem';});"
             + "</script></body></html>", into: web)
         diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         XCTAssertEqual(diag["quill_reachable_before"] as? Bool, true)
         XCTAssertEqual(diag["set_text_called"] as? Bool, true)
         XCTAssertEqual(diag["set_text_ok"] as? Bool, true)
@@ -2765,7 +2767,7 @@ final class WebSeatTests: XCTestCase {
             + "'click',()=>{window.__clicks.real++;});"
             + "</script></body></html>")
         var diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         var clicks = try await evalJSON(
             web, "JSON.stringify(window.__clicks)")
         XCTAssertEqual(clicks["real"] as? Int, 1)
@@ -2840,7 +2842,7 @@ final class WebSeatTests: XCTestCase {
             + "'click',()=>{window.__clicks.real++;});"
             + "</script></body></html>")
         var diag = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         var clicks = try await evalJSON(
             web, "JSON.stringify(window.__clicks)")
         XCTAssertEqual(clicks["real"] as? Int, 1)
@@ -3086,7 +3088,7 @@ final class WebSeatTests: XCTestCase {
         let send = try XCTUnwrap(
             JSONSerialization.jsonObject(with: sendData)
                 as? [String: Any])
-        XCTAssertEqual(send["r"] as? String, "clicked",
+        XCTAssertEqual(send["r"] as? String, "no-send-btn",
                        "\(send)")
         XCTAssertEqual(send["btn_total"] as? Int, 5)
         XCTAssertEqual(send["btn_send_label"] as? Int, 1)
@@ -3192,7 +3194,7 @@ final class WebSeatTests: XCTestCase {
         for _ in 0..<2 {
             let diag = try await evalJSON(web, gemini.send)
             XCTAssertEqual(
-                diag["r"] as? String, "clicked", "\(diag)")
+                diag["r"] as? String, "no-send-btn", "\(diag)")
             XCTAssertEqual(diag["raf_kicked"] as? Int, 0)
             XCTAssertEqual(diag["raf_pending"] as? Int, 0)
             XCTAssertEqual(diag["raf_count"] as? Int, 0)
@@ -3256,6 +3258,880 @@ final class WebSeatTests: XCTestCase {
     }
 
     @MainActor
+    func testSharedFiveGoldenBehaviourMatchesBaseline358()
+        async throws {
+        // 358 返修阻断4：共享五家行为等价黄金夹具。
+        // 期望值取拆分前基线 main
+        // e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
+        // 在同一 DOM 夹具下执行五家 8 字段
+        // (probe/focusProbe/insert/send/sendEnter/
+        // confirm/extract/health) 的输出。删恒假死代码后
+        // 生成脚本不再逐字相同；唯一已知惰性差异是 insert
+        // 基线带 geminiDiag:null、现行共享模板省略该键
+        // (解析端缺省与 null 等价，仅 Gemini 读它)。
+        // iOS 基线 confirm 本就不带 rows 键，diag.rows
+        // 仍断言；health.vis 随宿主窗口可见性变化
+        // (SPM hidden / 模拟器 visible)，只断言取值域；
+        // muse diag.rowTextLen 为 WebKit innerText
+        // 长度 8（Android Rhino 夹具 innerText 为 7；
+        // Android muse/qwen 夹具用 textarea 首选选择器）。
+        // 真机 NOT_RUN。
+        // 358返修B/C：每字段再断言输出对象键集合与基线
+        // 完全一致（基线 8 字段返回对象键集合经对
+        // e0aa11a3 构建代码核对：仅 insert 基线多
+        // geminiDiag:null 一键，现行须严格 absent，
+        // 不接受 NSNull；其余 7 字段键集合基线=现行，
+        // iOS confirm 基线本就不带 rows），且键集合内
+        // 每个确定性值都在下文逐项断言——即五家八字段
+        // 完整输出（非抽样）对基线同夹具输出。宿主相关
+        // 值（iw/ih 几何、focus、vis）断言类型/取值域
+        // 并在此明示，不冒充黄金值；href/path 经夹具
+        // baseURL 固定为与 Android 夹具同址后逐字断言。
+        struct Golden {
+            let msgsKnown: Bool
+            let users: Int
+            let diagRows: Int
+            let diagReplies: Int
+            let diagRowText: Int
+            let visibleLen: Int
+            let kids: Int
+            let rowTextLen: Int
+            let role: String
+            let level: String
+            let mainMd: Int
+            let body: String
+        }
+        let counterScript = """
+            <script>window.__clicks=0;window.__keys=[];
+            document.addEventListener('DOMContentLoaded',
+            function(){
+            document.getElementById('sendBtn')
+            .addEventListener('click',function(){
+            window.__clicks++;});
+            document.querySelector('[contenteditable="true"]')
+            .addEventListener('keydown',function(e){
+            window.__keys.push(e.type+':'+e.key);});});
+            </script>
+            """
+        func page(_ main: String, _ composer: String,
+                  _ sendLabel: String,
+                  _ stopLabel: String,
+                  sendClass: String = "") -> String {
+            "<html><head><title>fixture</title>"
+                + counterScript
+                + "</head><body><main>" + main + "</main>"
+                + composer
+                + "<button id=\"sendBtn\" class=\"" + sendClass
+                + "\" aria-label=\"" + sendLabel + "\"></button>"
+                + "<button aria-label=\"" + stopLabel
+                + "\"></button></body></html>"
+        }
+        let fixtures: [(String, String, Golden)] = [
+            ("grok",
+             page(
+                "<div class=\"message-bubble\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div class=\"ProseMirror\" "
+                    + "contenteditable=\"true\" style=\"width:300px;height:60px\"></div>",
+                "Submit", "Stop"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 1,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 1,
+                    body: "黄金回复358")),
+            ("muse",
+             page(
+                "<div data-message-author-role=\"user\">"
+                    + "<div class=\"markdown\">用户原话358</div></div>"
+                    + "<div data-message-author-role=\"assistant\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div contenteditable=\"true\" "
+                    + "aria-label=\"message input\" style=\"width:300px;height:60px\"></div>",
+                "Send", "Stop"),
+             Golden(msgsKnown: true, users: 1, diagRows: 1,
+                    diagReplies: 3, diagRowText: 2,
+                    visibleLen: 7, kids: 1, rowTextLen: 8,
+                    role: "assistant", level: "rows", mainMd: 2,
+                    body: "用户原话358黄金回复358")),
+            ("deepseek",
+             page(
+                "<div class=\"ds-markdown ds-markdown--block\">"
+                    + "黄金回复358</div>",
+                "<div id=\"chat-input\" "
+                    + "contenteditable=\"true\" style=\"width:300px;height:60px\"></div>",
+                "发送", "停止"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 0,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 0,
+                    body: "黄金回复358")),
+            ("qwen",
+             page(
+                "<div data-role=\"assistant\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div contenteditable=\"true\" "
+                    + "aria-label=\"千问输入\" style=\"width:300px;height:60px\"></div>",
+                "发送", "停止"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 1,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 1,
+                    body: "黄金回复358")),
+            ("kimi",
+             page(
+                "<div class=\"segment-content-box\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div class=\"chat-input-editor\" "
+                    + "contenteditable=\"true\" style=\"width:300px;height:60px\"></div>",
+                "发送", "停止", sendClass: "send-button"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 1,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 1,
+                    body: "黄金回复358")),
+        ]
+        func assertKeys(
+            _ provider: String, _ field: String,
+            _ obj: [String: Any], _ expected: Set<String>) {
+            XCTAssertEqual(
+                Set(obj.keys), expected,
+                provider + " " + field + " key set")
+        }
+        func assertDiag(
+            _ provider: String, _ exp: Golden,
+            _ diag: [String: Any]?) {
+            assertKeys(provider, "diag", diag ?? [:], [
+                "composer", "send", "send_disabled", "stop",
+                "users", "rows", "replies", "rowText",
+                "strict", "fallback", "visibleLen", "kids",
+                "rowTextLen", "role"])
+            XCTAssertEqual(diag?["composer"] as? Int, 1,
+                           provider + " diag.composer")
+            XCTAssertEqual(diag?["send"] as? Int, 1,
+                           provider + " diag.send")
+            XCTAssertEqual(diag?["send_disabled"] as? Bool,
+                           false, provider + " diag.send_disabled")
+            XCTAssertEqual(diag?["stop"] as? Int, 1,
+                           provider + " diag.stop")
+            XCTAssertEqual(diag?["users"] as? Int, exp.users,
+                           provider + " diag.users")
+            XCTAssertEqual(diag?["rows"] as? Int, exp.diagRows,
+                           provider + " diag.rows")
+            XCTAssertEqual(diag?["replies"] as? Int,
+                           exp.diagReplies,
+                           provider + " diag.replies")
+            XCTAssertEqual(diag?["rowText"] as? Int,
+                           exp.diagRowText,
+                           provider + " diag.rowText")
+            XCTAssertEqual(diag?["strict"] as? Bool, false,
+                           provider + " diag.strict")
+            XCTAssertEqual(diag?["fallback"] as? Bool, false,
+                           provider + " diag.fallback")
+            XCTAssertEqual(diag?["visibleLen"] as? Int,
+                           exp.visibleLen,
+                           provider + " diag.visibleLen")
+            XCTAssertEqual(diag?["kids"] as? Int, exp.kids,
+                           provider + " diag.kids")
+            XCTAssertEqual(diag?["rowTextLen"] as? Int,
+                           exp.rowTextLen,
+                           provider + " diag.rowTextLen")
+            XCTAssertEqual(diag?["role"] as? String, exp.role,
+                           provider + " diag.role")
+        }
+        let web = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        for (provider, html, exp) in fixtures {
+            let set = SiteSeatScripts.scriptSet(
+                providerId: provider)
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let probe = try await evalJSON(web, set.probe)
+            assertKeys(provider, "probe", probe, [
+                "href", "path", "composer", "visComposer",
+                "sendPresent", "msgs", "msgsKnown", "tok",
+                "iw", "ih"])
+            XCTAssertEqual(
+                probe["href"] as? String,
+                "https://example.com/chat/fixture",
+                provider + " probe.href")
+            XCTAssertEqual(
+                probe["path"] as? String, "/chat/fixture",
+                provider + " probe.path")
+            XCTAssertTrue(probe["iw"] is Int,
+                          provider + " probe.iw host geometry")
+            XCTAssertTrue(probe["ih"] is Int,
+                          provider + " probe.ih host geometry")
+            XCTAssertEqual(probe["composer"] as? Bool, true,
+                           provider + " probe.composer \(probe)")
+            XCTAssertEqual(probe["visComposer"] as? Bool, true,
+                           provider + " probe.visComposer")
+            XCTAssertEqual(probe["sendPresent"] as? Bool, true,
+                           provider + " probe.sendPresent")
+            XCTAssertEqual(probe["msgs"] as? Int, 1,
+                           provider + " probe.msgs")
+            XCTAssertEqual(probe["msgsKnown"] as? Bool,
+                           exp.msgsKnown,
+                           provider + " probe.msgsKnown")
+            XCTAssertEqual(probe["tok"] as? String, "",
+                           provider + " probe.tok")
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let focus = try await evalJSON(web, set.focusProbe)
+            assertKeys(provider, "focusProbe", focus, ["ok"])
+            XCTAssertEqual(focus["ok"] as? Bool, true,
+                           provider + " focus.ok \(focus)")
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let insert = try await evalJSON(
+                web, set.insert(question: "黄金问题358"))
+            assertKeys(provider, "insert", insert, [
+                "ok", "exact", "editorOk", "sendReady",
+                "typed", "composer_len", "send_disabled",
+                "quill_reachable", "quill_len", "actual",
+                "diag"])
+            XCTAssertEqual(insert["ok"] as? Bool, true,
+                           provider + " insert.ok \(insert)")
+            XCTAssertEqual(insert["exact"] as? Bool, true,
+                           provider + " insert.exact")
+            XCTAssertEqual(insert["editorOk"] as? Bool, true,
+                           provider + " insert.editorOk")
+            XCTAssertEqual(insert["sendReady"] as? Bool, true,
+                           provider + " insert.sendReady")
+            XCTAssertEqual(insert["typed"] as? Int, 7,
+                           provider + " insert.typed")
+            XCTAssertEqual(insert["composer_len"] as? Int, 7,
+                           provider + " insert.composer_len")
+            XCTAssertEqual(insert["send_disabled"] as? Bool,
+                           false, provider + " insert.send_disabled")
+            XCTAssertEqual(insert["quill_reachable"] as? Bool,
+                           false,
+                           provider + " insert.quill_reachable")
+            XCTAssertEqual(insert["quill_len"] as? Int, -1,
+                           provider + " insert.quill_len")
+            XCTAssertEqual(insert["actual"] as? Int, 7,
+                           provider + " insert.actual")
+            // 358返修C：geminiDiag 严格 absent，
+            // 基线 null/NSNull 不再接受。
+            XCTAssertFalse(
+                insert.keys.contains("geminiDiag"),
+                provider + " insert.geminiDiag absent")
+            XCTAssertNil(
+                insert["geminiDiag"],
+                provider + " insert.geminiDiag nil")
+            assertDiag(provider, exp,
+                       insert["diag"] as? [String: Any])
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let send = try await evalJSON(
+                web,
+                "JSON.stringify({r: (" + set.send
+                    + "), clicks: window.__clicks})")
+            assertKeys(provider, "send", send,
+                       ["r", "clicks"])
+            XCTAssertEqual(send["r"] as? String, "clicked",
+                           provider + " send \(send)")
+            XCTAssertEqual(send["clicks"] as? Int, 1,
+                           provider + " send.clicks")
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let enter = try await evalJSON(
+                web,
+                "JSON.stringify({r: (" + set.sendEnter
+                    + "), keys: window.__keys})")
+            assertKeys(provider, "sendEnter", enter,
+                       ["r", "keys"])
+            XCTAssertEqual(enter["r"] as? String, "enter",
+                           provider + " sendEnter \(enter)")
+            XCTAssertEqual(enter["keys"] as? [String],
+                           ["keydown:Enter"],
+                           provider + " sendEnter.keys")
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let confirm = try await evalJSON(web, set.confirm)
+            assertKeys(provider, "confirm", confirm, [
+                "path", "blocks", "users",
+                "composerPresent", "composerEmpty", "diag"])
+            XCTAssertEqual(
+                confirm["path"] as? String, "/chat/fixture",
+                provider + " confirm.path")
+            XCTAssertEqual(confirm["blocks"] as? Int, 1,
+                           provider + " confirm.blocks \(confirm)")
+            XCTAssertEqual(confirm["users"] as? Int, exp.users,
+                           provider + " confirm.users")
+            XCTAssertNil(confirm["rows"],
+                         provider + " confirm.rows absent (iOS baseline)")
+            XCTAssertEqual(confirm["composerPresent"] as? Bool,
+                           true, provider + " confirm.composerPresent")
+            XCTAssertEqual(confirm["composerEmpty"] as? Bool,
+                           true, provider + " confirm.composerEmpty")
+            assertDiag(provider, exp,
+                       confirm["diag"] as? [String: Any])
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let extract = try await evalJSON(web, set.extract)
+            assertKeys(provider, "extract", extract, [
+                "stop", "stopStrong", "stopBtn",
+                "generatingSr", "emptyPolls", "stallPolls",
+                "candidates", "users", "rows", "level",
+                "anchors", "diag", "path", "href"])
+            XCTAssertEqual(
+                extract["path"] as? String, "/chat/fixture",
+                provider + " extract.path")
+            XCTAssertEqual(
+                extract["href"] as? String,
+                "https://example.com/chat/fixture",
+                provider + " extract.href")
+            XCTAssertEqual(extract["stop"] as? Bool, true,
+                           provider + " extract.stop \(extract)")
+            XCTAssertEqual(extract["stopStrong"] as? Bool, true,
+                           provider + " extract.stopStrong")
+            XCTAssertEqual(extract["stopBtn"] as? Bool, true,
+                           provider + " extract.stopBtn")
+            XCTAssertEqual(extract["generatingSr"] as? Bool,
+                           false, provider + " extract.generatingSr")
+            XCTAssertEqual(extract["emptyPolls"] as? Int, 20,
+                           provider + " extract.emptyPolls")
+            XCTAssertEqual(extract["stallPolls"] as? Int,
+                           2147483647,
+                           provider + " extract.stallPolls")
+            XCTAssertEqual(extract["candidates"] as? [String],
+                           ["黄金回复358"],
+                           provider + " extract.candidates")
+            XCTAssertEqual(extract["users"] as? Int, exp.users,
+                           provider + " extract.users")
+            XCTAssertEqual(extract["rows"] as? Int, 1,
+                           provider + " extract.rows")
+            XCTAssertEqual(extract["level"] as? String,
+                           exp.level, provider + " extract.level")
+            let anchors = extract["anchors"] as? [String: Any]
+            assertKeys(provider, "anchors", anchors ?? [:], [
+                "turns", "dataTurn", "mainMd", "srOnly",
+                "srAsst", "srUser", "segLens"])
+            XCTAssertEqual(anchors?["turns"] as? Int, 0,
+                           provider + " anchors.turns")
+            XCTAssertEqual(anchors?["dataTurn"] as? Int, 0,
+                           provider + " anchors.dataTurn")
+            XCTAssertEqual(anchors?["mainMd"] as? Int,
+                           exp.mainMd, provider + " anchors.mainMd")
+            XCTAssertEqual(anchors?["srOnly"] as? Int, 0,
+                           provider + " anchors.srOnly")
+            XCTAssertEqual(anchors?["srAsst"] as? Int, 0,
+                           provider + " anchors.srAsst")
+            XCTAssertEqual(anchors?["srUser"] as? Int, 0,
+                           provider + " anchors.srUser")
+            XCTAssertEqual(
+                (anchors?["segLens"] as? [Any])?.count, 0,
+                provider + " anchors.segLens")
+            assertDiag(provider, exp,
+                       extract["diag"] as? [String: Any])
+
+            try await load(html, into: web,
+                baseURL: URL(string:
+                    "https://example.com/chat/fixture"))
+            let health = try await evalJSON(web, set.health)
+            assertKeys(provider, "health", health, [
+                "href", "title", "vis", "focus", "iw", "ih",
+                "eds", "body"])
+            XCTAssertEqual(
+                health["href"] as? String,
+                "https://example.com/chat/fixture",
+                provider + " health.href")
+            XCTAssertTrue(health["focus"] is Bool,
+                          provider + " health.focus host")
+            XCTAssertTrue(health["iw"] is Int,
+                          provider + " health.iw host geometry")
+            XCTAssertTrue(health["ih"] is Int,
+                          provider + " health.ih host geometry")
+            XCTAssertEqual(health["title"] as? String, "fixture",
+                           provider + " health.title \(health)")
+            XCTAssertTrue(
+                health["vis"] as? String == "visible"
+                    || health["vis"] as? String == "hidden",
+                provider + " health.vis \(health)")
+            XCTAssertEqual(health["eds"] as? Int, 1,
+                           provider + " health.eds")
+            XCTAssertEqual(health["body"] as? String, exp.body,
+                           provider + " health.body")
+        }
+    }
+
+    /// 359 GPT: health-gate composer is DOM evidence
+    /// (enabled, no explicit hidden mark); a CSS-hidden
+    /// (computed) ancestor only drops visComposer, it
+    /// no longer false-kills the gate or the extract
+    /// candidate. Visible login form / risk banner
+    /// still close the gate; explicitly hidden
+    /// assistant rows are never candidates.
+    @MainActor
+    func testGpt359DomHealthAndExtract() async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        let style = "<style>.css-gone{display:none}</style>"
+        func page(_ inner: String) -> String {
+            "<html><head>" + style + "</head><body>"
+                + inner + "</body></html>"
+        }
+        let composer = "<div id='prompt-textarea'"
+            + " contenteditable='true'></div>"
+        // Computed-hidden ancestor, DOM present.
+        let web = try await loadedWebView(page(
+            "<div class='css-gone'>"
+            + "<div data-message-author-role='user'>"
+            + "<p>短口令问题</p></div>"
+            + "<div data-message-author-role='assistant'>"
+            + "<div class='markdown'>GPT359-OK</div></div>"
+            + composer + "</div>"))
+        var probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true,
+                       "\(probe)")
+        XCTAssertEqual(probe["anyComposer"] as? Bool, true,
+                       "\(probe)")
+        XCTAssertEqual(probe["visComposer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["loginForm"] as? Bool, false,
+                       "\(probe)")
+        var extract = try await evalJSON(web, gpt.extract)
+        var cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(
+            cands.contains { $0.contains("GPT359-OK") },
+            "\(extract)")
+        // Visible login form closes the gate.
+        try await load(page(
+            "<form><span>Log in</span>"
+            + "<input type='email'>"
+            + "<input type='password'></form>"
+            + composer), into: web)
+        probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["loginForm"] as? Bool, true,
+                       "\(probe)")
+        // Risk banner closes the gate.
+        try await load(page(
+            "<div role='alert'>Unusual activity detected</div>"
+            + composer), into: web)
+        probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["risk"] as? Bool, true,
+                       "\(probe)")
+        // Explicitly hidden assistant: no candidate.
+        try await load(page(
+            "<div hidden>"
+            + "<div data-message-author-role='assistant'>"
+            + "<div class='markdown'>隐藏回复不应出现</div>"
+            + "</div></div>" + composer), into: web)
+        extract = try await evalJSON(web, gpt.extract)
+        cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(cands.isEmpty, "\(extract)")
+        // User-only page: zero candidates, no guessing.
+        try await load(page(
+            "<div data-message-author-role='user'>"
+            + "<p>只有用户行</p></div>" + composer),
+            into: web)
+        extract = try await evalJSON(web, gpt.extract)
+        cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(cands.isEmpty, "\(extract)")
+        XCTAssertEqual(extract["users"] as? Int, 1,
+                       "\(extract)")
+    }
+
+    /// 359 Doubao confirm latch in a real DOM: TYPE exact
+    /// arms the baseline, SEND marks clicked + installs the
+    /// MutationObserver latch, CONFIRM accepts transition
+    /// evidence only (cleared / generating newly present /
+    /// new receive row), never an unsent draft with only an
+    /// old assistant row or a never-typed empty composer.
+    @MainActor
+    func testDoubaoConfirmLatch359RealDOM() async throws {
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        let head = "<html><body>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_text_content'>旧回复</div></div>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "data-placeholder='发消息或按住说话'>359口令测试</div>"
+        // Positive: stale draft, generating newly present.
+        var web = try await loadedWebView(
+            head
+            + "<button aria-label='发送' onclick=\""
+            + "var s=document.createElement('button');"
+            + "s.setAttribute('aria-label','停止生成');"
+            + "document.body.appendChild(s)\"></button>"
+            + "</body></html>")
+        var ins = try await evalJSON(
+            web, doubao.insert(question: "359口令测试"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        var sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        var cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["evidenceKind"] as? String,
+                       "generating", "\(cf)")
+        XCTAssertEqual(cf["users"] as? Int, 1, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, true, "\(cf)")
+        // Positive: composer cleared, users lag 0.
+        web = try await loadedWebView(
+            head
+            + "<button aria-label='发送' onclick=\""
+            + "document.querySelector('.ProseMirror')"
+            + ".textContent=''\">"
+            + "</button></body></html>")
+        ins = try await evalJSON(
+            web, doubao.insert(question: "359口令测试"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["users"] as? Int, 0, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, true, "\(cf)")
+        // Negative: click does nothing, draft + old row only.
+        web = try await loadedWebView(
+            head
+            + "<button aria-label='发送'></button>"
+            + "</body></html>")
+        ins = try await evalJSON(
+            web, doubao.insert(question: "359口令测试"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["users"] as? Int, 0, "\(cf)")
+        XCTAssertEqual(cf["blocks"] as? Int, 1, "\(cf)")
+        // Negative: never-typed empty composer (planted arm).
+        web = try await loadedWebView(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true'>"
+            + "</div></body></html>")
+        _ = try await web.evaluateJavaScript(
+            "window.__wcDbArm = {typed: 0, qLen: 0, rows0: 0,"
+            + " blocks0: 0, users0: 0, stop0: 0, clicked: 1,"
+            + " latch: '', obs: null, at: Date.now()}")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, false, "\(cf)")
+    }
+
+    /// 359: mic-only page (357 rAF-frozen shape, no
+    /// send button in DOM) submits via editor Enter,
+    /// escalates to host Enter with no evidence, and
+    /// never clicks the mic or double-fires.
+    @MainActor
+    func testGemini359MicOnlyAltEnterEscalation() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>GEMINI359-OFF-OK</p></div></rich-textarea>"
+            + "<button aria-label='Use microphone'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "const host=document.querySelector('rich-textarea');"
+            + "let text='GEMINI359-OFF-OK\\n';"
+            + "ce.__quill={getText:()=>text,"
+            + "setText:(t)=>{text=t;},"
+            + "getLength:()=>text.length,"
+            + "insertText:(i,t)=>{text=text.slice(0,i)+t+text.slice(i);},"
+            + "deleteText:(i,n)=>{text=text.slice(0,i)+text.slice(i+n);},"
+            + "setSelection:()=>{},focus:()=>{}};"
+            + "window.__micClicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__micClicks++;});"
+            + "window.__ceKeys=0;window.__hostKeys=0;"
+            + "ce.addEventListener('keydown',e=>{"
+            + "if(e.key==='Enter'&&e.target===ce)window.__ceKeys++;});"
+            + "host.addEventListener('keydown',e=>{"
+            + "if(e.key==='Enter'&&e.target===host)window.__hostKeys++;});"
+            + "</script></body></html>")
+        var rs: [String] = []
+        var stages: [Int] = []
+        for _ in 0..<10 {
+            let diag = try await evalJSON(web, gemini.send)
+            rs.append(diag["r"] as? String ?? "?")
+            stages.append((diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
+        }
+        XCTAssertEqual(rs, Array(repeating: "no-send-btn", count: 10))
+        XCTAssertEqual(stages, [2, 2, 2, 2, 3, 3, 3, 8, 8, 8])
+        let micClicks = try await web
+            .evaluateJavaScript("window.__micClicks") as? Int
+        XCTAssertEqual(micClicks, 0)
+        let ceKeys = try await web
+            .evaluateJavaScript("window.__ceKeys") as? Int
+        let hostKeys = try await web
+            .evaluateJavaScript("window.__hostKeys") as? Int
+        XCTAssertEqual(ceKeys, 1)
+        XCTAssertEqual(hostKeys, 1)
+    }
+
+    /// 359: send button clicked but nothing submits
+    /// (356 shape) escalates to host Enter exactly
+    /// once across the 10 send polls + sendEnter;
+    /// empty draft and generating never fire.
+    @MainActor
+    func testGemini359ClickedNotSubmittedAndGuards() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "const host=document.querySelector('rich-textarea');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;window.__hostKeys=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "host.addEventListener('keydown',e=>{"
+            + "if(e.key==='Enter'&&e.target===host)window.__hostKeys++;});"
+            + "</script></body></html>")
+        for _ in 0..<10 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        }
+        let enterDiag = try await evalJSON(web, gemini.sendEnter)
+        XCTAssertEqual(enterDiag["r"] as? String, "enter", "\(enterDiag)")
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        let hostKeys = try await web
+            .evaluateJavaScript("window.__hostKeys") as? Int
+        XCTAssertEqual(clicks, 1)
+        XCTAssertEqual(hostKeys, 1)
+
+        // Empty draft: blocked, no click, no Enter.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor ql-blank' contenteditable='true'>"
+            + "<p><br></p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>window.__clicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>", into: web)
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        diag = try await evalJSON(web, gemini.sendEnter)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        let emptyClicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(emptyClicks, 0)
+
+        // Generating (stop control present): blocked.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<button aria-label='Stop response'></button>"
+            + "<script>window.__clicks=0;"
+            + "document.querySelectorAll('button')[0]"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        let genClicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(genClicks, 0)
+    }
+
+
+    /// 359 stage9 blocker: click, Enter and form
+    /// submit all ineffective stays unconfirmed
+    /// (stage 8), never clicked.
+    @MainActor
+    func testGemini359AllIneffectiveUnconfirmed() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><form><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea></form>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;window.__submits=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "document.querySelector('form')"
+            + ".addEventListener('submit',e=>{e.preventDefault();"
+            + "window.__submits++;});"
+            + "</script></body></html>")
+        var lastStage = -1
+        for _ in 0..<14 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+            XCTAssertEqual(
+                (diag["submit_evidence"] as? NSNumber)?.intValue, 0)
+            lastStage = (diag["submit_stage"] as? NSNumber)?.intValue ?? -1
+        }
+        XCTAssertEqual(lastStage, 8)
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(clicks, 1)
+        let submits = try await web
+            .evaluateJavaScript("window.__submits") as? Int
+        XCTAssertEqual(submits, 1)
+    }
+
+    /// 359 B1: composer removed after the click,
+    /// with no other evidence, is unconfirmed
+    /// (stage 8), never clicked.
+    @MainActor
+    func testGemini359ComposerRemovedUnconfirmed() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>")
+        var stages: [Int] = []
+        for i in 0..<4 {
+            if i == 1 {
+                _ = try await web.evaluateJavaScript(
+                    "document.querySelector('rich-textarea').remove()")
+            }
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+            XCTAssertEqual(
+                (diag["submit_evidence"] as? NSNumber)?.intValue, 0)
+            stages.append(
+                (diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
+        }
+        XCTAssertEqual(stages, [1, 8, 8, 8])
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(clicks, 1)
+    }
+
+    /// 359 B1-1: once evidence confirms the send
+    /// (stage 9), the 5000ms latch expiry must not
+    /// clear it. Age the latch far past the expiry
+    /// and keep polling: still clicked/stage 9,
+    /// with the composer emptied and then removed,
+    /// and no re-trigger.
+    @MainActor
+    func testGemini359Stage9SurvivesTimeout() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>")
+        var results: [String] = []
+        var stages: [Int] = []
+        var evidence: [Int] = []
+        for i in 0..<5 {
+            if i == 1 {
+                _ = try await web.evaluateJavaScript(
+                    "document.querySelector('.ql-editor')"
+                    + ".innerHTML='<p><br></p>'")
+            }
+            if i == 2 || i == 4 {
+                _ = try await web.evaluateJavaScript(
+                    "window.__wcGeminiSubmit.at-=60000")
+            }
+            if i == 3 {
+                _ = try await web.evaluateJavaScript(
+                    "document.querySelector('rich-textarea')"
+                    + ".remove();"
+                    + "window.__wcGeminiSubmit.at-=60000")
+            }
+            let diag = try await evalJSON(web, gemini.send)
+            results.append(diag["r"] as? String ?? "?")
+            stages.append(
+                (diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
+            evidence.append(
+                (diag["submit_evidence"] as? NSNumber)?.intValue ?? -1)
+        }
+        XCTAssertEqual(
+            results,
+            ["no-send-btn", "clicked", "clicked",
+             "clicked", "clicked"])
+        XCTAssertEqual(stages, [1, 9, 9, 9, 9])
+        XCTAssertEqual(evidence, [0, 1, 1, 1, 1])
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(clicks, 1)
+        let latchStage = try await web
+            .evaluateJavaScript(
+                "window.__wcGeminiSubmit.stage") as? Int
+        XCTAssertEqual(latchStage, 9)
+    }
+
+    /// 359 Claude: ancestor computed-hidden editor is
+    /// degraded-picked only in a hidden/unfocused
+    /// document with strong identity and no hard
+    /// marks; same DOM bright stays dead.
+    @MainActor
+    func testClaude359DegradedAncestorComputed() async throws {
+        let body = "<div class='gone'>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "aria-label='Write your prompt to Claude'>"
+            + "</div></div>"
+        let style = "<style>.gone{display:none}</style>"
+        let web = try await loadedWebView(
+            "<html><head>" + style + "</head><body>" + body
+            + "<script>Object.defineProperty(document,"
+            + "'visibilityState',{get:()=>'hidden'});"
+            + "Object.defineProperty(document,'hasFocus',"
+            + "{value:()=>false});</script></body></html>")
+        var probe = try await evalJSON(
+            web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true,
+                       "\(probe)")
+        XCTAssertEqual(
+            probe["degradedComposer"] as? Bool, true,
+            "\(probe)")
+        XCTAssertEqual(probe["usableCount"] as? Int, 0,
+                       "\(probe)")
+        try await load(
+            "<html><head>" + style + "</head><body>" + body
+            + "<script>Object.defineProperty(document,"
+            + "'visibilityState',{get:()=>'visible'});"
+            + "Object.defineProperty(document,'hidden',"
+            + "{get:()=>false});"
+            + "Object.defineProperty(document,'hasFocus',"
+            + "{value:()=>true});</script></body></html>",
+            into: web)
+        probe = try await evalJSON(
+            web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+    }
+
+    @MainActor
     private func loadedWebView(_ html: String) async throws -> WKWebView {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         try await load(html, into: web)
@@ -3266,10 +4142,12 @@ final class WebSeatTests: XCTestCase {
     /// bounded so a wedged navigation fails fast instead of
     /// hanging the whole simulator suite.
     @MainActor
-    private func load(_ html: String, into web: WKWebView) async throws {
+    private func load(
+        _ html: String, into web: WKWebView,
+        baseURL: URL? = nil) async throws {
         let delegate = LoadWaiter()
         web.navigationDelegate = delegate
-        web.loadHTMLString(html, baseURL: nil)
+        web.loadHTMLString(html, baseURL: baseURL)
         try await delegate.wait()
     }
 
@@ -4783,4 +5661,682 @@ final class WebSeat326Tests: XCTestCase {
             .probe.contains("msgsKnown: false"))
     }
 
+
+    // MARK: 四腿独立引擎隔离（358，mirror Android
+    // WebSeatIndependentEnginesTest）
+
+    private func independentAllScripts(
+        _ set: WebSeatScriptSet) -> String {
+        [set.probe, set.focusProbe, set.insertTemplate,
+         set.send, set.sendEnter, set.confirm, set.extract,
+         set.health].joined(separator: "\n")
+    }
+
+    private func fourIndependentEngines()
+        -> [(String, WebSeatScriptSet)] {
+        [("gpt", GptSeatScripts.scriptSet()),
+         ("doubao", DoubaoSeatScripts.scriptSet()),
+         ("gemini", GeminiSeatScripts.scriptSet()),
+         ("claude", ClaudeSeatScripts.scriptSet())]
+    }
+
+    private func assertScriptSetsFieldEqual(
+        _ lhs: WebSeatScriptSet, _ rhs: WebSeatScriptSet,
+        _ label: String) {
+        XCTAssertEqual(lhs.probe, rhs.probe, label + " probe")
+        XCTAssertEqual(
+            lhs.focusProbe, rhs.focusProbe, label + " focusProbe")
+        XCTAssertEqual(
+            lhs.insertTemplate, rhs.insertTemplate,
+            label + " insertTemplate")
+        XCTAssertEqual(lhs.send, rhs.send, label + " send")
+        XCTAssertEqual(
+            lhs.sendEnter, rhs.sendEnter, label + " sendEnter")
+        XCTAssertEqual(lhs.confirm, rhs.confirm, label + " confirm")
+        XCTAssertEqual(lhs.extract, rhs.extract, label + " extract")
+        XCTAssertEqual(lhs.health, rhs.health, label + " health")
+    }
+
+    func testIndependentEnginesProduceDistinctScriptSets() {
+        let engines = fourIndependentEngines()
+        for i in engines.indices {
+            for j in engines.indices where j > i {
+                XCTAssertNotEqual(
+                    engines[i].1, engines[j].1,
+                    engines[i].0 + " vs " + engines[j].0)
+            }
+        }
+    }
+
+    func testIndependentEngineDispatchAndLibraryRouting() {
+        // 兼容入口 SiteSeatScripts.scriptSet(四家) 分发到
+        // 各自独立引擎，含 netProbeOverride 转发，逐字段相等。
+        assertScriptSetsFieldEqual(
+            GptSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "gpt"), "gpt dispatch")
+        assertScriptSetsFieldEqual(
+            DoubaoSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "doubao"),
+            "doubao dispatch")
+        assertScriptSetsFieldEqual(
+            GeminiSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "gemini"),
+            "gemini dispatch")
+        assertScriptSetsFieldEqual(
+            ClaudeSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "claude"),
+            "claude dispatch")
+        assertScriptSetsFieldEqual(
+            GptSeatScripts.scriptSet(netProbeOverride: false),
+            SiteSeatScripts.scriptSet(
+                providerId: "gpt", netProbeOverride: false),
+            "gpt netProbeOverride")
+        assertScriptSetsFieldEqual(
+            DoubaoSeatScripts.scriptSet(netProbeOverride: true),
+            SiteSeatScripts.scriptSet(
+                providerId: "doubao", netProbeOverride: true),
+            "doubao netProbeOverride")
+        assertScriptSetsFieldEqual(
+            GeminiSeatScripts.scriptSet(netProbeOverride: false),
+            SiteSeatScripts.scriptSet(
+                providerId: "gemini", netProbeOverride: false),
+            "gemini netProbeOverride")
+        assertScriptSetsFieldEqual(
+            ClaudeSeatScripts.scriptSet(netProbeOverride: true),
+            SiteSeatScripts.scriptSet(
+                providerId: "claude", netProbeOverride: true),
+            "claude netProbeOverride")
+        // WebSeatScriptLibrary 三家直连独立引擎。
+        assertScriptSetsFieldEqual(
+            GptSeatScripts.scriptSet(),
+            WebSeatScriptLibrary.builtinSet(driverId: "gpt-web"),
+            "gpt library")
+        assertScriptSetsFieldEqual(
+            DoubaoSeatScripts.scriptSet(),
+            WebSeatScriptLibrary.builtinSet(driverId: "doubao-web"),
+            "doubao library")
+        assertScriptSetsFieldEqual(
+            GeminiSeatScripts.scriptSet(),
+            WebSeatScriptLibrary.builtinSet(driverId: "gemini-web"),
+            "gemini library")
+        // 未知 provider 仍回落 generic，不借四家判定。
+        assertScriptSetsFieldEqual(
+            WebSeatScriptLibrary.genericSet(),
+            SiteSeatScripts.scriptSet(providerId: "nope"),
+            "unknown generic")
+    }
+
+    func testIndependentEngineSignaturesStayInOwnEngine() {
+        let signatures: [(String, [String])] = [
+            ("gpt", ["data-message-author-role", "prompt-textarea"]),
+            ("doubao", ["receive_message", "message_text_content"]),
+            ("gemini", ["ql-editor", "model-response", "user-query",
+                        "rich-textarea"]),
+            ("claude", ["assistant-message", "standard-markdown"]),
+        ]
+        let scripts = Dictionary(uniqueKeysWithValues:
+            fourIndependentEngines().map {
+                ($0.0, independentAllScripts($0.1))
+            })
+        for (owner, sigs) in signatures {
+            for sig in sigs {
+                XCTAssertTrue(
+                    scripts[owner]?.contains(sig) == true,
+                    owner + " owns " + sig)
+                for (other, text) in scripts where other != owner {
+                    XCTAssertFalse(
+                        text.contains(sig),
+                        sig + " leaked into " + other)
+                }
+            }
+        }
+    }
+
+    func testSharedTemplateCarriesNoFourLegSignatures() {
+        // GPT 签名取 prompt-textarea / composer-submit-button：
+        // data-message-author-role 是 muse 自家 spec 也在用的
+        // DOM 约定，不算 GPT 独占签名，故不在此列。
+        let fourLegSignatures = [
+            "prompt-textarea", "composer-submit-button",
+            "receive_message", "message_text_content",
+            "ql-editor", "model-response", "user-query",
+            "rich-textarea",
+            "assistant-message", "standard-markdown",
+        ]
+        for provider in ["grok", "muse", "deepseek", "qwen", "kimi"] {
+            let set = SiteSeatScripts.scriptSet(providerId: provider)
+            let text = independentAllScripts(set)
+            for sig in fourLegSignatures {
+                XCTAssertFalse(
+                    text.contains(sig),
+                    sig + " leaked into shared " + provider)
+            }
+            // 共享五家仍是各自 spec，不是 generic 回落。
+            XCTAssertNotEqual(
+                set.probe,
+                WebSeatScriptLibrary.genericSet().probe,
+                provider + " not generic")
+        }
+    }
+
+    func testSharedTemplateSourceCarriesNoFourLegJudgement()
+        throws {
+        // 源码级隔离（358 GPT 返修）：不只看生成脚本，
+        // 直接读 SharedSiteSeatScripts 源码段，断言四家
+        // 专属 Spec 字段/判定分支/辅助逻辑已彻底移除。
+        // SiteSeatScripts 只剩兼容分发，不在断言段内。
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "WhereverCodeAgent/Services/WebSeat.swift")
+        let text = try String(
+            contentsOf: sourceURL, encoding: .utf8)
+        let start = try XCTUnwrap(text.range(
+            of: "private enum SharedSiteSeatScripts"))
+        let end = try XCTUnwrap(text.range(
+            of: "public enum GenericReplyPicker"))
+        let shared = String(text[start.lowerBound..<end.lowerBound])
+        let forbidden = [
+            "riskCircuit", "sendBtnJs", "rowVisibleFallback",
+            "netProbe", "wcRisk", "wcNet", "__wcNet",
+            "StreamGenerate", "backend-api",
+            "confirmNormalizedEmpty", "wcDoubaoConfirm",
+            "sendAnySize", "confirmAnyComposer",
+            "stopAnySize", "strictRowText",
+            "structureEmptyPolls", "wcGemini", "geminiDiag",
+            "wcStopAny", "wcGenerating", "wcFindQuill",
+            "ql-editor", "ql-blank", "rich-textarea",
+            "user-query", "prompt-textarea",
+            "receive_message", "assistant-message",
+            "standard-markdown", "gpt", "doubao",
+            "gemini", "claude", "ChatGPT", "Claude", "Doubao"]
+        for token in forbidden {
+            XCTAssertFalse(
+                shared.contains(token),
+                token + " in shared template source")
+        }
+    }
+
+    func testIndependentLegSpecFieldOwnership() throws {
+        // 358 返修阻断3：逐腿 Spec 只保留本家真正使用的字段。
+        // 直接读源码 Spec 段（声明到 jsList 前），断言其他腿
+        // 专属字段名不出现；本家标志字段必须仍在。
+        let services = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "WhereverCodeAgent/Services")
+        func specSegment(_ fileName: String) throws -> String {
+            let text = try String(
+                contentsOf: services.appendingPathComponent(
+                    fileName),
+                encoding: .utf8)
+            let start = try XCTUnwrap(
+                text.range(of: "private struct Spec {"))
+            let end = try XCTUnwrap(text.range(
+                of: "private static func jsList",
+                range: start.lowerBound..<text.endIndex))
+            return String(
+                text[start.lowerBound..<end.lowerBound])
+        }
+        let legs: [(String, String, [String], String)] = [
+            ("gpt", "GptSeatScripts.swift",
+             ["gemini", "strictRowText", "sendAnySize",
+              "confirmAnyComposer", "sendBtnJs",
+              "confirmNormalizedEmpty", "rowVisibleFallback",
+              "netProbe"],
+             "riskCircuit"),
+            ("doubao", "DoubaoSeatScripts.swift",
+             ["gemini", "generatingSr", "sendBtnJs",
+              "rowVisibleFallback", "netProbe", "stallPolls",
+              "riskCircuit"],
+             "confirmNormalizedEmpty"),
+            ("gemini", "GeminiSeatScripts.swift",
+             ["strictRowText", "stopAnySize", "generatingSr",
+              "structureEmptyPolls", "confirmNormalizedEmpty",
+              "rowVisibleFallback", "netProbe", "stallPolls",
+              "riskCircuit"],
+             "sendBtnJs"),
+            ("claude", "ClaudeSeatScripts.swift",
+             ["gemini", "stopAnySize", "generatingSr",
+              "structureEmptyPolls", "sendAnySize",
+              "confirmAnyComposer", "sendBtnJs",
+              "confirmNormalizedEmpty", "netProbe",
+              "stallPolls", "riskCircuit"],
+             "rowVisibleFallback"),
+        ]
+        for (leg, fileName, forbidden, ownField) in legs {
+            let segment = try specSegment(fileName)
+            for field in forbidden {
+                XCTAssertFalse(
+                    segment.contains(field),
+                    leg + " Spec must not declare " + field)
+            }
+            XCTAssertTrue(
+                segment.contains(ownField),
+                leg + " Spec keeps own " + ownField)
+        }
+    }
+
+    func testClaudeChannelAndDmScriptSetsCoexist() {
+        // 频道集（scriptSet）与 DM 组装集并存、互不等价：
+        // 频道判定走 candidates/level/sr 构建体，DM 走
+        // ClaudeSeatScripts 行流常量；拆分前后不变。
+        let channel = ClaudeSeatScripts.scriptSet()
+        let dm = WebSeatScriptLibrary.builtinSet(
+            driverId: "claude-web")
+        XCTAssertNotEqual(channel, dm)
+        XCTAssertTrue(channel.extract.contains("candidates"))
+        XCTAssertTrue(channel.extract.contains("assistant-message"))
+        XCTAssertTrue(channel.extract.contains("standard-markdown"))
+        XCTAssertEqual(dm.probe, ClaudeSeatScripts.probe)
+        XCTAssertEqual(dm.focusProbe, ClaudeSeatScripts.focusProbe)
+        XCTAssertEqual(
+            dm.insertTemplate, ClaudeSeatScripts.insertTemplate)
+        XCTAssertEqual(dm.send, ClaudeSeatScripts.send)
+        XCTAssertEqual(dm.sendEnter, ClaudeSeatScripts.sendByEnter)
+        XCTAssertEqual(dm.confirm, ClaudeSeatScripts.confirm)
+        XCTAssertEqual(dm.extract, ClaudeSeatScripts.extractLast)
+        XCTAssertEqual(dm.health, ClaudeSeatScripts.health)
+    }
+
+    func testIndependentLegSpecValuesMatchBaseline358()
+        throws {
+        // 358返修A（mirror Android
+        // independentLegSpecValuesMatchBaseline358）：四家
+        // 原有 Spec 字段值逐字段对基线 main
+        // e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
+        // (ios WhereverCodeAgent/Services/WebSeat.swift
+        // SiteSeatScripts Spec 声明默认值 + 各家实例赋值
+        // 合并后的有效值；四家基线值与 Android 端一致)。
+        // 下表为基线 21 字段全量有效值（列表以换行连接，
+        // null/MAX 为字面标记）。本测试解析现行各腿源码
+        // Spec 声明+实例，断言保留字段逐字段等于基线；
+        // 删除字段恰为 dropped 集合且基线均为惰性默认
+        // （false/null/20/MAX），唯一例外 netProbe 已迁
+        // 为 scriptSet(netProbeOverride:) 本腿默认
+        // （gpt/gemini=true，doubao/claude=false）；无新增
+        // 字段。真机 NOT_RUN。
+        let baseline: [String: [String: String]] = [
+            "gpt": [
+                "composer": "#prompt-textarea\n[data-testid=\"prompt-textarea\"]\ndiv[contenteditable=\"true\"]#prompt-textar" +
+                    "ea\nform div[contenteditable=\"true\"]",
+                "send": "button[data-testid=\"send-button\"]\n#composer-submit-button\nbutton[aria-label*=\"Send prompt\"" +
+                    " i]\nbutton[aria-label*=\"Send\" i]\nbutton[aria-label*=\"发送\"]",
+                "stop": "button[data-testid=\"stop-button\"]\nbutton[aria-label*=\"Stop generating\" i]\nbutton[aria-label*=\"停止生成\"]",
+                "replies": "[data-message-author-role=\"assistant\"] .markdown",
+                "gemini": "false",
+                "users": "[data-message-author-role=\"user\"]",
+                "rows": "[data-message-author-role=\"assistant\"]",
+                "rowText": ".markdown, .prose",
+                "strictRowText": "false",
+                "countReliable": "true",
+                "stopAnySize": "true",
+                "generatingSr": "true",
+                "structureEmptyPolls": "150",
+                "sendAnySize": "false",
+                "confirmAnyComposer": "false",
+                "sendBtnJs": "null",
+                "confirmNormalizedEmpty": "false",
+                "rowVisibleFallback": "false",
+                "netProbe": "true",
+                "stallPolls": "90",
+                "riskCircuit": "true",
+            ],
+            "doubao": [
+                "composer": ".ProseMirror[contenteditable=\"true\"]\ndiv.ProseMirror\ntextarea[placeholder*=\"发消息\"]\ndiv[cont" +
+                    "enteditable=\"true\"][aria-label*=\"发消息\"]",
+                "send": "button.bg-dbx-fill-highlight\nbutton[aria-label*=\"发送\"]\nbutton[data-testid*=\"send\" i]",
+                "stop": "button[aria-label*=\"停止生成\"]\nbutton[aria-label*=\"停止\"]\n[role=\"button\"][aria-label*=\"停止\"]\nbutt" +
+                    "on[data-testid*=\"stop\" i]",
+                "replies": "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
+                "gemini": "false",
+                "users": "",
+                "rows": "[data-testid=\"receive_message\"]",
+                "rowText": "[data-testid=\"message_text_content\"]",
+                "strictRowText": "true",
+                "countReliable": "true",
+                "stopAnySize": "true",
+                "generatingSr": "false",
+                "structureEmptyPolls": "75",
+                "sendAnySize": "true",
+                "confirmAnyComposer": "true",
+                "sendBtnJs": "null",
+                "confirmNormalizedEmpty": "true",
+                "rowVisibleFallback": "false",
+                "netProbe": "false",
+                "stallPolls": "MAX",
+                "riskCircuit": "false",
+            ],
+            "gemini": [
+                "composer": "rich-textarea .ql-editor\n.ql-editor[contenteditable=\"true\"]",
+                "send": "button[aria-label=\"Send message\"]\nbutton[aria-label*=\"发送消息\"]\nbutton[aria-label*=\"发送\"]\nbutt" +
+                    "on.send-button\nbutton[data-test-id=\"send-button\"]",
+                "stop": "button[aria-label*=\"Stop response\" i]\nbutton[aria-label*=\"停止生成\"]",
+                "replies": "model-response message-content, model-response .model-response-text, .model-response-text",
+                "gemini": "true",
+                "users": "user-query",
+                "rows": "model-response",
+                "rowText": "message-content, .model-response-text",
+                "strictRowText": "false",
+                "countReliable": "true",
+                "stopAnySize": "false",
+                "generatingSr": "false",
+                "structureEmptyPolls": "20",
+                "sendAnySize": "true",
+                "confirmAnyComposer": "true",
+                "sendBtnJs": "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute" +
+                    "('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; i" +
+                    "f (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closes" +
+                    "t('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { if ((n.has" +
+                    "Attribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && " +
+                    "n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n." +
+                    "style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !==" +
+                    " 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getCompute" +
+                    "dStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visib" +
+                    "ility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentEl" +
+                    "ement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_S" +
+                    "ELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.que" +
+                    "rySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGem" +
+                    "iniSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } re" +
+                    "turn fallback; };",
+                "confirmNormalizedEmpty": "false",
+                "rowVisibleFallback": "false",
+                "netProbe": "true",
+                "stallPolls": "MAX",
+                "riskCircuit": "false",
+            ],
+            "claude": [
+                "composer": "div[contenteditable=\"true\"]",
+                "send": "button[aria-label*=\"发送消息\"]\nbutton[aria-label*=\"Send message\" i]",
+                "stop": "button[aria-label*=\"Stop\" i]\nbutton[aria-label*=\"停止\"]",
+                "replies": "[data-testid=\"assistant-message\"] [class*=\"standard-markdown\"], [data-testid=\"assistant-message\"] .prose",
+                "gemini": "false",
+                "users": "[data-testid=\"user-message\"]",
+                "rows": "[data-testid=\"assistant-message\"]",
+                "rowText": "[class*=\"standard-markdown\"], .markdown, .prose",
+                "strictRowText": "true",
+                "countReliable": "true",
+                "stopAnySize": "false",
+                "generatingSr": "false",
+                "structureEmptyPolls": "20",
+                "sendAnySize": "false",
+                "confirmAnyComposer": "false",
+                "sendBtnJs": "null",
+                "confirmNormalizedEmpty": "false",
+                "rowVisibleFallback": "true",
+                "netProbe": "false",
+                "stallPolls": "MAX",
+                "riskCircuit": "false",
+            ],
+        ]
+        let dropped: [String: Set<String>] = [
+            "gpt": ["gemini", "strictRowText", "sendAnySize",
+                    "confirmAnyComposer", "sendBtnJs",
+                    "confirmNormalizedEmpty",
+                    "rowVisibleFallback", "netProbe"],
+            "doubao": ["gemini", "generatingSr", "sendBtnJs",
+                       "rowVisibleFallback", "netProbe",
+                       "stallPolls", "riskCircuit"],
+            "gemini": ["strictRowText", "stopAnySize",
+                       "generatingSr", "structureEmptyPolls",
+                       "confirmNormalizedEmpty",
+                       "rowVisibleFallback", "netProbe",
+                       "stallPolls", "riskCircuit"],
+            "claude": ["gemini", "stopAnySize",
+                       "generatingSr", "structureEmptyPolls",
+                       "sendAnySize", "confirmAnyComposer",
+                       "sendBtnJs", "confirmNormalizedEmpty",
+                       "netProbe", "stallPolls", "riskCircuit"],
+        ]
+        let netProbeDefault = [
+            "gpt": "true", "doubao": "false",
+            "gemini": "true", "claude": "false"]
+        let services = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "WhereverCodeAgent/Services")
+        func stripComments(_ s: String) -> String {
+            var out = ""
+            let chars = Array(s)
+            var i = 0
+            var inStr = false
+            while i < chars.count {
+                let c = chars[i]
+                if inStr {
+                    out.append(c)
+                    if c == "\\", i + 1 < chars.count {
+                        out.append(chars[i + 1]); i += 1
+                    } else if c == "\"" { inStr = false }
+                    i += 1
+                } else if c == "\"" {
+                    inStr = true; out.append(c); i += 1
+                } else if c == "/", i + 1 < chars.count,
+                          chars[i + 1] == "/" {
+                    while i < chars.count, chars[i] != "\n" {
+                        i += 1
+                    }
+                } else {
+                    out.append(c); i += 1
+                }
+            }
+            return out
+        }
+        func balancedBody(
+            _ s: String, _ openIdx: Int,
+            _ open: Character, _ close: Character
+        ) throws -> String {
+            let chars = Array(s)
+            var depth = 0
+            var inStr = false
+            var i = openIdx
+            while i < chars.count {
+                let c = chars[i]
+                if inStr {
+                    if c == "\\" { i += 1 }
+                    else if c == "\"" { inStr = false }
+                } else if c == "\"" { inStr = true }
+                else if c == open { depth += 1 }
+                else if c == close {
+                    depth -= 1
+                    if depth == 0 {
+                        return String(
+                            chars[(openIdx + 1)..<i])
+                    }
+                }
+                i += 1
+            }
+            throw NSError(
+                domain: "spec358", code: 1,
+                userInfo: [NSLocalizedDescriptionKey:
+                    "unbalanced Spec body"])
+        }
+        func splitTop(_ s: String, _ sep: Character)
+            -> [String] {
+            var parts: [String] = []
+            var depth = 0
+            var inStr = false
+            var cur = ""
+            let chars = Array(s)
+            var i = 0
+            while i < chars.count {
+                let c = chars[i]
+                if inStr {
+                    cur.append(c)
+                    if c == "\\", i + 1 < chars.count {
+                        cur.append(chars[i + 1]); i += 1
+                    } else if c == "\"" { inStr = false }
+                } else if c == "\"" {
+                    inStr = true; cur.append(c)
+                } else if c == "(" || c == "[" || c == "{" {
+                    depth += 1; cur.append(c)
+                } else if c == ")" || c == "]" || c == "}" {
+                    depth -= 1; cur.append(c)
+                } else if c == sep, depth == 0 {
+                    parts.append(cur); cur = ""
+                } else { cur.append(c) }
+                i += 1
+            }
+            if !cur.trimmingCharacters(
+                in: .whitespacesAndNewlines).isEmpty {
+                parts.append(cur)
+            }
+            return parts.map {
+                $0.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+            }.filter { !$0.isEmpty }
+        }
+        func decodeString(_ lit: String) -> String {
+            let t = lit.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            let chars = Array(t)
+            guard chars.count >= 2, chars.first == "\"",
+                  chars.last == "\"" else {
+                XCTFail("string literal " + t)
+                return t
+            }
+            var out = ""
+            var i = 1
+            while i < chars.count - 1 {
+                let c = chars[i]
+                if c == "\\", i + 1 < chars.count - 1 {
+                    switch chars[i + 1] {
+                    case "n": out.append("\n")
+                    case "r": out.append("\r")
+                    case "t": out.append("\t")
+                    case "\"": out.append("\"")
+                    case "\\": out.append("\\")
+                    default: out.append(chars[i + 1])
+                    }
+                    i += 2
+                } else {
+                    out.append(c); i += 1
+                }
+            }
+            return out
+        }
+        func canonValue(_ raw: String) throws -> String {
+            let v = raw.trimmingCharacters(
+                in: .whitespacesAndNewlines)
+            if v.hasPrefix("[") {
+                return try splitTop(
+                    balancedBody(v, 0, "[", "]"), ",")
+                    .map { decodeString($0) }
+                    .joined(separator: "\n")
+            }
+            if v.hasPrefix("\"") {
+                return splitTop(v, "+")
+                    .map { decodeString($0) }.joined()
+            }
+            if v == "Int.max" { return "MAX" }
+            if v == "nil" { return "null" }
+            return v
+        }
+        let legFiles = [
+            "gpt": "GptSeatScripts.swift",
+            "doubao": "DoubaoSeatScripts.swift",
+            "gemini": "GeminiSeatScripts.swift",
+            "claude": "ClaudeSeatScripts.swift"]
+        for (leg, fileName) in legFiles {
+            let text = try String(
+                contentsOf: services.appendingPathComponent(
+                    fileName),
+                encoding: .utf8)
+            let declMarker = "private struct Spec {"
+            let declRange = try XCTUnwrap(
+                text.range(of: declMarker),
+                leg + " Spec decl")
+            let declOpen = text.distance(
+                from: text.startIndex,
+                to: declRange.upperBound) - 1
+            let declBody = stripComments(try balancedBody(
+                text, declOpen, "{", "}"))
+            var defaults: [String: String] = [:]
+            var declared: Set<String> = []
+            for line in declBody.split(separator: "\n") {
+                let t = line.trimmingCharacters(
+                    in: .whitespaces)
+                guard t.hasPrefix("let ")
+                        || t.hasPrefix("var ") else {
+                    continue
+                }
+                let rest = String(t.dropFirst(4))
+                guard let colon = rest.firstIndex(of: ":")
+                else {
+                    XCTFail(leg + " decl parse " + t)
+                    continue
+                }
+                let name = String(rest[..<colon])
+                    .trimmingCharacters(in: .whitespaces)
+                declared.insert(name)
+                let after = String(
+                    rest[rest.index(after: colon)...])
+                if let eq = after.firstIndex(of: "=") {
+                    defaults[name] = try canonValue(
+                        String(after[after.index(
+                            after: eq)...]))
+                }
+            }
+            let instRange = try XCTUnwrap(
+                text.range(
+                    of: "return Spec(",
+                    range: declRange.upperBound..<text.endIndex),
+                leg + " Spec instance")
+            let instOpen = text.distance(
+                from: text.startIndex,
+                to: instRange.upperBound) - 1
+            let instBody = stripComments(try balancedBody(
+                text, instOpen, "(", ")"))
+            var effective = defaults
+            for part in splitTop(instBody, ",") {
+                guard let colon = part.firstIndex(of: ":")
+                else {
+                    XCTFail(leg + " inst parse " + part)
+                    continue
+                }
+                let name = String(part[..<colon])
+                    .trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                effective[name] = try canonValue(
+                    String(part[part.index(
+                        after: colon)...]))
+            }
+            let base = try XCTUnwrap(baseline[leg])
+            XCTAssertEqual(base.count, 21,
+                           leg + " baseline field count")
+            XCTAssertEqual(
+                declared.union(dropped[leg] ?? []),
+                Set(base.keys),
+                leg + " retained+dropped = baseline")
+            XCTAssertTrue(
+                declared.intersection(
+                    dropped[leg] ?? []).isEmpty,
+                leg + " retained/dropped disjoint")
+            for field in declared {
+                XCTAssertEqual(
+                    effective[field], base[field],
+                    leg + "." + field
+                        + " vs baseline e0aa11a3")
+            }
+            for field in dropped[leg] ?? [] {
+                if field == "netProbe" { continue }
+                XCTAssertTrue(
+                    ["false", "null", "20", "MAX"]
+                        .contains(base[field] ?? "?"),
+                    leg + "." + field
+                        + " dropped inert, baseline="
+                        + (base[field] ?? "?"))
+            }
+            XCTAssertEqual(
+                base["netProbe"], netProbeDefault[leg],
+                leg + ".netProbe baseline")
+            XCTAssertTrue(
+                text.contains(
+                    "let netProbe = netProbeOverride ?? "
+                        + (netProbeDefault[leg] ?? "?")),
+                leg + " netProbe relocated default")
+        }
+    }
 }

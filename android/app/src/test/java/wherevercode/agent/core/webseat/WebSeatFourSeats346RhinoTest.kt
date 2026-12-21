@@ -192,7 +192,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
         )
         val sendDiag = inner(out)
-        assertEquals("clicked", sendDiag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             sendDiag.getString("r"))
         assertTrue(sendDiag.getBoolean("quill_reachable_before"))
         assertTrue(sendDiag.getBoolean("quill_reachable_after"))
         assertTrue(sendDiag.getBoolean("set_text_called"))
@@ -291,7 +292,8 @@ class WebSeatFourSeats346RhinoTest {
                   ':' + (e.data || ''); })})
             """.trimIndent(),
         )
-        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             inner(out).getString("r"))
         assertTrue(inner(out).getBoolean("set_text_called"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(1, out.getJSONArray("setCalls").length())
@@ -400,7 +402,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
         )
         val diag = inner(out)
-        assertEquals("clicked", diag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
         assertTrue(diag.getBoolean("quill_reachable_before"))
         assertTrue(diag.getBoolean("quill_reachable_after"))
         assertFalse(diag.getBoolean("set_text_called"))
@@ -438,7 +441,8 @@ class WebSeatFourSeats346RhinoTest {
             "JSON.stringify({r: __r, clicks: btn.clicked || 0," +
                 " decoyClicks: decoy.clicked || 0})",
         )
-        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             inner(out).getString("r"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(0, out.getInt("decoyClicks"))
     }
@@ -523,7 +527,8 @@ class WebSeatFourSeats346RhinoTest {
                 " (dHidden.clicked || 0) +" +
                 " (dAria.clicked || 0)})",
         )
-        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             inner(out).getString("r"))
         assertEquals(1, out.getInt("clicks"))
         assertEquals(0, out.getInt("decoys"))
     }
@@ -764,7 +769,8 @@ class WebSeatFourSeats346RhinoTest {
                 "(window.__wcRaf || {}).count || 0})",
         )
         val diag = inner(gem)
-        assertEquals("clicked", diag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
         assertEquals(5, diag.getInt("btn_total"))
         assertEquals(1, diag.getInt("btn_send_label"))
         assertEquals(1, diag.getInt("btn_mic_label"))
@@ -877,7 +883,8 @@ class WebSeatFourSeats346RhinoTest {
         )
         for (key in listOf("r", "r2")) {
             val diag = JSONObject(none.getString(key))
-            assertEquals("clicked", diag.getString("r"))
+            assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
             assertEquals(0, diag.getInt("raf_kicked"))
             assertEquals(0, diag.getInt("raf_pending"))
             assertEquals(0, diag.getInt("raf_count"))
@@ -961,7 +968,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
         )
         val diag = inner(out)
-        assertEquals("clicked", diag.getString("r"))
+        assertEquals("no-send-btn", // 359 first poll: clicked, awaiting evidence
+             diag.getString("r"))
         assertTrue(diag.getBoolean("quill_reachable_before"))
         assertTrue(diag.getBoolean("set_text_called"))
         assertTrue(diag.getBoolean("set_text_ok"))
@@ -2435,6 +2443,397 @@ class WebSeatFourSeats346RhinoTest {
         val gpt = SiteSeatScripts.scriptSet("gpt")
         assertFalse(gpt.confirmHasPlaceholders)
         assertEquals(gpt.confirm, gpt.rawConfirmOrNull())
+    }
+
+    @Test
+    fun sharedFiveGoldenBehaviourMatchesBaseline358() {
+        // 358 返修阻断4：共享五家行为等价黄金夹具。
+        // 期望值取拆分前基线 main
+        // e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
+        // 在同一 DOM 夹具下执行五家 8 字段
+        // (probe/focusProbe/insert/send/sendEnter/
+        // confirm/extract/health) 的输出。删恒假死代码后
+        // 生成脚本不再逐字相同；唯一已知惰性差异是 insert
+        // 基线带 geminiDiag:null、现行共享模板省略该键
+        // (解析端缺省与 null 等价，仅 Gemini 读它)。
+        // 其余断言字段须与基线输出一致。真机 NOT_RUN。
+        // 358返修B/C：每字段再断言输出对象键集合与基线
+        // 完全一致（基线 8 字段返回对象键集合经对
+        // e0aa11a3 构建代码核对：仅 insert 基线多
+        // geminiDiag:null 一键，现行须严格 absent，
+        // 不接受 null；其余 7 字段键集合基线=现行），
+        // 且键集合内每个值都在下文逐项断言——即五家
+        // 八字段完整输出（非抽样）对基线同夹具输出。
+        val linkKids = """
+            function linkKids(e) {
+              e.nodeType = 1; e.childNodes = e.children;
+              e.children.forEach(function(c) {
+                if (c.tagName) linkKids(c); else c.nodeType = 3;
+              });
+            }
+            linkKids(document.body);
+            """.trimIndent()
+        val fixtures = mapOf(
+            "grok" to """
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var bubble = el('div',
+                  {'class': 'message-bubble'}, [reply]);
+                var main = el('main', {}, [bubble]);
+                var ce = el('div',
+                  {'class': 'ProseMirror',
+                   'contenteditable': 'true'}, []);
+                var sendBtn = el('button',
+                  {'aria-label': 'Submit'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': 'Stop'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "muse" to """
+                var userMd = el('div', {'class': 'markdown'},
+                  ['用户原话358']);
+                var userRow = el('div',
+                  {'data-message-author-role': 'user'}, [userMd]);
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var asstRow = el('div',
+                  {'data-message-author-role': 'assistant'},
+                  [reply]);
+                var main = el('main', {}, [userRow, asstRow]);
+                // Rhino const-in-loop limitation: the first
+                // composer selector must match (see qwen).
+                var ce = el('textarea',
+                  {'aria-label': 'message input'}, []);
+                ce._value = '';
+                var taProto = {};
+                Object.defineProperty(taProto, 'value', {
+                  get: function() { return this._value || ''; },
+                  set: function(v) { this._value = v; }});
+                Object.setPrototypeOf(ce, taProto);
+                var sendBtn = el('button',
+                  {'aria-label': 'Send'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': 'Stop'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "deepseek" to """
+                var reply = el('div',
+                  {'class': 'ds-markdown ds-markdown--block'},
+                  ['黄金回复358']);
+                var main = el('main', {}, [reply]);
+                var ce = el('div',
+                  {'id': 'chat-input',
+                   'contenteditable': 'true'}, []);
+                var sendBtn = el('div',
+                  {'role': 'button', 'aria-label': '发送'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': '停止'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "qwen" to """
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var row = el('div', {'data-role': 'assistant'},
+                  [reply]);
+                var main = el('main', {}, [row]);
+                var ce = el('textarea',
+                  {'placeholder': '千问输入'}, []);
+                ce._value = '';
+                var taProto = {};
+                Object.defineProperty(taProto, 'value', {
+                  get: function() { return this._value || ''; },
+                  set: function(v) { this._value = v; }});
+                Object.setPrototypeOf(ce, taProto);
+                var sendBtn = el('button',
+                  {'aria-label': '发送'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': '停止'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "kimi" to """
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var seg = el('div',
+                  {'class': 'segment-content-box'}, [reply]);
+                var main = el('main', {}, [seg]);
+                var ce = el('div',
+                  {'class': 'chat-input-editor',
+                   'contenteditable': 'true'}, []);
+                var sendBtn = el('button',
+                  {'class': 'send-button',
+                   'aria-label': '发送'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': '停止'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+        )
+        // provider -> msgsKnown, users, diagRows, diagReplies,
+        // diagRowText, visibleLen, kids, rowTextLen, role,
+        // level, mainMd, healthBody
+        val expected = mapOf(
+            "grok" to listOf(
+                false, 0, 0, 1, 1, -1, -1, -1, "",
+                "replies", 1, "黄金回复358"),
+            "muse" to listOf(
+                true, 1, 1, 2, 2, 7, 1, 7, "assistant",
+                "rows", 2, "用户原话358黄金回复358"),
+            "deepseek" to listOf(
+                false, 0, 0, 1, 0, -1, -1, -1, "",
+                "replies", 0, "黄金回复358"),
+            "qwen" to listOf(
+                false, 0, 0, 1, 1, -1, -1, -1, "",
+                "replies", 1, "黄金回复358"),
+            "kimi" to listOf(
+                false, 0, 0, 1, 1, -1, -1, -1, "",
+                "replies", 1, "黄金回复358"),
+        )
+        fun assertKeys(
+            provider: String, field: String,
+            obj: JSONObject, expected: Set<String>) {
+            val actual = mutableSetOf<String>()
+            val it = obj.keys()
+            while (it.hasNext()) actual.add(it.next())
+            assertEquals(
+                provider + " " + field + " key set",
+                expected, actual)
+        }
+        fun assertDiag(provider: String, diag: JSONObject) {
+            assertKeys(provider, "diag", diag, setOf(
+                "composer", "send", "send_disabled", "stop",
+                "users", "rows", "replies", "rowText",
+                "strict", "fallback", "visibleLen", "kids",
+                "rowTextLen", "role"))
+            val exp = expected[provider]!!
+            assertEquals(provider + " diag.composer",
+                1, diag.getInt("composer"))
+            assertEquals(provider + " diag.send",
+                1, diag.getInt("send"))
+            assertFalse(provider + " diag.send_disabled",
+                diag.getBoolean("send_disabled"))
+            assertEquals(provider + " diag.stop",
+                1, diag.getInt("stop"))
+            assertEquals(provider + " diag.users",
+                exp[1], diag.getInt("users"))
+            assertEquals(provider + " diag.rows",
+                exp[2], diag.getInt("rows"))
+            assertEquals(provider + " diag.replies",
+                exp[3], diag.getInt("replies"))
+            assertEquals(provider + " diag.rowText",
+                exp[4], diag.getInt("rowText"))
+            assertFalse(provider + " diag.strict",
+                diag.getBoolean("strict"))
+            assertFalse(provider + " diag.fallback",
+                diag.getBoolean("fallback"))
+            assertEquals(provider + " diag.visibleLen",
+                exp[5], diag.getInt("visibleLen"))
+            assertEquals(provider + " diag.kids",
+                exp[6], diag.getInt("kids"))
+            assertEquals(provider + " diag.rowTextLen",
+                exp[7], diag.getInt("rowTextLen"))
+            assertEquals(provider + " diag.role",
+                exp[8], diag.getString("role"))
+        }
+        for ((provider, fixture) in fixtures) {
+            val body = fixture + "\n" + linkKids
+            val exp = expected[provider]!!
+            val set = SiteSeatScripts.scriptSet(provider)
+
+            val probe = inner(run(body, set.probe))
+            assertKeys(provider, "probe", probe, setOf(
+                "href", "path", "composer", "visComposer",
+                "sendPresent", "msgs", "msgsKnown", "tok",
+                "iw", "ih"))
+            assertEquals(provider + " probe.href",
+                "https://example.com/chat/fixture",
+                probe.getString("href"))
+            assertEquals(provider + " probe.path",
+                "/chat/fixture", probe.getString("path"))
+            assertTrue(provider + " probe.composer " + probe,
+                probe.getBoolean("composer"))
+            assertTrue(provider + " probe.visComposer",
+                probe.getBoolean("visComposer"))
+            assertTrue(provider + " probe.sendPresent",
+                probe.getBoolean("sendPresent"))
+            assertEquals(provider + " probe.msgs",
+                1, probe.getInt("msgs"))
+            assertEquals(provider + " probe.msgsKnown",
+                exp[0], probe.getBoolean("msgsKnown"))
+            assertEquals(provider + " probe.tok",
+                "", probe.getString("tok"))
+            // 宿主值只断言类型/取值域（B1，与 iOS 同口径）
+            assertTrue(provider + " probe.iw",
+                probe.get("iw") is Number)
+            assertTrue(provider + " probe.ih",
+                probe.get("ih") is Number)
+
+            val focus = inner(run(body, set.focusProbe))
+            assertKeys(provider, "focusProbe", focus,
+                setOf("ok"))
+            assertTrue(provider + " focus.ok",
+                focus.getBoolean("ok"))
+
+            val insert = inner(run(
+                body,
+                set.insertTemplate.replace(
+                    "__WC_QUESTION_JSON__", "\"黄金问题358\"")))
+            assertKeys(provider, "insert", insert, setOf(
+                "ok", "exact", "editorOk", "sendReady",
+                "typed", "composer_len", "send_disabled",
+                "quill_reachable", "quill_len", "actual",
+                "diag"))
+            assertTrue(provider + " insert.ok",
+                insert.getBoolean("ok"))
+            assertTrue(provider + " insert.exact",
+                insert.getBoolean("exact"))
+            assertTrue(provider + " insert.editorOk",
+                insert.getBoolean("editorOk"))
+            assertTrue(provider + " insert.sendReady",
+                insert.getBoolean("sendReady"))
+            assertEquals(provider + " insert.typed",
+                7, insert.getInt("typed"))
+            assertEquals(provider + " insert.composer_len",
+                7, insert.getInt("composer_len"))
+            assertFalse(provider + " insert.send_disabled",
+                insert.getBoolean("send_disabled"))
+            assertFalse(provider + " insert.quill_reachable",
+                insert.getBoolean("quill_reachable"))
+            assertEquals(provider + " insert.quill_len",
+                -1, insert.getInt("quill_len"))
+            assertEquals(provider + " insert.actual",
+                7, insert.getInt("actual"))
+            // 358返修C：geminiDiag 严格 absent，
+            // 基线 null 不再接受。
+            assertFalse(
+                provider + " insert.geminiDiag absent",
+                insert.has("geminiDiag"))
+            assertDiag(provider, insert.getJSONObject("diag"))
+
+            val send = run(
+                body, set.send,
+                "JSON.stringify({r: __r, " +
+                    "clicks: sendBtn.clicked || 0})")
+            assertKeys(provider, "send", send,
+                setOf("r", "clicks"))
+            assertEquals(provider + " send",
+                "clicked", send.getString("r"))
+            assertEquals(provider + " send.clicks",
+                1, send.getInt("clicks"))
+
+            val enter = run(
+                body, set.sendEnter,
+                "JSON.stringify({r: __r, events: " +
+                    "ce.events.map(function(e) { return " +
+                    "e.type + ':' + (e.key || ''); })})")
+            assertKeys(provider, "sendEnter", enter,
+                setOf("r", "events"))
+            assertEquals(provider + " sendEnter",
+                "enter", enter.getString("r"))
+            assertEquals(provider + " sendEnter.events",
+                "keydown:Enter",
+                enter.getJSONArray("events").getString(0))
+            assertEquals(provider + " sendEnter.eventCount",
+                1, enter.getJSONArray("events").length())
+
+            val confirm = inner(run(body, set.confirm))
+            assertKeys(provider, "confirm", confirm, setOf(
+                "path", "blocks", "users", "rows",
+                "composerPresent", "composerEmpty", "diag"))
+            assertEquals(provider + " confirm.path",
+                "/chat/fixture", confirm.getString("path"))
+            assertEquals(provider + " confirm.blocks",
+                1, confirm.getInt("blocks"))
+            assertEquals(provider + " confirm.users",
+                exp[1], confirm.getInt("users"))
+            assertEquals(provider + " confirm.rows",
+                1, confirm.getInt("rows"))
+            assertTrue(provider + " confirm.composerPresent",
+                confirm.getBoolean("composerPresent"))
+            assertTrue(provider + " confirm.composerEmpty",
+                confirm.getBoolean("composerEmpty"))
+            assertDiag(provider, confirm.getJSONObject("diag"))
+
+            val extract = inner(run(body, set.extract))
+            assertKeys(provider, "extract", extract, setOf(
+                "stop", "stopStrong", "stopBtn",
+                "generatingSr", "emptyPolls", "stallPolls",
+                "candidates", "users", "rows", "level",
+                "anchors", "diag", "path", "href"))
+            assertTrue(provider + " extract.stop",
+                extract.getBoolean("stop"))
+            assertTrue(provider + " extract.stopStrong",
+                extract.getBoolean("stopStrong"))
+            assertTrue(provider + " extract.stopBtn",
+                extract.getBoolean("stopBtn"))
+            assertFalse(provider + " extract.generatingSr",
+                extract.getBoolean("generatingSr"))
+            assertEquals(provider + " extract.emptyPolls",
+                20, extract.getInt("emptyPolls"))
+            assertEquals(provider + " extract.stallPolls",
+                2147483647, extract.getInt("stallPolls"))
+            assertEquals(provider + " extract.candidates",
+                1, extract.getJSONArray("candidates").length())
+            assertEquals(provider + " extract.candidate0",
+                "黄金回复358",
+                extract.getJSONArray("candidates").getString(0))
+            assertEquals(provider + " extract.users",
+                exp[1], extract.getInt("users"))
+            assertEquals(provider + " extract.rows",
+                1, extract.getInt("rows"))
+            assertEquals(provider + " extract.level",
+                exp[9], extract.getString("level"))
+            val anchors = extract.getJSONObject("anchors")
+            assertKeys(provider, "anchors", anchors, setOf(
+                "turns", "dataTurn", "mainMd", "srOnly",
+                "srAsst", "srUser", "segLens"))
+            assertEquals(provider + " anchors.turns",
+                0, anchors.getInt("turns"))
+            assertEquals(provider + " anchors.dataTurn",
+                0, anchors.getInt("dataTurn"))
+            assertEquals(provider + " anchors.mainMd",
+                exp[10], anchors.getInt("mainMd"))
+            assertEquals(provider + " anchors.srOnly",
+                0, anchors.getInt("srOnly"))
+            assertEquals(provider + " anchors.srAsst",
+                0, anchors.getInt("srAsst"))
+            assertEquals(provider + " anchors.srUser",
+                0, anchors.getInt("srUser"))
+            assertEquals(provider + " anchors.segLens",
+                0, anchors.getJSONArray("segLens").length())
+            assertDiag(provider, extract.getJSONObject("diag"))
+            assertEquals(provider + " extract.path",
+                "/chat/fixture", extract.getString("path"))
+            assertEquals(provider + " extract.href",
+                "https://example.com/chat/fixture",
+                extract.getString("href"))
+
+            val health = inner(run(body, set.health))
+            assertKeys(provider, "health", health, setOf(
+                "href", "title", "vis", "focus", "iw", "ih",
+                "eds", "body"))
+            assertEquals(provider + " health.href",
+                "https://example.com/chat/fixture",
+                health.getString("href"))
+            assertEquals(provider + " health.title",
+                "fixture", health.getString("title"))
+            assertTrue(provider + " health.vis",
+                health.getString("vis") in
+                    setOf("visible", "hidden"))
+            assertTrue(provider + " health.focus",
+                health.get("focus") is Boolean)
+            assertTrue(provider + " health.iw",
+                health.get("iw") is Number)
+            assertTrue(provider + " health.ih",
+                health.get("ih") is Number)
+            assertEquals(provider + " health.eds",
+                1, health.getInt("eds"))
+            assertEquals(provider + " health.body",
+                exp[11], health.getString("body"))
+        }
     }
 
     private companion object {
