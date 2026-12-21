@@ -3188,7 +3188,19 @@ object SiteSeatScripts {
         } else {
             "const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
         }
-        val wcSendBtnJs = if (spec.sendAnySize) {
+        // 355 Gemini-only: wcVis does not exclude
+        // aria-disabled, so a visible aria-disabled send
+        // button shadowed the any-size fallback and the
+        // send click no-opped (send_ready=0, StreamGenerate
+        // delta 0). The Gemini picker skips disabled and
+        // aria-disabled in both passes: visible usable
+        // first, then any-size usable; none usable returns
+        // null (never force-click). Other sendAnySize seats
+        // keep the previous text below.
+        val wcSendBtnJs = if (spec.gemini) {
+            "const wcGeminiSendReady = el => !!el && !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true'; " +
+            "const wcSendBtn = () => { const sels = ${jsList(spec.send)}; var fallback = null; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };"
+        } else if (spec.sendAnySize) {
             "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
         } else {
             "const wcSendBtn = () => wcPick(${jsList(spec.send)});"
