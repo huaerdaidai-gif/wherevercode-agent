@@ -3099,7 +3099,7 @@ final class WebSeatTests: XCTestCase {
                 + "window.__rafCb = null;"
                 + "window.requestAnimationFrame ="
                 + " function (cb) { window.__rafSchedules++;"
-                + " window.__rafCb = cb; return 1; };")
+                + " window.__rafCb = cb; return 1; }; 0")
         let p1 = try await evalJSON(web, gemini.send)
         XCTAssertEqual(p1["raf_kicked"] as? Int, 0, "\(p1)")
         XCTAssertEqual(p1["raf_pending"] as? Int, 0)
@@ -3111,7 +3111,7 @@ final class WebSeatTests: XCTestCase {
         let midSchedules = try await schedules()
         XCTAssertEqual(midSchedules, 1)
         _ = try await web.evaluateJavaScript(
-            "window.__rafCb && window.__rafCb()")
+            "window.__rafCb && window.__rafCb(); 0")
         let p3 = try await evalJSON(web, gemini.send)
         XCTAssertEqual(p3["raf_kicked"] as? Int, 1, "\(p3)")
         XCTAssertEqual(p3["raf_pending"] as? Int, 0)
@@ -3128,7 +3128,7 @@ final class WebSeatTests: XCTestCase {
             "window.__rafSchedules = 0;"
                 + "window.requestAnimationFrame ="
                 + " function (cb) { window.__rafSchedules++;"
-                + " cb(); return 1; };")
+                + " cb(); return 1; }; 0")
         _ = try await evalJSON(web, gemini.send)
         let d2 = try await evalJSON(web, gemini.send)
         XCTAssertEqual(d2["raf_kicked"] as? Int, 1, "\(d2)")
@@ -3140,7 +3140,7 @@ final class WebSeatTests: XCTestCase {
         // rAF unavailable: no throw, never kicked/pending.
         try await load(html, into: web)
         _ = try await web.evaluateJavaScript(
-            "window.requestAnimationFrame = undefined;")
+            "window.requestAnimationFrame = undefined; 0")
         for _ in 0..<2 {
             let diag = try await evalJSON(web, gemini.send)
             XCTAssertEqual(
