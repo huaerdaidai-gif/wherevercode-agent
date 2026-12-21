@@ -451,6 +451,44 @@ class WebSeatGemini359SubmitRhinoTest {
         assertEquals(1, out.getInt("hostKeys"))
     }
 
+    @Test
+    fun composerRemovedAfterClickStaysUnconfirmed() {
+        // B1: a missing composer is not send evidence.
+        // Click fires, then the composer leaves the DOM
+        // with no new user-query / stream / generating:
+        // stage 8 unconfirmed, never clicked.
+        val out = runSteps(
+            geminiBody(
+                "hello359",
+                """
+                var btn = el('button',
+                  {'aria-label': 'Send message'}, []);
+                document.body = el('body', {},
+                  [host, btn]);
+                """.trimIndent(),
+            ),
+            sendSteps(
+                4,
+                mapOf(
+                    1 to "document.body.children = [btn];",
+                ),
+            ),
+            """
+            JSON.stringify({outs: __outs,
+              btnClicks: btn.clicked || 0})
+            """.trimIndent(),
+        )
+        assertTrue(field(out, "r")
+            .all { it == "no-send-btn" })
+        assertEquals(
+            listOf("1", "8", "8", "8"),
+            field(out, "submit_stage"),
+        )
+        assertTrue(field(out, "submit_evidence")
+            .all { it == "0" })
+        assertEquals(1, out.getInt("btnClicks"))
+    }
+
     private companion object {
         // Minimal DOM stub adapted from
         // WebSeatFourSeats346RhinoTest (selector

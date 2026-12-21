@@ -175,7 +175,9 @@ public enum GeminiSeatScripts {
            (never click the mic button). Firing is not
            proof: the consumer polls send up to 10 times,
            so later polls verify evidence (composer
-           emptied, new user-query, StreamGenerate count
+           present and emptied -- a missing composer is
+           never evidence -- new user-query,
+           StreamGenerate count
            grew, stop control appeared) and only escalate
            when there is none and the draft is intact:
            editor Enter, then host rich-textarea Enter
@@ -253,8 +255,7 @@ public enum GeminiSeatScripts {
           }
         };
         const wcGeminiEvidence = (ce, latch) => {
-          if (!ce) return 1;
-          if (!wcGeminiDraft(ce)) return 1;
+          if (ce && !wcGeminiDraft(ce)) return 1;
           if (wcGeminiUsers() > latch.users0) return 1;
           const s = wcGeminiStream();
           if (s >= 0 && latch.stream0 >= 0 && s > latch.stream0) return 1;
@@ -265,7 +266,20 @@ public enum GeminiSeatScripts {
           const ce = wcComposer() || wcAnyComposer();
           var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false, force_sync: 0, alt_fired: 0, submit_stage: 0, submit_evidence: 0};
           const finish = r => { Object.assign(diag, wcGeminiBtnDiag()); diag.r = r; return diag; };
-          if (!ce) return finish(mode === 'enter' ? 'no-composer' : 'no-send-btn');
+          if (!ce) {
+            var latch0 = window.__wcGeminiSubmit || null;
+            if (latch0 && (latch0.stage === 8 || latch0.stage === 9) && Date.now() - latch0.at > 5000) latch0 = null;
+            if (latch0) {
+              if (latch0.stage === 9 || wcGeminiEvidence(null, latch0)) {
+                latch0.stage = 9; window.__wcGeminiSubmit = latch0;
+                diag.submit_stage = 9; diag.submit_evidence = 1;
+                return finish(mode === 'enter' ? 'enter' : 'clicked');
+              }
+              latch0.stage = 8; latch0.at = Date.now(); window.__wcGeminiSubmit = latch0;
+              diag.submit_stage = 8; diag.submit_evidence = 0;
+            }
+            return finish(mode === 'enter' ? 'no-composer' : 'no-send-btn');
+          }
           const host = ce.closest ? ce.closest('rich-textarea') : null;
           const draft = wcGeminiDraft(ce);
           var latch = window.__wcGeminiSubmit || null;

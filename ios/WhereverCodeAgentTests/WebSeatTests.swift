@@ -3991,6 +3991,43 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(submits, 1)
     }
 
+    /// 359 B1: composer removed after the click,
+    /// with no other evidence, is unconfirmed
+    /// (stage 8), never clicked.
+    @MainActor
+    func testGemini359ComposerRemovedUnconfirmed() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>")
+        var stages: [Int] = []
+        for i in 0..<4 {
+            if i == 1 {
+                _ = try await web.evaluateJavaScript(
+                    "document.querySelector('rich-textarea').remove()")
+            }
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+            XCTAssertEqual(
+                (diag["submit_evidence"] as? NSNumber)?.intValue, 0)
+            stages.append(
+                (diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
+        }
+        XCTAssertEqual(stages, [1, 8, 8, 8])
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(clicks, 1)
+    }
+
     /// 359 Claude: ancestor computed-hidden editor is
     /// degraded-picked only in a hidden/unfocused
     /// document with strong identity and no hard
