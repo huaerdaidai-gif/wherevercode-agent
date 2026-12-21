@@ -1676,8 +1676,14 @@ object ClaudeLoginPolicy {
         // merge. Off-site limit text never counts; the
         // usage/upgrade path counts even if an older probe
         // did not report limitPage.
-        val limitPath = h.contains("/settings/usage") ||
-            h.contains("/upgrade")
+        val limitPath = try {
+            val p = java.net.URI(href.trim()).path ?: ""
+            p == "/settings/usage" ||
+                p.startsWith("/settings/usage/") ||
+                p == "/upgrade" || p.startsWith("/upgrade/")
+        } catch (_: Exception) {
+            false
+        }
         if (claudeSite && (limitPage || limitPath)) {
             return Verdict(State.UNKNOWN, Reason.LIMIT_PAGE)
         }
