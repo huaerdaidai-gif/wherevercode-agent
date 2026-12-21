@@ -3200,7 +3200,7 @@ object SiteSeatScripts {
         // resend gating are unchanged (355).
         val wcSendBtnJs = if (spec.gemini) {
             "const wcGeminiSendReady = el => !!el && !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true'; " +
-            "const wcSendBtn = () => { const sels = ${jsList(spec.send)}; var fallback = null; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };"
+            "const wcSendBtn = () => { const sels = ${jsList(spec.send)}; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };"
         } else if (spec.sendAnySize) {
             "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
         } else {
