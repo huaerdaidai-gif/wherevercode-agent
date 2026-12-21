@@ -2833,7 +2833,6 @@ public enum SiteSeatScripts {
                 gemini: true,
                 sendAnySize: true,
                 confirmAnyComposer: true,
-                netProbe: true,
                 // 355r Gemini-owned send picker (G1/G2,
                 // mirror Android): ready excludes disabled,
                 // readOnly, aria-disabled, display:none,
@@ -2842,7 +2841,8 @@ public enum SiteSeatScripts {
                 // first, then any-size usable (zero-size
                 // non-hidden screen-off fallback kept); none
                 // usable returns null (never force-click).
-                sendBtnJs: "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { var cs = window.getComputedStyle ? getComputedStyle(n) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; if (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden')) return false; n = n.parentElement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };")
+                sendBtnJs: "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { var cs = window.getComputedStyle ? getComputedStyle(n) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; if (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden')) return false; n = n.parentElement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };",
+                netProbe: true)
         }
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
