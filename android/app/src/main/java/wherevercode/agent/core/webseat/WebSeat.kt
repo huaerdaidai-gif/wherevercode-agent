@@ -3196,7 +3196,8 @@ object SiteSeatScripts {
         // aria-disabled in both passes: visible usable
         // first, then any-size usable; none usable returns
         // null (never force-click). Other sendAnySize seats
-        // keep the previous text below.
+        // keep the previous text below. Confirm criteria and
+        // resend gating are unchanged (355).
         val wcSendBtnJs = if (spec.gemini) {
             "const wcGeminiSendReady = el => !!el && !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true'; " +
             "const wcSendBtn = () => { const sels = ${jsList(spec.send)}; var fallback = null; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };"
