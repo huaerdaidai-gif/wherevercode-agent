@@ -74,8 +74,8 @@ class WebSeatGpt359RhinoTest {
               [md]);
             var wrap = el('div', {'class': 'css-gone'},
               [urow, row, ce]);
-            wrap.__computed = {display: 'none',
-              visibility: 'visible'};
+            wrap.__computed = {display: 'block',
+              visibility: 'hidden'};
             document.body = el('body', {}, [wrap]);
             """.trimIndent()
         val gpt = GptSeatScripts.scriptSet()
@@ -211,6 +211,38 @@ class WebSeatGpt359RhinoTest {
                 "[el('div', {}, ['空页'])]);", gpt.probe))
         assertFalse(absent.getBoolean("composer"))
         assertFalse(absent.getBoolean("anyComposer"))
+    }
+
+    @Test
+    fun stylesheetDisplayNoneComposerNotPicked() {
+        // 360r B2: stylesheet display:none (self or
+        // ancestor, incl. !important which surfaces as
+        // computed display:none) must never be picked by
+        // the explicit fallback; the computed-visibility
+        // anomaly positive above stays picked.
+        val gpt = GptSeatScripts.scriptSet()
+        val bodies = listOf(
+            "ce.__computed = {display: 'none', " +
+                "visibility: 'visible'}; " +
+                "document.body = el('body', {}, [ce]);",
+            "var wrap = el('div', {}, [ce]); " +
+                "wrap.__computed = {display: 'none', " +
+                "visibility: 'visible'}; " +
+                "document.body = el('body', {}, [wrap]);",
+        )
+        for ((idx, extra) in bodies.withIndex()) {
+            val probe = inner(run(ceJs + extra, gpt.probe))
+            assertFalse("case $idx $probe",
+                probe.getBoolean("composer"))
+            assertFalse("case $idx $probe",
+                probe.getBoolean("composerEnabled"))
+            assertTrue("case $idx $probe",
+                probe.getBoolean("anyComposer"))
+            assertEquals("case $idx $probe", 0,
+                probe.getInt("gptCeDom"))
+            assertTrue("case $idx $probe",
+                probe.getInt("gptRejCssHidden") >= 1)
+        }
     }
 
     @Test

@@ -3235,6 +3235,7 @@ public struct WebSeatProbe: Equatable {
     public var gptRejReadOnly: Int = -1
     public var gptRejAriaDisabled: Int = -1
     public var gptRejExplicitHidden: Int = -1
+    public var gptRejCssHidden: Int = -1
 
     /// 360 GPT HEALTH suffix: which wcCeDom filter
     /// item rejected the composer on device.
@@ -3244,6 +3245,7 @@ public struct WebSeatProbe: Equatable {
             + " gpt_rej_readonly=\(gptRejReadOnly)"
             + " gpt_rej_aria_disabled=\(gptRejAriaDisabled)"
             + " gpt_rej_explicit_hidden=\(gptRejExplicitHidden)"
+            + " gpt_rej_css_hidden=\(gptRejCssHidden)"
     }
 
     /// Compact HEALTH suffix (detail is local-only and
@@ -3567,6 +3569,9 @@ public final class WebSeatSession {
                     .intValue ?? -1,
             gptRejExplicitHidden:
                 (dict["gptRejExplicitHidden"] as? NSNumber)?
+                    .intValue ?? -1,
+            gptRejCssHidden:
+                (dict["gptRejCssHidden"] as? NSNumber)?
                     .intValue ?? -1)
     }
 

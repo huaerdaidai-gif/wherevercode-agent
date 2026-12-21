@@ -360,7 +360,8 @@ class WebSeatSession(
                     "ask_power_snapshot",
                     counts = powerDiag() +
                         (windowLock?.counts() ?: emptyMap()) +
-                        viewCounts,
+                        viewCounts +
+                        ("engine_id" to engineId),
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -379,7 +380,8 @@ class WebSeatSession(
                     WebSeatDiagEventType.HEALTH_RESULT,
                     "ask_power_terminal",
                     counts = powerDiag() +
-                        (windowLock?.counts() ?: emptyMap()),
+                        (windowLock?.counts() ?: emptyMap()) +
+                        ("engine_id" to engineId),
                 )
             } catch (_: Exception) { }
         },
@@ -502,6 +504,7 @@ class WebSeatSession(
         val gptRejReadOnly: Int = -1,
         val gptRejAriaDisabled: Int = -1,
         val gptRejExplicitHidden: Int = -1,
+        val gptRejCssHidden: Int = -1,
         val gptCeTotal: Int = -1,
         val gptCeDom: Int = -1,
     ) {
@@ -532,6 +535,7 @@ class WebSeatSession(
             "gpt_rej_aria_disabled" to gptRejAriaDisabled,
             "gpt_rej_explicit_hidden" to
                 gptRejExplicitHidden,
+            "gpt_rej_css_hidden" to gptRejCssHidden,
         )
     }
 
@@ -749,7 +753,7 @@ class WebSeatSession(
         } catch (e: Exception) {
             Log.w(TAG, "tag=geometry_recovery geometryDiagCounts failed: " +
                 "${e.javaClass.simpleName}: ${e.message}")
-            emptyMap()
+            mapOf("engine_id" to engineId)
         }
 
     /** 353 B1: actively recover geometry on the main
@@ -2042,6 +2046,8 @@ class WebSeatSession(
                     obj.optInt("gptRejAriaDisabled", -1),
                 gptRejExplicitHidden =
                     obj.optInt("gptRejExplicitHidden", -1),
+                gptRejCssHidden =
+                    obj.optInt("gptRejCssHidden", -1),
                 gptCeTotal = obj.optInt("gptCeTotal", -1),
                 gptCeDom = obj.optInt("gptCeDom", -1),
             )
@@ -2074,6 +2080,13 @@ class WebSeatEngine(
     @Volatile
     var running: Boolean = false
         private set
+
+    /** 360r B1: once superseded (or host destroyed) this
+     * instance is retired forever: a delayed lifecycle
+     * callback from the old Activity must never supersede
+     * the new engine or reclaim duty. */
+    @Volatile
+    private var retired: Boolean = false
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<String, WebSeatSession>()
@@ -2340,6 +2353,11 @@ class WebSeatEngine(
 
         private const val FINAL_HEARTBEAT_TIMEOUT_MS = 3_000L
 
+        /** 360r B1 test/diagnostic seam: current duty
+         * owner instance id, null when nobody owns duty. */
+        internal fun currentDutyEngineId(): Int? =
+            dutyEngine?.engineId
+
         fun stopDutyFromService() {
             dutyEngine?.stopDuty()
         }
@@ -2527,8 +2545,14 @@ class WebSeatEngine(
     // MARK: 生命周期
 
     fun start() {
-        if (running) return
+        if (running || retired) return
         val previous = dutyEngine
+        // 360r B1: an older instance can never steal duty
+        // back from a newer owner (delayed start callback
+        // from a destroyed Activity). Only a newer engine
+        // supersedes an older one.
+        if (previous != null && previous !== this &&
+            previous.engineId > engineId) return
         if (previous != null && previous !== this) {
             // Never let two engines duty the same seat (e.g. an
             // old Activity whose onDestroy has not run yet).
@@ -2586,10 +2610,13 @@ class WebSeatEngine(
      * [stopDuty] / service destroy only.
      */
     fun onHostBackground() {
+        // 360r B1: background is not a claim. A non-owner
+        // (superseded/retired or never started) delayed
+        // callback must not supersede the current owner
+        // or register itself as dutyEngine.
+        if (retired) return
         val previous = dutyEngine
-        if (previous != null && previous !== this && previous.running) {
-            previous.supersede()
-        }
+        if (previous != null && previous !== this) return
         dutyLifecycle.onHostBackground()
         if (dutyLifecycle.pollShouldRun) {
             running = true
@@ -2632,6 +2659,7 @@ class WebSeatEngine(
     /** Stop this instance when another engine takes over; no
      *  blocking network heartbeat (called on the UI thread). */
     private fun supersede() {
+        retired = true
         if (dutyEngine === this) dutyEngine = null
         haltDuty(reportResting = false)
     }
@@ -2698,6 +2726,7 @@ class WebSeatEngine(
      *  final heartbeat, destroy every WebView and release the
      *  host container so a new Activity never shares engines. */
     fun shutdownForHostDestroy() {
+        retired = true
         haltDuty(reportResting = false)
         onStatusesChanged = null
         try {
@@ -3948,6 +3977,7 @@ class WebSeatEngine(
                 outcome = health.name.lowercase(),
                 channelId = channelId, messageId = message.id,
                 counts = mapOf(
+                    "engine_id" to engineId,
                     "probe_null" to if (st == null) 1 else 0,
                     "href_class" to
                         WebSeatDiagPolicy.hrefClass(st?.href),

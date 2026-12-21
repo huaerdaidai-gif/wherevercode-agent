@@ -3679,7 +3679,8 @@ final class WebSeatTests: XCTestCase {
     @MainActor
     func testGpt359DomHealthAndExtract() async throws {
         let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
-        let style = "<style>.css-gone{display:none}</style>"
+        let style = "<style>.css-gone{display:none}"
+            + ".vis-gone{visibility:hidden}</style>"
         func page(_ inner: String) -> String {
             "<html><head>" + style + "</head><body>"
                 + inner + "</body></html>"
@@ -3688,7 +3689,7 @@ final class WebSeatTests: XCTestCase {
             + " contenteditable='true'></div>"
         // Computed-hidden ancestor, DOM present.
         let web = try await loadedWebView(page(
-            "<div class='css-gone'>"
+            "<div class='vis-gone'>"
             + "<div data-message-author-role='user'>"
             + "<p>短口令问题</p></div>"
             + "<div data-message-author-role='assistant'>"
@@ -3747,6 +3748,29 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(cands.isEmpty, "\(extract)")
         XCTAssertEqual(extract["users"] as? Int, 1,
                        "\(extract)")
+        // 360r B2: stylesheet display:none !important on
+        // the composer or an ancestor is never picked by
+        // the explicit fallback.
+        for inner in [
+            "<div id='prompt-textarea' contenteditable='true'"
+                + " class='css-gone'></div>",
+            "<div class='css-gone'>" + composer + "</div>",
+        ] {
+            try await load(page(inner), into: web)
+            probe = try await evalJSON(web, gpt.probe)
+            XCTAssertEqual(probe["composer"] as? Bool, false,
+                           "\(probe)")
+            XCTAssertEqual(
+                probe["composerEnabled"] as? Bool, false,
+                "\(probe)")
+            XCTAssertEqual(probe["anyComposer"] as? Bool, true,
+                           "\(probe)")
+            XCTAssertEqual(probe["gptCeDom"] as? Int, 0,
+                           "\(probe)")
+            XCTAssertTrue(
+                (probe["gptRejCssHidden"] as? Int ?? 0) >= 1,
+                "\(probe)")
+        }
     }
 
     /// 359 Doubao confirm latch in a real DOM: TYPE exact
