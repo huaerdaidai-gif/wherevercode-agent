@@ -489,6 +489,60 @@ class WebSeatGemini359SubmitRhinoTest {
         assertEquals(1, out.getInt("btnClicks"))
     }
 
+    @Test
+    fun stage9SurvivesTimeoutExpiry() {
+        // B1-1: once evidence confirms the send
+        // (stage 9), the 5000ms latch expiry must not
+        // clear it. Age the latch far past the expiry
+        // and keep polling: still clicked/stage 9,
+        // with the composer emptied and then removed,
+        // and no re-trigger.
+        val out = runSteps(
+            geminiBody(
+                "hello359",
+                """
+                var btn = el('button',
+                  {'aria-label': 'Send message'}, []);
+                document.body = el('body', {},
+                  [host, btn]);
+                """.trimIndent(),
+            ),
+            sendSteps(
+                5,
+                mapOf(
+                    1 to "ce.children = [];",
+                    2 to "window.__wcGeminiSubmit.at -= 60000;",
+                    3 to ("document.body.children = [btn];" +
+                        "window.__wcGeminiSubmit.at -= 60000;"),
+                    4 to "window.__wcGeminiSubmit.at -= 60000;",
+                ),
+            ),
+            """
+            JSON.stringify({outs: __outs,
+              btnClicks: btn.clicked || 0,
+              latchStage:
+                window.__wcGeminiSubmit.stage})
+            """.trimIndent(),
+        )
+        assertEquals(
+            listOf(
+                "no-send-btn", "clicked", "clicked",
+                "clicked", "clicked",
+            ),
+            field(out, "r"),
+        )
+        assertEquals(
+            listOf("1", "9", "9", "9", "9"),
+            field(out, "submit_stage"),
+        )
+        assertEquals(
+            listOf("0", "1", "1", "1", "1"),
+            field(out, "submit_evidence"),
+        )
+        assertEquals(1, out.getInt("btnClicks"))
+        assertEquals(9, out.getInt("latchStage"))
+    }
+
     private companion object {
         // Minimal DOM stub adapted from
         // WebSeatFourSeats346RhinoTest (selector

@@ -4028,6 +4028,68 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(clicks, 1)
     }
 
+    /// 359 B1-1: once evidence confirms the send
+    /// (stage 9), the 5000ms latch expiry must not
+    /// clear it. Age the latch far past the expiry
+    /// and keep polling: still clicked/stage 9,
+    /// with the composer emptied and then removed,
+    /// and no re-trigger.
+    @MainActor
+    func testGemini359Stage9SurvivesTimeout() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "</script></body></html>")
+        var results: [String] = []
+        var stages: [Int] = []
+        var evidence: [Int] = []
+        for i in 0..<5 {
+            if i == 1 {
+                _ = try await web.evaluateJavaScript(
+                    "document.querySelector('.ql-editor')"
+                    + ".innerHTML='<p><br></p>'")
+            }
+            if i == 2 || i == 4 {
+                _ = try await web.evaluateJavaScript(
+                    "window.__wcGeminiSubmit.at-=60000")
+            }
+            if i == 3 {
+                _ = try await web.evaluateJavaScript(
+                    "document.querySelector('rich-textarea')"
+                    + ".remove();"
+                    + "window.__wcGeminiSubmit.at-=60000")
+            }
+            let diag = try await evalJSON(web, gemini.send)
+            results.append(diag["r"] as? String ?? "?")
+            stages.append(
+                (diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
+            evidence.append(
+                (diag["submit_evidence"] as? NSNumber)?.intValue ?? -1)
+        }
+        XCTAssertEqual(
+            results,
+            ["no-send-btn", "clicked", "clicked",
+             "clicked", "clicked"])
+        XCTAssertEqual(stages, [1, 9, 9, 9, 9])
+        XCTAssertEqual(evidence, [0, 1, 1, 1, 1])
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(clicks, 1)
+        let latchStage = try await web
+            .evaluateJavaScript(
+                "window.__wcGeminiSubmit.stage") as? Int
+        XCTAssertEqual(latchStage, 9)
+    }
+
     /// 359 Claude: ancestor computed-hidden editor is
     /// degraded-picked only in a hidden/unfocused
     /// document with strong identity and no hard

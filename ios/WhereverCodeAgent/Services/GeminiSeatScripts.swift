@@ -268,7 +268,7 @@ public enum GeminiSeatScripts {
           const finish = r => { Object.assign(diag, wcGeminiBtnDiag()); diag.r = r; return diag; };
           if (!ce) {
             var latch0 = window.__wcGeminiSubmit || null;
-            if (latch0 && (latch0.stage === 8 || latch0.stage === 9) && Date.now() - latch0.at > 5000) latch0 = null;
+            if (latch0 && latch0.stage === 8 && Date.now() - latch0.at > 5000) latch0 = null;
             if (latch0) {
               if (latch0.stage === 9 || wcGeminiEvidence(null, latch0)) {
                 latch0.stage = 9; window.__wcGeminiSubmit = latch0;
@@ -284,7 +284,7 @@ public enum GeminiSeatScripts {
           const draft = wcGeminiDraft(ce);
           var latch = window.__wcGeminiSubmit || null;
           if (latch && draft && latch.draft !== draft) latch = null;
-          if (latch && (latch.stage === 8 || latch.stage === 9) && Date.now() - latch.at > 5000) latch = null;
+          if (latch && latch.stage === 8 && Date.now() - latch.at > 5000) latch = null;
           if (!draft) {
             if (latch) {
               latch.stage = 9; window.__wcGeminiSubmit = latch;
