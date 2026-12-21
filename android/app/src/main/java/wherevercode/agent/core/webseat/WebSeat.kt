@@ -3562,7 +3562,7 @@ object SiteSeatScripts {
         val geminiState = if (spec.gemini) """
             const host = ce.closest('rich-textarea');
             const quill = wcFindQuill(ce);
-            const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q);
+            const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()).replace(/\s+/g, '') === wcNorm(q).replace(/\s+/g, '');
             const editorOk = !ce.classList.contains('ql-blank') && quillOk;
             const quillReachable = !!quill;
             const quillLen = quill && typeof quill.getText === 'function' ? wcNorm(quill.getText()).length : -1;
@@ -3585,7 +3585,12 @@ object SiteSeatScripts {
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'});
             const q = __WC_QUESTION_JSON__; ce.focus();
             $geminiInsert
-            const exact = () => wcText(ce) === wcNorm(q);
+            /* 357 device: multiline q lands as <p> per line;
+               textContent concatenates blocks with no newline
+               (typed 965 vs composer_len 962, diff = 3 breaks),
+               so exact compares whitespace-stripped text. */
+            const wcFoldWs = t => wcNorm(t).replace(/\s+/g, '');
+            const exact = () => wcFoldWs(wcText(ce)) === wcFoldWs(q);
             const selectAll = () => { const sel = window.getSelection(); const range = document.createRange();
               range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); };
             $riskInsertJs

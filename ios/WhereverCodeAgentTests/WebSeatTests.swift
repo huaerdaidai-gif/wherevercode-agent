@@ -920,6 +920,38 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(claudeResolved?.platformAgentId, "claude-web")
     }
 
+    /// 357 device: multiline ask lands as <p> per line and
+    /// textContent concatenates blocks with no newline, so
+    /// exact must fold whitespace (typed 965 vs len 962).
+    @MainActor
+    func testGPTMultilineInsertExactFoldsNewlines() async throws {
+        let html = """
+        <html><body>
+        <div id="prompt-textarea" contenteditable="true"><p>第一行审查</p><p>第二行内容</p><p>第三行结论</p></div>
+        <button data-testid="send-button">Send</button>
+        </body></html>
+        """
+        let web = try await loadedWebView(html)
+        let set = WebSeatScriptLibrary.builtinSet(driverId: "gpt-web")
+        let q = "第一行审查\n第二行内容\n第三行结论"
+        let insert = try await evalJSON(web, set.insert(question: q))
+        XCTAssertEqual(insert["exact"] as? Bool, true, "\(insert)")
+        XCTAssertEqual(insert["ok"] as? Bool, true, "\(insert)")
+        // Negative: different text stays not exact.
+        _ = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea').innerHTML='<p>完全不同的草稿</p>'; true")
+        let bad = try await evalJSON(web, set.insert(question: q))
+        // Fallbacks may retype over it in a real DOM; only
+        // assert exact implies the folded text really matches.
+        if bad["exact"] as? Bool == true {
+            let txt = try await web.evaluateJavaScript(
+                "document.getElementById('prompt-textarea').textContent") as? String
+            XCTAssertEqual(
+                txt?.filter { !$0.isWhitespace },
+                q.filter { !$0.isWhitespace })
+        }
+    }
+
     /// Real DOM execution in WKWebView (not string assertions):
     /// GPT-shaped page, long question, editor enables send on input.
     @MainActor

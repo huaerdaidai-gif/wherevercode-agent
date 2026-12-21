@@ -3050,7 +3050,7 @@ public enum SiteSeatScripts {
         const host = ce.closest('rich-textarea'); \
         const quill = wcFindQuill(ce); \
         const quillReachable = !!quill; const quillLen = quill && typeof quill.getText === 'function' ? wcNorm(quill.getText()).length : -1; \
-        const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()) === wcNorm(q); \
+        const quillOk = !quill || typeof quill.getText !== 'function' || wcNorm(quill.getText()).replace(/\\s+/g, '') === wcNorm(q).replace(/\\s+/g, ''); \
         const editorOk = !ce.classList.contains('ql-blank') && quillOk;
         """ : "const editorOk = true; const quillReachable = false; const quillLen = -1;"
         let geminiInsert = spec.gemini ? """
@@ -3121,7 +3121,8 @@ public enum SiteSeatScripts {
             (() => { \(pre) \(geminiQuillJs) const ce = wcComposer(); \
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
             const q = __WC_QUESTION_JSON__; ce.focus(); \
-            const exact = () => wcText(ce) === wcNorm(q); \
+            const wcFoldWs = t => wcNorm(t).replace(/\\s+/g, ''); \
+            const exact = () => wcFoldWs(wcText(ce)) === wcFoldWs(q); \
             \(geminiInsert) \
             const selectAll = () => { const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); }; \
             \(riskInsertJs) \
