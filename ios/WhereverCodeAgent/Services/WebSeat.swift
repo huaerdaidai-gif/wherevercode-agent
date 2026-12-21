@@ -2790,13 +2790,13 @@ public enum SiteSeatScripts {
                 strictRowText: true,
                 countReliable: true,
                 gemini: false,
-                sendAnySize: true,
-                confirmAnyComposer: true,
                 // 355 (mirror Android): any-size stop,
                 // 75-poll structure verdict, normalized
                 // confirm emptiness.
                 stopAnySize: true,
                 structureEmptyPolls: 75,
+                sendAnySize: true,
+                confirmAnyComposer: true,
                 confirmNormalizedEmpty: true)
         }
         if providerId == "deepseek" {
