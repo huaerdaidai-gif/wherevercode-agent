@@ -3983,7 +3983,11 @@ final class WebSeatTests: XCTestCase {
                        "\(probe)")
         try await load(
             "<html><head>" + style + "</head><body>" + body
-            + "</body></html>", into: web)
+            + "<script>Object.defineProperty(document,"
+            + "'visibilityState',{get:()=>'visible'});"
+            + "Object.defineProperty(document,'hasFocus',"
+            + "{value:()=>true});</script></body></html>",
+            into: web)
         probe = try await evalJSON(
             web, ClaudeSeatScripts.probe)
         XCTAssertEqual(probe["composer"] as? Bool, false,
