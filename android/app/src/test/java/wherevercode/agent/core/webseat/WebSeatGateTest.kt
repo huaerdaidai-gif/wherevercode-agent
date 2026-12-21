@@ -784,8 +784,11 @@ class WebSeatGateTest {
         assertTrue(gpt.contains("emptyPolls: 150"))
         assertTrue(gpt.contains("正在回应"))
         val grok = SiteSeatScripts.scriptSet("grok").extract
-        assertTrue(grok.contains("const wcStopAnySize = false;"))
-        assertTrue(grok.contains("const wcGeneratingSr = false;"))
+        // 358r: shared template carries no four-leg judgement
+        // fields; defaults are protocol literals only.
+        assertFalse(grok.contains("wcStopAnySize"))
+        assertFalse(grok.contains("wcGeneratingSr"))
+        assertTrue(grok.contains("generatingSr: false"))
         assertTrue(grok.contains("emptyPolls: 20"))
     }
     @Test
