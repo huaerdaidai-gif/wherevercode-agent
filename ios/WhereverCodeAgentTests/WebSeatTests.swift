@@ -3443,7 +3443,7 @@ final class WebSeat326Tests: XCTestCase {
         // 354 GPT B2: probe is request counting only;
         // never clone/read the response body.
         for script in [gpt.extract, gem.confirm,
-                       SiteSeatScripts.scriptSet("gemini")
+                       SiteSeatScripts.scriptSet(providerId: "gemini")
                            .extract] {
             XCTAssertFalse(script.contains(".clone("))
             XCTAssertFalse(script.contains("getReader"))
