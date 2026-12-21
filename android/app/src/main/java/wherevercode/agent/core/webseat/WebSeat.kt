@@ -3039,6 +3039,12 @@ object SiteSeatScripts {
         // Defaults keep every other seat's pick unchanged.
         val sendAnySize: Boolean = false,
         val confirmAnyComposer: Boolean = false,
+        // 355 Doubao-only: a ProseMirror empty editor may
+        // still carry placeholder / zero-width text, so
+        // confirm emptiness is normalized before it is
+        // trusted (see the confirm script below). Default
+        // keeps every other seat's confirm text unchanged.
+        val confirmNormalizedEmpty: Boolean = false,
         // Claude-only: strict body missing/empty falls back to
         // row visible text excluding thinking/tool/button nodes.
         val rowVisibleFallback: Boolean = false,
@@ -3132,6 +3138,14 @@ object SiteSeatScripts {
             strictRowText = true,
             sendAnySize = true,
             confirmAnyComposer = true,
+            // 355: screen-off zero-size stop still proves
+            // generating (shields the extract empty streak
+            // and the settled verdict); strict body text
+            // may lag thinking, so the structure verdict
+            // waits 75 polls instead of the shared 20.
+            stopAnySize = true,
+            structureEmptyPolls = 75,
+            confirmNormalizedEmpty = true,
         )
         "deepseek" -> Spec(
             composer = listOf("#chat-input", "textarea[placeholder*=\"DeepSeek\" i]", "textarea[placeholder*=\"发送消息\"]", "textarea[placeholder*=\"给 DeepSeek\"]"),
@@ -3514,12 +3528,34 @@ object SiteSeatScripts {
         } else {
             "const wcGeminiConfirm = {}; "
         }
-        val confirmEmptyJs = if (spec.gemini) {
-            "wcGeminiConfirm.composerEmpty"
+        // 355 Doubao-only confirm evidence: normalized
+        // emptiness (zero-width/nbsp stripped, placeholder
+        // text equal to the placeholder attribute counts
+        // as empty; any other draft text stays non-empty,
+        // fail-closed) plus any-size generating for
+        // diagnostics. Non-opt-in confirm text unchanged.
+        val doubaoConfirmJs = if (spec.confirmNormalizedEmpty) {
+            "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); " +
+                "const wcPlaceholder = ce ? (ce.getAttribute('data-placeholder') || ce.getAttribute('aria-placeholder') || ce.getAttribute('placeholder') || '') : ''; " +
+                "const wcComposerNorm = ce ? wcStripZw(wcText(ce)).trim() : ''; " +
+                "const wcPlaceholderNorm = wcStripZw(wcNorm(wcPlaceholder)).trim(); " +
+                "const wcEmptyNorm = !!ce && (wcComposerNorm.length === 0 || (wcPlaceholderNorm.length > 0 && wcComposerNorm === wcPlaceholderNorm)); " +
+                "const wcGeneratingNow = ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); " +
+                "const wcDoubaoConfirm = {composerEmpty: wcEmptyNorm, composerLenNorm: ce ? wcComposerNorm.length : -1, generating: wcGeneratingNow}; "
         } else {
-            "!!ce && wcText(ce).length === 0"
+            ""
         }
-        val confirm = "(() => { $pre const ce = $confirmCe; $geminiConfirmJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: $confirmEmptyJs, diag: wcDiag()}, wcGeminiConfirm)); })()"
+        val confirmEmptyJs = when {
+            spec.gemini -> "wcGeminiConfirm.composerEmpty"
+            spec.confirmNormalizedEmpty ->
+                "wcDoubaoConfirm.composerEmpty"
+            else -> "!!ce && wcText(ce).length === 0"
+        }
+        val confirm = if (spec.confirmNormalizedEmpty) {
+            "(() => { $pre const ce = $confirmCe; $doubaoConfirmJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: $confirmEmptyJs, diag: wcDiag()}, wcDoubaoConfirm)); })()"
+        } else {
+            "(() => { $pre const ce = $confirmCe; $geminiConfirmJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerPresent: !!ce, composerEmpty: $confirmEmptyJs, diag: wcDiag()}, wcGeminiConfirm)); })()"
+        }
         val extractNetJs = if (spec.netProbe) {
             "net: wcNetDiag(), sample: wcSample(wcCs), "
         } else {

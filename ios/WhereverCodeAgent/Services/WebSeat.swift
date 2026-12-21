@@ -2701,6 +2701,10 @@ public enum SiteSeatScripts {
         // zero-size while the screen is off.
         var sendAnySize: Bool = false
         var confirmAnyComposer: Bool = false
+        // 355 Doubao-only (mirror Android): ProseMirror
+        // empty editor may carry placeholder / zero-width
+        // text; confirm emptiness is normalized first.
+        var confirmNormalizedEmpty: Bool = false
         var rowVisibleFallback: Bool = false
         // 354r opt-ins (mirror Android): net probe and
         // watchdog default OFF; GPT probe+watchdog,
@@ -2786,8 +2790,14 @@ public enum SiteSeatScripts {
                 strictRowText: true,
                 countReliable: true,
                 gemini: false,
+                // 355 (mirror Android): any-size stop,
+                // 75-poll structure verdict, normalized
+                // confirm emptiness.
+                stopAnySize: true,
+                structureEmptyPolls: 75,
                 sendAnySize: true,
-                confirmAnyComposer: true)
+                confirmAnyComposer: true,
+                confirmNormalizedEmpty: true)
         }
         if providerId == "deepseek" {
             return Spec(
@@ -2945,9 +2955,26 @@ public enum SiteSeatScripts {
                     ? "streamGenerate: wcNet.streamGenerate, hook: wcNetDiag().hook, xhr: wcNetDiag().xhr, xhrNative: wcNetDiag().xhrNative, fetchTotal: wcNet.fetchTotal, xhrOpenTotal: wcNet.xhrOpenTotal}; "
                     : "streamGenerate: 0, hook: 0, xhr: 0, xhrNative: 0, fetchTotal: 0, xhrOpenTotal: 0}; ")
             : "const wcGeminiConfirm = {}; "
+        // 355 Doubao-only confirm evidence (mirror
+        // Android): normalized emptiness plus any-size
+        // generating; other seats' confirm text unchanged.
+        let doubaoConfirmJs = spec.confirmNormalizedEmpty
+            ? "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); "
+                + "const wcPlaceholder = ce ? (ce.getAttribute('data-placeholder') || ce.getAttribute('aria-placeholder') || ce.getAttribute('placeholder') || '') : ''; "
+                + "const wcComposerNorm = ce ? wcStripZw(wcText(ce)).trim() : ''; "
+                + "const wcPlaceholderNorm = wcStripZw(wcNorm(wcPlaceholder)).trim(); "
+                + "const wcEmptyNorm = !!ce && (wcComposerNorm.length === 0 || (wcPlaceholderNorm.length > 0 && wcComposerNorm === wcPlaceholderNorm)); "
+                + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
+                + "const wcDoubaoConfirm = {composerEmpty: wcEmptyNorm, composerLenNorm: ce ? wcComposerNorm.length : -1, generating: wcGeneratingNow}; "
+            : ""
         let confirmEmptyJs = spec.gemini
             ? "wcGeminiConfirm.composerEmpty"
-            : "!!ce && wcText(ce).length === 0"
+            : spec.confirmNormalizedEmpty
+                ? "wcDoubaoConfirm.composerEmpty"
+                : "!!ce && wcText(ce).length === 0"
+        let confirmScript = spec.confirmNormalizedEmpty
+            ? "(() => { \(pre) const ce = \(confirmCe); \(doubaoConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), rows: wcRows(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcDoubaoConfirm)); })()"
+            : "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()"
         // Gemini-only send/enter (346): any-size composer,
         // Quill model resync from a non-empty draft, host
         // change event; Enter as keydown/keypress/keyup.
@@ -2984,7 +3011,7 @@ public enum SiteSeatScripts {
             """,
             send: sendScript,
             sendEnter: sendEnterScript,
-            confirm: "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()",
+            confirm: confirmScript,
             extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: \(spec.structureEmptyPolls), stallPolls: \(min(spec.stallPolls, 2147483647)), candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.innerText : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }

@@ -59,3 +59,4 @@ let package = Package(
 
 // Heartbeat keepalive: independent 15s seat heartbeat; iOS screen-off
 // standby stays within official background limits (not claimed as on).
+// 355 Doubao confirm normalized-empty + any-size stop (dual-platform CI head).
