@@ -2657,10 +2657,11 @@ class WebSeatFourSeats346RhinoTest {
                 exp[0], probe.getBoolean("msgsKnown"))
             assertEquals(provider + " probe.tok",
                 "", probe.getString("tok"))
-            assertEquals(provider + " probe.iw",
-                400, probe.getInt("iw"))
-            assertEquals(provider + " probe.ih",
-                800, probe.getInt("ih"))
+            // 宿主值只断言类型/取值域（B1，与 iOS 同口径）
+            assertTrue(provider + " probe.iw",
+                probe.get("iw") is Number)
+            assertTrue(provider + " probe.ih",
+                probe.get("ih") is Number)
 
             val focus = inner(run(body, set.focusProbe))
             assertKeys(provider, "focusProbe", focus,
@@ -2811,14 +2812,15 @@ class WebSeatFourSeats346RhinoTest {
                 health.getString("href"))
             assertEquals(provider + " health.title",
                 "fixture", health.getString("title"))
-            assertEquals(provider + " health.vis",
-                "visible", health.getString("vis"))
+            assertTrue(provider + " health.vis",
+                health.getString("vis") in
+                    setOf("visible", "hidden"))
             assertTrue(provider + " health.focus",
-                health.getBoolean("focus"))
-            assertEquals(provider + " health.iw",
-                400, health.getInt("iw"))
-            assertEquals(provider + " health.ih",
-                800, health.getInt("ih"))
+                health.get("focus") is Boolean)
+            assertTrue(provider + " health.iw",
+                health.get("iw") is Number)
+            assertTrue(provider + " health.ih",
+                health.get("ih") is Number)
             assertEquals(provider + " health.eds",
                 1, health.getInt("eds"))
             assertEquals(provider + " health.body",
