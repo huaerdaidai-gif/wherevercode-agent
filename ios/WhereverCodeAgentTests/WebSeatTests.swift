@@ -1838,6 +1838,72 @@ final class WebSeatTests: XCTestCase {
             ClaudeSeatScripts.probe.contains("readyState"))
     }
 
+
+    /// 355 Claude limit page vs invisible composer
+    /// (mirror Android): limit notice is unknown /
+    /// limitPage, never loggedOut, never a quota verdict,
+    /// not a strong negative; invisible composer alone
+    /// stays loggedIn/composerHidden.
+    func testClaudeLimitPage355() {
+        func classify(
+            href: String = "https://claude.ai/new",
+            visible: Bool = false, form: Bool = false,
+            limit: Bool = false
+        ) -> ClaudeLoginPolicy.Verdict {
+            ClaudeLoginPolicy.classify(
+                href: href, anyComposer: true,
+                visibleComposer: visible, loginForm: form,
+                challenge: false, readyState: "complete",
+                innerWidth: 392, innerHeight: 872,
+                limitPage: limit)
+        }
+        let limit = classify(limit: true)
+        XCTAssertEqual(limit.state, .unknown)
+        XCTAssertEqual(limit.reason, .limitPage)
+        XCTAssertEqual(limit.reason.rawValue, 12)
+        XCTAssertFalse(limit.strongNegative)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.merge(
+                previous: .loggedIn, next: limit.state,
+                previousAge: .zero),
+            .loggedIn)
+        XCTAssertEqual(
+            classify(visible: true, limit: true).reason,
+            .limitPage)
+        let form = classify(form: true, limit: true)
+        XCTAssertEqual(form.state, .loggedOut)
+        XCTAssertTrue(form.strongNegative)
+        XCTAssertEqual(
+            classify(href: "https://claude.ai/settings/usage")
+                .reason,
+            .limitPage)
+        let chat = classify(
+            href: "https://claude.ai/chat/upgrade-notes")
+        XCTAssertEqual(chat.state, .loggedIn)
+        XCTAssertEqual(chat.reason, .composerHidden)
+        XCTAssertEqual(
+            classify(href: "https://example.com/new",
+                     limit: true).reason,
+            .offSite)
+        let hidden = classify()
+        XCTAssertEqual(hidden.state, .loggedIn)
+        XCTAssertEqual(hidden.reason, .composerHidden)
+        // Probe carries the Claude-only limit signal;
+        // Grok probe must not leak it.
+        XCTAssertTrue(ClaudeSeatScripts.probe.contains("limitPage"))
+        XCTAssertFalse(
+            SiteSeatScripts.scriptSet(providerId: "grok")
+                .probe.contains("limitPage"))
+        // Parse: limitPage round-trips, absent defaults false.
+        let parsed = WebSeatSession.parseProbe(
+            "{\"href\":\"https://claude.ai/new\","
+                + "\"anyComposer\":true,\"limitPage\":true}")
+        XCTAssertEqual(parsed?.limitPage, true)
+        let legacy = WebSeatSession.parseProbe(
+            "{\"href\":\"https://claude.ai/new\"}")
+        XCTAssertEqual(legacy?.limitPage, false)
+    }
+
     /// 352 rework: challenge beside a hidden composer is
     /// not a strong negative; only no composer at all is.
     /// Claude site judgement parses the host, so lookalike
