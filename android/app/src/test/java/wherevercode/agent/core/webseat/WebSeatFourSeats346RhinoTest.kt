@@ -97,8 +97,8 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
-    fun grokZeroSizeSendButtonNotClicked() {
-        // Negative: sendAnySize must not leak to Grok.
+    fun grokZeroSizeSendButtonClickedDomOnly() {
+        // 356: DOM presence counts at zero geometry.
         val out = run(
             """
             var btn = el('button', {'aria-label': 'Submit'}, []);
@@ -108,8 +108,8 @@ class WebSeatFourSeats346RhinoTest {
             SiteSeatScripts.scriptSet("grok").send,
             "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
         )
-        assertEquals("no-send-btn", out.getString("r"))
-        assertEquals(0, out.getInt("clicks"))
+        assertEquals("clicked", out.getString("r"))
+        assertEquals(1, out.getInt("clicks"))
     }
 
     @Test
@@ -141,8 +141,8 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
-    fun grokZeroSizeComposerConfirmDoesNotOverflow() {
-        // Negative: confirmAnyComposer must not leak to Grok.
+    fun grokZeroSizeComposerConfirmPresentDomOnly() {
+        // 356: zero-size composer present+empty in DOM.
         val out = inner(run(
             """
             var ce = el('div',
@@ -153,8 +153,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
             SiteSeatScripts.scriptSet("grok").confirm,
         ))
-        assertFalse(out.getBoolean("composerPresent"))
-        assertFalse(out.getBoolean("composerEmpty"))
+        assertTrue(out.getBoolean("composerPresent"))
+        assertTrue(out.getBoolean("composerEmpty"))
     }
 
     // ---- Gemini send / enter / confirm ----
@@ -497,13 +497,11 @@ class WebSeatFourSeats346RhinoTest {
               {'aria-label': 'Send message'}, []);
             dDisplay.offsetWidth = 40;
             dDisplay.offsetHeight = 40;
-            dDisplay.__computed =
-              {display: 'none', visibility: 'visible'};
+            dDisplay.style = {display: 'none'};
             var dVis = el('button',
               {'aria-label': 'Send message'}, []);
             dVis.offsetWidth = 40; dVis.offsetHeight = 40;
-            dVis.__computed =
-              {display: 'block', visibility: 'hidden'};
+            dVis.style = {visibility: 'hidden'};
             var dHidden = el('button',
               {'aria-label': 'Send message', 'hidden': ''}, []);
             dHidden.offsetWidth = 40;
@@ -530,6 +528,161 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(0, out.getInt("decoys"))
     }
 
+    // 356 screen-off DOM-only: zero geometry and blank
+    // innerText (rendering throttled) must not hide a
+    // composer/send/reply that exists in the DOM with
+    // textContent. Mirror iOS
+    // testScreenOffDomOnlyZeroSizeStillWorks.
+    @Test
+    fun screenOffDomOnlyZeroSizeStillWorks() {
+        val body = """
+            var md = el('div', {'class': 'markdown'},
+              ['GPT355-OFF-OK']);
+            md.offsetWidth = 0; md.offsetHeight = 0;
+            var row = el('div',
+              {'data-message-author-role': 'assistant'}, [md]);
+            row.offsetWidth = 0; row.offsetHeight = 0;
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true'}, []);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var btn = el('button',
+              {'data-testid': 'send-button'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {}, [row, ce, btn]);
+            """.trimIndent()
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        val probe = inner(run(body, gpt.probe))
+        assertTrue(probe.getBoolean("composer"))
+        assertTrue(probe.getBoolean("visComposer"))
+        val extract = inner(run(body, gpt.extract))
+        assertTrue(extract.toString()
+            .contains("GPT355-OFF-OK"))
+        val send = run(body, gpt.send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})")
+        assertEquals("clicked", send.getString("r"))
+        assertEquals(1, send.getInt("clicks"))
+        // Claude composer: zero-size DOM presence counts.
+        val claudeBody = """
+            var ce = el('div',
+              {'class': 'ProseMirror',
+               'contenteditable': 'true',
+               'aria-label': 'Write a prompt to Claude'}, []);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            document.body = el('body', {}, [ce]);
+            """.trimIndent()
+        val claudeProbe = inner(run(
+            claudeBody, ClaudeSeatScripts.PROBE))
+        assertTrue(claudeProbe.getBoolean("composer"))
+        assertTrue(claudeProbe.getBoolean("visComposer"))
+    }
+
+    // 356r: computed style + ancestor chain exclude
+    // truly hidden (CSS class / ancestor hidden /
+    // aria-hidden) while zero-size DOM still counts.
+    // Mirror iOS testCssHiddenStopExcludedZeroSizeCounts.
+    @Test
+    fun cssHiddenStopExcludedZeroSizeCounts() {
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        val zeroStop = inner(run(
+            """
+            var btn = el('button',
+              {'data-testid': 'stop-button'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {}, [btn]);
+            """.trimIndent(),
+            gpt.extract,
+        ))
+        assertTrue(zeroStop.getBoolean("stop"))
+        assertTrue(zeroStop.getBoolean("stopBtn"))
+        assertTrue(zeroStop.getBoolean("stopStrong"))
+        val wraps = listOf(
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', {'hidden': ''}, [btn]); " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', " +
+                "{'aria-hidden': 'true'}, [btn]); " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', " +
+                "{'class': 'css-gone'}, [btn]); " +
+                "wrap.__computed = {display: 'none', " +
+                "visibility: 'visible'}; " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button'}, []); " +
+                "var wrap = el('div', " +
+                "{'class': 'css-invis'}, [btn]); " +
+                "wrap.__computed = {display: 'block', " +
+                "visibility: 'hidden'}; " +
+                "document.body = el('body', {}, [wrap]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button', " +
+                "'class': 'css-gone'}, []); " +
+                "btn.__computed = {display: 'none', " +
+                "visibility: 'visible'}; " +
+                "document.body = el('body', {}, [btn]);",
+            "var btn = el('button', " +
+                "{'data-testid': 'stop-button', " +
+                "'class': 'css-invis'}, []); " +
+                "btn.__computed = {display: 'block', " +
+                "visibility: 'hidden'}; " +
+                "document.body = el('body', {}, [btn]);",
+        )
+        for ((idx, body) in wraps.withIndex()) {
+            val out = inner(run(body, gpt.extract))
+            assertFalse("wrap $idx $out",
+                out.getBoolean("stop"))
+            assertFalse("wrap $idx $out",
+                out.getBoolean("stopBtn"))
+            assertFalse("wrap $idx $out",
+                out.getBoolean("stopStrong"))
+        }
+        // CSS-hidden composer/send never picked.
+        val hiddenBody = """
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true',
+               'class': 'css-gone'}, []);
+            ce.__computed = {display: 'none',
+              visibility: 'visible'};
+            var btn = el('button',
+              {'data-testid': 'send-button',
+               'class': 'css-invis'}, []);
+            btn.__computed = {display: 'block',
+              visibility: 'hidden'};
+            document.body = el('body', {}, [ce, btn]);
+            """.trimIndent()
+        val probe = inner(run(hiddenBody, gpt.probe))
+        assertFalse(probe.getBoolean("visComposer"))
+        val send = run(hiddenBody, gpt.send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0})")
+        assertEquals("no-send-btn", send.getString("r"))
+        assertEquals(0, send.getInt("clicks"))
+        // Any-size fallback must not click CSS-hidden.
+        val doubao = run(
+            """
+            var btn = el('button',
+              {'class': 'bg-dbx-fill-highlight css-gone'},
+              []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            btn.__computed = {display: 'none',
+              visibility: 'visible'};
+            document.body = el('body', {}, [btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("doubao").send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0})",
+        )
+        assertEquals("no-send-btn", doubao.getString("r"))
+        assertEquals(0, doubao.getInt("clicks"))
+    }
+
     @Test
     fun geminiOnlyHiddenSendNeverForceClicked() {
         // 355r G1 negative: only hidden buttons exist ->
@@ -544,8 +697,7 @@ class WebSeatFourSeats346RhinoTest {
               {'aria-label': 'Send message'}, []);
             dDisplay.offsetWidth = 40;
             dDisplay.offsetHeight = 40;
-            dDisplay.__computed =
-              {display: 'none', visibility: 'visible'};
+            dDisplay.style = {display: 'none'};
             var dHidden = el('button',
               {'aria-label': 'Send message', 'hidden': ''}, []);
             dHidden.offsetWidth = 40;
@@ -965,13 +1117,11 @@ class WebSeatFourSeats346RhinoTest {
             "var inner = el('div', {'role': 'alert'}, " +
                 "['Unusual activity detected']); " +
                 "var banner = el('div', {}, [inner]); " +
-                "banner.__computed = {display: 'none', " +
-                "visibility: 'visible'};",
+                "banner.style = {display: 'none'};",
             "var inner = el('div', {'role': 'alert'}, " +
                 "['Unusual activity detected']); " +
                 "var banner = el('div', {}, [inner]); " +
-                "banner.__computed = {display: 'block', " +
-                "visibility: 'hidden'};",
+                "banner.style = {visibility: 'hidden'};",
             "var inner = el('div', {'role': 'alert'}, " +
                 "['Unusual activity detected']); " +
                 "var banner = el('div', {'hidden': ''}, [inner]);",
@@ -1082,7 +1232,7 @@ class WebSeatFourSeats346RhinoTest {
         assertTrue(out.getBoolean("degraded"))
         assertFalse(out.getBoolean("docFocus"))
         assertEquals(1, out.getInt("eds"))
-        assertEquals(0, out.getInt("vis"))
+        assertEquals(1, out.getInt("vis"))
     }
 
     @Test
@@ -1503,9 +1653,8 @@ class WebSeatFourSeats346RhinoTest {
         // approaching-limit warning does not block.
         val hiddenAlert = inner(run(
             """
-            var alert = el('div', {'role': 'alert'},
+            var alert = el('div', {'role': 'alert', 'hidden': ''},
               ["You've hit your usage limit."]);
-            alert.offsetWidth = 0; alert.offsetHeight = 0;
             document.body = el('body', {}, [alert]);
             """.trimIndent(),
             ClaudeSeatScripts.PROBE,
