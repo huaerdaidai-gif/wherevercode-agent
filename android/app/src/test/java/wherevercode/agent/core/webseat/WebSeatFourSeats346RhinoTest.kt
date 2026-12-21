@@ -2486,16 +2486,22 @@ class WebSeatFourSeats346RhinoTest {
                   {'data-message-author-role': 'assistant'},
                   [reply]);
                 var main = el('main', {}, [userRow, asstRow]);
-                var ce = el('div',
-                  {'contenteditable': 'true',
-                   'aria-label': 'message input'}, []);
-                var form = el('form', {}, [ce]);
+                // Rhino const-in-loop limitation: the first
+                // composer selector must match (see qwen).
+                var ce = el('textarea',
+                  {'aria-label': 'message input'}, []);
+                ce._value = '';
+                var taProto = {};
+                Object.defineProperty(taProto, 'value', {
+                  get: function() { return this._value || ''; },
+                  set: function(v) { this._value = v; }});
+                Object.setPrototypeOf(ce, taProto);
                 var sendBtn = el('button',
                   {'aria-label': 'Send'}, []);
                 var stopBtn = el('button',
                   {'aria-label': 'Stop'}, []);
                 document.body = el('body', {},
-                  [main, form, sendBtn, stopBtn]);
+                  [main, ce, sendBtn, stopBtn]);
                 """.trimIndent(),
             "deepseek" to """
                 var reply = el('div',
@@ -2505,8 +2511,8 @@ class WebSeatFourSeats346RhinoTest {
                 var ce = el('div',
                   {'id': 'chat-input',
                    'contenteditable': 'true'}, []);
-                var sendBtn = el('button',
-                  {'aria-label': '发送'}, []);
+                var sendBtn = el('div',
+                  {'role': 'button', 'aria-label': '发送'}, []);
                 var stopBtn = el('button',
                   {'aria-label': '停止'}, []);
                 document.body = el('body', {},
@@ -2518,9 +2524,14 @@ class WebSeatFourSeats346RhinoTest {
                 var row = el('div', {'data-role': 'assistant'},
                   [reply]);
                 var main = el('main', {}, [row]);
-                var ce = el('div',
-                  {'contenteditable': 'true',
-                   'aria-label': '千问输入'}, []);
+                var ce = el('textarea',
+                  {'placeholder': '千问输入'}, []);
+                ce._value = '';
+                var taProto = {};
+                Object.defineProperty(taProto, 'value', {
+                  get: function() { return this._value || ''; },
+                  set: function(v) { this._value = v; }});
+                Object.setPrototypeOf(ce, taProto);
                 var sendBtn = el('button',
                   {'aria-label': '发送'}, []);
                 var stopBtn = el('button',
@@ -2608,56 +2619,7 @@ class WebSeatFourSeats346RhinoTest {
                 probe.getString("href"))
             assertEquals(provider + " probe.path",
                 "/chat/fixture", probe.getString("path"))
-            assertTrue(
-                provider + " probe.composer " + probe +
-                    " script=" + set.probe.take(2500) +
-                    " diag=" + run(
-                        body,
-                        "JSON.stringify({ceTag: ce.tagName, " +
-                            "ceAttrs: ce.attrs, " +
-                            "disabled: ce.disabled, " +
-                            "readOnly: ce.readOnly, " +
-                            "parent: ce.parentElement && " +
-                            "ce.parentElement.tagName, " +
-                            "qCe: !!document.querySelector(" +
-                            "'div[contenteditable=\"true\"]'), " +
-                            "qFormCe: !!document.querySelector(" +
-                            "'form div[contenteditable=\"true\"]'), " +
-                            "qMsg: !!document.querySelector(" +
-                            "'div[contenteditable=\"true\"]" +
-                            "[aria-label*=\"message\" i]'), " +
-                            "chain: (function() { var out = []; " +
-                            "var n = ce; while (n) { out.push(" +
-                            "n.tagName + ':hidden=' + " +
-                            "(n.hasAttribute && n.hasAttribute('hidden')) + " +
-                            "':inert=' + (n.hasAttribute && " +
-                            "n.hasAttribute('inert')) + ':ariaHidden=' + " +
-                            "(n.getAttribute && n.getAttribute('aria-hidden')) + " +
-                            "':style=' + (n.style ? " +
-                            "(n.style.display + '/' + n.style.visibility) : " +
-                            "'none-obj') + ':computed=' + " +
-                            "(function() { try { var cs = " +
-                            "window.getComputedStyle(n); return cs ? " +
-                            "(cs.display + '/' + cs.visibility) : 'null'; " +
-                            "} catch (e) { return 'err:' + e; } })()); " +
-                            "n = n.parentElement; } return out; })(), " +
-                            "visReplica: (function() { var e = ce; " +
-                            "if (!e || e.disabled || e.readOnly) return false; " +
-                            "var n = e; while (n) { if ((n.hasAttribute && " +
-                            "(n.hasAttribute('hidden') || " +
-                            "n.hasAttribute('inert'))) || (n.getAttribute && " +
-                            "n.getAttribute('aria-hidden') === 'true') || " +
-                            "(n.style && (n.style.display === 'none' || " +
-                            "n.style.visibility === 'hidden' || " +
-                            "n.style.visibility === 'collapse')) || " +
-                            "(typeof window !== 'undefined' && " +
-                            "window.getComputedStyle && (function() { try { " +
-                            "var cs = window.getComputedStyle(n); return !!cs && " +
-                            "(cs.display === 'none' || cs.visibility === 'hidden' || " +
-                            "cs.visibility === 'collapse'); } catch (err) { " +
-                            "return false; } })())) return false; " +
-                            "n = n.parentElement; } return true; })()})")
-                        .getString("r"),
+            assertTrue(provider + " probe.composer " + probe,
                 probe.getBoolean("composer"))
             assertTrue(provider + " probe.visComposer",
                 probe.getBoolean("visComposer"))
