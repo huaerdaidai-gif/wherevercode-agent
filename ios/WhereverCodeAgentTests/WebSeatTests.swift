@@ -2452,6 +2452,90 @@ final class WebSeatTests: XCTestCase {
         }
     }
 
+    /// 355r G1: hidden send decoys (display:none,
+    /// visibility:hidden, hidden, aria-hidden) must not
+    /// shadow the usable zero-size non-hidden fallback;
+    /// with only hidden buttons, never force-click.
+    @MainActor
+    func testGeminiHiddenSendDecoysDoNotShadowFallback()
+        async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='dDisplay' aria-label='Send message'"
+            + " style='display:none;width:40px;height:40px'>"
+            + "</button>"
+            + "<button id='dVis' aria-label='Send message'"
+            + " style='visibility:hidden;width:40px;"
+            + "height:40px'></button>"
+            + "<button id='dHidden' aria-label='Send message'"
+            + " hidden style='width:40px;height:40px'>"
+            + "</button>"
+            + "<button id='dAria' aria-label='Send message'"
+            + " aria-hidden='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<button id='real' aria-label='Send message'"
+            + " style='width:0;height:0'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={decoys:0,real:0};"
+            + "['dDisplay','dVis','dHidden','dAria'].forEach(id=>"
+            + "document.getElementById(id).addEventListener("
+            + "'click',()=>{window.__clicks.decoys++;}));"
+            + "document.getElementById('real').addEventListener("
+            + "'click',()=>{window.__clicks.real++;});"
+            + "</script></body></html>")
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        var clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["real"] as? Int, 1)
+        XCTAssertEqual(clicks["decoys"] as? Int, 0)
+
+        // Negative: only hidden buttons exist.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='onlyDisplay'"
+            + " aria-label='Send message'"
+            + " style='display:none;width:40px;height:40px'>"
+            + "</button>"
+            + "<button id='onlyHidden'"
+            + " aria-label='Send message' hidden"
+            + " style='width:40px;height:40px'></button>"
+            + "<button id='onlyAria'"
+            + " aria-label='Send message' aria-hidden='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={only:0};"
+            + "['onlyDisplay','onlyHidden','onlyAria']"
+            + ".forEach(id=>document.getElementById(id)"
+            + ".addEventListener('click',"
+            + "()=>{window.__clicks.only++;}));"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(
+            diag["r"] as? String, "no-send-btn", "\(diag)")
+        clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["only"] as? Int, 0)
+        // Non-leak (G2): picker stays in the Gemini Spec.
+        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady"))
+        for provider in ["gpt", "claude", "doubao", "grok"] {
+            XCTAssertFalse(
+                SiteSeatScripts.scriptSet(providerId: provider)
+                    .send.contains("wcGeminiSendReady"))
+        }
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor
