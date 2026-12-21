@@ -410,6 +410,174 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun geminiVisibleAriaDisabledSendDoesNotShadowFallback() {
+        // 355: visible aria-disabled button shadowed the
+        // any-size fallback (send_ready=0, click no-op).
+        // The usable zero-size button must be clicked.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var host = el('rich-textarea', {}, [ce]);
+            var quill = {text: '草稿问题\n',
+              getText: function () { return this.text; },
+              setText: function (t) { this.text = t; }};
+            ce.__quill = quill;
+            var decoy = el('button',
+              {'aria-label': 'Send message',
+               'aria-disabled': 'true'}, []);
+            decoy.offsetWidth = 40; decoy.offsetHeight = 40;
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {}, [host, decoy, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0," +
+                " decoyClicks: decoy.clicked || 0})",
+        )
+        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals(1, out.getInt("clicks"))
+        assertEquals(0, out.getInt("decoyClicks"))
+    }
+
+    @Test
+    fun geminiAllAriaDisabledSendNeverForceClicked() {
+        // 355 negative: no usable button -> no-send-btn,
+        // never force-click an aria-disabled button.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var host = el('rich-textarea', {}, [ce]);
+            var btn = el('button',
+              {'aria-label': 'Send message',
+               'aria-disabled': 'true'}, []);
+            btn.offsetWidth = 40; btn.offsetHeight = 40;
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
+        )
+        assertEquals("no-send-btn", inner(out).getString("r"))
+        assertEquals(0, out.getInt("clicks"))
+        // Non-leak: the Gemini picker stays Gemini-only.
+        assertTrue(
+            SiteSeatScripts.scriptSet("gemini").send
+                .contains("wcGeminiSendReady"))
+        for (provider in listOf("gpt", "doubao", "grok")) {
+            assertFalse(
+                SiteSeatScripts.scriptSet(provider).send
+                    .contains("wcGeminiSendReady"))
+        }
+    }
+
+    // Mirror iOS testGeminiHiddenSendDecoysDoNotShadowFallback.
+    @Test
+    fun geminiHiddenSendDecoysDoNotShadowFallback() {
+        // 355r G1: display:none / visibility:hidden /
+        // hidden / aria-hidden decoys (sized, so wcVis
+        // alone would pick them) must not shadow the
+        // usable zero-size non-hidden fallback.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var host = el('rich-textarea', {}, [ce]);
+            var quill = {text: '草稿问题\n',
+              getText: function () { return this.text; },
+              setText: function (t) { this.text = t; }};
+            ce.__quill = quill;
+            var dDisplay = el('button',
+              {'aria-label': 'Send message'}, []);
+            dDisplay.offsetWidth = 40;
+            dDisplay.offsetHeight = 40;
+            dDisplay.__computed =
+              {display: 'none', visibility: 'visible'};
+            var dVis = el('button',
+              {'aria-label': 'Send message'}, []);
+            dVis.offsetWidth = 40; dVis.offsetHeight = 40;
+            dVis.__computed =
+              {display: 'block', visibility: 'hidden'};
+            var dHidden = el('button',
+              {'aria-label': 'Send message', 'hidden': ''}, []);
+            dHidden.offsetWidth = 40;
+            dHidden.offsetHeight = 40;
+            var dAria = el('button',
+              {'aria-label': 'Send message',
+               'aria-hidden': 'true'}, []);
+            dAria.offsetWidth = 40; dAria.offsetHeight = 40;
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {},
+              [host, dDisplay, dVis, dHidden, dAria, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0," +
+                " decoys: (dDisplay.clicked || 0) +" +
+                " (dVis.clicked || 0) +" +
+                " (dHidden.clicked || 0) +" +
+                " (dAria.clicked || 0)})",
+        )
+        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals(1, out.getInt("clicks"))
+        assertEquals(0, out.getInt("decoys"))
+    }
+
+    @Test
+    fun geminiOnlyHiddenSendNeverForceClicked() {
+        // 355r G1 negative: only hidden buttons exist ->
+        // no-send-btn, never force-click a hidden button.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var host = el('rich-textarea', {}, [ce]);
+            var dDisplay = el('button',
+              {'aria-label': 'Send message'}, []);
+            dDisplay.offsetWidth = 40;
+            dDisplay.offsetHeight = 40;
+            dDisplay.__computed =
+              {display: 'none', visibility: 'visible'};
+            var dHidden = el('button',
+              {'aria-label': 'Send message', 'hidden': ''}, []);
+            dHidden.offsetWidth = 40;
+            dHidden.offsetHeight = 40;
+            var dAria = el('button',
+              {'aria-label': 'Send message',
+               'aria-hidden': 'true'}, []);
+            dAria.offsetWidth = 40; dAria.offsetHeight = 40;
+            document.body = el('body', {},
+              [host, dDisplay, dHidden, dAria]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks:" +
+                " (dDisplay.clicked || 0) +" +
+                " (dHidden.clicked || 0) +" +
+                " (dAria.clicked || 0)})",
+        )
+        assertEquals("no-send-btn", inner(out).getString("r"))
+        assertEquals(0, out.getInt("clicks"))
+        // Non-leak (G2): picker stays in the Gemini Spec.
+        assertTrue(
+            SiteSeatScripts.scriptSet("gemini").send
+                .contains("wcGeminiSendReady"))
+        for (provider in
+            listOf("gpt", "claude", "doubao", "grok")) {
+            assertFalse(
+                SiteSeatScripts.scriptSet(provider).send
+                    .contains("wcGeminiSendReady"))
+        }
+    }
+
+    @Test
     fun geminiQuillOnHostSubtreeSiblingResyncs() {
         // 351: __quill hangs on a rich-textarea subtree node
         // that is neither ce nor its ancestor.
@@ -631,6 +799,232 @@ class WebSeatFourSeats346RhinoTest {
         assertFalse(anchors.has("stopRaw"))
         assertFalse(anchors.has("segLensRaw"))
         assertFalse(anchors.has("genSr"))
+    }
+
+
+    // ---- 355 GPT risk circuit / draft clear ----
+
+    private fun gptRiskBody(
+        bannerJs: String,
+        draft: String,
+    ): String = """
+        var ce = el('div',
+          {'id': 'prompt-textarea',
+           'contenteditable': 'true'}, ['$draft']);
+        var btn = el('button',
+          {'data-testid': 'send-button'}, []);
+        $bannerJs
+        document.body = el('body', {}, [banner, ce, btn]);
+        """.trimIndent()
+
+    private val gptBannerJs =
+        "var banner = el('div', {'role': 'alert'}, " +
+            "['Unusual activity has been detected. " +
+            "Please try again later.']);"
+
+    @Test
+    fun gptRiskBannerInsertRefusesAndClearsDraft() {
+        val out = run(
+            gptRiskBody(gptBannerJs, "草稿残留"),
+            SiteSeatScripts.scriptSet("gpt").insert("新问题"),
+            "JSON.stringify({r: __r, ceText: ce.innerText, " +
+                "clicks: btn.clicked || 0})",
+        )
+        val ins = inner(out)
+        assertFalse(ins.getBoolean("ok"))
+        assertEquals("risk-circuit", ins.getString("err"))
+        assertTrue(ins.getBoolean("risk"))
+        assertTrue(ins.getBoolean("draft_cleared"))
+        assertEquals(0, ins.getInt("composer_len"))
+        assertEquals("", out.getString("ceText"))
+        assertEquals(0, out.getInt("clicks"))
+    }
+
+    @Test
+    fun gptRiskSendEnterRefuseAndLatchNoBlindRetry() {
+        val set = SiteSeatScripts.scriptSet("gpt")
+        val sendOut = run(
+            gptRiskBody(gptBannerJs, "待发问题"),
+            set.send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0, " +
+                "ceText: ce.innerText})",
+        )
+        assertEquals("risk-circuit", sendOut.getString("r"))
+        assertEquals(0, sendOut.getInt("clicks"))
+        assertEquals("", sendOut.getString("ceText"))
+        val enterOut = run(
+            gptRiskBody(gptBannerJs, "待发问题"),
+            set.sendEnter,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0, " +
+                "ceText: ce.innerText, " +
+                "keys: ce.events.filter(function (ev) { " +
+                "return ev.type === 'keydown'; }).length})",
+        )
+        assertEquals("risk-circuit", enterOut.getString("r"))
+        assertEquals(0, enterOut.getInt("clicks"))
+        assertEquals(0, enterOut.getInt("keys"))
+        assertEquals("", enterOut.getString("ceText"))
+        // Banner gone but page-local latch (10 min) fresh: engine
+        // retries still refuse, never a blind send.
+        val latchedOut = run(
+            gptRiskBody(
+                "var banner = el('div', {}, []); " +
+                    "window.__wcRiskCircuitAt = Date.now();",
+                "待发问题"),
+            set.send,
+            "JSON.stringify({r: __r, " +
+                "clicks: btn.clicked || 0, " +
+                "ceText: ce.innerText})",
+        )
+        assertEquals("risk-circuit", latchedOut.getString("r"))
+        assertEquals(0, latchedOut.getInt("clicks"))
+        assertEquals("", latchedOut.getString("ceText"))
+    }
+
+    @Test
+    fun gptRiskConfirmClearedComposerIsNotSentEvidence() {
+        val out = inner(run(
+            gptRiskBody(gptBannerJs, ""),
+            SiteSeatScripts.scriptSet("gpt").confirm,
+        ))
+        assertTrue(out.getBoolean("risk"))
+        assertTrue(out.getBoolean("composerPresent"))
+        // Empty only because the breaker cleared it: must not
+        // confirm as sent on composerEmpty alone.
+        assertFalse(out.getBoolean("composerEmpty"))
+        val probe = inner(run(
+            gptRiskBody(gptBannerJs, ""),
+            SiteSeatScripts.scriptSet("gpt").probe,
+        ))
+        assertTrue(probe.getBoolean("risk"))
+        val extract = inner(run(
+            gptRiskBody(gptBannerJs, ""),
+            SiteSeatScripts.scriptSet("gpt").extract,
+        ))
+        assertTrue(extract.getBoolean("risk"))
+    }
+
+    @Test
+    fun gptInsertClearsResidualDraftBeforeTyping() {
+        val out = run(
+            gptRiskBody(
+                "var banner = el('div', {}, []);", "旧草稿残留"),
+            SiteSeatScripts.scriptSet("gpt").insert("新问题"),
+            "JSON.stringify({r: __r, ceText: ce.innerText})",
+        )
+        val ins = inner(out)
+        assertTrue(ins.getBoolean("ok"))
+        assertTrue(ins.getBoolean("exact"))
+        assertFalse(ins.getBoolean("risk"))
+        // Cleared first: question replaces, never appends.
+        assertEquals("新问题", out.getString("ceText"))
+    }
+
+    @Test
+    fun gptConversationOrHiddenBannerDoesNotTrip() {
+        // Discussion text inside an assistant row is not a
+        // risk banner; a hidden alert is not either.
+        val rowOut = run(
+            """
+            var row = el('div',
+              {'data-message-author-role': 'assistant'},
+              [el('p', {}, ['Unusual activity 是什么'])]);
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true'}, []);
+            var btn = el('button',
+              {'data-testid': 'send-button'}, []);
+            document.body = el('body', {}, [row, ce, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gpt").insert("继续问"),
+        )
+        val rowIns = inner(rowOut)
+        assertTrue(rowIns.getBoolean("ok"))
+        assertFalse(rowIns.getBoolean("risk"))
+        val hiddenOut = run(
+            gptRiskBody(
+                "var banner = el('div', " +
+                    "{'role': 'alert', 'hidden': ''}, " +
+                    "['Unusual activity detected']);",
+                ""),
+            SiteSeatScripts.scriptSet("gpt").insert("继续问"),
+        )
+        val hiddenIns = inner(hiddenOut)
+        assertTrue(hiddenIns.getBoolean("ok"))
+        assertFalse(hiddenIns.getBoolean("risk"))
+    }
+
+    @Test
+    fun gptHiddenAncestorBannerDoesNotTrip() {
+        // 355 rework: banner itself visible but an ancestor
+        // hides it (display/visibility/hidden/aria-hidden):
+        // no circuit, draft kept, normal send still clicks.
+        val wraps = listOf(
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', {}, [inner]); " +
+                "banner.__computed = {display: 'none', " +
+                "visibility: 'visible'};",
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', {}, [inner]); " +
+                "banner.__computed = {display: 'block', " +
+                "visibility: 'hidden'};",
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', {'hidden': ''}, [inner]);",
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', " +
+                "{'aria-hidden': 'true'}, [inner]);",
+        )
+        for ((idx, wrap) in wraps.withIndex()) {
+            val probe = inner(run(
+                gptRiskBody(wrap, "用户草稿"),
+                SiteSeatScripts.scriptSet("gpt").probe,
+            ))
+            assertFalse("wrap $idx $probe", probe.getBoolean("risk"))
+            val out = run(
+                gptRiskBody(wrap, "用户草稿"),
+                SiteSeatScripts.scriptSet("gpt").send,
+                "JSON.stringify({r: __r, " +
+                    "clicks: btn.clicked || 0, " +
+                    "ceText: ce.innerText})",
+            )
+            assertEquals("clicked", out.getString("r"))
+            assertEquals(1, out.getInt("clicks"))
+            assertEquals("用户草稿", out.getString("ceText"))
+        }
+    }
+
+    @Test
+    fun riskCircuitDoesNotLeakToOtherSeats() {
+        for (provider in listOf(
+            "grok", "gemini", "doubao", "claude")) {
+            val set = SiteSeatScripts.scriptSet(provider)
+            for (script in listOf(
+                set.probe, set.insert("问题"), set.send,
+                set.sendEnter, set.confirm, set.extract)) {
+                assertFalse(provider, script.contains("wcRisk"))
+                assertFalse(
+                    provider, script.contains("risk-circuit"))
+            }
+        }
+        // Grok send still clicks with the same banner text.
+        val out = run(
+            """
+            var banner = el('div', {'role': 'alert'},
+              ['Unusual activity has been detected.']);
+            var btn = el('button', {'aria-label': 'Submit'}, []);
+            document.body = el('body', {}, [banner, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("grok").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
+        )
+        assertEquals("clicked", out.getString("r"))
+        assertEquals(1, out.getInt("clicks"))
     }
 
     // ---- Claude usable-composer pick / degraded focus ----
@@ -991,6 +1385,145 @@ class WebSeatFourSeats346RhinoTest {
         ))
         assertTrue(login.getBoolean("loginForm"))
         assertFalse(login.getBoolean("anyComposer"))
+    }
+
+
+    // ---- 355 Claude limit page vs invisible composer ----
+    // (CI: Android compile/unit must really run on this head)
+
+    @Test
+    fun claudeLimitPageDistinctFromInvisibleComposer() {
+        fun classify(
+            href: String = "https://claude.ai/new",
+            any: Boolean = true, visible: Boolean = false,
+            form: Boolean = false, limit: Boolean = false,
+        ) = ClaudeLoginPolicy.classify(
+            href = href, anyComposer = any,
+            visibleComposer = visible, loginForm = form,
+            challenge = false, readyState = "complete",
+            innerWidth = 392, innerHeight = 872,
+            limitPage = limit)
+        // any_composer=1 vis=0 + limit notice: UNKNOWN
+        // LIMIT_PAGE, never LOGGED_OUT, never a quota
+        // verdict, not a strong negative; merge keeps the
+        // previous known LOGGED_IN.
+        val limit = classify(limit = true)
+        assertEquals(ClaudeLoginPolicy.State.UNKNOWN, limit.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE, limit.reason)
+        assertEquals(12, limit.reason.code)
+        assertFalse(limit.strongNegative)
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_IN,
+            ClaudeLoginPolicy.merge(
+                ClaudeLoginPolicy.State.LOGGED_IN, limit.state))
+        // Visible composer beside a limit notice is not ready.
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE,
+            classify(visible = true, limit = true).reason)
+        // Login form still wins over a limit notice.
+        val form = classify(form = true, limit = true)
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_OUT, form.state)
+        assertTrue(form.strongNegative)
+        // Usage/upgrade path counts without the probe flag;
+        // a chat path merely containing the word does not.
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE,
+            classify(
+                href = "https://claude.ai/settings/usage").reason)
+        val chat = classify(
+            href = "https://claude.ai/chat/upgrade-notes")
+        assertEquals(ClaudeLoginPolicy.State.LOGGED_IN, chat.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN, chat.reason)
+        // Off-site limit text never counts as Claude limit.
+        val off = classify(
+            href = "https://example.com/new", limit = true)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.OFF_SITE, off.reason)
+        // No limit notice: invisible composer stays the
+        // 352 LOGGED_IN/COMPOSER_HIDDEN verdict.
+        val hidden = classify()
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_IN, hidden.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN,
+            hidden.reason)
+    }
+
+    @Test
+    fun claudeProbeReportsLimitPageOnlyForVisibleNotice() {
+        val limit = inner(run(
+            """
+            var hidden = el('div',
+              {'contenteditable': 'true',
+               'aria-hidden': 'true'}, []);
+            var alert = el('div', {'role': 'alert'},
+              ["You've hit your usage limit. " +
+               "Your limit will reset at 3 PM."]);
+            document.body = el('body', {}, [hidden, alert]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        // 351 shape preserved in diag fields, plus limit.
+        assertTrue(limit.getBoolean("anyComposer"))
+        assertFalse(limit.getBoolean("visComposer"))
+        assertTrue(limit.getBoolean("limitPage"))
+        // Probe -> policy chain: UNKNOWN/LIMIT_PAGE.
+        val verdict = ClaudeLoginPolicy.classify(
+            href = "https://claude.ai/new",
+            anyComposer = limit.getBoolean("anyComposer"),
+            visibleComposer = limit.getBoolean("visComposer"),
+            loginForm = limit.getBoolean("loginForm"),
+            challenge = limit.getBoolean("challenge"),
+            readyState = limit.getString("readyState"),
+            innerWidth = 392, innerHeight = 872,
+            limitPage = limit.getBoolean("limitPage"))
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, verdict.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE, verdict.reason)
+        // Negative: limit words inside a message row are
+        // conversation content, not a limit page.
+        val row = inner(run(
+            """
+            var hidden = el('div',
+              {'contenteditable': 'true',
+               'aria-hidden': 'true'}, []);
+            var msg = el('div',
+              {'data-testid': 'assistant-message'},
+              ["You have hit your usage limit, he said."]);
+            document.body = el('body', {}, [hidden, msg]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(row.getBoolean("limitPage"))
+        // Negative: a hidden alert does not count, and an
+        // approaching-limit warning does not block.
+        val hiddenAlert = inner(run(
+            """
+            var alert = el('div', {'role': 'alert'},
+              ["You've hit your usage limit."]);
+            alert.offsetWidth = 0; alert.offsetHeight = 0;
+            document.body = el('body', {}, [alert]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(hiddenAlert.getBoolean("limitPage"))
+        val approaching = inner(run(
+            """
+            var alert = el('div', {'role': 'alert'},
+              ["You are approaching your usage limit."]);
+            document.body = el('body', {}, [alert]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(approaching.getBoolean("limitPage"))
+        // Negative: limit detection must not leak to Grok.
+        assertFalse(
+            SiteSeatScripts.scriptSet("grok").probe
+                .contains("limitPage"))
     }
 
     @Test
@@ -1669,6 +2202,13 @@ class WebSeatFourSeats346RhinoTest {
                 get: function () { return textOf(e); }});
               Object.defineProperty(e, 'textContent', {
                 get: function () { return textOf(e); }});
+              var html = '';
+              Object.defineProperty(e, 'innerHTML', {
+                get: function () { return html; },
+                set: function (v) {
+                  html = v;
+                  if (!v) e.children = [];
+                }});
               (children || []).forEach(function (c) {
                 if (typeof c === 'string') {
                   e.children.push({nodeValue: c, parentElement: e});
@@ -1748,6 +2288,9 @@ class WebSeatFourSeats346RhinoTest {
               },
               execCommand: function (cmd, ui, text) {
                 var ce = document.activeElement;
+                if (ce && cmd === 'delete') {
+                  ce.children = []; return true;
+                }
                 if (ce && text) {
                   ce.children.push(
                     {nodeValue: text, parentElement: ce});

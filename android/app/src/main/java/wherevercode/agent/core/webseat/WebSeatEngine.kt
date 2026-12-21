@@ -469,6 +469,9 @@ class WebSeatSession(
         val composerEnabled: Boolean = false,
         val loginForm: Boolean = false,
         val challenge: Boolean = false,
+        // 355 Claude-only opt-in; other drivers leave
+        // the default and are never judged by it.
+        val limitPage: Boolean = false,
         val readyState: String = "",
     )
 
@@ -612,6 +615,7 @@ class WebSeatSession(
                 readyState = st?.readyState ?: "",
                 innerWidth = st?.innerWidth ?: 0,
                 innerHeight = st?.innerHeight ?: 0,
+                limitPage = st?.limitPage == true,
             )
             lastLoginReasonCode = verdict.reason.code
             lastLoginState = ClaudeLoginPolicy.merge(
@@ -745,6 +749,7 @@ class WebSeatSession(
             readyState = st.readyState,
             innerWidth = st.innerWidth,
             innerHeight = st.innerHeight,
+            limitPage = st.limitPage,
         )
         lastLoginReasonCode = verdict.reason.code
         lastLoginState = ClaudeLoginPolicy.merge(
@@ -1940,6 +1945,8 @@ class WebSeatSession(
                     obj.optBoolean("composerEnabled", false),
                 loginForm = obj.optBoolean("loginForm", false),
                 challenge = obj.optBoolean("challenge", false),
+                limitPage =
+                    obj.optBoolean("limitPage", false),
                 readyState = obj.optString("readyState", ""),
             )
         }
@@ -2104,6 +2111,8 @@ class WebSeatEngine(
                     if (st?.composerEnabled == true) 1 else 0,
                 "login_form" to if (st?.loginForm == true) 1 else 0,
                 "challenge" to if (st?.challenge == true) 1 else 0,
+                "limit_page" to
+                    if (st?.limitPage == true) 1 else 0,
                 "ready_state" to when (st?.readyState) {
                     "loading" -> 1
                     "interactive" -> 2
@@ -3805,6 +3814,9 @@ class WebSeatEngine(
                         if (st?.anyComposer == true) 1 else 0,
                     "vis_composer" to
                         if (st?.visibleComposer == true) 1 else 0,
+                    "limit_page" to
+                        if (st?.limitPage == true) 1 else 0,
+                    "login_reason" to session.lastLoginReasonCode,
                     "inner_width" to (st?.innerWidth ?: -1),
                     "inner_height" to (st?.innerHeight ?: -1),
                     "healthy_snapshot" to

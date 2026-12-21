@@ -1715,6 +1715,202 @@ final class WebSeatTests: XCTestCase {
         XCTAssertNil(anchors["genSr"], "\(anchors)")
     }
 
+
+    /// 355 GPT risk circuit in a real DOM (mirror Android):
+    /// Unusual-activity banner refuses insert/send/enter,
+    /// clears the residual draft, latches after the banner
+    /// disappears (no blind retry), and confirm never treats
+    /// the breaker-cleared composer as sent evidence.
+    @MainActor
+    func testGptRiskCircuitRealDOM() async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        func page(banner: String, draft: String) -> String {
+            "<html><body>" + banner
+                + "<div id='prompt-textarea' "
+                + "contenteditable='true' "
+                + "style='width:200px;height:40px'>"
+                + draft + "</div>"
+                + "<button data-testid='send-button' "
+                + "style='width:60px;height:32px'>Send</button>"
+                + "<script>window.__sent=0;window.__keys=0;"
+                + "document.querySelector('button')"
+                + ".addEventListener('click',"
+                + "()=>{window.__sent++;});"
+                + "document.getElementById('prompt-textarea')"
+                + ".addEventListener('keydown',"
+                + "()=>{window.__keys++;});"
+                + "</script></body></html>"
+        }
+        let banner = "<div role='alert'>Unusual activity "
+            + "has been detected. Please try again later.</div>"
+        let web = try await loadedWebView(
+            page(banner: banner, draft: "草稿残留"))
+        var ins = try await evalJSON(
+            web, gpt.insert(question: "新问题"))
+        XCTAssertEqual(ins["ok"] as? Bool, false, "\(ins)")
+        XCTAssertEqual(ins["err"] as? String, "risk-circuit")
+        XCTAssertEqual(ins["risk"] as? Bool, true)
+        XCTAssertEqual(ins["draft_cleared"] as? Bool, true)
+        var raw = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea')"
+            + ".innerText.trim()") as? String
+        XCTAssertEqual(raw, "")
+        raw = try await web.evaluateJavaScript(gpt.send)
+            as? String
+        XCTAssertEqual(raw, "risk-circuit")
+        raw = try await web.evaluateJavaScript(gpt.sendEnter)
+            as? String
+        XCTAssertEqual(raw, "risk-circuit")
+        // Banner removed: page-local latch still refuses.
+        _ = try await web.evaluateJavaScript(
+            "document.querySelector('[role=alert]').remove();"
+            + "document.getElementById('prompt-textarea')"
+            + ".innerText='待发问题'; true")
+        raw = try await web.evaluateJavaScript(gpt.send)
+            as? String
+        XCTAssertEqual(raw, "risk-circuit")
+        var num = try await web.evaluateJavaScript(
+            "window.__sent") as? Int
+        XCTAssertEqual(num, 0)
+        num = try await web.evaluateJavaScript(
+            "window.__keys") as? Int
+        XCTAssertEqual(num, 0)
+        raw = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea')"
+            + ".innerText.trim()") as? String
+        XCTAssertEqual(raw, "")
+        // Confirm/probe on a fresh risk page.
+        try await load(page(banner: banner, draft: ""),
+                       into: web)
+        let cf = try await evalJSON(web, gpt.confirm)
+        XCTAssertEqual(cf["risk"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["composerPresent"] as? Bool, true)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false)
+        let probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["risk"] as? Bool, true, "\(probe)")
+        // No banner: residual draft cleared before typing,
+        // question replaces it instead of appending.
+        try await load(page(banner: "", draft: "旧草稿残留"),
+                       into: web)
+        ins = try await evalJSON(
+            web, gpt.insert(question: "新问题"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["exact"] as? Bool, true)
+        XCTAssertEqual(ins["risk"] as? Bool, false)
+        raw = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea')"
+            + ".innerText.trim()") as? String
+        XCTAssertEqual(raw, "新问题")
+        // Conversation text / hidden banner do not trip.
+        try await load(
+            "<html><body><div data-message-author-role="
+            + "'assistant'><p>Unusual activity 是什么</p></div>"
+            + "<div id='prompt-textarea' "
+            + "contenteditable='true' "
+            + "style='width:200px;height:40px'></div>"
+            + "<button data-testid='send-button' "
+            + "style='width:60px;height:32px'>Send</button>"
+            + "</body></html>", into: web)
+        ins = try await evalJSON(
+            web, gpt.insert(question: "继续问"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["risk"] as? Bool, false)
+        try await load(
+            page(banner: "<div role='alert' hidden>"
+                + "Unusual activity detected</div>",
+                 draft: ""), into: web)
+        ins = try await evalJSON(
+            web, gpt.insert(question: "继续问"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["risk"] as? Bool, false)
+    }
+
+    /// 355 rework: banner visible but ancestor hides it
+    /// (display/visibility/hidden/aria-hidden): no circuit,
+    /// draft kept, normal send still clicks. Mirror Android.
+    @MainActor
+    func testGptHiddenAncestorBannerDoesNotTrip()
+        async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        func page(wrap: String) -> String {
+            "<html><body>" + wrap
+                + "<div id='prompt-textarea' "
+                + "contenteditable='true' "
+                + "style='width:200px;height:40px'>"
+                + "用户草稿</div>"
+                + "<button data-testid='send-button' "
+                + "style='width:60px;height:32px'>Send</button>"
+                + "<script>window.__sent=0;"
+                + "document.querySelector('button')"
+                + ".addEventListener('click',"
+                + "()=>{window.__sent++;});</script>"
+                + "</body></html>"
+        }
+        let inner = "<div role='alert'>Unusual activity "
+            + "detected</div>"
+        let wraps = [
+            "<div style='display:none'>" + inner + "</div>",
+            "<div style='visibility:hidden'>" + inner
+                + "</div>",
+            "<div hidden>" + inner + "</div>",
+            "<div aria-hidden='true'>" + inner + "</div>",
+        ]
+        let web = try await loadedWebView(page(wrap: wraps[0]))
+        for wrap in wraps {
+            try await load(page(wrap: wrap), into: web)
+            let probe = try await evalJSON(web, gpt.probe)
+            XCTAssertEqual(probe["risk"] as? Bool, false,
+                           "\(probe)")
+            let raw = try await web.evaluateJavaScript(
+                gpt.send) as? String
+            XCTAssertEqual(raw, "clicked")
+            let num = try await web.evaluateJavaScript(
+                "window.__sent") as? Int
+            XCTAssertEqual(num, 1)
+            let draft = try await web.evaluateJavaScript(
+                "document.getElementById('prompt-textarea')"
+                + ".innerText.trim()") as? String
+            XCTAssertEqual(draft, "用户草稿")
+        }
+    }
+
+    /// 355 negative: risk circuit must not leak to other
+    /// seats; Grok still clicks with the same banner text.
+    @MainActor
+    func testRiskCircuitDoesNotLeakToOtherSeats()
+        async throws {
+        for provider in ["grok", "gemini", "doubao", "claude"] {
+            let set = SiteSeatScripts.scriptSet(
+                providerId: provider)
+            for script in [set.probe,
+                           set.insert(question: "问题"),
+                           set.send, set.sendEnter,
+                           set.confirm, set.extract] {
+                XCTAssertFalse(
+                    script.contains("wcRisk"), provider)
+                XCTAssertFalse(
+                    script.contains("risk-circuit"), provider)
+            }
+        }
+        let grok = SiteSeatScripts.scriptSet(
+            providerId: "grok")
+        let web = try await loadedWebView(
+            "<html><body><div role='alert'>Unusual activity "
+            + "has been detected.</div>"
+            + "<button aria-label='Submit' "
+            + "style='width:60px;height:32px'>Submit</button>"
+            + "<script>document.querySelector('button')"
+            + ".addEventListener('click',"
+            + "()=>{window.__sent='grok';});</script>"
+            + "</body></html>")
+        let raw = try await web.evaluateJavaScript(grok.send)
+            as? String
+        XCTAssertEqual(raw, "clicked")
+        let sent = try await web.evaluateJavaScript(
+            "window.__sent") as? String
+        XCTAssertEqual(sent, "grok")
+    }
+
     /// 346 Gemini CONFIRM retry policy: only Gemini, only
     /// evidence-free with a present non-empty composer, max 2.
     func testGeminiConfirmRetryPolicy() {
@@ -1889,6 +2085,72 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(ClaudeSeatScripts.probe.contains("challenge"))
         XCTAssertTrue(
             ClaudeSeatScripts.probe.contains("readyState"))
+    }
+
+
+    /// 355 Claude limit page vs invisible composer
+    /// (mirror Android): limit notice is unknown /
+    /// limitPage, never loggedOut, never a quota verdict,
+    /// not a strong negative; invisible composer alone
+    /// stays loggedIn/composerHidden.
+    func testClaudeLimitPage355() {
+        func classify(
+            href: String = "https://claude.ai/new",
+            visible: Bool = false, form: Bool = false,
+            limit: Bool = false
+        ) -> ClaudeLoginPolicy.Verdict {
+            ClaudeLoginPolicy.classify(
+                href: href, anyComposer: true,
+                visibleComposer: visible, loginForm: form,
+                challenge: false, readyState: "complete",
+                innerWidth: 392, innerHeight: 872,
+                limitPage: limit)
+        }
+        let limit = classify(limit: true)
+        XCTAssertEqual(limit.state, .unknown)
+        XCTAssertEqual(limit.reason, .limitPage)
+        XCTAssertEqual(limit.reason.rawValue, 12)
+        XCTAssertFalse(limit.strongNegative)
+        XCTAssertEqual(
+            ClaudeLoginPolicy.merge(
+                previous: .loggedIn, next: limit.state,
+                previousAge: .zero),
+            .loggedIn)
+        XCTAssertEqual(
+            classify(visible: true, limit: true).reason,
+            .limitPage)
+        let form = classify(form: true, limit: true)
+        XCTAssertEqual(form.state, .loggedOut)
+        XCTAssertTrue(form.strongNegative)
+        XCTAssertEqual(
+            classify(href: "https://claude.ai/settings/usage")
+                .reason,
+            .limitPage)
+        let chat = classify(
+            href: "https://claude.ai/chat/upgrade-notes")
+        XCTAssertEqual(chat.state, .loggedIn)
+        XCTAssertEqual(chat.reason, .composerHidden)
+        XCTAssertEqual(
+            classify(href: "https://example.com/new",
+                     limit: true).reason,
+            .offSite)
+        let hidden = classify()
+        XCTAssertEqual(hidden.state, .loggedIn)
+        XCTAssertEqual(hidden.reason, .composerHidden)
+        // Probe carries the Claude-only limit signal;
+        // Grok probe must not leak it.
+        XCTAssertTrue(ClaudeSeatScripts.probe.contains("limitPage"))
+        XCTAssertFalse(
+            SiteSeatScripts.scriptSet(providerId: "grok")
+                .probe.contains("limitPage"))
+        // Parse: limitPage round-trips, absent defaults false.
+        let parsed = WebSeatSession.parseProbe(
+            "{\"href\":\"https://claude.ai/new\","
+                + "\"anyComposer\":true,\"limitPage\":true}")
+        XCTAssertEqual(parsed?.limitPage, true)
+        let legacy = WebSeatSession.parseProbe(
+            "{\"href\":\"https://claude.ai/new\"}")
+        XCTAssertEqual(legacy?.limitPage, false)
     }
 
     /// 352 rework: challenge beside a hidden composer is
@@ -2441,6 +2703,153 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ins["sendReady"] as? Bool, true)
         XCTAssertEqual(ins["quill_reachable"] as? Bool, true)
         XCTAssertEqual(ins["quill_len"] as? Int, 4)
+    }
+
+    /// 355 Gemini: a visible aria-disabled send button must
+    /// not shadow the usable any-size fallback; with no
+    /// usable button the send never force-clicks.
+    @MainActor
+    func testGeminiAriaDisabledSendDoesNotShadowFallback() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='decoy' aria-label='Send message'"
+            + " aria-disabled='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<button id='real' aria-label='Send message'"
+            + " style='width:0;height:0'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={decoy:0,real:0};"
+            + "document.getElementById('decoy').addEventListener("
+            + "'click',()=>{window.__clicks.decoy++;});"
+            + "document.getElementById('real').addEventListener("
+            + "'click',()=>{window.__clicks.real++;});"
+            + "</script></body></html>")
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        var clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["real"] as? Int, 1)
+        XCTAssertEqual(clicks["decoy"] as? Int, 0)
+
+        // Negative: only an aria-disabled button exists.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='only' aria-label='Send message'"
+            + " aria-disabled='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={only:0};"
+            + "document.getElementById('only').addEventListener("
+            + "'click',()=>{window.__clicks.only++;});"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+        clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["only"] as? Int, 0)
+        // Non-leak: picker stays Gemini-only.
+        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady"))
+        for provider in ["gpt", "doubao", "grok"] {
+            XCTAssertFalse(
+                SiteSeatScripts.scriptSet(providerId: provider)
+                    .send.contains("wcGeminiSendReady"))
+        }
+    }
+
+    /// 355r G1: hidden send decoys (display:none,
+    /// visibility:hidden, hidden, aria-hidden) must not
+    /// shadow the usable zero-size non-hidden fallback;
+    /// with only hidden buttons, never force-click.
+    @MainActor
+    // Mirror Android geminiHiddenSendDecoysDoNotShadowFallback.
+    func testGeminiHiddenSendDecoysDoNotShadowFallback()
+        async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='dDisplay' aria-label='Send message'"
+            + " style='display:none;width:40px;height:40px'>"
+            + "</button>"
+            + "<button id='dVis' aria-label='Send message'"
+            + " style='visibility:hidden;width:40px;"
+            + "height:40px'></button>"
+            + "<button id='dHidden' aria-label='Send message'"
+            + " hidden style='width:40px;height:40px'>"
+            + "</button>"
+            + "<button id='dAria' aria-label='Send message'"
+            + " aria-hidden='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<button id='real' aria-label='Send message'"
+            + " style='width:0;height:0'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={decoys:0,real:0};"
+            + "['dDisplay','dVis','dHidden','dAria'].forEach(id=>"
+            + "document.getElementById(id).addEventListener("
+            + "'click',()=>{window.__clicks.decoys++;}));"
+            + "document.getElementById('real').addEventListener("
+            + "'click',()=>{window.__clicks.real++;});"
+            + "</script></body></html>")
+        var diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(diag["r"] as? String, "clicked", "\(diag)")
+        var clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["real"] as? Int, 1)
+        XCTAssertEqual(clicks["decoys"] as? Int, 0)
+
+        // Negative: only hidden buttons exist.
+        try await load(
+            "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>草稿问题</p></div></rich-textarea>"
+            + "<button id='onlyDisplay'"
+            + " aria-label='Send message'"
+            + " style='display:none;width:40px;height:40px'>"
+            + "</button>"
+            + "<button id='onlyHidden'"
+            + " aria-label='Send message' hidden"
+            + " style='width:40px;height:40px'></button>"
+            + "<button id='onlyAria'"
+            + " aria-label='Send message' aria-hidden='true'"
+            + " style='width:40px;height:40px'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'草稿问题\\n',"
+            + "setText:()=>{}};"
+            + "window.__clicks={only:0};"
+            + "['onlyDisplay','onlyHidden','onlyAria']"
+            + ".forEach(id=>document.getElementById(id)"
+            + ".addEventListener('click',"
+            + "()=>{window.__clicks.only++;}));"
+            + "</script></body></html>", into: web)
+        diag = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(
+            diag["r"] as? String, "no-send-btn", "\(diag)")
+        clicks = try await evalJSON(
+            web, "JSON.stringify(window.__clicks)")
+        XCTAssertEqual(clicks["only"] as? Int, 0)
+        // Non-leak (G2): picker stays in the Gemini Spec.
+        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady"))
+        for provider in ["gpt", "claude", "doubao", "grok"] {
+            XCTAssertFalse(
+                SiteSeatScripts.scriptSet(providerId: provider)
+                    .send.contains("wcGeminiSendReady"))
+        }
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
