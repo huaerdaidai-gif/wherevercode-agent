@@ -3491,7 +3491,7 @@ object SiteSeatScripts {
             // 355 GPT: risk banner/latch -> clear draft, no
             // click, explicit refusal (engine retries then
             // re-refuse; never a blind send).
-            "(() => { $pre if (wcRiskCheck()) { const ce = wcComposer() || wcAnyComposer(); if (ce) wcClearDraft(ce); return 'risk-circuit'; } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+            "(() => { $pre if (wcRiskCheck()) { const wcRiskCe = wcComposer() || wcAnyComposer(); if (wcRiskCe) wcClearDraft(wcRiskCe); return 'risk-circuit'; } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         } else {
             "(() => { $pre const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
         }
@@ -3511,7 +3511,7 @@ object SiteSeatScripts {
                 "ce.dispatchEvent(ev); }); diag.r = 'enter'; return JSON.stringify(diag); })()"
         } else if (spec.riskCircuit) {
             // 355 GPT: Enter fallback is also circuit-broken.
-            "(() => { $pre if (wcRiskCheck()) { const ce = wcComposer() || wcAnyComposer(); if (ce) wcClearDraft(ce); return 'risk-circuit'; } const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
+            "(() => { $pre if (wcRiskCheck()) { const wcRiskCe = wcComposer() || wcAnyComposer(); if (wcRiskCe) wcClearDraft(wcRiskCe); return 'risk-circuit'; } const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         } else {
             "(() => { $pre const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         }
