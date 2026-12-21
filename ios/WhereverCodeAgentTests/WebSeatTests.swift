@@ -3985,6 +3985,8 @@ final class WebSeatTests: XCTestCase {
             "<html><head>" + style + "</head><body>" + body
             + "<script>Object.defineProperty(document,"
             + "'visibilityState',{get:()=>'visible'});"
+            + "Object.defineProperty(document,'hidden',"
+            + "{get:()=>false});"
             + "Object.defineProperty(document,'hasFocus',"
             + "{value:()=>true});</script></body></html>",
             into: web)
