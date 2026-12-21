@@ -199,7 +199,7 @@ public enum GeminiSeatScripts {
            awaiting evidence, 3 escalation awaiting
            evidence, 4 form submit awaiting evidence,
            8 attempts exhausted, unconfirmed;
-   9 evidence seen only. */
+           9 evidence seen only. */
         const wcGeminiStopSels = __WC_STOP_SELS__;
         const wcGeminiGenerating = () => wcGeminiStopSels.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny));
         const wcGeminiStream = () => { try { return (typeof wcNet !== 'undefined' && wcNet) ? wcNet.streamGenerate : -1; } catch (e) { return -1; } };
@@ -288,7 +288,7 @@ public enum GeminiSeatScripts {
             }
             if (mode === 'enter') return finish('enter');
             if (latch.stage === 9) { diag.submit_stage = 9; diag.submit_evidence = 1; return finish('clicked'); }
-    if (latch.stage === 8) { diag.submit_stage = 8; return finish('no-send-btn'); }
+            if (latch.stage === 8) { diag.submit_stage = 8; return finish('no-send-btn'); }
             latch.polls += 1;
             if (latch.polls <= latch.wait) { window.__wcGeminiSubmit = latch; return finish('no-send-btn'); }
             if (latch.stage === 1 || latch.stage === 2) {
