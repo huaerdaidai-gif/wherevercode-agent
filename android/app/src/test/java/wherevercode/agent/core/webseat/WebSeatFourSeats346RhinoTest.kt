@@ -801,39 +801,55 @@ class WebSeatFourSeats346RhinoTest {
             document.body = el('body', {}, [host, btn]);
             """.trimIndent()
 
-        // Callback pending across calls, then completes:
-        // still no second schedule afterwards.
+        // B1-1: callback stays pending across repeated
+        // calls: schedules stay 1, pending 1, count 0, and
+        // no second callback is ever registered. After the
+        // callback runs, further calls still never schedule.
         val pending = run(
             body(
-                "var rafSchedules = 0; var rafCb = null;" +
+                "var rafSchedules = 0; var rafCbs = [];" +
                     " var requestAnimationFrame =" +
                     " function (cb) { rafSchedules++;" +
-                    " rafCb = cb; };"),
+                    " rafCbs.push(cb); };"),
             send,
             "var __r2 = (" + send + ");" +
-                " var __mid = rafSchedules; rafCb();" +
                 " var __r3 = (" + send + ");" +
+                " var __r4 = (" + send + ");" +
+                " var __mid = rafSchedules;" +
+                " var __midCbs = rafCbs.length;" +
+                " rafCbs[0]();" +
+                " var __r5 = (" + send + ");" +
+                " var __r6 = (" + send + ");" +
                 " JSON.stringify({r: __r, r2: __r2," +
-                " r3: __r3, midSchedules: __mid," +
-                " schedules: rafSchedules})",
+                " r3: __r3, r4: __r4, r5: __r5, r6: __r6," +
+                " midSchedules: __mid," +
+                " midCallbacks: __midCbs," +
+                " schedules: rafSchedules," +
+                " callbacks: rafCbs.length})",
         )
         assertEquals(1, pending.getInt("midSchedules"))
+        assertEquals(1, pending.getInt("midCallbacks"))
         assertEquals(1, pending.getInt("schedules"))
+        assertEquals(1, pending.getInt("callbacks"))
         val p1 = inner(pending)
         assertEquals(0, p1.getInt("raf_kicked"))
         assertEquals(0, p1.getInt("raf_pending"))
         assertEquals(0, p1.getInt("raf_count"))
-        val p2 = JSONObject(pending.getString("r2"))
-        assertEquals(1, p2.getInt("raf_kicked"))
-        assertEquals(1, p2.getInt("raf_pending"))
-        assertEquals(0, p2.getInt("raf_count"))
-        val p3 = JSONObject(pending.getString("r3"))
-        assertEquals(1, p3.getInt("raf_kicked"))
-        assertEquals(0, p3.getInt("raf_pending"))
-        assertEquals(1, p3.getInt("raf_count"))
+        for (key in listOf("r2", "r3", "r4")) {
+            val diag = JSONObject(pending.getString(key))
+            assertEquals(1, diag.getInt("raf_kicked"))
+            assertEquals(1, diag.getInt("raf_pending"))
+            assertEquals(0, diag.getInt("raf_count"))
+        }
+        for (key in listOf("r5", "r6")) {
+            val diag = JSONObject(pending.getString(key))
+            assertEquals(1, diag.getInt("raf_kicked"))
+            assertEquals(0, diag.getInt("raf_pending"))
+            assertEquals(1, diag.getInt("raf_count"))
+        }
         assertEquals(
             1, WebSeatDiagPolicy.parseSendResult(
-                pending.getString("r3")).second["raf_kicked"])
+                pending.getString("r6")).second["raf_kicked"])
 
         // Callback completes synchronously on first call.
         val done = run(

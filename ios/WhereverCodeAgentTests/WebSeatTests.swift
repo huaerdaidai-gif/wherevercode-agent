@@ -3092,32 +3092,48 @@ final class WebSeatTests: XCTestCase {
                 "window.__rafSchedules || 0") as? Int ?? -1
         }
 
-        // Callback pending across calls, then completes:
-        // still no second schedule afterwards.
+        // B1-1: callback stays pending across repeated
+        // calls: schedules stay 1, pending 1, count 0, and
+        // no second callback is ever registered. After the
+        // callback runs, further calls still never schedule.
         _ = try await web.evaluateJavaScript(
             "window.__rafSchedules = 0;"
-                + "window.__rafCb = null;"
+                + "window.__rafCbs = [];"
                 + "window.requestAnimationFrame ="
                 + " function (cb) { window.__rafSchedules++;"
-                + " window.__rafCb = cb; return 1; }; 0")
+                + " window.__rafCbs.push(cb); return 1; }; 0")
         let p1 = try await evalJSON(web, gemini.send)
         XCTAssertEqual(p1["raf_kicked"] as? Int, 0, "\(p1)")
         XCTAssertEqual(p1["raf_pending"] as? Int, 0)
         XCTAssertEqual(p1["raf_count"] as? Int, 0)
-        let p2 = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(p2["raf_kicked"] as? Int, 1, "\(p2)")
-        XCTAssertEqual(p2["raf_pending"] as? Int, 1)
-        XCTAssertEqual(p2["raf_count"] as? Int, 0)
-        let midSchedules = try await schedules()
-        XCTAssertEqual(midSchedules, 1)
+        for _ in 0..<3 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(
+                diag["raf_kicked"] as? Int, 1, "\(diag)")
+            XCTAssertEqual(diag["raf_pending"] as? Int, 1)
+            XCTAssertEqual(diag["raf_count"] as? Int, 0)
+            let midSchedules = try await schedules()
+            XCTAssertEqual(midSchedules, 1)
+            let midCallbacks = try await web
+                .evaluateJavaScript(
+                    "window.__rafCbs.length") as? Int ?? -1
+            XCTAssertEqual(midCallbacks, 1)
+        }
         _ = try await web.evaluateJavaScript(
-            "window.__rafCb && window.__rafCb(); 0")
-        let p3 = try await evalJSON(web, gemini.send)
-        XCTAssertEqual(p3["raf_kicked"] as? Int, 1, "\(p3)")
-        XCTAssertEqual(p3["raf_pending"] as? Int, 0)
-        XCTAssertEqual(p3["raf_count"] as? Int, 1)
+            "window.__rafCbs[0] && window.__rafCbs[0](); 0")
+        for _ in 0..<2 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(
+                diag["raf_kicked"] as? Int, 1, "\(diag)")
+            XCTAssertEqual(diag["raf_pending"] as? Int, 0)
+            XCTAssertEqual(diag["raf_count"] as? Int, 1)
+        }
         let totalSchedules = try await schedules()
         XCTAssertEqual(totalSchedules, 1)
+        let totalCallbacks = try await web
+            .evaluateJavaScript(
+                "window.__rafCbs.length") as? Int ?? -1
+        XCTAssertEqual(totalCallbacks, 1)
         XCTAssertEqual(
             WebSeatDiagPolicy.parseSendResult(
                 "{\"raf_kicked\":1}").counts["raf_kicked"], 1)
