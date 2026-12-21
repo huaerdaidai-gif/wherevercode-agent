@@ -2524,7 +2524,8 @@ final class WebSeatTests: XCTestCase {
             "document.getElementById('hidden').innerText") as? String
         XCTAssertEqual(raw ?? "", "")
 
-        // Zero-size degraded: present but not visible, focus ok.
+        // 356 zero-size: DOM presence counts (screen-off
+        // geometry must not hide the composer), focus ok.
         try await load(
             "<html><body><div class='ProseMirror' "
             + "contenteditable='true' aria-label='Prompt' "
@@ -2532,7 +2533,7 @@ final class WebSeatTests: XCTestCase {
             into: web)
         probe = try await evalJSON(web, ClaudeSeatScripts.probe)
         XCTAssertEqual(probe["composer"] as? Bool, true, "\(probe)")
-        XCTAssertEqual(probe["visComposer"] as? Bool, false, "\(probe)")
+        XCTAssertEqual(probe["visComposer"] as? Bool, true, "\(probe)")
         focus = try await evalJSON(web, ClaudeSeatScripts.focusProbe)
         XCTAssertEqual(focus["ok"] as? Bool, true, "\(focus)")
 
@@ -2850,6 +2851,44 @@ final class WebSeatTests: XCTestCase {
                 SiteSeatScripts.scriptSet(providerId: provider)
                     .send.contains("wcGeminiSendReady"))
         }
+    }
+
+    /// 356 screen-off DOM-only: zero geometry must not
+    /// hide a composer/send/reply present in the DOM.
+    /// Mirror Android screenOffDomOnlyZeroSizeStillWorks.
+    @MainActor
+    func testScreenOffDomOnlyZeroSizeStillWorks()
+        async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        let web = try await loadedWebView(
+            "<html><body>"
+            + "<div data-message-author-role='assistant'>"
+            + "<div class='markdown' style='width:0;height:0;"
+            + "overflow:hidden'>GPT355-OFF-OK</div></div>"
+            + "<div id='prompt-textarea' contenteditable='true'"
+            + " style='width:0;height:0;overflow:hidden'></div>"
+            + "<button id='send' data-testid='send-button'"
+            + " style='width:0;height:0'></button>"
+            + "<script>window.__clicks=0;"
+            + "document.getElementById('send')"
+            + ".addEventListener('click',"
+            + "()=>{window.__clicks++;});</script>"
+            + "</body></html>")
+        let probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, true, "\(probe)")
+        XCTAssertEqual(
+            probe["visComposer"] as? Bool, true, "\(probe)")
+        let extract = try await evalJSON(web, gpt.extract)
+        let cands = extract["candidates"] as? [String] ?? []
+        XCTAssertTrue(
+            cands.contains { $0.contains("GPT355-OFF-OK") },
+            "\(extract)")
+        let send = try await evalJSON(
+            web,
+            "JSON.stringify({r: (" + gpt.send
+                + "), clicks: window.__clicks})")
+        XCTAssertEqual(send["r"] as? String, "clicked", "\(send)")
+        XCTAssertEqual(send["clicks"] as? Int, 1)
     }
 
     /// Gemini Quill-shaped page: ql-blank + send state are the
@@ -4217,13 +4256,14 @@ final class WebSeat326Tests: XCTestCase {
         XCTAssertTrue(gpt.extract.contains(".markdown"))
         XCTAssertFalse(gpt.extract.contains(
             ".markdown, [data-message-author-role"))
-        // Stop counts only while visible.
+        // 356: stop counts on DOM presence + explicit
+        // hidden marks only; no geometry/computed gating
+        // (screen-off rendering must not hide it).
         for script in [gpt.extract, GenericSeatScripts.extract] {
-            XCTAssertTrue(script.contains("getComputedStyle"))
-            XCTAssertTrue(script.contains("cs.display === 'none'"))
-            XCTAssertTrue(script.contains("cs.visibility === 'hidden'"))
-            XCTAssertTrue(script.contains("offsetWidth > 0"))
-            XCTAssertTrue(script.contains("getBoundingClientRect"))
+            XCTAssertFalse(script.contains("getComputedStyle"))
+            XCTAssertFalse(script.contains("offsetWidth > 0"))
+            XCTAssertFalse(script.contains("getBoundingClientRect"))
+            XCTAssertTrue(script.contains("aria-hidden"))
         }
         // Muse carries the same row selectors.
         let muse = SiteSeatScripts.scriptSet(providerId: "muse")

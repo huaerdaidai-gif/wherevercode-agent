@@ -497,13 +497,11 @@ class WebSeatFourSeats346RhinoTest {
               {'aria-label': 'Send message'}, []);
             dDisplay.offsetWidth = 40;
             dDisplay.offsetHeight = 40;
-            dDisplay.__computed =
-              {display: 'none', visibility: 'visible'};
+            dDisplay.style = {display: 'none'};
             var dVis = el('button',
               {'aria-label': 'Send message'}, []);
             dVis.offsetWidth = 40; dVis.offsetHeight = 40;
-            dVis.__computed =
-              {display: 'block', visibility: 'hidden'};
+            dVis.style = {visibility: 'hidden'};
             var dHidden = el('button',
               {'aria-label': 'Send message', 'hidden': ''}, []);
             dHidden.offsetWidth = 40;
@@ -530,6 +528,57 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(0, out.getInt("decoys"))
     }
 
+    // 356 screen-off DOM-only: zero geometry and blank
+    // innerText (rendering throttled) must not hide a
+    // composer/send/reply that exists in the DOM with
+    // textContent. Mirror iOS
+    // testScreenOffDomOnlyZeroSizeStillWorks.
+    @Test
+    fun screenOffDomOnlyZeroSizeStillWorks() {
+        val body = """
+            var md = el('div', {'class': 'markdown'},
+              ['GPT355-OFF-OK']);
+            md.offsetWidth = 0; md.offsetHeight = 0;
+            Object.defineProperty(md, 'innerText',
+              {get: function () { return ''; }});
+            var row = el('div',
+              {'data-message-author-role': 'assistant'}, [md]);
+            row.offsetWidth = 0; row.offsetHeight = 0;
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true'}, []);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var btn = el('button',
+              {'data-testid': 'send-button'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {}, [row, ce, btn]);
+            """.trimIndent()
+        val gpt = SiteSeatScripts.scriptSet("gpt")
+        val probe = inner(run(body, gpt.probe))
+        assertTrue(probe.getBoolean("composer"))
+        assertTrue(probe.getBoolean("visComposer"))
+        val extract = inner(run(body, gpt.extract))
+        assertTrue(extract.toString()
+            .contains("GPT355-OFF-OK"))
+        val send = run(body, gpt.send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})")
+        assertEquals("clicked", send.getString("r"))
+        assertEquals(1, send.getInt("clicks"))
+        // Claude composer: zero-size DOM presence counts.
+        val claudeBody = """
+            var ce = el('div',
+              {'class': 'ProseMirror',
+               'contenteditable': 'true',
+               'aria-label': 'Write a prompt to Claude'}, []);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            document.body = el('body', {}, [ce]);
+            """.trimIndent()
+        val claudeProbe = inner(run(
+            claudeBody, ClaudeSeatScripts.PROBE))
+        assertTrue(claudeProbe.getBoolean("composer"))
+        assertTrue(claudeProbe.getBoolean("visComposer"))
+    }
+
     @Test
     fun geminiOnlyHiddenSendNeverForceClicked() {
         // 355r G1 negative: only hidden buttons exist ->
@@ -544,8 +593,7 @@ class WebSeatFourSeats346RhinoTest {
               {'aria-label': 'Send message'}, []);
             dDisplay.offsetWidth = 40;
             dDisplay.offsetHeight = 40;
-            dDisplay.__computed =
-              {display: 'none', visibility: 'visible'};
+            dDisplay.style = {display: 'none'};
             var dHidden = el('button',
               {'aria-label': 'Send message', 'hidden': ''}, []);
             dHidden.offsetWidth = 40;
@@ -965,13 +1013,11 @@ class WebSeatFourSeats346RhinoTest {
             "var inner = el('div', {'role': 'alert'}, " +
                 "['Unusual activity detected']); " +
                 "var banner = el('div', {}, [inner]); " +
-                "banner.__computed = {display: 'none', " +
-                "visibility: 'visible'};",
+                "banner.style = {display: 'none'};",
             "var inner = el('div', {'role': 'alert'}, " +
                 "['Unusual activity detected']); " +
                 "var banner = el('div', {}, [inner]); " +
-                "banner.__computed = {display: 'block', " +
-                "visibility: 'hidden'};",
+                "banner.style = {visibility: 'hidden'};",
             "var inner = el('div', {'role': 'alert'}, " +
                 "['Unusual activity detected']); " +
                 "var banner = el('div', {'hidden': ''}, [inner]);",
