@@ -633,6 +633,169 @@ class WebSeatFourSeats346RhinoTest {
         assertFalse(anchors.has("genSr"))
     }
 
+
+    // ---- 355 GPT risk circuit / draft clear ----
+
+    private fun gptRiskBody(
+        bannerJs: String,
+        draft: String,
+    ): String = """
+        var ce = el('div',
+          {'id': 'prompt-textarea',
+           'contenteditable': 'true'}, ['$draft']);
+        var btn = el('button',
+          {'data-testid': 'send-button'}, []);
+        $bannerJs
+        document.body = el('body', {}, [banner, ce, btn]);
+        """.trimIndent()
+
+    private val gptBannerJs =
+        "var banner = el('div', {'role': 'alert'}, " +
+            "['Unusual activity has been detected. " +
+            "Please try again later.']);"
+
+    @Test
+    fun gptRiskBannerInsertRefusesAndClearsDraft() {
+        val out = run(
+            gptRiskBody(gptBannerJs, "草稿残留"),
+            SiteSeatScripts.scriptSet("gpt").insert("新问题"),
+            "JSON.stringify({r: __r, ceText: ce.innerText, " +
+                "clicks: btn.clicked || 0})",
+        )
+        val ins = inner(out)
+        assertFalse(ins.getBoolean("ok"))
+        assertEquals("risk-circuit", ins.getString("err"))
+        assertTrue(ins.getBoolean("risk"))
+        assertTrue(ins.getBoolean("draft_cleared"))
+        assertEquals(0, ins.getInt("composer_len"))
+        assertEquals("", out.getString("ceText"))
+        assertEquals(0, out.getInt("clicks"))
+    }
+
+    @Test
+    fun gptRiskSendEnterRefuseAndLatchNoBlindRetry() {
+        val set = SiteSeatScripts.scriptSet("gpt")
+        val out = run(
+            gptRiskBody(gptBannerJs, "待发问题"),
+            set.send,
+            "var __e = (" + set.sendEnter + "); " +
+                "document.body.children = " +
+                "document.body.children.filter(" +
+                "function (c) { return c !== banner; }); " +
+                "var __s2 = (" + set.send + "); " +
+                "JSON.stringify({r: __r, e: __e, s2: __s2, " +
+                "clicks: btn.clicked || 0, " +
+                "ceText: ce.innerText, " +
+                "keys: ce.events.filter(function (ev) { " +
+                "return ev.type === 'keydown'; }).length})",
+        )
+        // Banner present: no click, no Enter, draft cleared.
+        // Banner then removed: the page-local latch still
+        // refuses, so engine retries never become blind sends.
+        assertEquals("risk-circuit", out.getString("r"))
+        assertEquals("risk-circuit", out.getString("e"))
+        assertEquals("risk-circuit", out.getString("s2"))
+        assertEquals(0, out.getInt("clicks"))
+        assertEquals(0, out.getInt("keys"))
+        assertEquals("", out.getString("ceText"))
+    }
+
+    @Test
+    fun gptRiskConfirmClearedComposerIsNotSentEvidence() {
+        val out = inner(run(
+            gptRiskBody(gptBannerJs, ""),
+            SiteSeatScripts.scriptSet("gpt").confirm,
+        ))
+        assertTrue(out.getBoolean("risk"))
+        assertTrue(out.getBoolean("composerPresent"))
+        // Empty only because the breaker cleared it: must not
+        // confirm as sent on composerEmpty alone.
+        assertFalse(out.getBoolean("composerEmpty"))
+        val probe = inner(run(
+            gptRiskBody(gptBannerJs, ""),
+            SiteSeatScripts.scriptSet("gpt").probe,
+        ))
+        assertTrue(probe.getBoolean("risk"))
+    }
+
+    @Test
+    fun gptInsertClearsResidualDraftBeforeTyping() {
+        val out = run(
+            gptRiskBody(
+                "var banner = el('div', {}, []);", "旧草稿残留"),
+            SiteSeatScripts.scriptSet("gpt").insert("新问题"),
+            "JSON.stringify({r: __r, ceText: ce.innerText})",
+        )
+        val ins = inner(out)
+        assertTrue(ins.getBoolean("ok"))
+        assertTrue(ins.getBoolean("exact"))
+        assertFalse(ins.getBoolean("risk"))
+        // Cleared first: question replaces, never appends.
+        assertEquals("新问题", out.getString("ceText"))
+    }
+
+    @Test
+    fun gptConversationOrHiddenBannerDoesNotTrip() {
+        // Discussion text inside an assistant row is not a
+        // risk banner; a hidden alert is not either.
+        val rowOut = run(
+            """
+            var row = el('div',
+              {'data-message-author-role': 'assistant'},
+              [el('p', {}, ['Unusual activity 是什么'])]);
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true'}, []);
+            var btn = el('button',
+              {'data-testid': 'send-button'}, []);
+            document.body = el('body', {}, [row, ce, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gpt").insert("继续问"),
+        )
+        val rowIns = inner(rowOut)
+        assertTrue(rowIns.getBoolean("ok"))
+        assertFalse(rowIns.getBoolean("risk"))
+        val hiddenOut = run(
+            gptRiskBody(
+                "var banner = el('div', " +
+                    "{'role': 'alert', 'hidden': ''}, " +
+                    "['Unusual activity detected']);",
+                ""),
+            SiteSeatScripts.scriptSet("gpt").insert("继续问"),
+        )
+        val hiddenIns = inner(hiddenOut)
+        assertTrue(hiddenIns.getBoolean("ok"))
+        assertFalse(hiddenIns.getBoolean("risk"))
+    }
+
+    @Test
+    fun riskCircuitDoesNotLeakToOtherSeats() {
+        for (provider in listOf(
+            "grok", "gemini", "doubao", "claude")) {
+            val set = SiteSeatScripts.scriptSet(provider)
+            for (script in listOf(
+                set.probe, set.insert("问题"), set.send,
+                set.sendEnter, set.confirm, set.extract)) {
+                assertFalse(provider, script.contains("wcRisk"))
+                assertFalse(
+                    provider, script.contains("risk-circuit"))
+            }
+        }
+        // Grok send still clicks with the same banner text.
+        val out = run(
+            """
+            var banner = el('div', {'role': 'alert'},
+              ['Unusual activity has been detected.']);
+            var btn = el('button', {'aria-label': 'Submit'}, []);
+            document.body = el('body', {}, [banner, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("grok").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
+        )
+        assertEquals("clicked", out.getString("r"))
+        assertEquals(1, out.getInt("clicks"))
+    }
+
     // ---- Claude usable-composer pick / degraded focus ----
 
     private fun claudeBody(extra: String = ""): String = """
@@ -1669,6 +1832,13 @@ class WebSeatFourSeats346RhinoTest {
                 get: function () { return textOf(e); }});
               Object.defineProperty(e, 'textContent', {
                 get: function () { return textOf(e); }});
+              var html = '';
+              Object.defineProperty(e, 'innerHTML', {
+                get: function () { return html; },
+                set: function (v) {
+                  html = v;
+                  if (!v) e.children = [];
+                }});
               (children || []).forEach(function (c) {
                 if (typeof c === 'string') {
                   e.children.push({nodeValue: c, parentElement: e});
@@ -1748,6 +1918,9 @@ class WebSeatFourSeats346RhinoTest {
               },
               execCommand: function (cmd, ui, text) {
                 var ce = document.activeElement;
+                if (ce && cmd === 'delete') {
+                  ce.children = []; return true;
+                }
                 if (ce && text) {
                   ce.children.push(
                     {nodeValue: text, parentElement: ce});
