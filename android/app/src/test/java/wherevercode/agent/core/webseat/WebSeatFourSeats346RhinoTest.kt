@@ -993,6 +993,144 @@ class WebSeatFourSeats346RhinoTest {
         assertFalse(login.getBoolean("anyComposer"))
     }
 
+
+    // ---- 355 Claude limit page vs invisible composer ----
+
+    @Test
+    fun claudeLimitPageDistinctFromInvisibleComposer() {
+        fun classify(
+            href: String = "https://claude.ai/new",
+            any: Boolean = true, visible: Boolean = false,
+            form: Boolean = false, limit: Boolean = false,
+        ) = ClaudeLoginPolicy.classify(
+            href = href, anyComposer = any,
+            visibleComposer = visible, loginForm = form,
+            challenge = false, readyState = "complete",
+            innerWidth = 392, innerHeight = 872,
+            limitPage = limit)
+        // any_composer=1 vis=0 + limit notice: UNKNOWN
+        // LIMIT_PAGE, never LOGGED_OUT, never a quota
+        // verdict, not a strong negative; merge keeps the
+        // previous known LOGGED_IN.
+        val limit = classify(limit = true)
+        assertEquals(ClaudeLoginPolicy.State.UNKNOWN, limit.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE, limit.reason)
+        assertEquals(12, limit.reason.code)
+        assertFalse(limit.strongNegative)
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_IN,
+            ClaudeLoginPolicy.merge(
+                ClaudeLoginPolicy.State.LOGGED_IN, limit.state))
+        // Visible composer beside a limit notice is not ready.
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE,
+            classify(visible = true, limit = true).reason)
+        // Login form still wins over a limit notice.
+        val form = classify(form = true, limit = true)
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_OUT, form.state)
+        assertTrue(form.strongNegative)
+        // Usage/upgrade path counts without the probe flag;
+        // a chat path merely containing the word does not.
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE,
+            classify(
+                href = "https://claude.ai/settings/usage").reason)
+        val chat = classify(
+            href = "https://claude.ai/chat/upgrade-notes")
+        assertEquals(ClaudeLoginPolicy.State.LOGGED_IN, chat.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN, chat.reason)
+        // Off-site limit text never counts as Claude limit.
+        val off = classify(
+            href = "https://example.com/new", limit = true)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.OFF_SITE, off.reason)
+        // No limit notice: invisible composer stays the
+        // 352 LOGGED_IN/COMPOSER_HIDDEN verdict.
+        val hidden = classify()
+        assertEquals(
+            ClaudeLoginPolicy.State.LOGGED_IN, hidden.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.COMPOSER_HIDDEN,
+            hidden.reason)
+    }
+
+    @Test
+    fun claudeProbeReportsLimitPageOnlyForVisibleNotice() {
+        val limit = inner(run(
+            """
+            var hidden = el('div',
+              {'contenteditable': 'true',
+               'aria-hidden': 'true'}, []);
+            var alert = el('div', {'role': 'alert'},
+              ["You've hit your usage limit. " +
+               "Your limit will reset at 3 PM."]);
+            document.body = el('body', {}, [hidden, alert]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        // 351 shape preserved in diag fields, plus limit.
+        assertTrue(limit.getBoolean("anyComposer"))
+        assertFalse(limit.getBoolean("visComposer"))
+        assertTrue(limit.getBoolean("limitPage"))
+        // Probe -> policy chain: UNKNOWN/LIMIT_PAGE.
+        val verdict = ClaudeLoginPolicy.classify(
+            href = "https://claude.ai/new",
+            anyComposer = limit.getBoolean("anyComposer"),
+            visibleComposer = limit.getBoolean("visComposer"),
+            loginForm = limit.getBoolean("loginForm"),
+            challenge = limit.getBoolean("challenge"),
+            readyState = limit.getString("readyState"),
+            innerWidth = 392, innerHeight = 872,
+            limitPage = limit.getBoolean("limitPage"))
+        assertEquals(
+            ClaudeLoginPolicy.State.UNKNOWN, verdict.state)
+        assertEquals(
+            ClaudeLoginPolicy.Reason.LIMIT_PAGE, verdict.reason)
+        // Negative: limit words inside a message row are
+        // conversation content, not a limit page.
+        val row = inner(run(
+            """
+            var hidden = el('div',
+              {'contenteditable': 'true',
+               'aria-hidden': 'true'}, []);
+            var msg = el('div',
+              {'data-testid': 'assistant-message'},
+              ["You have hit your usage limit, he said."]);
+            document.body = el('body', {}, [hidden, msg]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(row.getBoolean("limitPage"))
+        // Negative: a hidden alert does not count, and an
+        // approaching-limit warning does not block.
+        val hiddenAlert = inner(run(
+            """
+            var alert = el('div', {'role': 'alert'},
+              ["You've hit your usage limit."]);
+            alert.offsetWidth = 0; alert.offsetHeight = 0;
+            document.body = el('body', {}, [alert]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(hiddenAlert.getBoolean("limitPage"))
+        val approaching = inner(run(
+            """
+            var alert = el('div', {'role': 'alert'},
+              ["You are approaching your usage limit."]);
+            document.body = el('body', {}, [alert]);
+            """.trimIndent(),
+            ClaudeSeatScripts.PROBE,
+        ))
+        assertFalse(approaching.getBoolean("limitPage"))
+        // Negative: limit detection must not leak to Grok.
+        assertFalse(
+            SiteSeatScripts.scriptSet("grok").probe
+                .contains("limitPage"))
+    }
+
     @Test
     fun wakeScriptRestores351SharedDefault() {
         val out = run(
