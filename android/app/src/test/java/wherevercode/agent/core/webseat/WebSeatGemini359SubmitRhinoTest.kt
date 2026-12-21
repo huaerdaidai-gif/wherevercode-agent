@@ -133,7 +133,7 @@ class WebSeatGemini359SubmitRhinoTest {
                   [host, mic]);
                 """.trimIndent(),
             ),
-            sendSteps(8),
+            sendSteps(10),
             """
             JSON.stringify({outs: __outs,
               micClicks: mic.clicked || 0,
@@ -151,18 +151,22 @@ class WebSeatGemini359SubmitRhinoTest {
             listOf(
                 "no-send-btn", "no-send-btn", "no-send-btn",
                 "no-send-btn", "no-send-btn", "no-send-btn",
-                "no-send-btn", "clicked",
+                "no-send-btn", "no-send-btn", "no-send-btn",
+                "no-send-btn",
             ),
             field(out, "r"),
         )
         assertEquals(
-            listOf("2", "2", "2", "2", "3", "3", "3", "9"),
+            listOf("2", "2", "2", "2", "3", "3", "3", "8", "8", "8"),
             field(out, "submit_stage"),
         )
         assertEquals(
-            listOf("1", "0", "0", "0", "1", "0", "0", "0"),
+            listOf("1", "0", "0", "0", "1", "0", "0", "0", "0", "0"),
             field(out, "alt_fired"),
         )
+        // Exhaustion is unconfirmed, never clicked.
+        assertTrue(field(out, "submit_evidence")
+            .all { it == "0" })
         assertEquals(1, outs(out).getJSONObject(0)
             .getInt("force_sync"))
         // 357 diagnostic fields retained.
@@ -405,6 +409,46 @@ class WebSeatGemini359SubmitRhinoTest {
                         .getString(it)
                 },
         )
+    }
+
+    @Test
+    fun allAttemptsIneffectiveStaysUnconfirmed() {
+        // Click, editor/host Enter and form submit all
+        // fire but nothing submits: stage 8 unconfirmed,
+        // never clicked, single trigger per stage.
+        val out = runSteps(
+            geminiBody(
+                "hello359",
+                """
+                var btn = el('button',
+                  {'aria-label': 'Send message'}, []);
+                var form = el('form', {}, [host]);
+                form.submits = 0;
+                form.requestSubmit = function () {
+                  form.submits += 1;
+                };
+                document.body = el('body', {},
+                  [form, btn]);
+                """.trimIndent(),
+            ),
+            sendSteps(14),
+            """
+            JSON.stringify({outs: __outs,
+              btnClicks: btn.clicked || 0,
+              submits: form.submits,
+              hostKeys: host.events.filter(function (e) {
+                return e.type === 'keydown';
+              }).length})
+            """.trimIndent(),
+        )
+        assertTrue(field(out, "r")
+            .all { it == "no-send-btn" })
+        assertEquals("8", field(out, "submit_stage").last())
+        assertTrue(field(out, "submit_evidence")
+            .all { it == "0" })
+        assertEquals(1, out.getInt("btnClicks"))
+        assertEquals(1, out.getInt("submits"))
+        assertEquals(1, out.getInt("hostKeys"))
     }
 
     private companion object {

@@ -3863,16 +3863,13 @@ final class WebSeatTests: XCTestCase {
             + "</script></body></html>")
         var rs: [String] = []
         var stages: [Int] = []
-        for _ in 0..<8 {
+        for _ in 0..<10 {
             let diag = try await evalJSON(web, gemini.send)
             rs.append(diag["r"] as? String ?? "?")
             stages.append((diag["submit_stage"] as? NSNumber)?.intValue ?? -1)
-            if rs.last == "clicked" { break }
         }
-        XCTAssertEqual(rs, ["no-send-btn", "no-send-btn", "no-send-btn",
-                            "no-send-btn", "no-send-btn", "no-send-btn",
-                            "no-send-btn", "clicked"])
-        XCTAssertEqual(stages, [2, 2, 2, 2, 3, 3, 3, 9])
+        XCTAssertEqual(rs, Array(repeating: "no-send-btn", count: 10))
+        XCTAssertEqual(stages, [2, 2, 2, 2, 3, 3, 3, 8, 8, 8])
         let micClicks = try await web
             .evaluateJavaScript("window.__micClicks") as? Int
         XCTAssertEqual(micClicks, 0)
@@ -3953,6 +3950,45 @@ final class WebSeatTests: XCTestCase {
         let genClicks = try await web
             .evaluateJavaScript("window.__clicks") as? Int
         XCTAssertEqual(genClicks, 0)
+    }
+
+
+    /// 359 stage9 blocker: click, Enter and form
+    /// submit all ineffective stays unconfirmed
+    /// (stage 8), never clicked.
+    @MainActor
+    func testGemini359AllIneffectiveUnconfirmed() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        let web = try await loadedWebView(
+            "<html><body><form><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>hello359</p></div></rich-textarea></form>"
+            + "<button aria-label='Send message'></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'hello359\\n',setText:()=>{}};"
+            + "window.__clicks=0;window.__submits=0;"
+            + "document.querySelector('button')"
+            + ".addEventListener('click',()=>{window.__clicks++;});"
+            + "document.querySelector('form')"
+            + ".addEventListener('submit',e=>{e.preventDefault();"
+            + "window.__submits++;});"
+            + "</script></body></html>")
+        var lastStage = -1
+        for _ in 0..<14 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
+            XCTAssertEqual(
+                (diag["submit_evidence"] as? NSNumber)?.intValue, 0)
+            lastStage = (diag["submit_stage"] as? NSNumber)?.intValue ?? -1
+        }
+        XCTAssertEqual(lastStage, 8)
+        let clicks = try await web
+            .evaluateJavaScript("window.__clicks") as? Int
+        XCTAssertEqual(clicks, 1)
+        let submits = try await web
+            .evaluateJavaScript("window.__submits") as? Int
+        XCTAssertEqual(submits, 1)
     }
 
     /// 359 Claude: ancestor computed-hidden editor is

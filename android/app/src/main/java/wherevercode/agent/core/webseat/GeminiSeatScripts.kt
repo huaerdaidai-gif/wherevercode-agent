@@ -268,7 +268,8 @@ object GeminiSeatScripts {
    clicked awaiting evidence, 2 editor Enter
    awaiting evidence, 3 escalation awaiting
    evidence, 4 form submit awaiting evidence,
-   9 evidence seen or attempts exhausted. */
+   8 attempts exhausted, unconfirmed;
+   9 evidence seen only. */
 const wcGeminiStopSels = __WC_STOP_SELS__;
 const wcGeminiGenerating = () => wcGeminiStopSels.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny));
 const wcGeminiStream = () => { try { return (typeof wcNet !== 'undefined' && wcNet) ? wcNet.streamGenerate : -1; } catch (e) { return -1; } };
@@ -339,7 +340,7 @@ const wcGeminiSubmitRun = mode => {
   const draft = wcGeminiDraft(ce);
   var latch = window.__wcGeminiSubmit || null;
   if (latch && draft && latch.draft !== draft) latch = null;
-  if (latch && latch.stage === 9 && Date.now() - latch.at > 5000) latch = null;
+  if (latch && (latch.stage === 8 || latch.stage === 9) && Date.now() - latch.at > 5000) latch = null;
   if (!draft) {
     if (latch) {
       latch.stage = 9; window.__wcGeminiSubmit = latch;
@@ -356,7 +357,8 @@ const wcGeminiSubmitRun = mode => {
       return finish(mode === 'enter' ? 'enter' : 'clicked');
     }
     if (mode === 'enter') return finish('enter');
-    if (latch.stage === 9) { diag.submit_stage = 9; return finish('clicked'); }
+    if (latch.stage === 9) { diag.submit_stage = 9; diag.submit_evidence = 1; return finish('clicked'); }
+    if (latch.stage === 8) { diag.submit_stage = 8; return finish('no-send-btn'); }
     latch.polls += 1;
     if (latch.polls <= latch.wait) { window.__wcGeminiSubmit = latch; return finish('no-send-btn'); }
     if (latch.stage === 1 || latch.stage === 2) {
@@ -390,11 +392,11 @@ const wcGeminiSubmitRun = mode => {
         diag.submit_stage = 4; window.__wcGeminiSubmit = latch;
         return finish('no-send-btn');
       }
-      latch.stage = 9; diag.submit_stage = 9; window.__wcGeminiSubmit = latch;
-      return finish('clicked');
+      latch.stage = 8; latch.at = Date.now(); diag.submit_stage = 8; window.__wcGeminiSubmit = latch;
+      return finish('no-send-btn');
     }
-    latch.stage = 9; diag.submit_stage = 9; window.__wcGeminiSubmit = latch;
-    return finish('clicked');
+    latch.stage = 8; latch.at = Date.now(); diag.submit_stage = 8; window.__wcGeminiSubmit = latch;
+    return finish('no-send-btn');
   }
   if (wcGeminiGenerating()) return finish('no-send-btn');
   try { ce.focus(); } catch (e) {}
