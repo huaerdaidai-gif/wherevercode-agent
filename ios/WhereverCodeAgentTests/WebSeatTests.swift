@@ -1485,6 +1485,59 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
     }
 
+    /// 355 (mirror Android): Doubao confirm normalized
+    /// emptiness (placeholder / zero-width), draft stays
+    /// non-empty with zero-size stop (generating is
+    /// diagnostics only), zero-size stop counts in
+    /// extract with emptyPolls 75; Grok negative.
+    @MainActor
+    func testDoubaoConfirmNormalizedEmptyRealDOM() async throws {
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        let web = try await loadedWebView(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "data-placeholder='发消息或按住说话' "
+            + "style='width:0;height:0'>发消息或按住说话</div>"
+            + "</body></html>")
+        var cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerPresent"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["generating"] as? Bool, false, "\(cf)")
+        try await load(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "data-placeholder='发消息或按住说话' "
+            + "style='width:0;height:0'>未发草稿</div>"
+            + "<button aria-label='停止生成' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "</body></html>", into: web)
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertEqual(cf["generating"] as? Bool, true, "\(cf)")
+        try await load(
+            "<html><body>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_text_content'>豆包回复正文</div>"
+            + "</div>"
+            + "<button aria-label='停止生成' "
+            + "style='width:0;height:0;padding:0;border:0'></button>"
+            + "</body></html>", into: web)
+        let ex = try await evalJSON(web, doubao.extract)
+        XCTAssertEqual(ex["candidates"] as? [String],
+                       ["豆包回复正文"], "\(ex)")
+        XCTAssertEqual(ex["stop"] as? Bool, true, "\(ex)")
+        XCTAssertEqual(ex["emptyPolls"] as? Int, 75, "\(ex)")
+        let grok = SiteSeatScripts.scriptSet(providerId: "grok")
+        try await load(
+            "<html><body>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "data-placeholder='Ask anything'>Ask anything</div>"
+            + "</body></html>", into: web)
+        cf = try await evalJSON(web, grok.confirm)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false, "\(cf)")
+        XCTAssertNil(cf["generating"], "\(cf)")
+    }
+
     /// 344 GPT opt-in in a real DOM: zero-size stop plus the
     /// sr generating status count as generating with no
     /// assistant row yet; Grok negative guard stays false/20.
