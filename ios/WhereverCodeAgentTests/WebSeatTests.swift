@@ -4941,6 +4941,45 @@ final class WebSeat326Tests: XCTestCase {
         }
     }
 
+    func testSharedTemplateSourceCarriesNoFourLegJudgement()
+        throws {
+        // 源码级隔离（358 GPT 返修）：不只看生成脚本，
+        // 直接读 SharedSiteSeatScripts 源码段，断言四家
+        // 专属 Spec 字段/判定分支/辅助逻辑已彻底移除。
+        // SiteSeatScripts 只剩兼容分发，不在断言段内。
+        let sourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "WhereverCodeAgent/Services/WebSeat.swift")
+        let text = try String(
+            contentsOf: sourceURL, encoding: .utf8)
+        let start = try XCTUnwrap(text.range(
+            of: "private enum SharedSiteSeatScripts"))
+        let end = try XCTUnwrap(text.range(
+            of: "public enum GenericReplyPicker"))
+        let shared = String(text[start.lowerBound..<end.lowerBound])
+        let forbidden = [
+            "riskCircuit", "sendBtnJs", "rowVisibleFallback",
+            "netProbe", "wcRisk", "wcNet", "__wcNet",
+            "StreamGenerate", "backend-api",
+            "confirmNormalizedEmpty", "wcDoubaoConfirm",
+            "sendAnySize", "confirmAnyComposer",
+            "stopAnySize", "strictRowText",
+            "structureEmptyPolls", "wcGemini", "geminiDiag",
+            "wcStopAny", "wcGenerating", "wcFindQuill",
+            "ql-editor", "ql-blank", "rich-textarea",
+            "user-query", "prompt-textarea",
+            "receive_message", "assistant-message",
+            "standard-markdown", "gpt", "doubao",
+            "gemini", "claude", "ChatGPT", "Claude", "Doubao"]
+        for token in forbidden {
+            XCTAssertFalse(
+                shared.contains(token),
+                token + " in shared template source")
+        }
+    }
+
     func testClaudeChannelAndDmScriptSetsCoexist() {
         // 频道集（scriptSet）与 DM 组装集并存、互不等价：
         // 频道判定走 candidates/level/sr 构建体，DM 走

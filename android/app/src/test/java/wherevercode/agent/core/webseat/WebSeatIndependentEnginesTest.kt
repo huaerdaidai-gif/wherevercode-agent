@@ -146,4 +146,55 @@ class WebSeatIndependentEnginesTest {
                     WebSeatScriptLibrary.genericSet().probe)
         }
     }
+
+    @Test
+    fun sharedTemplateSourceCarriesNoFourLegJudgement() {
+        // 源码级隔离（358 GPT 返修）：不只看生成脚本，
+        // 直接读 SharedSiteSeatScripts 源码段，断言四家
+        // 专属 Spec 字段/判定分支/辅助逻辑已彻底移除。
+        // SiteSeatScripts 只剩兼容分发，不在断言段内。
+        val rel = "app/src/main/java/wherevercode/agent/" +
+            "core/webseat/WebSeat.kt"
+        var dir: java.io.File? =
+            java.io.File(System.getProperty("user.dir"))
+        var source: java.io.File? = null
+        while (dir != null && source == null) {
+            val a = java.io.File(dir, rel)
+            val b = java.io.File(
+                dir, "src/main/java/wherevercode/agent/" +
+                    "core/webseat/WebSeat.kt")
+            source = when {
+                a.isFile -> a
+                b.isFile -> b
+                else -> null
+            }
+            dir = dir.parentFile
+        }
+        assertTrue("WebSeat.kt source not found", source != null)
+        val text = source!!.readText()
+        val start = text.indexOf(
+            "private object SharedSiteSeatScripts")
+        val end = text.indexOf("object GenericReplyPicker")
+        assertTrue(start >= 0 && end > start)
+        val shared = text.substring(start, end)
+        val forbidden = listOf(
+            "riskCircuit", "sendBtnJs", "rowVisibleFallback",
+            "netProbe", "wcRisk", "wcNet", "__wcNet",
+            "StreamGenerate", "backend-api",
+            "confirmNormalizedEmpty", "wcDoubaoConfirm",
+            "sendAnySize", "confirmAnyComposer",
+            "stopAnySize", "strictRowText",
+            "structureEmptyPolls", "wcGemini", "geminiDiag",
+            "wcStopAny", "wcGenerating", "wcFindQuill",
+            "ql-editor", "ql-blank", "rich-textarea",
+            "user-query", "prompt-textarea",
+            "receive_message", "assistant-message",
+            "standard-markdown", "gpt", "doubao",
+            "gemini", "claude", "ChatGPT", "Claude", "Doubao")
+        for (token in forbidden) {
+            assertFalse(
+                token + " in shared template source",
+                shared.contains(token))
+        }
+    }
 }
