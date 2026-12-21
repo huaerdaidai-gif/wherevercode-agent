@@ -3268,7 +3268,10 @@ final class WebSeatTests: XCTestCase {
         // 基线带 geminiDiag:null、现行共享模板省略该键
         // (解析端缺省与 null 等价，仅 Gemini 读它)。
         // iOS 基线 confirm 本就不带 rows 键，diag.rows
-        // 仍断言。真机 NOT_RUN。
+        // 仍断言；health.vis 随宿主窗口可见性变化
+        // (SPM hidden / 模拟器 visible)，只断言取值域；
+        // muse diag.rowTextLen 为 WebKit innerText
+        // 长度 8。真机 NOT_RUN。
         struct Golden {
             let msgsKnown: Bool
             let users: Int

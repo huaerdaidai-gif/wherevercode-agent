@@ -2608,7 +2608,24 @@ class WebSeatFourSeats346RhinoTest {
                 probe.getString("href"))
             assertEquals(provider + " probe.path",
                 "/chat/fixture", probe.getString("path"))
-            assertTrue(provider + " probe.composer",
+            assertTrue(
+                provider + " probe.composer " + probe +
+                    " diag=" + run(
+                        body,
+                        "JSON.stringify({ceTag: ce.tagName, " +
+                            "ceAttrs: ce.attrs, " +
+                            "disabled: ce.disabled, " +
+                            "readOnly: ce.readOnly, " +
+                            "parent: ce.parentElement && " +
+                            "ce.parentElement.tagName, " +
+                            "qCe: !!document.querySelector(" +
+                            "'div[contenteditable=\"true\"]'), " +
+                            "qFormCe: !!document.querySelector(" +
+                            "'form div[contenteditable=\"true\"]'), " +
+                            "qMsg: !!document.querySelector(" +
+                            "'div[contenteditable=\"true\"]" +
+                            "[aria-label*=\"message\" i]')})")
+                        .getString("r"),
                 probe.getBoolean("composer"))
             assertTrue(provider + " probe.visComposer",
                 probe.getBoolean("visComposer"))
