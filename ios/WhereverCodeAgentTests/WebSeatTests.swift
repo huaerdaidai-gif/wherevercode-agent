@@ -5818,8 +5818,7 @@ final class WebSeat326Tests: XCTestCase {
             let instRange = try XCTUnwrap(
                 text.range(
                     of: "return Spec(",
-                    range: declRange.upperBound
-                        ..<text.endIndex),
+                    range: declRange.upperBound..<text.endIndex),
                 leg + " Spec instance")
             let instOpen = text.distance(
                 from: text.startIndex,

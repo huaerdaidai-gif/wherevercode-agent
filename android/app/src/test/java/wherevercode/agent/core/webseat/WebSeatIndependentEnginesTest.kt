@@ -285,7 +285,9 @@ class WebSeatIndependentEnginesTest {
 
     @Test
     fun independentLegSpecValuesMatchBaseline358() {
-        // 358返修A：四家原有 Spec 字段值逐字段对基线
+        // 358返修A（iOS mirror
+        // testIndependentLegSpecValuesMatchBaseline358）：
+        // 四家原有 Spec 字段值逐字段对基线
         // main e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
         // (android .../core/webseat/WebSeat.kt SiteSeatScripts
         // Spec 声明默认值 + 各家实例赋值合并后的有效值)。
