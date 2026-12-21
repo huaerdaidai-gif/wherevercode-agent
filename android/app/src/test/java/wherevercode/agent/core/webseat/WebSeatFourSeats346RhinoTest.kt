@@ -97,8 +97,8 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
-    fun grokZeroSizeSendButtonNotClicked() {
-        // Negative: sendAnySize must not leak to Grok.
+    fun grokZeroSizeSendButtonClickedDomOnly() {
+        // 356: DOM presence counts at zero geometry.
         val out = run(
             """
             var btn = el('button', {'aria-label': 'Submit'}, []);
@@ -108,8 +108,8 @@ class WebSeatFourSeats346RhinoTest {
             SiteSeatScripts.scriptSet("grok").send,
             "JSON.stringify({r: __r, clicks: btn.clicked || 0})",
         )
-        assertEquals("no-send-btn", out.getString("r"))
-        assertEquals(0, out.getInt("clicks"))
+        assertEquals("clicked", out.getString("r"))
+        assertEquals(1, out.getInt("clicks"))
     }
 
     @Test
@@ -141,8 +141,8 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
-    fun grokZeroSizeComposerConfirmDoesNotOverflow() {
-        // Negative: confirmAnyComposer must not leak to Grok.
+    fun grokZeroSizeComposerConfirmPresentDomOnly() {
+        // 356: zero-size composer present+empty in DOM.
         val out = inner(run(
             """
             var ce = el('div',
@@ -153,8 +153,8 @@ class WebSeatFourSeats346RhinoTest {
             """.trimIndent(),
             SiteSeatScripts.scriptSet("grok").confirm,
         ))
-        assertFalse(out.getBoolean("composerPresent"))
-        assertFalse(out.getBoolean("composerEmpty"))
+        assertTrue(out.getBoolean("composerPresent"))
+        assertTrue(out.getBoolean("composerEmpty"))
     }
 
     // ---- Gemini send / enter / confirm ----

@@ -265,8 +265,8 @@ class WebSeatDoubaoRhinoTest {
     }
 
     @Test
-    fun grokZeroSizeStopAndGptSrDoNotCountAsGenerating() {
-        // Negative guard: GPT opt-ins must not leak to Grok.
+    fun grokZeroSizeStopCountsDomOnly() {
+        // 356: zero-size stop counts (DOM-only).
         val ex = extract(
             """
             var stop = el('button', {'aria-label': 'Stop'}, []);
@@ -277,7 +277,7 @@ class WebSeatDoubaoRhinoTest {
             ]);
             """.trimIndent(), provider = "grok",
         )
-        assertFalse(ex.getBoolean("stop"))
+        assertTrue(ex.getBoolean("stop"))
         assertEquals(20, ex.getInt("emptyPolls"))
     }
 
