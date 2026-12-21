@@ -370,7 +370,6 @@ const wcGeminiSubmitRun = mode => {
       diag.submit_stage = 9; diag.submit_evidence = 1;
       return finish(mode === 'enter' ? 'enter' : 'clicked');
     }
-    if (mode === 'enter') return finish('enter');
     if (latch.stage === 9) { diag.submit_stage = 9; diag.submit_evidence = 1; return finish('clicked'); }
     if (latch.stage === 8) { diag.submit_stage = 8; return finish('no-send-btn'); }
     latch.polls += 1;

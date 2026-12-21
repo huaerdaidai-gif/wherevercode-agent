@@ -19821,6 +19821,14 @@ class MainActivity : AppCompatActivity() {
         remoteTaskPump?.stop()
         // P2 自动执行：停流水线泵（只停取新任务，不中断已在跑的一次调用）。
         brainComponents?.pipelineRunner?.stop()
+        // 360 dual-engine: destroying this Activity must
+        // end web-seat duty and destroy its WebViews; a
+        // recreated Activity builds a fresh engine and
+        // the old pair must not keep answering asks.
+        try {
+            webSeatEngine.shutdownForHostDestroy()
+        } catch (_: Throwable) {
+        }
         toolApprovalGate.detach(this)
         super.onDestroy()
     }

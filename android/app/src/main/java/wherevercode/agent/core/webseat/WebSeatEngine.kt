@@ -80,6 +80,12 @@ interface WebSeatWebViewHost {
      *  display. Default empty for test hosts. */
     fun geometryCounts(webView: WebView): Map<String, Int> =
         emptyMap()
+
+    /** 360: host Activity destroyed: destroy every seat
+     * WebView and clear the keep-alive container so a
+     * recreated Activity cannot leave a second engine
+     * driving the same seat. Default no-op (tests). */
+    fun dispose() {}
 }
 
 /**
@@ -485,6 +491,14 @@ class WebSeatSession(
         val rejInlineVisibility: Int = -1,
         val rejComputedDisplay: Int = -1,
         val rejComputedVisibility: Int = -1,
+        // 360 GPT wcCeDom rejection counts (other
+        // drivers leave -1; diag only, never judged).
+        val gptRejDisabled: Int = -1,
+        val gptRejReadOnly: Int = -1,
+        val gptRejAriaDisabled: Int = -1,
+        val gptRejExplicitHidden: Int = -1,
+        val gptCeTotal: Int = -1,
+        val gptCeDom: Int = -1,
     ) {
         /** 357 HEALTH counts (shared by both HEALTH
          * emitters so the keys never drift). */
@@ -502,6 +516,18 @@ class WebSeatSession(
                 rejComputedDisplay,
             "claude_rej_computed_visibility" to
                 rejComputedVisibility,
+        )
+
+        /** 360 GPT HEALTH counts: which wcCeDom filter
+         * item rejected the composer on device. */
+        fun gptRejCounts(): Map<String, Int> = mapOf(
+            "gpt_ce_total" to gptCeTotal,
+            "gpt_ce_dom" to gptCeDom,
+            "gpt_rej_disabled" to gptRejDisabled,
+            "gpt_rej_readonly" to gptRejReadOnly,
+            "gpt_rej_aria_disabled" to gptRejAriaDisabled,
+            "gpt_rej_explicit_hidden" to
+                gptRejExplicitHidden,
         )
     }
 
@@ -532,6 +558,10 @@ class WebSeatSession(
      * Cleared at healthGate start and whenever a probe returns
      * null/unparseable, so diagnostics never report a stale
      * snapshot as the current one. */
+    /** 360: owning engine instance id, stamped by
+     * WebSeatEngine.sessionFor; HEALTH geometry counts
+     * carry it so two parallel engines are provable. */
+    @Volatile var engineId: Int = -1
     @Volatile var lastProbe: Probe? = null
     /** When the last probeLogin finished (monotonic
      * elapsedRealtime ms, 0 = never) and how many polls it
@@ -709,8 +739,10 @@ class WebSeatSession(
         try {
             withContext(Dispatchers.Main) {
                 val view = existingWebView()
-                    ?: return@withContext emptyMap()
-                host.geometryCounts(view)
+                    ?: return@withContext
+                        mapOf("engine_id" to engineId)
+                host.geometryCounts(view) +
+                    ("engine_id" to engineId)
             }
         } catch (e: Exception) {
             Log.w(TAG, "tag=geometry_recovery geometryDiagCounts failed: " +
@@ -2000,6 +2032,16 @@ class WebSeatSession(
                     obj.optInt("rejComputedDisplay", -1),
                 rejComputedVisibility =
                     obj.optInt("rejComputedVisibility", -1),
+                gptRejDisabled =
+                    obj.optInt("gptRejDisabled", -1),
+                gptRejReadOnly =
+                    obj.optInt("gptRejReadOnly", -1),
+                gptRejAriaDisabled =
+                    obj.optInt("gptRejAriaDisabled", -1),
+                gptRejExplicitHidden =
+                    obj.optInt("gptRejExplicitHidden", -1),
+                gptCeTotal = obj.optInt("gptCeTotal", -1),
+                gptCeDom = obj.optInt("gptCeDom", -1),
             )
         }
 
@@ -2028,6 +2070,9 @@ class WebSeatEngine(
     @Volatile
     var running: Boolean = false
         private set
+
+    /** 360: process-unique engine instance id. */
+    val engineId: Int = nextEngineId()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<String, WebSeatSession>()
@@ -2180,7 +2225,9 @@ class WebSeatEngine(
                 "login_reason" to session.lastLoginReasonCode,
                 "inner_w" to (st?.innerWidth ?: -1),
                 "inner_h" to (st?.innerHeight ?: -1),
-            ) + (st?.claudeRejCounts() ?: emptyMap()),
+            ) + (st?.claudeRejCounts() ?: emptyMap()) +
+                (st?.gptRejCounts() ?: emptyMap()) +
+                mapOf("engine_id" to engineId),
         )
     }
 
@@ -2286,6 +2333,12 @@ class WebSeatEngine(
         private var dutyEngine: WebSeatEngine? = null
 
         private const val FINAL_HEARTBEAT_TIMEOUT_MS = 3_000L
+
+        private val engineSeq =
+            java.util.concurrent.atomic.AtomicInteger(0)
+
+        fun nextEngineId(): Int =
+            engineSeq.incrementAndGet()
 
         fun stopDutyFromService() {
             dutyEngine?.stopDuty()
@@ -2408,6 +2461,7 @@ class WebSeatEngine(
 
     fun sessionFor(seat: WebSeatRecord): WebSeatSession =
         sessions.getOrPut(seat.seatId) {
+            // stamped below after construction
             val resolved = store.resolvedSite(seat) ?: ResolvedWebSeatSite(
                 driverId = seat.effectiveDriverId,
                 displayName = seat.effectiveDisplayName,
@@ -2431,7 +2485,7 @@ class WebSeatEngine(
                 diag = diagSinkFor(seat),
                 powerDiag = { store.powerDiagCounts() },
                 askWindowLock = { store.acquireAskWindowLock() },
-            )
+            ).also { it.engineId = engineId }
         }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
@@ -2475,6 +2529,15 @@ class WebSeatEngine(
 
     fun start() {
         if (running) return
+        // 360 dual-engine: a recreated Activity builds a
+        // second engine; supersede the old one (stop its
+        // duty/loops and destroy its WebViews) instead of
+        // unconditionally overwriting dutyEngine while
+        // the old engine keeps answering the same ask.
+        val previous = dutyEngine
+        if (previous != null && previous !== this) {
+            previous.shutdownForHostDestroy()
+        }
         running = true
         dutyLifecycle.onHostForeground()
         dutyEngine = this
@@ -2529,6 +2592,10 @@ class WebSeatEngine(
     fun onHostBackground() {
         dutyLifecycle.onHostBackground()
         if (dutyLifecycle.pollShouldRun) {
+            val previous = dutyEngine
+            if (previous != null && previous !== this) {
+                previous.shutdownForHostDestroy()
+            }
             running = true
             dutyEngine = this
             try {
@@ -2616,6 +2683,18 @@ class WebSeatEngine(
     fun shutdown() {
         stopDuty()
         scope.cancel()
+    }
+
+    /** 360: host Activity destroyed (or superseded by a
+     * recreated Activity's engine): end duty, destroy
+     * seat WebViews via the host and unregister, so no
+     * second engine/WebView pair survives to execute
+     * the same ask in parallel. Idempotent. */
+    fun shutdownForHostDestroy() {
+        try { stopDuty() } catch (_: Throwable) {}
+        try { host.dispose() } catch (_: Throwable) {}
+        if (dutyEngine === this) dutyEngine = null
+        running = false
     }
 
     private fun refreshStatus(seat: WebSeatRecord) {
@@ -3875,6 +3954,7 @@ class WebSeatEngine(
                         if (loggedInSeats.contains(seat.seatId)) 1 else 0,
                     "healthy_source_snapshot" to 1,
                 ) + (st?.claudeRejCounts() ?: emptyMap()) +
+                    (st?.gptRejCounts() ?: emptyMap()) +
                     session.geometryDiagCounts(),
             )
         }

@@ -3908,7 +3908,7 @@ final class WebSeatTests: XCTestCase {
             XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         }
         let enterDiag = try await evalJSON(web, gemini.sendEnter)
-        XCTAssertEqual(enterDiag["r"] as? String, "enter", "\(enterDiag)")
+        XCTAssertEqual(enterDiag["r"] as? String, "no-send-btn", "\(enterDiag)")
         let clicks = try await web
             .evaluateJavaScript("window.__clicks") as? Int
         let hostKeys = try await web

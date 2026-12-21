@@ -94,6 +94,21 @@ class WebSeatDoubaoConfirm359RhinoTest {
     }
 
     @Test
+    fun staleDraftPlusNewBlockConfirms360() {
+        // 360: a new message_text_content block with
+        // no receive row yet is transition evidence.
+        val cf = sequence(
+            "document.body.appendChild(el('div', " +
+                "{'data-testid': 'message_text_content'}, " +
+                "['新块']));")
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals("block-added",
+            cf.getString("evidenceKind"))
+        assertTrue(cf.getBoolean("sentEvidence"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
     fun latchedClearSurvivesComposerRevert() {
         val cf = sequence(
             "ce.setText('');",

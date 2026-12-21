@@ -3228,6 +3228,23 @@ public struct WebSeatProbe: Equatable {
     public var rejInlineVisibility: Int = -1
     public var rejComputedDisplay: Int = -1
     public var rejComputedVisibility: Int = -1
+    /// 360 GPT wcCeDom rejection counts (-1 elsewhere).
+    public var gptCeTotal: Int = -1
+    public var gptCeDom: Int = -1
+    public var gptRejDisabled: Int = -1
+    public var gptRejReadOnly: Int = -1
+    public var gptRejAriaDisabled: Int = -1
+    public var gptRejExplicitHidden: Int = -1
+
+    /// 360 GPT HEALTH suffix: which wcCeDom filter
+    /// item rejected the composer on device.
+    public var gptRejDetail: String {
+        " gpt_ce_total=\(gptCeTotal) gpt_ce_dom=\(gptCeDom)"
+            + " gpt_rej_disabled=\(gptRejDisabled)"
+            + " gpt_rej_readonly=\(gptRejReadOnly)"
+            + " gpt_rej_aria_disabled=\(gptRejAriaDisabled)"
+            + " gpt_rej_explicit_hidden=\(gptRejExplicitHidden)"
+    }
 
     /// Compact HEALTH suffix (detail is local-only and
     /// capped at 500 chars; Android counts carry the
@@ -3457,6 +3474,10 @@ public final class WebSeatSession {
     /// Cleared at healthGate start and whenever a probe
     /// returns nil/unparseable, so diagnostics never report
     /// a stale snapshot as the current one.
+    /// 360: owning engine instance id, stamped by
+    /// WebSeatEngine.session(for:); HEALTH geometry
+    /// detail carries it (dual-engine proof).
+    public var engineId: Int = -1
     public private(set) var lastProbe: WebSeatProbe?
     /// When the last probeLogin finished (monotonic
     /// instant, nil = never) and how many polls it took;
@@ -3530,6 +3551,22 @@ public final class WebSeatSession {
                     .intValue ?? -1,
             rejComputedVisibility:
                 (dict["rejComputedVisibility"] as? NSNumber)?
+                    .intValue ?? -1,
+            gptCeTotal: (dict["gptCeTotal"] as? NSNumber)?
+                .intValue ?? -1,
+            gptCeDom: (dict["gptCeDom"] as? NSNumber)?
+                .intValue ?? -1,
+            gptRejDisabled:
+                (dict["gptRejDisabled"] as? NSNumber)?
+                    .intValue ?? -1,
+            gptRejReadOnly:
+                (dict["gptRejReadOnly"] as? NSNumber)?
+                    .intValue ?? -1,
+            gptRejAriaDisabled:
+                (dict["gptRejAriaDisabled"] as? NSNumber)?
+                    .intValue ?? -1,
+            gptRejExplicitHidden:
+                (dict["gptRejExplicitHidden"] as? NSNumber)?
                     .intValue ?? -1)
     }
 
@@ -3748,7 +3785,8 @@ public final class WebSeatSession {
             + "container_h=\(dc(host.height)) "
             + "attached=\(attached) "
             + "display_w=\(dc(screen.width)) "
-            + "display_h=\(dc(screen.height))"
+            + "display_h=\(dc(screen.height)) "
+            + "engine_id=\(engineId)"
     }
 
     /// 353 B3: recover geometry when the probe reports a

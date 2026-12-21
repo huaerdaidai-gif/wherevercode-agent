@@ -195,6 +195,16 @@ class WebSeatGpt359RhinoTest {
                 probe.getBoolean("anyComposer"))
             assertFalse("case $idx $probe",
                 probe.getBoolean("composerEnabled"))
+            // 360: rejection item is named by counts.
+            assertEquals("case $idx $probe", 1,
+                probe.getInt("gptCeTotal"))
+            assertEquals("case $idx $probe", 0,
+                probe.getInt("gptCeDom"))
+            val rej = probe.getInt("gptRejDisabled") +
+                probe.getInt("gptRejReadOnly") +
+                probe.getInt("gptRejAriaDisabled") +
+                probe.getInt("gptRejExplicitHidden")
+            assertTrue("case $idx $probe", rej >= 1)
         }
         val absent = inner(run(
             "document.body = el('body', {}, " +

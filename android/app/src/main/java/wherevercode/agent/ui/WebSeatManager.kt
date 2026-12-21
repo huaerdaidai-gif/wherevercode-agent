@@ -103,6 +103,27 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         (webView.parent as? ViewGroup)?.removeView(webView)
     }
 
+    /** 360: Activity destroyed: destroy every seat
+     * WebView in the keep-alive container and detach
+     * the container itself, so a recreated Activity
+     * cannot inherit a parallel set of seat pages. */
+    override fun dispose() {
+        try {
+            val host = container
+            for (i in host.childCount - 1 downTo 0) {
+                (host.getChildAt(i) as? WebView)?.let { view ->
+                    try { view.stopLoading() } catch (_: Exception) {}
+                    try { view.destroy() } catch (_: Exception) {}
+                }
+            }
+            host.removeAllViews()
+            (host.parent as? ViewGroup)?.removeView(host)
+        } catch (_: Exception) {
+            // Host teardown must never throw into the
+            // Activity lifecycle.
+        }
+    }
+
     override fun geometryCounts(
         webView: WebView,
     ): Map<String, Int> {

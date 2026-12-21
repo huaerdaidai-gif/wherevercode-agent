@@ -302,7 +302,7 @@ class WebSeatGemini359SubmitRhinoTest {
             """.trimIndent(),
         )
         assertEquals(
-            List(10) { "no-send-btn" } + listOf("enter"),
+            List(11) { "no-send-btn" },
             field(out, "r"),
         )
         assertEquals(1, out.getInt("clicks"))
@@ -397,7 +397,7 @@ class WebSeatGemini359SubmitRhinoTest {
               })})
             """.trimIndent(),
         )
-        assertEquals(listOf("enter", "enter"), field(out, "r"))
+        assertEquals(listOf("enter", "no-send-btn"), field(out, "r"))
         assertEquals(
             listOf(
                 "keydown:Enter:13", "keypress:Enter:13",

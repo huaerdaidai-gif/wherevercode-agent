@@ -151,7 +151,7 @@ public enum DoubaoSeatScripts {
             + "const wcDbRowsNow = () => { try { return wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; } catch (e) { return 0; } }; "
             + "const wcDbEmptyNow = () => { const ce = wcComposer() || wcAnyComposer(); if (!ce) return false; const strip = t => (t || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, '').trim(); const cur = strip(wcText(ce)); if (!cur) return true; const ph = strip(ce.getAttribute('data-placeholder') || ce.getAttribute('aria-placeholder') || ce.getAttribute('placeholder') || ''); return !!ph && cur === ph; }; "
             + "const wcDbArm = () => { try { return window.__wcDbArm || null; } catch (e) { return null; } }; "
-            + "const wcDbLatchCheck = () => { const a = wcDbArm(); if (!a || !a.typed || !a.clicked || a.latch) return; try { if (wcDbRowsNow() > a.rows0) a.latch = 'row-added'; else if (!a.stop0 && wcDbStopNow()) a.latch = 'generating'; else if (wcDbEmptyNow()) a.latch = 'composer-cleared'; if (a.latch && a.obs) { try { a.obs.disconnect(); } catch (e) {} a.obs = null; } } catch (e) {} }; "
+            + "const wcDbLatchCheck = () => { const a = wcDbArm(); if (!a || !a.typed || !a.clicked || a.latch) return; try { if (wcDbRowsNow() > a.rows0) a.latch = 'row-added'; else if (wcUsers() > (a.users0 || 0)) a.latch = 'user-added'; else if (wcCands().length > (a.blocks0 || 0)) a.latch = 'block-added'; else if (!a.stop0 && wcDbStopNow()) a.latch = 'generating'; else if (wcDbEmptyNow()) a.latch = 'composer-cleared'; if (a.latch && a.obs) { try { a.obs.disconnect(); } catch (e) {} a.obs = null; } } catch (e) {} }; "
             + "const wcDbObserve = () => { const a = wcDbArm(); if (!a || a.obs) return; try { if (typeof MutationObserver === 'undefined' || !document.body) return; const obs = new MutationObserver(() => wcDbLatchCheck()); obs.observe(document.body, {childList: true, subtree: true, characterData: true}); a.obs = obs; } catch (e) {} }; "
             + "const wcDbMarkClicked = () => { const a = wcDbArm(); if (!a || !a.typed) return; try { if (!a.clicked) { a.rows0 = wcDbRowsNow(); a.blocks0 = wcCands().length; a.users0 = wcUsers(); a.stop0 = wcDbStopNow() ? 1 : 0; } } catch (e) {} a.clicked = 1; wcDbObserve(); }; "
         let editorStateJs =
@@ -189,6 +189,8 @@ public enum DoubaoSeatScripts {
             + "if (wcDbFresh && wcDbA.typed && wcDbA.clicked) { "
             + "if (wcDbA.latch) wcDbKind = wcDbA.latch; "
             + "else if (wcDbRows > wcDbA.rows0) wcDbKind = 'row-added'; "
+            + "else if (wcDbUsers > (wcDbA.users0 || 0)) wcDbKind = 'user-added'; "
+            + "else if (wcDbBlocks > (wcDbA.blocks0 || 0)) wcDbKind = 'block-added'; "
             + "else if (!wcDbA.stop0 && wcGeneratingNow) wcDbKind = 'generating'; "
             + "else if (wcEmptyNorm) wcDbKind = 'composer-cleared'; } "
             + "const wcDbEvidence = !!wcDbKind; "
@@ -200,7 +202,7 @@ public enum DoubaoSeatScripts {
             + "else wcDbUsersOut = Math.max(wcDbUsers, wcDbA.users0 + 1); } "
         let confirmScript =
             "(() => { \(pre) \(armJs) const ce = \(confirmCe); \(doubaoConfirmJs) \(confirmEvidenceJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcDbBlocksOut, users: wcDbUsersOut, rows: wcRows(), composerPresent: !!ce, composerEmpty: wcDbComposerEmpty, diag: wcDiag()}, wcDoubaoConfirm, {composerEmpty: wcDbComposerEmpty, sentEvidence: wcDbEvidence, evidenceKind: wcDbKind, armClicked: wcDbFresh && wcDbA.clicked ? 1 : 0, rowsBefore: wcDbFresh ? wcDbA.rows0 : -1, rowsNow: wcDbRows, blocksBefore: wcDbFresh ? wcDbA.blocks0 : -1, generatingBefore: wcDbFresh ? wcDbA.stop0 : -1})); })()"
-        let sendScript = "(() => { \(pre) \(armJs) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { wcDbMarkClicked(); b.click(); return 'clicked'; } return 'no-send-btn'; })()"
+        let sendScript = "(() => { \(pre) \(armJs) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { wcDbMarkClicked(); try { ['pointerdown','mousedown','pointerup','mouseup'].forEach(t => { try { b.dispatchEvent(new MouseEvent(t, {bubbles: true, cancelable: true})); } catch (e) {} }); b.click(); } catch (e) { const a = wcDbArm(); if (a) a.clicked = 0; return 'no-send-btn'; } return 'clicked'; } return 'no-send-btn'; })()"
         let sendEnterScript = "(() => { \(pre) \(armJs) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); wcDbMarkClicked(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
         return WebSeatScriptSet(
             probe: "(() => { \(pre) const ce = wcAnyComposer(); const sendPresent = \(jsList(spec.send)).some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: \(spec.countReliable), tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()",
