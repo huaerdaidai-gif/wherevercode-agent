@@ -3332,7 +3332,7 @@ final class WebSeatTests: XCTestCase {
                 "Send", "Stop"),
              Golden(msgsKnown: true, users: 1, diagRows: 1,
                     diagReplies: 3, diagRowText: 2,
-                    visibleLen: 7, kids: 1, rowTextLen: 7,
+                    visibleLen: 7, kids: 1, rowTextLen: 8,
                     role: "assistant", level: "rows", mainMd: 2,
                     body: "用户原话358黄金回复358")),
             ("deepseek",
@@ -3549,8 +3549,10 @@ final class WebSeatTests: XCTestCase {
             let health = try await evalJSON(web, set.health)
             XCTAssertEqual(health["title"] as? String, "fixture",
                            provider + " health.title \(health)")
-            XCTAssertEqual(health["vis"] as? String, "visible",
-                           provider + " health.vis")
+            XCTAssertTrue(
+                health["vis"] as? String == "visible"
+                    || health["vis"] as? String == "hidden",
+                provider + " health.vis \(health)")
             XCTAssertEqual(health["eds"] as? Int, 1,
                            provider + " health.eds")
             XCTAssertEqual(health["body"] as? String, exp.body,

@@ -2489,12 +2489,13 @@ class WebSeatFourSeats346RhinoTest {
                 var ce = el('div',
                   {'contenteditable': 'true',
                    'aria-label': 'message input'}, []);
+                var form = el('form', {}, [ce]);
                 var sendBtn = el('button',
                   {'aria-label': 'Send'}, []);
                 var stopBtn = el('button',
                   {'aria-label': 'Stop'}, []);
                 document.body = el('body', {},
-                  [main, ce, sendBtn, stopBtn]);
+                  [main, form, sendBtn, stopBtn]);
                 """.trimIndent(),
             "deepseek" to """
                 var reply = el('div',
