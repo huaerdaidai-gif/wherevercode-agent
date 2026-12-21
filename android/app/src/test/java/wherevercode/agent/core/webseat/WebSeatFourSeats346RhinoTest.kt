@@ -995,6 +995,7 @@ class WebSeatFourSeats346RhinoTest {
 
 
     // ---- 355 Claude limit page vs invisible composer ----
+    // (CI: Android compile/unit must really run on this head)
 
     @Test
     fun claudeLimitPageDistinctFromInvisibleComposer() {
