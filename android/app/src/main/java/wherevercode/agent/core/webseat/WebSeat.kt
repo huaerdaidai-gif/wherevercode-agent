@@ -1478,7 +1478,7 @@ object ClaudeSeatScripts {
             // (alert/dialog/live region, never message rows)
             // or the usage/upgrade page is a limit page,
             // distinct from a merely invisible composer.
-            """const limitRe = /hit your (usage )?limit|usage limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; """ +
+            """const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; """ +
             """const limitPage = /\/(settings\/usage|upgrade)(\/|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.innerText || '')); """ +
             """const composerEnabled = !!pick.ce && pick.ce.getAttribute('aria-disabled') !== 'true'; """ +
             """return JSON.stringify({href: location.href, path: location.pathname, composer: !!pick.ce, anyComposer: pick.eds > 0, visComposer: pick.vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"""
