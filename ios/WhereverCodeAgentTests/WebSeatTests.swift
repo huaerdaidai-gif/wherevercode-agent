@@ -1662,6 +1662,153 @@ final class WebSeatTests: XCTestCase {
         XCTAssertNil(anchors["genSr"], "\(anchors)")
     }
 
+
+    /// 355 GPT risk circuit in a real DOM (mirror Android):
+    /// Unusual-activity banner refuses insert/send/enter,
+    /// clears the residual draft, latches after the banner
+    /// disappears (no blind retry), and confirm never treats
+    /// the breaker-cleared composer as sent evidence.
+    @MainActor
+    func testGptRiskCircuitRealDOM() async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        func page(banner: String, draft: String) -> String {
+            "<html><body>" + banner
+                + "<div id='prompt-textarea' "
+                + "contenteditable='true' "
+                + "style='width:200px;height:40px'>"
+                + draft + "</div>"
+                + "<button data-testid='send-button' "
+                + "style='width:60px;height:32px'>Send</button>"
+                + "<script>window.__sent=0;window.__keys=0;"
+                + "document.querySelector('button')"
+                + ".addEventListener('click',"
+                + "()=>{window.__sent++;});"
+                + "document.getElementById('prompt-textarea')"
+                + ".addEventListener('keydown',"
+                + "()=>{window.__keys++;});"
+                + "</script></body></html>"
+        }
+        let banner = "<div role='alert'>Unusual activity "
+            + "has been detected. Please try again later.</div>"
+        let web = try await loadedWebView(
+            page(banner: banner, draft: "草稿残留"))
+        var ins = try await evalJSON(
+            web, gpt.insert(question: "新问题"))
+        XCTAssertEqual(ins["ok"] as? Bool, false, "\(ins)")
+        XCTAssertEqual(ins["err"] as? String, "risk-circuit")
+        XCTAssertEqual(ins["risk"] as? Bool, true)
+        XCTAssertEqual(ins["draft_cleared"] as? Bool, true)
+        var raw = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea')"
+            + ".innerText.trim()") as? String
+        XCTAssertEqual(raw, "")
+        raw = try await web.evaluateJavaScript(gpt.send)
+            as? String
+        XCTAssertEqual(raw, "risk-circuit")
+        raw = try await web.evaluateJavaScript(gpt.sendEnter)
+            as? String
+        XCTAssertEqual(raw, "risk-circuit")
+        // Banner removed: page-local latch still refuses.
+        _ = try await web.evaluateJavaScript(
+            "document.querySelector('[role=alert]').remove();"
+            + "document.getElementById('prompt-textarea')"
+            + ".innerText='待发问题'; true")
+        raw = try await web.evaluateJavaScript(gpt.send)
+            as? String
+        XCTAssertEqual(raw, "risk-circuit")
+        var num = try await web.evaluateJavaScript(
+            "window.__sent") as? Int
+        XCTAssertEqual(num, 0)
+        num = try await web.evaluateJavaScript(
+            "window.__keys") as? Int
+        XCTAssertEqual(num, 0)
+        raw = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea')"
+            + ".innerText.trim()") as? String
+        XCTAssertEqual(raw, "")
+        // Confirm/probe on a fresh risk page.
+        try await load(page(banner: banner, draft: ""),
+                       into: web)
+        let cf = try await evalJSON(web, gpt.confirm)
+        XCTAssertEqual(cf["risk"] as? Bool, true, "\(cf)")
+        XCTAssertEqual(cf["composerPresent"] as? Bool, true)
+        XCTAssertEqual(cf["composerEmpty"] as? Bool, false)
+        let probe = try await evalJSON(web, gpt.probe)
+        XCTAssertEqual(probe["risk"] as? Bool, true, "\(probe)")
+        // No banner: residual draft cleared before typing,
+        // question replaces it instead of appending.
+        try await load(page(banner: "", draft: "旧草稿残留"),
+                       into: web)
+        ins = try await evalJSON(
+            web, gpt.insert(question: "新问题"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["exact"] as? Bool, true)
+        XCTAssertEqual(ins["risk"] as? Bool, false)
+        raw = try await web.evaluateJavaScript(
+            "document.getElementById('prompt-textarea')"
+            + ".innerText.trim()") as? String
+        XCTAssertEqual(raw, "新问题")
+        // Conversation text / hidden banner do not trip.
+        try await load(
+            "<html><body><div data-message-author-role="
+            + "'assistant'><p>Unusual activity 是什么</p></div>"
+            + "<div id='prompt-textarea' "
+            + "contenteditable='true' "
+            + "style='width:200px;height:40px'></div>"
+            + "<button data-testid='send-button' "
+            + "style='width:60px;height:32px'>Send</button>"
+            + "</body></html>", into: web)
+        ins = try await evalJSON(
+            web, gpt.insert(question: "继续问"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["risk"] as? Bool, false)
+        try await load(
+            page(banner: "<div role='alert' hidden>"
+                + "Unusual activity detected</div>",
+                 draft: ""), into: web)
+        ins = try await evalJSON(
+            web, gpt.insert(question: "继续问"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        XCTAssertEqual(ins["risk"] as? Bool, false)
+    }
+
+    /// 355 negative: risk circuit must not leak to other
+    /// seats; Grok still clicks with the same banner text.
+    @MainActor
+    func testRiskCircuitDoesNotLeakToOtherSeats()
+        async throws {
+        for provider in ["grok", "gemini", "doubao", "claude"] {
+            let set = SiteSeatScripts.scriptSet(
+                providerId: provider)
+            for script in [set.probe,
+                           set.insert(question: "问题"),
+                           set.send, set.sendEnter,
+                           set.confirm, set.extract] {
+                XCTAssertFalse(
+                    script.contains("wcRisk"), provider)
+                XCTAssertFalse(
+                    script.contains("risk-circuit"), provider)
+            }
+        }
+        let grok = SiteSeatScripts.scriptSet(
+            providerId: "grok")
+        let web = try await loadedWebView(
+            "<html><body><div role='alert'>Unusual activity "
+            + "has been detected.</div>"
+            + "<button aria-label='Submit' "
+            + "style='width:60px;height:32px'>Submit</button>"
+            + "<script>document.querySelector('button')"
+            + ".addEventListener('click',"
+            + "()=>{window.__sent='grok';});</script>"
+            + "</body></html>")
+        let raw = try await web.evaluateJavaScript(grok.send)
+            as? String
+        XCTAssertEqual(raw, "clicked")
+        let sent = try await web.evaluateJavaScript(
+            "window.__sent") as? String
+        XCTAssertEqual(sent, "grok")
+    }
+
     /// 346 Gemini CONFIRM retry policy: only Gemini, only
     /// evidence-free with a present non-empty composer, max 2.
     func testGeminiConfirmRetryPolicy() {
