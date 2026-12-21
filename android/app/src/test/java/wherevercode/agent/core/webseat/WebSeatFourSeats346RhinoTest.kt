@@ -2610,6 +2610,7 @@ class WebSeatFourSeats346RhinoTest {
                 "/chat/fixture", probe.getString("path"))
             assertTrue(
                 provider + " probe.composer " + probe +
+                    " script=" + set.probe.take(2500) +
                     " diag=" + run(
                         body,
                         "JSON.stringify({ceTag: ce.tagName, " +
