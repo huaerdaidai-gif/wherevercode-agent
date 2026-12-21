@@ -39,6 +39,23 @@ class WebSeatDoubaoRhinoTest {
         }
     }
 
+    private fun confirm(bodyJs: String, provider: String = "doubao"): JSONObject {
+        val script = SiteSeatScripts.scriptSet(provider).confirm
+        val cx = Context.enter()
+        try {
+            cx.languageVersion = Context.VERSION_ES6
+            cx.optimizationLevel = -1
+            val scope = cx.initStandardObjects()
+            val result = cx.evaluateString(
+                scope, DOM_STUB + "\n" + bodyJs + "\n" + script,
+                "doubao-confirm", 1, null,
+            )
+            return JSONObject(Context.toString(result))
+        } finally {
+            Context.exit()
+        }
+    }
+
     private fun candidates(ex: JSONObject): List<String> {
         val arr = ex.getJSONArray("candidates")
         return (0 until arr.length()).map { arr.getString(it) }
@@ -132,6 +149,96 @@ class WebSeatDoubaoRhinoTest {
         assertEquals(0, ex.getInt("users"))
         assertEquals(1, ex.getInt("rows"))
         assertFalse(ex.getBoolean("stop"))
+    }
+
+    // 355: ProseMirror empty editor carrying placeholder /
+    // zero-width text must confirm as empty (354 first
+    // round confirm_unproven while blocks had not grown);
+    // a real draft stays non-empty even with a zero-size
+    // stop present (generating is diagnostics, never a
+    // false confirm), and the opt-in must not leak.
+    @Test
+    fun doubaoConfirmNormalizedEmptyPlaceholderAndZeroWidth() {
+        val placeholder = confirm(
+            """
+            var ce = el('div',
+              {'class': 'ProseMirror', 'contenteditable': 'true',
+               'data-placeholder': '发消息或按住说话'},
+              ['发消息或按住说话']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            document.body = el('body', {}, [ce]);
+            """.trimIndent(),
+        )
+        assertTrue(placeholder.getBoolean("composerPresent"))
+        assertTrue(placeholder.getBoolean("composerEmpty"))
+        assertFalse(placeholder.getBoolean("generating"))
+        val zeroWidth = confirm(
+            """
+            var ce = el('div',
+              {'class': 'ProseMirror', 'contenteditable': 'true'},
+              ['\u200b\u00a0']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            document.body = el('body', {}, [ce]);
+            """.trimIndent(),
+        )
+        assertTrue(zeroWidth.getBoolean("composerEmpty"))
+        assertEquals(0, zeroWidth.getInt("composerLenNorm"))
+    }
+
+    @Test
+    fun doubaoConfirmDraftStaysNonEmptyWithZeroSizeStop() {
+        val draft = confirm(
+            """
+            var ce = el('div',
+              {'class': 'ProseMirror', 'contenteditable': 'true',
+               'data-placeholder': '发消息或按住说话'},
+              ['未发草稿']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var stop = el('button', {'aria-label': '停止生成'}, []);
+            stop.offsetWidth = 0; stop.offsetHeight = 0;
+            document.body = el('body', {}, [ce, stop]);
+            """.trimIndent(),
+        )
+        assertTrue(draft.getBoolean("composerPresent"))
+        assertFalse(draft.getBoolean("composerEmpty"))
+        assertTrue(draft.getBoolean("generating"))
+    }
+
+    @Test
+    fun grokConfirmPlaceholderNotNormalizedEmpty() {
+        // Negative: confirmNormalizedEmpty must not leak.
+        val out = confirm(
+            """
+            var ce = el('div',
+              {'class': 'ProseMirror', 'contenteditable': 'true',
+               'data-placeholder': 'Ask anything'},
+              ['Ask anything']);
+            document.body = el('body', {}, [ce]);
+            """.trimIndent(), provider = "grok",
+        )
+        assertTrue(out.getBoolean("composerPresent"))
+        assertFalse(out.getBoolean("composerEmpty"))
+        assertFalse(out.has("generating"))
+    }
+
+    @Test
+    fun doubaoExtractZeroSizeStopCountsAndEmptyPolls75() {
+        val ex = extract(
+            """
+            var stop = el('button', {'aria-label': '停止生成'}, []);
+            stop.offsetWidth = 0; stop.offsetHeight = 0;
+            document.body = el('body', {}, [
+              el('div', {'data-testid': 'receive_message'}, [
+                el('div', {'data-testid': 'message_text_content'},
+                  ['豆包回复正文'])]),
+              stop,
+            ]);
+            """.trimIndent(),
+        )
+        assertEquals(listOf("豆包回复正文"), candidates(ex))
+        assertTrue(ex.getBoolean("stop"))
+        assertTrue(ex.getBoolean("stopStrong"))
+        assertEquals(75, ex.getInt("emptyPolls"))
     }
 
     @Test
