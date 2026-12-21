@@ -265,20 +265,12 @@ public final class AppState: ObservableObject {
         return engine
     }
 
-    /// 360: startWebSeats is called from two lifecycle
-    /// sites; guard here as well as in the engine so a
-    /// second call can never spin a parallel engine.
-    private var webSeatsRunning = false
-
     public func startWebSeats() {
-        guard !webSeatsRunning else { return }
-        guard let engine = makeWebSeatEngine() else { return }
-        webSeatsRunning = true
-        engine.start()
+        if let engine = webSeatEngine, engine.running { return }
+        makeWebSeatEngine()?.start()
     }
 
     public func stopWebSeats() {
-        webSeatsRunning = false
         webSeatEngine?.stop()
     }
 
