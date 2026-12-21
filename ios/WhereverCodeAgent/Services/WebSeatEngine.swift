@@ -929,7 +929,7 @@ public final class WebSeatEngine: ObservableObject {
         recordDiag(seat, phase: "HEALTH", event: "health",
             status: ok ? "OK" : "FAILED",
             outcome: ok ? "probe_login_ok" : "probe_login_fail",
-            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) composer_enabled=\(st?.composerEnabled == true ? 1 : 0) login_form=\(st?.loginForm == true ? 1 : 0) challenge=\(st?.challenge == true ? 1 : 0) login_state=\(session.lastLoginState == .loggedIn ? 1 : session.lastLoginState == .loggedOut ? 2 : session.lastLoginState == .unknown ? 3 : -1) login_reason=\(session.lastLoginReasonCode) inner_w=\(st?.innerWidth ?? -1) inner_h=\(st?.innerHeight ?? -1) " + session.geometryDiagDetail())
+            detail: "probe_login_ok=\(ok ? 1 : 0) probe_polls=\(session.lastProbeLoginPolls) probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) composer_enabled=\(st?.composerEnabled == true ? 1 : 0) login_form=\(st?.loginForm == true ? 1 : 0) challenge=\(st?.challenge == true ? 1 : 0) login_state=\(session.lastLoginState == .loggedIn ? 1 : session.lastLoginState == .loggedOut ? 2 : session.lastLoginState == .unknown ? 3 : -1) login_reason=\(session.lastLoginReasonCode) inner_w=\(st?.innerWidth ?? -1) inner_h=\(st?.innerHeight ?? -1) " + (st?.claudeRejDetail ?? "") + " " + session.geometryDiagDetail())
     }
 
     /// Record one engine-level diagnostic event (claim /
@@ -1395,7 +1395,7 @@ public final class WebSeatEngine: ObservableObject {
                 status: health == .ok ? "OK" : "FAILED",
                 outcome: health == .ok ? "health_ok"
                     : (health == .hardLogin ? "health_hard_login" : "health_soft"),
-                detail: "probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1 " + seatSession.geometryDiagDetail())
+                detail: "probe_null=\(st == nil ? 1 : 0) href_class=\(WebSeatDiagPolicy.hrefClass(st?.href)) composer=\(st?.composer == true ? 1 : 0) any_composer=\(st?.anyComposer == true ? 1 : 0) vis_composer=\(st?.visibleComposer == true ? 1 : 0) inner_width=\(st?.innerWidth ?? -1) inner_height=\(st?.innerHeight ?? -1) healthy_snapshot=\(loggedInSeats.contains(seat.seatId) ? 1 : 0) healthy_source_snapshot=1 " + (st?.claudeRejDetail ?? "") + " " + seatSession.geometryDiagDetail())
         }
         if health != .ok {
             if health == .soft {

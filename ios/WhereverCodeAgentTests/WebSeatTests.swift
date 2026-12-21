@@ -2983,6 +2983,190 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(dSend["clicks"] as? Int, 0)
     }
 
+    /// 357 diag only: Claude rejection counts per reason
+    /// (overlap under each) + Gemini button inventory /
+    /// visibilityState / rAF. Mirror Android
+    /// diag357ClaudeRejAndGeminiButtons.
+    @MainActor
+    func testDiag357ClaudeRejAndGeminiButtons()
+        async throws {
+        let style = "<style>.css-gone{display:none}"
+            + ".css-invis{visibility:hidden}</style>"
+        let eds = "<div contenteditable='true'"
+            + " aria-disabled='true'></div>"
+            + "<div inert><div contenteditable='true'>"
+            + "</div></div>"
+            + "<div aria-hidden='true'>"
+            + "<div contenteditable='true'></div></div>"
+            + "<div contenteditable='true' hidden></div>"
+            + "<div contenteditable='true'"
+            + " style='display:none'></div>"
+            + "<div contenteditable='true'"
+            + " style='visibility:collapse'></div>"
+            + "<div contenteditable='true'"
+            + " class='css-gone'></div>"
+            + "<div contenteditable='true'"
+            + " class='css-invis'></div>"
+            + "<div contenteditable='true'"
+            + " aria-disabled='true' class='css-gone'></div>"
+        let web = try await loadedWebView(
+            "<html><head>" + style + "</head><body>"
+                + eds + "</body></html>")
+        let probe = try await evalJSON(
+            web, ClaudeSeatScripts.probe)
+        XCTAssertEqual(probe["composer"] as? Bool, false,
+                       "\(probe)")
+        XCTAssertEqual(probe["edsCount"] as? Int, 9)
+        XCTAssertEqual(probe["usableCount"] as? Int, 0)
+        XCTAssertEqual(probe["rejAriaDisabled"] as? Int, 2)
+        XCTAssertEqual(probe["rejInert"] as? Int, 1)
+        XCTAssertEqual(probe["rejAriaHidden"] as? Int, 1)
+        XCTAssertEqual(probe["rejHidden"] as? Int, 1)
+        XCTAssertEqual(probe["rejInlineDisplay"] as? Int, 1)
+        XCTAssertEqual(
+            probe["rejInlineVisibility"] as? Int, 1)
+        // Real DOM: hidden/inline also compute hidden,
+        // so computed counts include those editors.
+        XCTAssertEqual(
+            probe["rejComputedDisplay"] as? Int, 4)
+        XCTAssertEqual(
+            probe["rejComputedVisibility"] as? Int, 2)
+
+        let gemini = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        try await load(
+            "<html><head>" + style + "</head><body>"
+                + "<rich-textarea><div class='ql-editor'"
+                + " contenteditable='true'>draft</div>"
+                + "</rich-textarea>"
+                + "<button aria-label='Send message'>"
+                + "</button>"
+                + "<button aria-label='Use microphone'>"
+                + "</button>"
+                + "<button type='submit' disabled></button>"
+                + "<button hidden></button>"
+                + "<button class='css-gone'></button>"
+                + "</body></html>",
+            into: web)
+        let sendRaw = try await web.evaluateJavaScript(
+            gemini.send) as? String ?? ""
+        let sendData = Data(sendRaw.utf8)
+        let send = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: sendData)
+                as? [String: Any])
+        XCTAssertEqual(send["r"] as? String, "clicked",
+                       "\(send)")
+        XCTAssertEqual(send["btn_total"] as? Int, 5)
+        XCTAssertEqual(send["btn_send_label"] as? Int, 1)
+        XCTAssertEqual(send["btn_mic_label"] as? Int, 1)
+        XCTAssertEqual(send["btn_disabled"] as? Int, 1)
+        XCTAssertEqual(send["btn_hidden"] as? Int, 1)
+        // hidden button also computes display:none.
+        XCTAssertEqual(
+            send["btn_computed_hidden"] as? Int, 2)
+        XCTAssertEqual(send["btn_submit"] as? Int, 1)
+        XCTAssertNotNil(send["visibility_state"] as? Int)
+        XCTAssertNotNil(send["raf_count"] as? Int)
+        let counts = WebSeatDiagPolicy
+            .parseSendResult(sendRaw).counts
+        XCTAssertEqual(counts["btn_total"], 5)
+    }
+
+    /// 357r B1: kicked latch is page-level. Consecutive
+    /// wcGeminiBtnDiag calls schedule rAF only once, even
+    /// after the callback completes; unavailable rAF is a
+    /// no-op. Mirror Android diag357rGeminiRafKickPageLevelOnce.
+    @MainActor
+    func testDiag357rGeminiRafKickPageLevelOnce()
+        async throws {
+        let gemini = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        let html = "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "draft</div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "</body></html>"
+        let web = try await loadedWebView(html)
+        func schedules() async throws -> Int {
+            try await web.evaluateJavaScript(
+                "window.__rafSchedules || 0") as? Int ?? -1
+        }
+
+        // B1-1: callback stays pending across repeated
+        // calls: schedules stay 1, pending 1, count 0, and
+        // no second callback is ever registered. After the
+        // callback runs, further calls still never schedule.
+        _ = try await web.evaluateJavaScript(
+            "window.__rafSchedules = 0;"
+                + "window.__rafCbs = [];"
+                + "window.requestAnimationFrame ="
+                + " function (cb) { window.__rafSchedules++;"
+                + " window.__rafCbs.push(cb); return 1; }; 0")
+        let p1 = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(p1["raf_kicked"] as? Int, 0, "\(p1)")
+        XCTAssertEqual(p1["raf_pending"] as? Int, 0)
+        XCTAssertEqual(p1["raf_count"] as? Int, 0)
+        for _ in 0..<3 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(
+                diag["raf_kicked"] as? Int, 1, "\(diag)")
+            XCTAssertEqual(diag["raf_pending"] as? Int, 1)
+            XCTAssertEqual(diag["raf_count"] as? Int, 0)
+            let midSchedules = try await schedules()
+            XCTAssertEqual(midSchedules, 1)
+            let midCallbacks = try await web
+                .evaluateJavaScript(
+                    "window.__rafCbs.length") as? Int ?? -1
+            XCTAssertEqual(midCallbacks, 1)
+        }
+        _ = try await web.evaluateJavaScript(
+            "window.__rafCbs[0] && window.__rafCbs[0](); 0")
+        for _ in 0..<2 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(
+                diag["raf_kicked"] as? Int, 1, "\(diag)")
+            XCTAssertEqual(diag["raf_pending"] as? Int, 0)
+            XCTAssertEqual(diag["raf_count"] as? Int, 1)
+        }
+        let totalSchedules = try await schedules()
+        XCTAssertEqual(totalSchedules, 1)
+        let totalCallbacks = try await web
+            .evaluateJavaScript(
+                "window.__rafCbs.length") as? Int ?? -1
+        XCTAssertEqual(totalCallbacks, 1)
+        XCTAssertEqual(
+            WebSeatDiagPolicy.parseSendResult(
+                "{\"raf_kicked\":1}").counts["raf_kicked"], 1)
+
+        // Callback completes synchronously on first call.
+        try await load(html, into: web)
+        _ = try await web.evaluateJavaScript(
+            "window.__rafSchedules = 0;"
+                + "window.requestAnimationFrame ="
+                + " function (cb) { window.__rafSchedules++;"
+                + " cb(); return 1; }; 0")
+        _ = try await evalJSON(web, gemini.send)
+        let d2 = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(d2["raf_kicked"] as? Int, 1, "\(d2)")
+        XCTAssertEqual(d2["raf_pending"] as? Int, 0)
+        XCTAssertEqual(d2["raf_count"] as? Int, 1)
+        let doneSchedules = try await schedules()
+        XCTAssertEqual(doneSchedules, 1)
+
+        // rAF unavailable: no throw, never kicked/pending.
+        try await load(html, into: web)
+        _ = try await web.evaluateJavaScript(
+            "window.requestAnimationFrame = undefined; 0")
+        for _ in 0..<2 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(
+                diag["r"] as? String, "clicked", "\(diag)")
+            XCTAssertEqual(diag["raf_kicked"] as? Int, 0)
+            XCTAssertEqual(diag["raf_pending"] as? Int, 0)
+            XCTAssertEqual(diag["raf_count"] as? Int, 0)
+        }
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor

@@ -1448,6 +1448,18 @@ public enum WebSeatDiagPolicy {
     /// object ({r, quill_reachable_before/after,
     /// set_text_called, set_text_ok}); every other seat and
     /// older driver packages return the plain result string.
+    /// 357 Gemini diag count keys (mirror Android).
+    public static let geminiDiagCountKeys: [String] = [
+        "btn_total", "role_btn_total", "btn_enabled",
+        "btn_disabled", "btn_aria_disabled",
+        "btn_send_label", "btn_mic_label", "btn_hidden",
+        "btn_aria_hidden", "btn_inert",
+        "btn_inline_hidden", "btn_computed_hidden",
+        "btn_submit", "visibility_state", "doc_hidden",
+        "doc_focus", "raf_count", "raf_pending", "raf_kicked",
+        "raf_age_ms",
+    ]
+
     public static func parseSendResult(
         _ raw: String?
     ) -> (result: String?, counts: [String: Int]) {
@@ -1461,12 +1473,19 @@ public enum WebSeatDiagPolicy {
         func flag(_ key: String) -> Int {
             (dict[key] as? Bool) == true ? 1 : 0
         }
-        let counts = [
+        var counts = [
             "quill_reachable_before": flag("quill_reachable_before"),
             "quill_reachable_after": flag("quill_reachable_after"),
             "set_text_called": flag("set_text_called"),
             "set_text_ok": flag("set_text_ok"),
         ]
+        // 357 Gemini button inventory + visibility/rAF
+        // (counts only; absent -> omitted, never zero).
+        for key in geminiDiagCountKeys {
+            if let value = dict[key] as? NSNumber {
+                counts[key] = value.intValue
+            }
+        }
         let result = dict["r"] as? String
         return ((result?.isEmpty == false) ? result : nil, counts)
     }
@@ -1895,14 +1914,26 @@ public enum ClaudeSeatScripts {
     /// then score geometry (offset or rect) 4 + ProseMirror 2
     /// + prompt/claude aria-label 1. A zero-size but usable
     /// editor still wins over none (screen-off degraded).
+    // 357: rejection counts per reason (each editor
+    // counted under every reason that rejects it);
+    // usable semantics unchanged. Mirror Android.
     private static let pickJS = """
         const wcClaudePick = () => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-        const usable = eds.filter(e => { if (e.getAttribute('aria-disabled') === 'true' || e.hasAttribute('inert') || e.hasAttribute('hidden') || e.getAttribute('aria-hidden') === 'true') return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } \
-        return true; }); \
+        const rej = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; \
+        const usable = eds.filter(e => { var bad = false; \
+        if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; bad = true; } \
+        var n = e; while (n) { if (n.hasAttribute && n.hasAttribute('inert')) { rej.inert++; bad = true; break; } n = n.parentElement; } \
+        n = e; while (n) { if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; bad = true; break; } n = n.parentElement; } \
+        n = e; while (n) { if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; bad = true; break; } n = n.parentElement; } \
+        n = e; while (n) { if (n.style && n.style.display === 'none') { rej.inlineDisplay++; bad = true; break; } n = n.parentElement; } \
+        n = e; while (n) { if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; bad = true; break; } n = n.parentElement; } \
+        n = e; while (n) { var cs1 = null; try { cs1 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} if (cs1 && cs1.display === 'none') { rej.computedDisplay++; bad = true; break; } n = n.parentElement; } \
+        n = e; while (n) { var cs2 = null; try { cs2 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { rej.computedVisibility++; bad = true; break; } n = n.parentElement; } \
+        return !bad; }); \
         const score = e => (e.classList && e.classList.contains('ProseMirror') ? 2 : 0) \
         + (/prompt|claude/i.test(e.getAttribute('aria-label') || '') ? 1 : 0); \
         let best = null, bestScore = -1; usable.forEach(e => { const sc = score(e); if (sc > bestScore) { best = e; bestScore = sc; } }); \
-        return {ce: best, vis: usable.length, total: eds.length, usable: usable.length}; };
+        return {ce: best, vis: usable.length, total: eds.length, usable: usable.length, rej: rej}; };
         """
 
     /// Page probe — same contract as Android: identity (href/path),
@@ -1919,7 +1950,7 @@ public enum ClaudeSeatScripts {
         const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; \
         const limitPage = /[/](settings[/]usage|upgrade)([/]|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.textContent || e.innerText || '')); \
         const composerEnabled = !!ce && ce.getAttribute('aria-disabled') !== 'true'; \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: p.total, usableCount: p.usable, rejAriaDisabled: p.rej.ariaDisabled, rejInert: p.rej.inert, rejAriaHidden: p.rej.ariaHidden, rejHidden: p.rej.hidden, rejInlineDisplay: p.rej.inlineDisplay, rejInlineVisibility: p.rej.inlineVisibility, rejComputedDisplay: p.rej.computedDisplay, rejComputedVisibility: p.rej.computedVisibility}); })()
         """
 
     public static let assistantCount = """
@@ -2981,8 +3012,39 @@ public enum SiteSeatScripts {
         """
         // Gemini-only Quill lookup (351, mirror Android):
         // instance may hang on .ql-container/ancestor/subtree.
+        // 357 Gemini-only diag (mirror Android): button
+        // inventory counts, visibilityState code, page-level
+        // one-shot rAF liveness (kicked latch: only the
+        // first schedule per page, even after its callback
+        // completes; snapshot then kick, never recursive).
+        let geminiBtnDiagJs = "const wcGeminiBtnDiag = () => { try { "
+            + "const btns = Array.from(document.querySelectorAll('button')); "
+            + "const chain = (e, pred) => { var n = e; while (n) { if (pred(n)) return true; n = n.parentElement; } return false; }; "
+            + "const cnt = f => btns.filter(f).length; "
+            + "const label = e => (e.getAttribute && e.getAttribute('aria-label')) || ''; "
+            + "const raf = window.__wcRaf || {count: 0, pending: 0, last: 0, kicked: 0}; "
+            + "const out = {btn_total: btns.length, "
+            + "role_btn_total: document.querySelectorAll('[role=\"button\"]').length, "
+            + "btn_enabled: cnt(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true'), "
+            + "btn_disabled: cnt(e => !!e.disabled), "
+            + "btn_aria_disabled: cnt(e => e.getAttribute('aria-disabled') === 'true'), "
+            + "btn_send_label: cnt(e => /send|发送/i.test(label(e))), "
+            + "btn_mic_label: cnt(e => /mic|microphone|语音|麦克风/i.test(label(e))), "
+            + "btn_hidden: cnt(e => chain(e, n => !!(n.hasAttribute && n.hasAttribute('hidden')))), "
+            + "btn_aria_hidden: cnt(e => chain(e, n => !!(n.getAttribute && n.getAttribute('aria-hidden') === 'true'))), "
+            + "btn_inert: cnt(e => chain(e, n => !!(n.hasAttribute && n.hasAttribute('inert')))), "
+            + "btn_inline_hidden: cnt(e => chain(e, n => !!(n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')))), "
+            + "btn_computed_hidden: cnt(e => chain(e, n => { try { var cs = window.getComputedStyle ? window.getComputedStyle(n) : null; return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })), "
+            + "btn_submit: cnt(e => ((e.getAttribute('type') || '').toLowerCase() === 'submit')), "
+            + "visibility_state: document.visibilityState === 'visible' ? 1 : document.visibilityState === 'hidden' ? 2 : document.visibilityState === 'prerender' ? 3 : 0, "
+            + "doc_hidden: document.hidden ? 1 : 0, "
+            + "doc_focus: document.hasFocus && document.hasFocus() ? 1 : 0, "
+            + "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, raf_kicked: raf.kicked ? 1 : 0, "
+            + "raf_age_ms: raf.last ? Math.max(0, Math.round(Date.now() - raf.last)) : -1}; "
+            + "if (!raf.kicked && !raf.pending && typeof requestAnimationFrame === 'function') { raf.kicked = 1; raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } "
+            + "return out; } catch (e) { return {btn_total: -1}; } }; "
         let geminiQuillJs = spec.gemini
-            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); const diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (!draft) return diag; const quill = wcFindQuill(ce); diag.quill_reachable_before = !!quill; if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { diag.set_text_called = true; try { quill.setText(draft + '\\n', 'user'); diag.set_text_ok = true; } catch (e) {} } diag.quill_reachable_after = !!wcFindQuill(ce); return diag; }; "
+            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); const diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (!draft) return diag; const quill = wcFindQuill(ce); diag.quill_reachable_before = !!quill; if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { diag.set_text_called = true; try { quill.setText(draft + '\\n', 'user'); diag.set_text_ok = true; } catch (e) {} } diag.quill_reachable_after = !!wcFindQuill(ce); return diag; }; " + geminiBtnDiagJs
             : ""
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
@@ -3043,12 +3105,12 @@ public enum SiteSeatScripts {
         // change event; Enter as keydown/keypress/keyup.
         // Every other seat keeps the original scripts.
         let sendScript = spec.gemini
-            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; diag = wcGeminiResync(ce); ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } } const b = wcSendBtn(); var r = 'no-send-btn'; if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } diag.r = r; return JSON.stringify(diag); })()"
+            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); var diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (ce) { const draft = wcText(ce); const host = ce.closest ? ce.closest('rich-textarea') : null; diag = wcGeminiResync(ce); ce.focus(); ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: draft, bubbles: true})); if (host) { host.dispatchEvent(new Event('input', {bubbles: true})); host.dispatchEvent(new Event('change', {bubbles: true})); } } const b = wcSendBtn(); var r = 'no-send-btn'; if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); r = 'clicked'; } Object.assign(diag, wcGeminiBtnDiag()); diag.r = r; return JSON.stringify(diag); })()"
             : (spec.riskCircuit
                 ? "(() => { \(pre) if (wcRiskCheck()) { const wcRiskCe = wcComposer() || wcAnyComposer(); if (wcRiskCe) wcClearDraft(wcRiskCe); return 'risk-circuit'; } const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()"
                 : "(() => { \(pre) const b = wcSendBtn(); if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return 'clicked'; } return 'no-send-btn'; })()")
         let sendEnterScript = spec.gemini
-            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (!ce) return JSON.stringify({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}); const diag = wcGeminiResync(ce); ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); diag.r = 'enter'; return JSON.stringify(diag); })()"
+            ? "(() => { \(pre) \(geminiQuillJs) const ce = wcComposer() || wcAnyComposer(); if (!ce) return JSON.stringify(Object.assign({r: 'no-composer', quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}, wcGeminiBtnDiag())); const diag = wcGeminiResync(ce); ce.focus(); ['keydown', 'keypress', 'keyup'].forEach(function (type) { const ev = new KeyboardEvent(type, {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true}); try { Object.defineProperty(ev, 'keyCode', {value: 13}); Object.defineProperty(ev, 'which', {value: 13}); } catch (e) {} ce.dispatchEvent(ev); }); Object.assign(diag, wcGeminiBtnDiag()); diag.r = 'enter'; return JSON.stringify(diag); })()"
             : (spec.riskCircuit
                 ? "(() => { \(pre) if (wcRiskCheck()) { const wcRiskCe = wcComposer() || wcAnyComposer(); if (wcRiskCe) wcClearDraft(wcRiskCe); return 'risk-circuit'; } const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()"
                 : "(() => { \(pre) const ce = wcComposer(); if (!ce) return 'no-composer'; ce.focus(); ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); return 'enter'; })()")
@@ -3075,7 +3137,7 @@ public enum SiteSeatScripts {
             const btn = wcSendBtn(); \
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true'; \
             const ok = exact() && editorOk; \
-            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, \(riskInsertField)diag: wcDiag()}); })()
+            return JSON.stringify({ok: ok, exact: exact(), editorOk: editorOk, sendReady: sendReady, typed: q.length, composer_len: wcText(ce).length, send_disabled: !sendReady, quill_reachable: quillReachable, quill_len: quillLen, actual: wcText(ce).length, \(riskInsertField)geminiDiag: \(spec.gemini ? "wcGeminiBtnDiag()" : "null"), diag: wcDiag()}); })()
             """,
             send: sendScript,
             sendEnter: sendEnterScript,
@@ -3577,6 +3639,32 @@ public struct WebSeatProbe: Equatable {
     /// 355 Claude-only opt-in; defaults elsewhere.
     public var limitPage: Bool = false
     public var readyState: String = ""
+    /// 357 Claude rejection counts (-1 elsewhere).
+    public var edsCount: Int = -1
+    public var usableCount: Int = -1
+    public var rejAriaDisabled: Int = -1
+    public var rejInert: Int = -1
+    public var rejAriaHidden: Int = -1
+    public var rejHidden: Int = -1
+    public var rejInlineDisplay: Int = -1
+    public var rejInlineVisibility: Int = -1
+    public var rejComputedDisplay: Int = -1
+    public var rejComputedVisibility: Int = -1
+
+    /// Compact HEALTH suffix (detail is local-only and
+    /// capped at 500 chars; Android counts carry the
+    /// full claude_rej_* keys for the same values).
+    public var claudeRejDetail: String {
+        "c_eds=\(edsCount) c_use=\(usableCount)"
+            + " c_r_ad=\(rejAriaDisabled)"
+            + " c_r_inert=\(rejInert)"
+            + " c_r_ah=\(rejAriaHidden)"
+            + " c_r_hid=\(rejHidden)"
+            + " c_r_id=\(rejInlineDisplay)"
+            + " c_r_iv=\(rejInlineVisibility)"
+            + " c_r_cd=\(rejComputedDisplay)"
+            + " c_r_cv=\(rejComputedVisibility)"
+    }
 }
 
 public enum WebSeatError: Error, Equatable {
@@ -3838,7 +3926,33 @@ public final class WebSeatSession {
             loginForm: dict["loginForm"] as? Bool ?? false,
             challenge: dict["challenge"] as? Bool ?? false,
             limitPage: dict["limitPage"] as? Bool ?? false,
-            readyState: dict["readyState"] as? String ?? "")
+            readyState: dict["readyState"] as? String ?? "",
+            edsCount: (dict["edsCount"] as? NSNumber)?
+                .intValue ?? -1,
+            usableCount: (dict["usableCount"] as? NSNumber)?
+                .intValue ?? -1,
+            rejAriaDisabled:
+                (dict["rejAriaDisabled"] as? NSNumber)?
+                    .intValue ?? -1,
+            rejInert: (dict["rejInert"] as? NSNumber)?
+                .intValue ?? -1,
+            rejAriaHidden:
+                (dict["rejAriaHidden"] as? NSNumber)?
+                    .intValue ?? -1,
+            rejHidden: (dict["rejHidden"] as? NSNumber)?
+                .intValue ?? -1,
+            rejInlineDisplay:
+                (dict["rejInlineDisplay"] as? NSNumber)?
+                    .intValue ?? -1,
+            rejInlineVisibility:
+                (dict["rejInlineVisibility"] as? NSNumber)?
+                    .intValue ?? -1,
+            rejComputedDisplay:
+                (dict["rejComputedDisplay"] as? NSNumber)?
+                    .intValue ?? -1,
+            rejComputedVisibility:
+                (dict["rejComputedVisibility"] as? NSNumber)?
+                    .intValue ?? -1)
     }
 
     public func probe() async -> WebSeatProbe? {
@@ -4715,6 +4829,21 @@ public final class WebSeatSession {
         // Register ownership only after insert readback ok:
         // a failed insert leaves no marker (GPT 328 re-review).
         setFailedAskDraft(question)
+        if resolved.providerId == "gemini" {
+            // 357 TYPE button inventory (mirror Android
+            // TYPE_RESULT counts; detail local-only).
+            let gd = insertDict["geminiDiag"]
+                as? [String: Any] ?? [:]
+            var typeDetail =
+                "send_ready=\((insertDict["sendReady"] as? Bool) == true ? 1 : 0)"
+            for key in WebSeatDiagPolicy.geminiDiagCountKeys {
+                typeDetail += " \(key)="
+                    + "\((gd[key] as? NSNumber)?.intValue ?? -1)"
+            }
+            diag(phase: "TYPE", event: "phase_succeeded",
+                 status: "OK", outcome: "ok",
+                 detail: typeDetail)
+        }
         // SEND
         var clicked = false
         var sendTries = 0
@@ -4747,6 +4876,10 @@ public final class WebSeatSession {
                         "quill_reachable_after",
                         "set_text_called", "set_text_ok"] {
                 sendDetail += " \(key)=\(lastSendCounts[key] ?? 0)"
+            }
+            for key in WebSeatDiagPolicy.geminiDiagCountKeys {
+                sendDetail += " \(key)="
+                    + "\(lastSendCounts[key] ?? -1)"
             }
         }
         diag(phase: "SEND", event: "send_result",
