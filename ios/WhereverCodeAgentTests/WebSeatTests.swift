@@ -3072,6 +3072,85 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(counts["btn_total"], 5)
     }
 
+    /// 357r B1: kicked latch is page-level. Consecutive
+    /// wcGeminiBtnDiag calls schedule rAF only once, even
+    /// after the callback completes; unavailable rAF is a
+    /// no-op. Mirror Android diag357rGeminiRafKickPageLevelOnce.
+    @MainActor
+    func testDiag357rGeminiRafKickPageLevelOnce()
+        async throws {
+        let gemini = SiteSeatScripts.scriptSet(
+            providerId: "gemini")
+        let html = "<html><body><rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "draft</div></rich-textarea>"
+            + "<button aria-label='Send message'></button>"
+            + "</body></html>"
+        let web = try await loadedWebView(html)
+        func schedules() async throws -> Int {
+            try await web.evaluateJavaScript(
+                "window.__rafSchedules || 0") as? Int ?? -1
+        }
+
+        // Callback pending across calls, then completes:
+        // still no second schedule afterwards.
+        _ = try await web.evaluateJavaScript(
+            "window.__rafSchedules = 0;"
+                + "window.__rafCb = null;"
+                + "window.requestAnimationFrame ="
+                + " function (cb) { window.__rafSchedules++;"
+                + " window.__rafCb = cb; return 1; };")
+        let p1 = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(p1["raf_kicked"] as? Int, 0, "\(p1)")
+        XCTAssertEqual(p1["raf_pending"] as? Int, 0)
+        XCTAssertEqual(p1["raf_count"] as? Int, 0)
+        let p2 = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(p2["raf_kicked"] as? Int, 1, "\(p2)")
+        XCTAssertEqual(p2["raf_pending"] as? Int, 1)
+        XCTAssertEqual(p2["raf_count"] as? Int, 0)
+        let midSchedules = try await schedules()
+        XCTAssertEqual(midSchedules, 1)
+        _ = try await web.evaluateJavaScript(
+            "window.__rafCb && window.__rafCb()")
+        let p3 = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(p3["raf_kicked"] as? Int, 1, "\(p3)")
+        XCTAssertEqual(p3["raf_pending"] as? Int, 0)
+        XCTAssertEqual(p3["raf_count"] as? Int, 1)
+        let totalSchedules = try await schedules()
+        XCTAssertEqual(totalSchedules, 1)
+        XCTAssertEqual(
+            WebSeatDiagPolicy.parseSendResult(
+                "{\"raf_kicked\":1}").counts["raf_kicked"], 1)
+
+        // Callback completes synchronously on first call.
+        try await load(html, into: web)
+        _ = try await web.evaluateJavaScript(
+            "window.__rafSchedules = 0;"
+                + "window.requestAnimationFrame ="
+                + " function (cb) { window.__rafSchedules++;"
+                + " cb(); return 1; };")
+        _ = try await evalJSON(web, gemini.send)
+        let d2 = try await evalJSON(web, gemini.send)
+        XCTAssertEqual(d2["raf_kicked"] as? Int, 1, "\(d2)")
+        XCTAssertEqual(d2["raf_pending"] as? Int, 0)
+        XCTAssertEqual(d2["raf_count"] as? Int, 1)
+        let doneSchedules = try await schedules()
+        XCTAssertEqual(doneSchedules, 1)
+
+        // rAF unavailable: no throw, never kicked/pending.
+        try await load(html, into: web)
+        _ = try await web.evaluateJavaScript(
+            "window.requestAnimationFrame = undefined;")
+        for _ in 0..<2 {
+            let diag = try await evalJSON(web, gemini.send)
+            XCTAssertEqual(
+                diag["r"] as? String, "clicked", "\(diag)")
+            XCTAssertEqual(diag["raf_kicked"] as? Int, 0)
+            XCTAssertEqual(diag["raf_pending"] as? Int, 0)
+            XCTAssertEqual(diag["raf_count"] as? Int, 0)
+        }
+    }
+
     /// Gemini Quill-shaped page: ql-blank + send state are the
     /// editor-internal signals; stale Quill text must fail insert.
     @MainActor

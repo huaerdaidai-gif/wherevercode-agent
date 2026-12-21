@@ -1090,7 +1090,7 @@ object WebSeatDiagPolicy {
         "btn_aria_hidden", "btn_inert",
         "btn_inline_hidden", "btn_computed_hidden",
         "btn_submit", "visibility_state", "doc_hidden",
-        "doc_focus", "raf_count", "raf_pending",
+        "doc_focus", "raf_count", "raf_pending", "raf_kicked",
         "raf_age_ms",
     )
 
@@ -3523,16 +3523,19 @@ object SiteSeatScripts {
                 "return diag; }; " +
                 // 357 Gemini-only diag: button inventory
                 // (counts by state/label class/hidden chain),
-                // visibilityState code and one-shot rAF
-                // liveness. Snapshot reads the previous
-                // kick's pending/count, then kicks once
-                // (never recursive; 354 removed the loop).
+                // visibilityState code and page-level
+                // one-shot rAF liveness: kicked latch allows
+                // only the first schedule per page, even
+                // after its callback completes (357r B1;
+                // never recursive, 354 removed the loop).
+                // Snapshot reads the previous kick's
+                // pending/count/kicked before any kick.
                 "const wcGeminiBtnDiag = () => { try { " +
                 "const btns = Array.from(document.querySelectorAll('button')); " +
                 "const chain = (e, pred) => { var n = e; while (n) { if (pred(n)) return true; n = n.parentElement; } return false; }; " +
                 "const cnt = f => btns.filter(f).length; " +
                 "const label = e => (e.getAttribute && e.getAttribute('aria-label')) || ''; " +
-                "const raf = window.__wcRaf || {count: 0, pending: 0, last: 0}; " +
+                "const raf = window.__wcRaf || {count: 0, pending: 0, last: 0, kicked: 0}; " +
                 "const out = {btn_total: btns.length, " +
                 "role_btn_total: document.querySelectorAll('[role=\"button\"]').length, " +
                 "btn_enabled: cnt(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true'), " +
@@ -3549,9 +3552,9 @@ object SiteSeatScripts {
                 "visibility_state: document.visibilityState === 'visible' ? 1 : document.visibilityState === 'hidden' ? 2 : document.visibilityState === 'prerender' ? 3 : 0, " +
                 "doc_hidden: document.hidden ? 1 : 0, " +
                 "doc_focus: document.hasFocus && document.hasFocus() ? 1 : 0, " +
-                "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, " +
+                "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, raf_kicked: raf.kicked ? 1 : 0, " +
                 "raf_age_ms: raf.last ? Math.max(0, Math.round(Date.now() - raf.last)) : -1}; " +
-                "if (!raf.pending && typeof requestAnimationFrame === 'function') { raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } " +
+                "if (!raf.kicked && !raf.pending && typeof requestAnimationFrame === 'function') { raf.kicked = 1; raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } " +
                 "return out; } catch (e) { return {btn_total: -1}; } }; "
         } else {
             ""

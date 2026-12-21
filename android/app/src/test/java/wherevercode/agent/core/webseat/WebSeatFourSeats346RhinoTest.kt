@@ -783,6 +783,92 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun diag357rGeminiRafKickPageLevelOnce() {
+        // 357r B1: kicked latch is page-level. Consecutive
+        // wcGeminiBtnDiag calls schedule rAF only once, even
+        // after the callback completes; unavailable rAF is a
+        // no-op. Mirror iOS
+        // testDiag357rGeminiRafKickPageLevelOnce.
+        val send = SiteSeatScripts.scriptSet("gemini").send
+        fun body(rafJs: String) = """
+            $rafJs
+            var ce = el('div',
+              {'class': 'ql-editor',
+               'contenteditable': 'true'}, ['draft']);
+            var host = el('rich-textarea', {}, [ce]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            document.body = el('body', {}, [host, btn]);
+            """.trimIndent()
+
+        // Callback pending across calls, then completes:
+        // still no second schedule afterwards.
+        val pending = run(
+            body(
+                "var rafSchedules = 0; var rafCb = null;" +
+                    " var requestAnimationFrame =" +
+                    " function (cb) { rafSchedules++;" +
+                    " rafCb = cb; };"),
+            send,
+            "var __r2 = (" + send + ");" +
+                " var __mid = rafSchedules; rafCb();" +
+                " var __r3 = (" + send + ");" +
+                " JSON.stringify({r: __r, r2: __r2," +
+                " r3: __r3, midSchedules: __mid," +
+                " schedules: rafSchedules})",
+        )
+        assertEquals(1, pending.getInt("midSchedules"))
+        assertEquals(1, pending.getInt("schedules"))
+        val p1 = inner(pending)
+        assertEquals(0, p1.getInt("raf_kicked"))
+        assertEquals(0, p1.getInt("raf_pending"))
+        assertEquals(0, p1.getInt("raf_count"))
+        val p2 = JSONObject(pending.getString("r2"))
+        assertEquals(1, p2.getInt("raf_kicked"))
+        assertEquals(1, p2.getInt("raf_pending"))
+        assertEquals(0, p2.getInt("raf_count"))
+        val p3 = JSONObject(pending.getString("r3"))
+        assertEquals(1, p3.getInt("raf_kicked"))
+        assertEquals(0, p3.getInt("raf_pending"))
+        assertEquals(1, p3.getInt("raf_count"))
+        assertEquals(
+            1, WebSeatDiagPolicy.parseSendResult(
+                pending.getString("r3")).second["raf_kicked"])
+
+        // Callback completes synchronously on first call.
+        val done = run(
+            body(
+                "var rafSchedules = 0;" +
+                    " var requestAnimationFrame =" +
+                    " function (cb) { rafSchedules++; cb(); };"),
+            send,
+            "var __r2 = (" + send + ");" +
+                " JSON.stringify({r: __r, r2: __r2," +
+                " schedules: rafSchedules})",
+        )
+        assertEquals(1, done.getInt("schedules"))
+        val d2 = JSONObject(done.getString("r2"))
+        assertEquals(1, d2.getInt("raf_kicked"))
+        assertEquals(0, d2.getInt("raf_pending"))
+        assertEquals(1, d2.getInt("raf_count"))
+
+        // rAF unavailable: no throw, never kicked/pending.
+        val none = run(
+            body("var requestAnimationFrame = undefined;"),
+            send,
+            "var __r2 = (" + send + ");" +
+                " JSON.stringify({r: __r, r2: __r2})",
+        )
+        for (key in listOf("r", "r2")) {
+            val diag = JSONObject(none.getString(key))
+            assertEquals("clicked", diag.getString("r"))
+            assertEquals(0, diag.getInt("raf_kicked"))
+            assertEquals(0, diag.getInt("raf_pending"))
+            assertEquals(0, diag.getInt("raf_count"))
+        }
+    }
+
+    @Test
     fun geminiOnlyHiddenSendNeverForceClicked() {
         // 355r G1 negative: only hidden buttons exist ->
         // no-send-btn, never force-click a hidden button.

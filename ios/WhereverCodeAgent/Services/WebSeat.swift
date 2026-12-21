@@ -1456,7 +1456,7 @@ public enum WebSeatDiagPolicy {
         "btn_aria_hidden", "btn_inert",
         "btn_inline_hidden", "btn_computed_hidden",
         "btn_submit", "visibility_state", "doc_hidden",
-        "doc_focus", "raf_count", "raf_pending",
+        "doc_focus", "raf_count", "raf_pending", "raf_kicked",
         "raf_age_ms",
     ]
 
@@ -3013,14 +3013,16 @@ public enum SiteSeatScripts {
         // Gemini-only Quill lookup (351, mirror Android):
         // instance may hang on .ql-container/ancestor/subtree.
         // 357 Gemini-only diag (mirror Android): button
-        // inventory counts, visibilityState code, one-shot
-        // rAF liveness (snapshot then kick, never recursive).
+        // inventory counts, visibilityState code, page-level
+        // one-shot rAF liveness (kicked latch: only the
+        // first schedule per page, even after its callback
+        // completes; snapshot then kick, never recursive).
         let geminiBtnDiagJs = "const wcGeminiBtnDiag = () => { try { "
             + "const btns = Array.from(document.querySelectorAll('button')); "
             + "const chain = (e, pred) => { var n = e; while (n) { if (pred(n)) return true; n = n.parentElement; } return false; }; "
             + "const cnt = f => btns.filter(f).length; "
             + "const label = e => (e.getAttribute && e.getAttribute('aria-label')) || ''; "
-            + "const raf = window.__wcRaf || {count: 0, pending: 0, last: 0}; "
+            + "const raf = window.__wcRaf || {count: 0, pending: 0, last: 0, kicked: 0}; "
             + "const out = {btn_total: btns.length, "
             + "role_btn_total: document.querySelectorAll('[role=\"button\"]').length, "
             + "btn_enabled: cnt(e => !e.disabled && e.getAttribute('aria-disabled') !== 'true'), "
@@ -3037,9 +3039,9 @@ public enum SiteSeatScripts {
             + "visibility_state: document.visibilityState === 'visible' ? 1 : document.visibilityState === 'hidden' ? 2 : document.visibilityState === 'prerender' ? 3 : 0, "
             + "doc_hidden: document.hidden ? 1 : 0, "
             + "doc_focus: document.hasFocus && document.hasFocus() ? 1 : 0, "
-            + "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, "
+            + "raf_count: raf.count || 0, raf_pending: raf.pending ? 1 : 0, raf_kicked: raf.kicked ? 1 : 0, "
             + "raf_age_ms: raf.last ? Math.max(0, Math.round(Date.now() - raf.last)) : -1}; "
-            + "if (!raf.pending && typeof requestAnimationFrame === 'function') { raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } "
+            + "if (!raf.kicked && !raf.pending && typeof requestAnimationFrame === 'function') { raf.kicked = 1; raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } "
             + "return out; } catch (e) { return {btn_total: -1}; } }; "
         let geminiQuillJs = spec.gemini
             ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); const diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (!draft) return diag; const quill = wcFindQuill(ce); diag.quill_reachable_before = !!quill; if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { diag.set_text_called = true; try { quill.setText(draft + '\\n', 'user'); diag.set_text_ok = true; } catch (e) {} } diag.quill_reachable_after = !!wcFindQuill(ce); return diag; }; " + geminiBtnDiagJs
