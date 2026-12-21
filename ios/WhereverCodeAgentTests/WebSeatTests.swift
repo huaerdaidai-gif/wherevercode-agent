@@ -3256,6 +3256,309 @@ final class WebSeatTests: XCTestCase {
     }
 
     @MainActor
+    func testSharedFiveGoldenBehaviourMatchesBaseline358()
+        async throws {
+        // 358 返修阻断4：共享五家行为等价黄金夹具。
+        // 期望值取拆分前基线 main
+        // e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
+        // 在同一 DOM 夹具下执行五家 8 字段
+        // (probe/focusProbe/insert/send/sendEnter/
+        // confirm/extract/health) 的输出。删恒假死代码后
+        // 生成脚本不再逐字相同；唯一已知惰性差异是 insert
+        // 基线带 geminiDiag:null、现行共享模板省略该键
+        // (解析端缺省与 null 等价，仅 Gemini 读它)。
+        // iOS 基线 confirm 本就不带 rows 键，diag.rows
+        // 仍断言。真机 NOT_RUN。
+        struct Golden {
+            let msgsKnown: Bool
+            let users: Int
+            let diagRows: Int
+            let diagReplies: Int
+            let diagRowText: Int
+            let visibleLen: Int
+            let kids: Int
+            let rowTextLen: Int
+            let role: String
+            let level: String
+            let mainMd: Int
+            let body: String
+        }
+        let counterScript = """
+            <script>window.__clicks=0;window.__keys=[];
+            document.addEventListener('DOMContentLoaded',
+            function(){
+            document.getElementById('sendBtn')
+            .addEventListener('click',function(){
+            window.__clicks++;});
+            document.querySelector('[contenteditable="true"]')
+            .addEventListener('keydown',function(e){
+            window.__keys.push(e.type+':'+e.key);});});
+            </script>
+            """
+        func page(_ main: String, _ composer: String,
+                  _ sendLabel: String,
+                  _ stopLabel: String,
+                  sendClass: String = "") -> String {
+            "<html><head><title>fixture</title>"
+                + counterScript
+                + "</head><body><main>" + main + "</main>"
+                + composer
+                + "<button id=\"sendBtn\" class=\"" + sendClass
+                + "\" aria-label=\"" + sendLabel + "\"></button>"
+                + "<button aria-label=\"" + stopLabel
+                + "\"></button></body></html>"
+        }
+        let fixtures: [(String, String, Golden)] = [
+            ("grok",
+             page(
+                "<div class=\"message-bubble\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div class=\"ProseMirror\" "
+                    + "contenteditable=\"true\" style=\"width:300px;height:60px\"></div>",
+                "Submit", "Stop"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 1,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 1,
+                    body: "黄金回复358")),
+            ("muse",
+             page(
+                "<div data-message-author-role=\"user\">"
+                    + "<div class=\"markdown\">用户原话358</div></div>"
+                    + "<div data-message-author-role=\"assistant\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div contenteditable=\"true\" "
+                    + "aria-label=\"message input\" style=\"width:300px;height:60px\"></div>",
+                "Send", "Stop"),
+             Golden(msgsKnown: true, users: 1, diagRows: 1,
+                    diagReplies: 3, diagRowText: 2,
+                    visibleLen: 7, kids: 1, rowTextLen: 7,
+                    role: "assistant", level: "rows", mainMd: 2,
+                    body: "用户原话358黄金回复358")),
+            ("deepseek",
+             page(
+                "<div class=\"ds-markdown ds-markdown--block\">"
+                    + "黄金回复358</div>",
+                "<div id=\"chat-input\" "
+                    + "contenteditable=\"true\" style=\"width:300px;height:60px\"></div>",
+                "发送", "停止"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 0,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 0,
+                    body: "黄金回复358")),
+            ("qwen",
+             page(
+                "<div data-role=\"assistant\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div contenteditable=\"true\" "
+                    + "aria-label=\"千问输入\" style=\"width:300px;height:60px\"></div>",
+                "发送", "停止"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 1,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 1,
+                    body: "黄金回复358")),
+            ("kimi",
+             page(
+                "<div class=\"segment-content-box\">"
+                    + "<div class=\"markdown\">黄金回复358</div></div>",
+                "<div class=\"chat-input-editor\" "
+                    + "contenteditable=\"true\" style=\"width:300px;height:60px\"></div>",
+                "发送", "停止", sendClass: "send-button"),
+             Golden(msgsKnown: false, users: 0, diagRows: 0,
+                    diagReplies: 1, diagRowText: 1,
+                    visibleLen: -1, kids: -1, rowTextLen: -1,
+                    role: "", level: "replies", mainMd: 1,
+                    body: "黄金回复358")),
+        ]
+        func assertDiag(
+            _ provider: String, _ exp: Golden,
+            _ diag: [String: Any]?) {
+            XCTAssertEqual(diag?["composer"] as? Int, 1,
+                           provider + " diag.composer")
+            XCTAssertEqual(diag?["send"] as? Int, 1,
+                           provider + " diag.send")
+            XCTAssertEqual(diag?["send_disabled"] as? Bool,
+                           false, provider + " diag.send_disabled")
+            XCTAssertEqual(diag?["stop"] as? Int, 1,
+                           provider + " diag.stop")
+            XCTAssertEqual(diag?["users"] as? Int, exp.users,
+                           provider + " diag.users")
+            XCTAssertEqual(diag?["rows"] as? Int, exp.diagRows,
+                           provider + " diag.rows")
+            XCTAssertEqual(diag?["replies"] as? Int,
+                           exp.diagReplies,
+                           provider + " diag.replies")
+            XCTAssertEqual(diag?["rowText"] as? Int,
+                           exp.diagRowText,
+                           provider + " diag.rowText")
+            XCTAssertEqual(diag?["strict"] as? Bool, false,
+                           provider + " diag.strict")
+            XCTAssertEqual(diag?["fallback"] as? Bool, false,
+                           provider + " diag.fallback")
+            XCTAssertEqual(diag?["visibleLen"] as? Int,
+                           exp.visibleLen,
+                           provider + " diag.visibleLen")
+            XCTAssertEqual(diag?["kids"] as? Int, exp.kids,
+                           provider + " diag.kids")
+            XCTAssertEqual(diag?["rowTextLen"] as? Int,
+                           exp.rowTextLen,
+                           provider + " diag.rowTextLen")
+            XCTAssertEqual(diag?["role"] as? String, exp.role,
+                           provider + " diag.role")
+        }
+        let web = WKWebView(
+            frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        for (provider, html, exp) in fixtures {
+            let set = SiteSeatScripts.scriptSet(
+                providerId: provider)
+
+            try await load(html, into: web)
+            let probe = try await evalJSON(web, set.probe)
+            XCTAssertEqual(probe["composer"] as? Bool, true,
+                           provider + " probe.composer \(probe)")
+            XCTAssertEqual(probe["visComposer"] as? Bool, true,
+                           provider + " probe.visComposer")
+            XCTAssertEqual(probe["sendPresent"] as? Bool, true,
+                           provider + " probe.sendPresent")
+            XCTAssertEqual(probe["msgs"] as? Int, 1,
+                           provider + " probe.msgs")
+            XCTAssertEqual(probe["msgsKnown"] as? Bool,
+                           exp.msgsKnown,
+                           provider + " probe.msgsKnown")
+            XCTAssertEqual(probe["tok"] as? String, "",
+                           provider + " probe.tok")
+
+            try await load(html, into: web)
+            let focus = try await evalJSON(web, set.focusProbe)
+            XCTAssertEqual(focus["ok"] as? Bool, true,
+                           provider + " focus.ok \(focus)")
+
+            try await load(html, into: web)
+            let insert = try await evalJSON(
+                web, set.insert(question: "黄金问题358"))
+            XCTAssertEqual(insert["ok"] as? Bool, true,
+                           provider + " insert.ok \(insert)")
+            XCTAssertEqual(insert["exact"] as? Bool, true,
+                           provider + " insert.exact")
+            XCTAssertEqual(insert["editorOk"] as? Bool, true,
+                           provider + " insert.editorOk")
+            XCTAssertEqual(insert["sendReady"] as? Bool, true,
+                           provider + " insert.sendReady")
+            XCTAssertEqual(insert["typed"] as? Int, 7,
+                           provider + " insert.typed")
+            XCTAssertEqual(insert["composer_len"] as? Int, 7,
+                           provider + " insert.composer_len")
+            XCTAssertEqual(insert["send_disabled"] as? Bool,
+                           false, provider + " insert.send_disabled")
+            XCTAssertEqual(insert["quill_reachable"] as? Bool,
+                           false,
+                           provider + " insert.quill_reachable")
+            XCTAssertEqual(insert["quill_len"] as? Int, -1,
+                           provider + " insert.quill_len")
+            XCTAssertEqual(insert["actual"] as? Int, 7,
+                           provider + " insert.actual")
+            XCTAssertTrue(
+                insert["geminiDiag"] == nil
+                    || insert["geminiDiag"] is NSNull,
+                provider + " insert.geminiDiag absent-or-null")
+            assertDiag(provider, exp,
+                       insert["diag"] as? [String: Any])
+
+            try await load(html, into: web)
+            let send = try await evalJSON(
+                web,
+                "JSON.stringify({r: (" + set.send
+                    + "), clicks: window.__clicks})")
+            XCTAssertEqual(send["r"] as? String, "clicked",
+                           provider + " send \(send)")
+            XCTAssertEqual(send["clicks"] as? Int, 1,
+                           provider + " send.clicks")
+
+            try await load(html, into: web)
+            let enter = try await evalJSON(
+                web,
+                "JSON.stringify({r: (" + set.sendEnter
+                    + "), keys: window.__keys})")
+            XCTAssertEqual(enter["r"] as? String, "enter",
+                           provider + " sendEnter \(enter)")
+            XCTAssertEqual(enter["keys"] as? [String],
+                           ["keydown:Enter"],
+                           provider + " sendEnter.keys")
+
+            try await load(html, into: web)
+            let confirm = try await evalJSON(web, set.confirm)
+            XCTAssertEqual(confirm["blocks"] as? Int, 1,
+                           provider + " confirm.blocks \(confirm)")
+            XCTAssertEqual(confirm["users"] as? Int, exp.users,
+                           provider + " confirm.users")
+            XCTAssertNil(confirm["rows"],
+                         provider + " confirm.rows absent (iOS baseline)")
+            XCTAssertEqual(confirm["composerPresent"] as? Bool,
+                           true, provider + " confirm.composerPresent")
+            XCTAssertEqual(confirm["composerEmpty"] as? Bool,
+                           true, provider + " confirm.composerEmpty")
+            assertDiag(provider, exp,
+                       confirm["diag"] as? [String: Any])
+
+            try await load(html, into: web)
+            let extract = try await evalJSON(web, set.extract)
+            XCTAssertEqual(extract["stop"] as? Bool, true,
+                           provider + " extract.stop \(extract)")
+            XCTAssertEqual(extract["stopStrong"] as? Bool, true,
+                           provider + " extract.stopStrong")
+            XCTAssertEqual(extract["stopBtn"] as? Bool, true,
+                           provider + " extract.stopBtn")
+            XCTAssertEqual(extract["generatingSr"] as? Bool,
+                           false, provider + " extract.generatingSr")
+            XCTAssertEqual(extract["emptyPolls"] as? Int, 20,
+                           provider + " extract.emptyPolls")
+            XCTAssertEqual(extract["stallPolls"] as? Int,
+                           2147483647,
+                           provider + " extract.stallPolls")
+            XCTAssertEqual(extract["candidates"] as? [String],
+                           ["黄金回复358"],
+                           provider + " extract.candidates")
+            XCTAssertEqual(extract["users"] as? Int, exp.users,
+                           provider + " extract.users")
+            XCTAssertEqual(extract["rows"] as? Int, 1,
+                           provider + " extract.rows")
+            XCTAssertEqual(extract["level"] as? String,
+                           exp.level, provider + " extract.level")
+            let anchors = extract["anchors"] as? [String: Any]
+            XCTAssertEqual(anchors?["turns"] as? Int, 0,
+                           provider + " anchors.turns")
+            XCTAssertEqual(anchors?["dataTurn"] as? Int, 0,
+                           provider + " anchors.dataTurn")
+            XCTAssertEqual(anchors?["mainMd"] as? Int,
+                           exp.mainMd, provider + " anchors.mainMd")
+            XCTAssertEqual(anchors?["srOnly"] as? Int, 0,
+                           provider + " anchors.srOnly")
+            XCTAssertEqual(anchors?["srAsst"] as? Int, 0,
+                           provider + " anchors.srAsst")
+            XCTAssertEqual(anchors?["srUser"] as? Int, 0,
+                           provider + " anchors.srUser")
+            XCTAssertEqual(
+                (anchors?["segLens"] as? [Any])?.count, 0,
+                provider + " anchors.segLens")
+            assertDiag(provider, exp,
+                       extract["diag"] as? [String: Any])
+
+            try await load(html, into: web)
+            let health = try await evalJSON(web, set.health)
+            XCTAssertEqual(health["title"] as? String, "fixture",
+                           provider + " health.title \(health)")
+            XCTAssertEqual(health["vis"] as? String, "visible",
+                           provider + " health.vis")
+            XCTAssertEqual(health["eds"] as? Int, 1,
+                           provider + " health.eds")
+            XCTAssertEqual(health["body"] as? String, exp.body,
+                           provider + " health.body")
+        }
+    }
+
+    @MainActor
     private func loadedWebView(_ html: String) async throws -> WKWebView {
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         try await load(html, into: web)
@@ -4977,6 +5280,67 @@ final class WebSeat326Tests: XCTestCase {
             XCTAssertFalse(
                 shared.contains(token),
                 token + " in shared template source")
+        }
+    }
+
+    func testIndependentLegSpecFieldOwnership() throws {
+        // 358 返修阻断3：逐腿 Spec 只保留本家真正使用的字段。
+        // 直接读源码 Spec 段（声明到 jsList 前），断言其他腿
+        // 专属字段名不出现；本家标志字段必须仍在。
+        let services = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent(
+                "WhereverCodeAgent/Services")
+        func specSegment(_ fileName: String) throws -> String {
+            let text = try String(
+                contentsOf: services.appendingPathComponent(
+                    fileName),
+                encoding: .utf8)
+            let start = try XCTUnwrap(
+                text.range(of: "private struct Spec {"))
+            let end = try XCTUnwrap(text.range(
+                of: "private static func jsList",
+                range: start.lowerBound..<text.endIndex))
+            return String(
+                text[start.lowerBound..<end.lowerBound])
+        }
+        let legs: [(String, String, [String], String)] = [
+            ("gpt", "GptSeatScripts.swift",
+             ["gemini", "strictRowText", "sendAnySize",
+              "confirmAnyComposer", "sendBtnJs",
+              "confirmNormalizedEmpty", "rowVisibleFallback",
+              "netProbe"],
+             "riskCircuit"),
+            ("doubao", "DoubaoSeatScripts.swift",
+             ["gemini", "generatingSr", "sendBtnJs",
+              "rowVisibleFallback", "netProbe", "stallPolls",
+              "riskCircuit"],
+             "confirmNormalizedEmpty"),
+            ("gemini", "GeminiSeatScripts.swift",
+             ["strictRowText", "stopAnySize", "generatingSr",
+              "structureEmptyPolls", "confirmNormalizedEmpty",
+              "rowVisibleFallback", "netProbe", "stallPolls",
+              "riskCircuit"],
+             "sendBtnJs"),
+            ("claude", "ClaudeSeatScripts.swift",
+             ["gemini", "stopAnySize", "generatingSr",
+              "structureEmptyPolls", "sendAnySize",
+              "confirmAnyComposer", "sendBtnJs",
+              "confirmNormalizedEmpty", "netProbe",
+              "stallPolls", "riskCircuit"],
+             "rowVisibleFallback"),
+        ]
+        for (leg, fileName, forbidden, ownField) in legs {
+            let segment = try specSegment(fileName)
+            for field in forbidden {
+                XCTAssertFalse(
+                    segment.contains(field),
+                    leg + " Spec must not declare " + field)
+            }
+            XCTAssertTrue(
+                segment.contains(ownField),
+                leg + " Spec keeps own " + ownField)
         }
     }
 

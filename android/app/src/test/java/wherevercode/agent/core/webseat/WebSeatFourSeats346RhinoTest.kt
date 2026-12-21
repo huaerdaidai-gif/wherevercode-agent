@@ -2437,6 +2437,331 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(gpt.confirm, gpt.rawConfirmOrNull())
     }
 
+    @Test
+    fun sharedFiveGoldenBehaviourMatchesBaseline358() {
+        // 358 返修阻断4：共享五家行为等价黄金夹具。
+        // 期望值取拆分前基线 main
+        // e0aa11a3cbf5e522ae7dd1c45a2d47537262bc9d
+        // 在同一 DOM 夹具下执行五家 8 字段
+        // (probe/focusProbe/insert/send/sendEnter/
+        // confirm/extract/health) 的输出。删恒假死代码后
+        // 生成脚本不再逐字相同；唯一已知惰性差异是 insert
+        // 基线带 geminiDiag:null、现行共享模板省略该键
+        // (解析端缺省与 null 等价，仅 Gemini 读它)。
+        // 其余断言字段须与基线输出一致。真机 NOT_RUN。
+        val linkKids = """
+            function linkKids(e) {
+              e.nodeType = 1; e.childNodes = e.children;
+              e.children.forEach(function(c) {
+                if (c.tagName) linkKids(c); else c.nodeType = 3;
+              });
+            }
+            linkKids(document.body);
+            """.trimIndent()
+        val fixtures = mapOf(
+            "grok" to """
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var bubble = el('div',
+                  {'class': 'message-bubble'}, [reply]);
+                var main = el('main', {}, [bubble]);
+                var ce = el('div',
+                  {'class': 'ProseMirror',
+                   'contenteditable': 'true'}, []);
+                var sendBtn = el('button',
+                  {'aria-label': 'Submit'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': 'Stop'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "muse" to """
+                var userMd = el('div', {'class': 'markdown'},
+                  ['用户原话358']);
+                var userRow = el('div',
+                  {'data-message-author-role': 'user'}, [userMd]);
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var asstRow = el('div',
+                  {'data-message-author-role': 'assistant'},
+                  [reply]);
+                var main = el('main', {}, [userRow, asstRow]);
+                var ce = el('div',
+                  {'contenteditable': 'true',
+                   'aria-label': 'message input'}, []);
+                var sendBtn = el('button',
+                  {'aria-label': 'Send'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': 'Stop'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "deepseek" to """
+                var reply = el('div',
+                  {'class': 'ds-markdown ds-markdown--block'},
+                  ['黄金回复358']);
+                var main = el('main', {}, [reply]);
+                var ce = el('div',
+                  {'id': 'chat-input',
+                   'contenteditable': 'true'}, []);
+                var sendBtn = el('button',
+                  {'aria-label': '发送'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': '停止'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "qwen" to """
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var row = el('div', {'data-role': 'assistant'},
+                  [reply]);
+                var main = el('main', {}, [row]);
+                var ce = el('div',
+                  {'contenteditable': 'true',
+                   'aria-label': '千问输入'}, []);
+                var sendBtn = el('button',
+                  {'aria-label': '发送'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': '停止'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+            "kimi" to """
+                var reply = el('div', {'class': 'markdown'},
+                  ['黄金回复358']);
+                var seg = el('div',
+                  {'class': 'segment-content-box'}, [reply]);
+                var main = el('main', {}, [seg]);
+                var ce = el('div',
+                  {'class': 'chat-input-editor',
+                   'contenteditable': 'true'}, []);
+                var sendBtn = el('button',
+                  {'class': 'send-button',
+                   'aria-label': '发送'}, []);
+                var stopBtn = el('button',
+                  {'aria-label': '停止'}, []);
+                document.body = el('body', {},
+                  [main, ce, sendBtn, stopBtn]);
+                """.trimIndent(),
+        )
+        // provider -> msgsKnown, users, diagRows, diagReplies,
+        // diagRowText, visibleLen, kids, rowTextLen, role,
+        // level, mainMd, healthBody
+        val expected = mapOf(
+            "grok" to listOf(
+                false, 0, 0, 1, 1, -1, -1, -1, "",
+                "replies", 1, "黄金回复358"),
+            "muse" to listOf(
+                true, 1, 1, 2, 2, 7, 1, 7, "assistant",
+                "rows", 2, "用户原话358黄金回复358"),
+            "deepseek" to listOf(
+                false, 0, 0, 1, 0, -1, -1, -1, "",
+                "replies", 0, "黄金回复358"),
+            "qwen" to listOf(
+                false, 0, 0, 1, 1, -1, -1, -1, "",
+                "replies", 1, "黄金回复358"),
+            "kimi" to listOf(
+                false, 0, 0, 1, 1, -1, -1, -1, "",
+                "replies", 1, "黄金回复358"),
+        )
+        fun assertDiag(provider: String, diag: JSONObject) {
+            val exp = expected[provider]!!
+            assertEquals(provider + " diag.composer",
+                1, diag.getInt("composer"))
+            assertEquals(provider + " diag.send",
+                1, diag.getInt("send"))
+            assertFalse(provider + " diag.send_disabled",
+                diag.getBoolean("send_disabled"))
+            assertEquals(provider + " diag.stop",
+                1, diag.getInt("stop"))
+            assertEquals(provider + " diag.users",
+                exp[1], diag.getInt("users"))
+            assertEquals(provider + " diag.rows",
+                exp[2], diag.getInt("rows"))
+            assertEquals(provider + " diag.replies",
+                exp[3], diag.getInt("replies"))
+            assertEquals(provider + " diag.rowText",
+                exp[4], diag.getInt("rowText"))
+            assertFalse(provider + " diag.strict",
+                diag.getBoolean("strict"))
+            assertFalse(provider + " diag.fallback",
+                diag.getBoolean("fallback"))
+            assertEquals(provider + " diag.visibleLen",
+                exp[5], diag.getInt("visibleLen"))
+            assertEquals(provider + " diag.kids",
+                exp[6], diag.getInt("kids"))
+            assertEquals(provider + " diag.rowTextLen",
+                exp[7], diag.getInt("rowTextLen"))
+            assertEquals(provider + " diag.role",
+                exp[8], diag.getString("role"))
+        }
+        for ((provider, fixture) in fixtures) {
+            val body = fixture + "\n" + linkKids
+            val exp = expected[provider]!!
+            val set = SiteSeatScripts.scriptSet(provider)
+
+            val probe = inner(run(body, set.probe))
+            assertEquals(provider + " probe.href",
+                "https://example.com/chat/fixture",
+                probe.getString("href"))
+            assertEquals(provider + " probe.path",
+                "/chat/fixture", probe.getString("path"))
+            assertTrue(provider + " probe.composer",
+                probe.getBoolean("composer"))
+            assertTrue(provider + " probe.visComposer",
+                probe.getBoolean("visComposer"))
+            assertTrue(provider + " probe.sendPresent",
+                probe.getBoolean("sendPresent"))
+            assertEquals(provider + " probe.msgs",
+                1, probe.getInt("msgs"))
+            assertEquals(provider + " probe.msgsKnown",
+                exp[0], probe.getBoolean("msgsKnown"))
+            assertEquals(provider + " probe.tok",
+                "", probe.getString("tok"))
+            assertEquals(provider + " probe.iw",
+                400, probe.getInt("iw"))
+            assertEquals(provider + " probe.ih",
+                800, probe.getInt("ih"))
+
+            val focus = inner(run(body, set.focusProbe))
+            assertTrue(provider + " focus.ok",
+                focus.getBoolean("ok"))
+
+            val insert = inner(run(
+                body,
+                set.insertTemplate.replace(
+                    "__WC_QUESTION_JSON__", "\"黄金问题358\"")))
+            assertTrue(provider + " insert.ok",
+                insert.getBoolean("ok"))
+            assertTrue(provider + " insert.exact",
+                insert.getBoolean("exact"))
+            assertTrue(provider + " insert.editorOk",
+                insert.getBoolean("editorOk"))
+            assertTrue(provider + " insert.sendReady",
+                insert.getBoolean("sendReady"))
+            assertEquals(provider + " insert.typed",
+                7, insert.getInt("typed"))
+            assertEquals(provider + " insert.composer_len",
+                7, insert.getInt("composer_len"))
+            assertFalse(provider + " insert.send_disabled",
+                insert.getBoolean("send_disabled"))
+            assertFalse(provider + " insert.quill_reachable",
+                insert.getBoolean("quill_reachable"))
+            assertEquals(provider + " insert.quill_len",
+                -1, insert.getInt("quill_len"))
+            assertEquals(provider + " insert.actual",
+                7, insert.getInt("actual"))
+            assertTrue(
+                provider + " insert.geminiDiag absent-or-null",
+                !insert.has("geminiDiag") ||
+                    insert.isNull("geminiDiag"))
+            assertDiag(provider, insert.getJSONObject("diag"))
+
+            val send = run(
+                body, set.send,
+                "JSON.stringify({r: __r, " +
+                    "clicks: sendBtn.clicked || 0})")
+            assertEquals(provider + " send",
+                "clicked", send.getString("r"))
+            assertEquals(provider + " send.clicks",
+                1, send.getInt("clicks"))
+
+            val enter = run(
+                body, set.sendEnter,
+                "JSON.stringify({r: __r, events: " +
+                    "ce.events.map(function(e) { return " +
+                    "e.type + ':' + (e.key || ''); })})")
+            assertEquals(provider + " sendEnter",
+                "enter", enter.getString("r"))
+            assertEquals(provider + " sendEnter.events",
+                "keydown:Enter",
+                enter.getJSONArray("events").getString(0))
+            assertEquals(provider + " sendEnter.eventCount",
+                1, enter.getJSONArray("events").length())
+
+            val confirm = inner(run(body, set.confirm))
+            assertEquals(provider + " confirm.path",
+                "/chat/fixture", confirm.getString("path"))
+            assertEquals(provider + " confirm.blocks",
+                1, confirm.getInt("blocks"))
+            assertEquals(provider + " confirm.users",
+                exp[1], confirm.getInt("users"))
+            assertEquals(provider + " confirm.rows",
+                1, confirm.getInt("rows"))
+            assertTrue(provider + " confirm.composerPresent",
+                confirm.getBoolean("composerPresent"))
+            assertTrue(provider + " confirm.composerEmpty",
+                confirm.getBoolean("composerEmpty"))
+            assertDiag(provider, confirm.getJSONObject("diag"))
+
+            val extract = inner(run(body, set.extract))
+            assertTrue(provider + " extract.stop",
+                extract.getBoolean("stop"))
+            assertTrue(provider + " extract.stopStrong",
+                extract.getBoolean("stopStrong"))
+            assertTrue(provider + " extract.stopBtn",
+                extract.getBoolean("stopBtn"))
+            assertFalse(provider + " extract.generatingSr",
+                extract.getBoolean("generatingSr"))
+            assertEquals(provider + " extract.emptyPolls",
+                20, extract.getInt("emptyPolls"))
+            assertEquals(provider + " extract.stallPolls",
+                2147483647, extract.getInt("stallPolls"))
+            assertEquals(provider + " extract.candidates",
+                1, extract.getJSONArray("candidates").length())
+            assertEquals(provider + " extract.candidate0",
+                "黄金回复358",
+                extract.getJSONArray("candidates").getString(0))
+            assertEquals(provider + " extract.users",
+                exp[1], extract.getInt("users"))
+            assertEquals(provider + " extract.rows",
+                1, extract.getInt("rows"))
+            assertEquals(provider + " extract.level",
+                exp[9], extract.getString("level"))
+            val anchors = extract.getJSONObject("anchors")
+            assertEquals(provider + " anchors.turns",
+                0, anchors.getInt("turns"))
+            assertEquals(provider + " anchors.dataTurn",
+                0, anchors.getInt("dataTurn"))
+            assertEquals(provider + " anchors.mainMd",
+                exp[10], anchors.getInt("mainMd"))
+            assertEquals(provider + " anchors.srOnly",
+                0, anchors.getInt("srOnly"))
+            assertEquals(provider + " anchors.srAsst",
+                0, anchors.getInt("srAsst"))
+            assertEquals(provider + " anchors.srUser",
+                0, anchors.getInt("srUser"))
+            assertEquals(provider + " anchors.segLens",
+                0, anchors.getJSONArray("segLens").length())
+            assertDiag(provider, extract.getJSONObject("diag"))
+            assertEquals(provider + " extract.path",
+                "/chat/fixture", extract.getString("path"))
+            assertEquals(provider + " extract.href",
+                "https://example.com/chat/fixture",
+                extract.getString("href"))
+
+            val health = inner(run(body, set.health))
+            assertEquals(provider + " health.href",
+                "https://example.com/chat/fixture",
+                health.getString("href"))
+            assertEquals(provider + " health.title",
+                "fixture", health.getString("title"))
+            assertEquals(provider + " health.vis",
+                "visible", health.getString("vis"))
+            assertTrue(provider + " health.focus",
+                health.getBoolean("focus"))
+            assertEquals(provider + " health.iw",
+                400, health.getInt("iw"))
+            assertEquals(provider + " health.ih",
+                800, health.getInt("ih"))
+            assertEquals(provider + " health.eds",
+                1, health.getInt("eds"))
+            assertEquals(provider + " health.body",
+                exp[11], health.getString("body"))
+        }
+    }
+
     private companion object {
         // Minimal DOM: element tree + selector engine (tag,
         // .class, #id, [attr], [attr=v], [attr*=v], [attr^=v],

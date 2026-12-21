@@ -197,4 +197,89 @@ class WebSeatIndependentEnginesTest {
                 shared.contains(token))
         }
     }
+
+    @Test
+    fun independentLegSpecFieldOwnership() {
+        // 358 返修阻断3：逐腿 Spec 只保留本家真正使用的字段。
+        // 直接读源码 Spec 段（声明到 jsList 前），断言其他腿
+        // 专属字段名不出现；本家标志字段必须仍在。
+        fun readSource(fileName: String): String {
+            var dir: java.io.File? =
+                java.io.File(System.getProperty("user.dir"))
+            while (dir != null) {
+                val a = java.io.File(
+                    dir,
+                    "app/src/main/java/wherevercode/agent/" +
+                        "core/webseat/" + fileName)
+                val b = java.io.File(
+                    dir,
+                    "src/main/java/wherevercode/agent/" +
+                        "core/webseat/" + fileName)
+                if (a.isFile) return a.readText()
+                if (b.isFile) return b.readText()
+                dir = dir.parentFile
+            }
+            throw AssertionError(fileName + " source not found")
+        }
+        fun specSegment(text: String, from: Int = 0): String {
+            val start = text.indexOf(
+                "private data class Spec(", from)
+            val end = text.indexOf("private fun jsList", start)
+            assertTrue(start >= 0 && end > start)
+            return text.substring(start, end)
+        }
+        val webSeat = readSource("WebSeat.kt")
+        val claudeAt = webSeat.indexOf("object ClaudeSeatScripts")
+        assertTrue(claudeAt >= 0)
+        val legs = listOf(
+            Triple(
+                "gpt",
+                specSegment(readSource("GptSeatScripts.kt")),
+                listOf(
+                    "gemini", "strictRowText", "sendAnySize",
+                    "confirmAnyComposer", "sendBtnJs",
+                    "confirmNormalizedEmpty", "rowVisibleFallback",
+                    "netProbe")),
+            Triple(
+                "doubao",
+                specSegment(readSource("DoubaoSeatScripts.kt")),
+                listOf(
+                    "gemini", "generatingSr", "sendBtnJs",
+                    "rowVisibleFallback", "netProbe", "stallPolls",
+                    "riskCircuit")),
+            Triple(
+                "gemini",
+                specSegment(readSource("GeminiSeatScripts.kt")),
+                listOf(
+                    "strictRowText", "stopAnySize", "generatingSr",
+                    "structureEmptyPolls", "confirmNormalizedEmpty",
+                    "rowVisibleFallback", "netProbe", "stallPolls",
+                    "riskCircuit")),
+            Triple(
+                "claude",
+                specSegment(webSeat, claudeAt),
+                listOf(
+                    "gemini", "stopAnySize", "generatingSr",
+                    "structureEmptyPolls", "sendAnySize",
+                    "confirmAnyComposer", "sendBtnJs",
+                    "confirmNormalizedEmpty", "netProbe",
+                    "stallPolls", "riskCircuit")),
+        )
+        val ownField = mapOf(
+            "gpt" to "riskCircuit",
+            "doubao" to "confirmNormalizedEmpty",
+            "gemini" to "sendBtnJs",
+            "claude" to "rowVisibleFallback",
+        )
+        for ((leg, segment, forbidden) in legs) {
+            for (field in forbidden) {
+                assertFalse(
+                    leg + " Spec must not declare " + field,
+                    segment.contains(field))
+            }
+            assertTrue(
+                leg + " Spec keeps own " + ownField[leg],
+                segment.contains(ownField[leg]!!))
+        }
+    }
 }
