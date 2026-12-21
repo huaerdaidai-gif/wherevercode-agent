@@ -4783,4 +4783,183 @@ final class WebSeat326Tests: XCTestCase {
             .probe.contains("msgsKnown: false"))
     }
 
+
+    // MARK: 四腿独立引擎隔离（358，mirror Android
+    // WebSeatIndependentEnginesTest）
+
+    private func independentAllScripts(
+        _ set: WebSeatScriptSet) -> String {
+        [set.probe, set.focusProbe, set.insertTemplate,
+         set.send, set.sendEnter, set.confirm, set.extract,
+         set.health].joined(separator: "\n")
+    }
+
+    private func fourIndependentEngines()
+        -> [(String, WebSeatScriptSet)] {
+        [("gpt", GptSeatScripts.scriptSet()),
+         ("doubao", DoubaoSeatScripts.scriptSet()),
+         ("gemini", GeminiSeatScripts.scriptSet()),
+         ("claude", ClaudeSeatScripts.scriptSet())]
+    }
+
+    private func assertScriptSetsFieldEqual(
+        _ lhs: WebSeatScriptSet, _ rhs: WebSeatScriptSet,
+        _ label: String) {
+        XCTAssertEqual(lhs.probe, rhs.probe, label + " probe")
+        XCTAssertEqual(
+            lhs.focusProbe, rhs.focusProbe, label + " focusProbe")
+        XCTAssertEqual(
+            lhs.insertTemplate, rhs.insertTemplate,
+            label + " insertTemplate")
+        XCTAssertEqual(lhs.send, rhs.send, label + " send")
+        XCTAssertEqual(
+            lhs.sendEnter, rhs.sendEnter, label + " sendEnter")
+        XCTAssertEqual(lhs.confirm, rhs.confirm, label + " confirm")
+        XCTAssertEqual(lhs.extract, rhs.extract, label + " extract")
+        XCTAssertEqual(lhs.health, rhs.health, label + " health")
+    }
+
+    func testIndependentEnginesProduceDistinctScriptSets() {
+        let engines = fourIndependentEngines()
+        for i in engines.indices {
+            for j in engines.indices where j > i {
+                XCTAssertNotEqual(
+                    engines[i].1, engines[j].1,
+                    engines[i].0 + " vs " + engines[j].0)
+            }
+        }
+    }
+
+    func testIndependentEngineDispatchAndLibraryRouting() {
+        // 兼容入口 SiteSeatScripts.scriptSet(四家) 分发到
+        // 各自独立引擎，含 netProbeOverride 转发，逐字段相等。
+        assertScriptSetsFieldEqual(
+            GptSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "gpt"), "gpt dispatch")
+        assertScriptSetsFieldEqual(
+            DoubaoSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "doubao"),
+            "doubao dispatch")
+        assertScriptSetsFieldEqual(
+            GeminiSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "gemini"),
+            "gemini dispatch")
+        assertScriptSetsFieldEqual(
+            ClaudeSeatScripts.scriptSet(),
+            SiteSeatScripts.scriptSet(providerId: "claude"),
+            "claude dispatch")
+        assertScriptSetsFieldEqual(
+            GptSeatScripts.scriptSet(netProbeOverride: false),
+            SiteSeatScripts.scriptSet(
+                providerId: "gpt", netProbeOverride: false),
+            "gpt netProbeOverride")
+        assertScriptSetsFieldEqual(
+            DoubaoSeatScripts.scriptSet(netProbeOverride: true),
+            SiteSeatScripts.scriptSet(
+                providerId: "doubao", netProbeOverride: true),
+            "doubao netProbeOverride")
+        assertScriptSetsFieldEqual(
+            GeminiSeatScripts.scriptSet(netProbeOverride: false),
+            SiteSeatScripts.scriptSet(
+                providerId: "gemini", netProbeOverride: false),
+            "gemini netProbeOverride")
+        assertScriptSetsFieldEqual(
+            ClaudeSeatScripts.scriptSet(netProbeOverride: true),
+            SiteSeatScripts.scriptSet(
+                providerId: "claude", netProbeOverride: true),
+            "claude netProbeOverride")
+        // WebSeatScriptLibrary 三家直连独立引擎。
+        assertScriptSetsFieldEqual(
+            GptSeatScripts.scriptSet(),
+            WebSeatScriptLibrary.builtinSet(driverId: "gpt-web"),
+            "gpt library")
+        assertScriptSetsFieldEqual(
+            DoubaoSeatScripts.scriptSet(),
+            WebSeatScriptLibrary.builtinSet(driverId: "doubao-web"),
+            "doubao library")
+        assertScriptSetsFieldEqual(
+            GeminiSeatScripts.scriptSet(),
+            WebSeatScriptLibrary.builtinSet(driverId: "gemini-web"),
+            "gemini library")
+        // 未知 provider 仍回落 generic，不借四家判定。
+        assertScriptSetsFieldEqual(
+            WebSeatScriptLibrary.genericSet(),
+            SiteSeatScripts.scriptSet(providerId: "nope"),
+            "unknown generic")
+    }
+
+    func testIndependentEngineSignaturesStayInOwnEngine() {
+        let signatures: [(String, [String])] = [
+            ("gpt", ["data-message-author-role", "prompt-textarea"]),
+            ("doubao", ["receive_message", "message_text_content"]),
+            ("gemini", ["ql-editor", "model-response", "user-query",
+                        "rich-textarea"]),
+            ("claude", ["assistant-message", "standard-markdown"]),
+        ]
+        let scripts = Dictionary(uniqueKeysWithValues:
+            fourIndependentEngines().map {
+                ($0.0, independentAllScripts($0.1))
+            })
+        for (owner, sigs) in signatures {
+            for sig in sigs {
+                XCTAssertTrue(
+                    scripts[owner]?.contains(sig) == true,
+                    owner + " owns " + sig)
+                for (other, text) in scripts where other != owner {
+                    XCTAssertFalse(
+                        text.contains(sig),
+                        sig + " leaked into " + other)
+                }
+            }
+        }
+    }
+
+    func testSharedTemplateCarriesNoFourLegSignatures() {
+        // GPT 签名取 prompt-textarea / composer-submit-button：
+        // data-message-author-role 是 muse 自家 spec 也在用的
+        // DOM 约定，不算 GPT 独占签名，故不在此列。
+        let fourLegSignatures = [
+            "prompt-textarea", "composer-submit-button",
+            "receive_message", "message_text_content",
+            "ql-editor", "model-response", "user-query",
+            "rich-textarea",
+            "assistant-message", "standard-markdown",
+        ]
+        for provider in ["grok", "muse", "deepseek", "qwen", "kimi"] {
+            let set = SiteSeatScripts.scriptSet(providerId: provider)
+            let text = independentAllScripts(set)
+            for sig in fourLegSignatures {
+                XCTAssertFalse(
+                    text.contains(sig),
+                    sig + " leaked into shared " + provider)
+            }
+            // 共享五家仍是各自 spec，不是 generic 回落。
+            XCTAssertNotEqual(
+                set.probe,
+                WebSeatScriptLibrary.genericSet().probe,
+                provider + " not generic")
+        }
+    }
+
+    func testClaudeChannelAndDmScriptSetsCoexist() {
+        // 频道集（scriptSet）与 DM 组装集并存、互不等价：
+        // 频道判定走 candidates/level/sr 构建体，DM 走
+        // ClaudeSeatScripts 行流常量；拆分前后不变。
+        let channel = ClaudeSeatScripts.scriptSet()
+        let dm = WebSeatScriptLibrary.builtinSet(
+            driverId: "claude-web")
+        XCTAssertNotEqual(channel, dm)
+        XCTAssertTrue(channel.extract.contains("candidates"))
+        XCTAssertTrue(channel.extract.contains("assistant-message"))
+        XCTAssertTrue(channel.extract.contains("standard-markdown"))
+        XCTAssertEqual(dm.probe, ClaudeSeatScripts.probe)
+        XCTAssertEqual(dm.focusProbe, ClaudeSeatScripts.focusProbe)
+        XCTAssertEqual(
+            dm.insertTemplate, ClaudeSeatScripts.insertTemplate)
+        XCTAssertEqual(dm.send, ClaudeSeatScripts.send)
+        XCTAssertEqual(dm.sendEnter, ClaudeSeatScripts.sendByEnter)
+        XCTAssertEqual(dm.confirm, ClaudeSeatScripts.confirm)
+        XCTAssertEqual(dm.extract, ClaudeSeatScripts.extractLast)
+        XCTAssertEqual(dm.health, ClaudeSeatScripts.health)
+    }
 }

@@ -5,8 +5,10 @@
 // App 打开时席位在线、被 @ 即应声；App 关了席位休息，界面如实
 // 标明状态。方案定版见方案便签 №21（2026-11-28 Funk 定标）。
 //
-// 本文件：站点目录、席位记录与存储、触发闸（纯函数）、Claude 驱动
-// 的页面脚本与 WebView 会话。频道轮询与回帖在 WebSeatEngine.swift。
+// 本文件：站点目录、席位记录与存储、触发闸（纯函数）、共享五家
+// 站点脚本模板与 WebView 会话。GPT / 豆包 / Gemini / Claude 四腿
+// 独立引擎在各自文件（GptSeatScripts.swift 等）。频道轮询与回帖
+// 在 WebSeatEngine.swift。
 //
 // 触发纪律与 Mac 上的网页腿桥一致（Funk 2026-11-28 立规）：席位
 // 之间可以交流，但必须带 @——@ 相当于按门铃，谁按都算数；不带 @
@@ -1902,178 +1904,8 @@ public enum WebSeatNavToken {
     }
 }
 
-/// The claude.ai page contract, ported from the Mac claude-chat
-/// bridge's verified driver (ask_webclaude.js, v2.2): composer is
-/// `div[contenteditable="true"]`, message rows carry
-/// `data-testid="assistant-message"`, reply text lives in the
-/// `.standard-markdown` block of the NEW assistant row.
-public enum ClaudeSeatScripts {
-    /// Shared composer picker (346 screen-off, mirror of
-    /// Android wcClaudePick): drop aria-disabled/inert/
-    /// aria-hidden/display-none/visibility-hidden editors,
-    /// then score geometry (offset or rect) 4 + ProseMirror 2
-    /// + prompt/claude aria-label 1. A zero-size but usable
-    /// editor still wins over none (screen-off degraded).
-    // 357: rejection counts per reason (each editor
-    // counted under every reason that rejects it);
-    // usable semantics unchanged. Mirror Android.
-    private static let pickJS = """
-        const wcClaudePick = () => { const eds = Array.from(document.querySelectorAll('div[contenteditable="true"]')); \
-        const rej = {ariaDisabled: 0, inert: 0, ariaHidden: 0, hidden: 0, inlineDisplay: 0, inlineVisibility: 0, computedDisplay: 0, computedVisibility: 0}; \
-        const usable = eds.filter(e => { var bad = false; \
-        if (e.getAttribute('aria-disabled') === 'true') { rej.ariaDisabled++; bad = true; } \
-        var n = e; while (n) { if (n.hasAttribute && n.hasAttribute('inert')) { rej.inert++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.getAttribute && n.getAttribute('aria-hidden') === 'true') { rej.ariaHidden++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.hasAttribute && n.hasAttribute('hidden')) { rej.hidden++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.style && n.style.display === 'none') { rej.inlineDisplay++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { if (n.style && (n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) { rej.inlineVisibility++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { var cs1 = null; try { cs1 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} if (cs1 && cs1.display === 'none') { rej.computedDisplay++; bad = true; break; } n = n.parentElement; } \
-        n = e; while (n) { var cs2 = null; try { cs2 = window.getComputedStyle ? window.getComputedStyle(n) : null; } catch (err) {} if (cs2 && (cs2.visibility === 'hidden' || cs2.visibility === 'collapse')) { rej.computedVisibility++; bad = true; break; } n = n.parentElement; } \
-        return !bad; }); \
-        const score = e => (e.classList && e.classList.contains('ProseMirror') ? 2 : 0) \
-        + (/prompt|claude/i.test(e.getAttribute('aria-label') || '') ? 1 : 0); \
-        let best = null, bestScore = -1; usable.forEach(e => { const sc = score(e); if (sc > bestScore) { best = e; bestScore = sc; } }); \
-        return {ce: best, vis: usable.length, total: eds.length, usable: usable.length, rej: rej}; };
-        """
-
-    /// Page probe — same contract as Android: identity (href/path),
-    /// composer presence + visibility, message count, the navigation
-    /// stamp, and the page viewport size (a 0 viewport means the
-    /// hosting view has no real size; see WebSeatHostView).
-    public static let probe = """
-        (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; const vis = p.vis; \
-        const msgs = document.querySelectorAll('[data-testid="assistant-message"], [data-testid="user-message"]').length; \
-        const sendPresent = Array.from(document.querySelectorAll('button')).some(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        const wcShown = e => { if (!e) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; \
-        const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); \
-        const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); \
-        const limitRe = /hit your (usage )?limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; \
-        const limitPage = /[/](settings[/]usage|upgrade)([/]|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.textContent || e.innerText || '')); \
-        const composerEnabled = !!ce && ce.getAttribute('aria-disabled') !== 'true'; \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight, edsCount: p.total, usableCount: p.usable, rejAriaDisabled: p.rej.ariaDisabled, rejInert: p.rej.inert, rejAriaHidden: p.rej.ariaHidden, rejHidden: p.rej.hidden, rejInlineDisplay: p.rej.inlineDisplay, rejInlineVisibility: p.rej.inlineVisibility, rejComputedDisplay: p.rej.computedDisplay, rejComputedVisibility: p.rej.computedVisibility}); })()
-        """
-
-    public static let assistantCount = """
-        document.querySelectorAll('[data-testid="assistant-message"]').length
-        """
-
-    public static let userCount = """
-        document.querySelectorAll('[data-testid="user-message"]').length
-        """
-
-    /// Navigation stamp: evaluated on the OLD document before a
-    /// load; the new document does not carry it, so the probe can
-    /// tell "still looking at the old page" apart from "arrived".
-    public static func navToken(stamp: String) -> String {
-        WebSeatNavToken.script(stamp: stamp)
-    }
-
-    /// Capability probe: the composer must actually take focus,
-    /// otherwise typing later is guaranteed to fail — judge it
-    /// here, during verification, not after "sending".
-    public static let focusProbe = """
-        (() => { \(pickJS) const p = wcClaudePick(); const ce = p.ce; \
-        if (!ce) return JSON.stringify({ok: false, err: 'no-usable-ce', vis: p.vis, total: p.total, usable: p.usable, hasFocus: document.hasFocus()}); \
-        ce.focus(); \
-        const stuck = document.activeElement === ce || ce.contains(document.activeElement); \
-        return JSON.stringify({ok: stuck || !document.hasFocus(), stuck: stuck, hasFocus: document.hasFocus(), vis: p.vis, total: p.total, usable: p.usable}); })()
-        """
-
-    /// Send confirmation: path moved / user rows grew / composer
-    /// cleared — any one of the three means the question left.
-    public static let confirm = """
-        (() => { const ce = document.querySelector('div[contenteditable="true"]'); \
-        const txt = ce ? (ce.textContent || ce.innerText || '').trim() : ''; \
-        const users = document.querySelectorAll('[data-testid="user-message"]').length; \
-        return JSON.stringify({path: location.pathname, users: users, composerEmpty: txt.length === 0}); })()
-        """
-
-    /// Failure health dump: where the page is, its viewport, how
-    /// many editors it has, and the start of its visible text.
-    public static let health = """
-        (() => { try { return JSON.stringify({href: location.href, title: document.title, \
-        vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, \
-        eds: document.querySelectorAll('div[contenteditable="true"]').length, \
-        body: (document.body ? document.body.textContent : '').slice(0, 200)}); } \
-        catch (e) { return JSON.stringify({err: '' + e}); } })()
-        """
-
-    /// Type the question: pick the VISIBLE composer (the page can
-    /// hold several contenteditables), focus it and put the
-    /// selection at the end — without a selection insertText
-    /// returns false (the old iOS/Android code only focused, the
-    /// top fast-failure suspect). Fall back to a paste event
-    /// (ProseMirror handles it), then read the text back and
-    /// report honestly instead of pretending it landed.
-    /// The insert script as data: the question goes where
-    /// __WC_QUESTION_JSON__ sits (a JSON string literal). This is
-    /// the shape driver script packages override.
-    public static let insertTemplate = """
-        (() => { \(pickJS) const ce = wcClaudePick().ce; \
-        if (!ce) return JSON.stringify({ok: false, err: 'no-ce'}); \
-        ce.focus(); \
-        const sel = window.getSelection(); const range = document.createRange(); \
-        range.selectNodeContents(ce); range.collapse(false); \
-        sel.removeAllRanges(); sel.addRange(range); \
-        let ok = false; try { ok = document.execCommand('insertText', false, __WC_QUESTION_JSON__); } catch (e) { ok = false; } \
-        let got = (ce.textContent || ce.innerText || ''); \
-        if (!ok || got.trim().length === 0) { \
-        try { const dt = new DataTransfer(); dt.setData('text/plain', __WC_QUESTION_JSON__); \
-        ce.dispatchEvent(new ClipboardEvent('paste', {clipboardData: dt, bubbles: true, cancelable: true})); } catch (e) {} \
-        got = (ce.textContent || ce.innerText || ''); } \
-        const sendBtn = Array.from(document.querySelectorAll('button')).find(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); return JSON.stringify({ok: got.trim().length > 0, typed: got.length, composer_len: got.trim().length, send_disabled: !sendBtn || !!sendBtn.disabled}); })()
-        """
-
-    public static func insert(question: String) -> String {
-        insertTemplate.replacingOccurrences(
-            of: "__WC_QUESTION_JSON__", with: jsonStringLiteral(question))
-    }
-
-    public static let send = """
-        (() => { const b = Array.from(document.querySelectorAll('button'))\
-        .find(x => /发送消息|send message/i.test(x.getAttribute('aria-label') || '')); \
-        if (b && !b.disabled) { b.click(); return 'clicked'; } return 'no-send-btn'; })()
-        """
-
-    public static let sendByEnter = """
-        (() => { const ce = document.querySelector('div[contenteditable="true"]'); \
-        if (!ce) return 'no-ce'; ce.focus(); \
-        ce.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true})); \
-        return 'enter'; })()
-        """
-
-    /// Read the LAST assistant row: returns the row count and the
-    /// last row's body text. Locating the reply by index breaks
-    /// while a fresh-conversation navigation is still settling
-    /// (row counts flicker); the engine instead compares the last
-    /// row's text against a pre-send snapshot.
-    public static let extractLast = """
-        (() => { const stop = Array.from(document.querySelectorAll('button'))\
-        .some(x => /stop|停止/i.test(x.getAttribute('aria-label') || '')); \
-        const asst = document.querySelectorAll('[data-testid="assistant-message"]'); \
-        const users = document.querySelectorAll('[data-testid="user-message"]').length; \
-        const mdCount = document.querySelectorAll('[data-testid="assistant-message"] [class*="standard-markdown"], [data-testid="assistant-message"] .prose').length; \
-        let last = ''; let level = 'none'; \
-        if (asst.length > 0) { const row = asst[asst.length - 1]; \
-        const md = row.querySelector('[class*="standard-markdown"]') || row.querySelector('.prose'); \
-        last = ((md ? (md.textContent || md.innerText || '') : '') || '').trim(); if (last) level = 'markdown'; \
-        if (!last) { const parts = []; const walk = (node, skip) => { var kids = node.childNodes || []; for (var i = 0; i < kids.length; i++) { var c = kids[i]; if (c.nodeType === 3) { var t = (c.nodeValue || '').trim(); if (!skip && t) parts.push(t); continue; } if (c.nodeType !== 1) continue; var tag = (c.tagName || '').toLowerCase(); var cls = (typeof c.className === 'string') ? c.className : ''; var dt = c.getAttribute ? (c.getAttribute('data-testid') || '') : ''; var s2 = skip || tag === 'button' || tag === 'model-thoughts' || tag === 'script' || tag === 'style' || (c.getAttribute && (c.getAttribute('role') === 'button' || c.getAttribute('role') === 'toolbar' || c.getAttribute('aria-hidden') === 'true')) || (c.hasAttribute && c.hasAttribute('hidden')) || cls.indexOf('sr-only') >= 0 || cls.indexOf('visually-hidden') >= 0 || cls.indexOf('thinking') >= 0 || cls.indexOf('thought') >= 0 || cls.indexOf('tool-use') >= 0 || cls.indexOf('tool_use') >= 0 || dt.indexOf('thinking') >= 0 || dt.indexOf('thought') >= 0 || dt.indexOf('tool') >= 0 || (c.style && (c.style.display === 'none' || c.style.visibility === 'hidden' || c.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(c); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })()); walk(c, s2); } }; walk(row, false); \
-        last = parts.join('\\n').trim(); if (last) level = 'row-visible'; } } \
-        return JSON.stringify({stop: stop, count: asst.length, users: users, text: last, level: level, diag: {rows: asst.length, users: users, rowText: mdCount}, href: location.href}); })()
-        """
-
-    /// Logged-in heuristic on the /new page: a composer is present
-    /// and we were not bounced to a login URL.
-    public static func probeLooksLoggedIn(href: String, composer: Bool) -> Bool {
-        composer && !href.contains("/login") && !href.contains("auth")
-    }
-
-    private static func jsonStringLiteral(_ value: String) -> String {
-        let data = try! JSONSerialization.data(withJSONObject: [value], options: [])
-        let text = String(data: data, encoding: .utf8) ?? "[\"\"]"
-        return String(text.dropFirst().dropLast())
-    }
-}
+// ClaudeSeatScripts 已搬至 Services/ClaudeSeatScripts.swift
+// （独立引擎，同 module，引用处不变）。
 
 
 /// 352 Claude login three-state (mirror Android
@@ -2713,9 +2545,13 @@ public enum WebSeatDraftScripts {
     private static let clearTemplate = "(() => { const owned = __OWNED__; const norm = x => (x || '').replace(/\\r\\n?/g, '\\n').split('\\n').map(v => v.trim()).filter(v => v.length).join('\\n'); const pri = ['#prompt-textarea', 'rich-textarea .ql-editor', '.ql-editor[contenteditable=\"true\"]', 'div[contenteditable=\"true\"][aria-label*=\"prompt\" i]', 'textarea[data-testid=\"prompt-textarea\"]', '.ProseMirror[contenteditable=\"true\"]']; const eds = Array.from(document.querySelectorAll('textarea, input[type=\"text\"], [contenteditable=\"true\"], [contenteditable=\"\"]')); let ce = null; for (let pi = 0; pi < pri.length; pi++) { const el = document.querySelector(pri[pi]); if (el && !el.disabled && !el.readOnly) { ce = el; break; } } if (!ce) ce = eds.find(e => !e.disabled && !e.readOnly) || null; if (!ce) return JSON.stringify({cleared: false, reason: 'no-composer'}); const txt = () => norm(ce.value !== undefined && ce.tagName !== 'DIV' ? ce.value : (ce.textContent || ce.innerText || '')); const before = txt().length; if (!before) return JSON.stringify({cleared: false, reason: 'empty', before: 0, after: 0}); if (!owned || txt() !== norm(owned)) return JSON.stringify({cleared: false, reason: 'not-owned', before: before, after: before}); if (document.activeElement === ce) return JSON.stringify({cleared: false, reason: 'focused', before: before, after: before}); if (ce.tagName === 'TEXTAREA' || ce.tagName === 'INPUT') { const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ce), 'value').set; setter.call(ce, ''); ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); ce.dispatchEvent(new Event('change', {bubbles: true})); } else { ce.focus(); const sel = window.getSelection(); const range = document.createRange(); range.selectNodeContents(ce); sel.removeAllRanges(); sel.addRange(range); try { document.execCommand('delete', false, null); } catch (e) {} if (txt().length) { ce.innerHTML = ''; } ce.dispatchEvent(new InputEvent('input', {inputType: 'deleteContentBackward', bubbles: true})); if (ce.blur) ce.blur(); } const after = txt().length; return JSON.stringify({cleared: after === 0, reason: 'owned', before: before, after: after}); })()"
 }
 
-/// Provider-specific GPT/Gemini drivers (mirror of Android
-/// SiteSeatScripts). Every selector belongs to exactly one
-/// provider. Insert succeeds only when the WHOLE normalized
+/// 共享站点脚本模板：只剩 grok / muse / deepseek / qwen /
+/// kimi 五家共用。GPT / 豆包 / Gemini / Claude 四腿已各自
+/// 独立引擎（GptSeatScripts / DoubaoSeatScripts /
+/// GeminiSeatScripts / ClaudeSeatScripts），本对象的
+/// scriptSet 对四家只作兼容分发，不再持有四家 spec；
+/// 改四家判定去各自引擎，改这里只影响共享五家。
+/// Insert succeeds only when the WHOLE normalized
 /// composer text equals the question AND editor state agrees
 /// (send enabled; Gemini Quill not blank / Quill text matching).
 public enum SiteSeatScripts {
@@ -2777,45 +2613,6 @@ public enum SiteSeatScripts {
     }
 
     private static func spec(_ providerId: String) -> Spec? {
-        if providerId == "gpt" {
-            return Spec(
-                composer: ["#prompt-textarea", "[data-testid=\"prompt-textarea\"]", "div[contenteditable=\"true\"]#prompt-textarea", "form div[contenteditable=\"true\"]"],
-                send: ["button[data-testid=\"send-button\"]", "#composer-submit-button", "button[aria-label*=\"Send prompt\" i]", "button[aria-label*=\"Send\" i]", "button[aria-label*=\"发送\"]"],
-                stop: ["button[data-testid=\"stop-button\"]", "button[aria-label*=\"Stop generating\" i]", "button[aria-label*=\"停止生成\"]"],
-                // 327: .markdown preferred; row visible-text
-                // fallback when absent (see wcRowText).
-                replies: "[data-message-author-role=\"assistant\"] .markdown",
-                users: "[data-message-author-role=\"user\"]",
-                rows: "[data-message-author-role=\"assistant\"]",
-                countReliable: true,
-                gemini: false,
-                stopAnySize: true,
-                generatingSr: true,
-                structureEmptyPolls: 150,
-                netProbe: true,
-                stallPolls: 90,
-                riskCircuit: true)
-        }
-        // Claude channel spec (332, mirror of Android): same
-        // frozen extract contract as GPT (rows|replies|turn|
-        // main|sr|none + anchors counts). The dedicated Claude
-        // row flow (ClaudeSeatScripts, DM verified) is unchanged;
-        // this spec only gives the site flow Claude selectors +
-        // sr segmentation instead of the generic heuristic.
-        if providerId == "claude" {
-            return Spec(
-                composer: ["div[contenteditable=\"true\"]"],
-                send: ["button[aria-label*=\"发送消息\"]", "button[aria-label*=\"Send message\" i]"],
-                stop: ["button[aria-label*=\"Stop\" i]", "button[aria-label*=\"停止\"]"],
-                replies: "[data-testid=\"assistant-message\"] [class*=\"standard-markdown\"], [data-testid=\"assistant-message\"] .prose",
-                users: "[data-testid=\"user-message\"]",
-                rows: "[data-testid=\"assistant-message\"]",
-                rowText: "[class*=\"standard-markdown\"], .markdown, .prose",
-                strictRowText: true,
-                countReliable: true,
-                gemini: false,
-                rowVisibleFallback: true)
-        }
         if providerId == "grok" {
             return Spec(
                 composer: [".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[aria-label=\"Ask Grok anything\"]", "textarea[placeholder*=\"Ask\" i]"],
@@ -2834,34 +2631,6 @@ public enum SiteSeatScripts {
                 rows: "[data-message-author-role=\"assistant\"]",
                 countReliable: true,
                 gemini: false)
-        }
-        if providerId == "doubao" {
-            // f9143f50 + B3 (4bf3312d): known Doubao structure
-            // union_message > receive_message > message_content >
-            // message_text_content (flow-markdown-body). Strict
-            // rowText (muse1 mechanism): only message_text_content
-            // inside the receive row counts. No send_message
-            // users guess (no desensitised real-DOM evidence);
-            // users falls back to data-turn/SR counting only.
-            // replies/stop fallback selectors kept as-is.
-            return Spec(
-                composer: [".ProseMirror[contenteditable=\"true\"]", "div.ProseMirror", "textarea[placeholder*=\"发消息\"]", "div[contenteditable=\"true\"][aria-label*=\"发消息\"]"],
-                send: ["button.bg-dbx-fill-highlight", "button[aria-label*=\"发送\"]", "button[data-testid*=\"send\" i]"],
-                stop: ["button[aria-label*=\"停止生成\"]", "button[aria-label*=\"停止\"]", "[role=\"button\"][aria-label*=\"停止\"]", "button[data-testid*=\"stop\" i]"],
-                replies: "[data-testid=\"receive_message\"] [data-testid=\"message_text_content\"]",
-                rows: "[data-testid=\"receive_message\"]",
-                rowText: "[data-testid=\"message_text_content\"]",
-                strictRowText: true,
-                countReliable: true,
-                gemini: false,
-                // 355 (mirror Android): any-size stop,
-                // 75-poll structure verdict, normalized
-                // confirm emptiness.
-                stopAnySize: true,
-                structureEmptyPolls: 75,
-                sendAnySize: true,
-                confirmAnyComposer: true,
-                confirmNormalizedEmpty: true)
         }
         if providerId == "deepseek" {
             return Spec(
@@ -2887,30 +2656,6 @@ public enum SiteSeatScripts {
                 replies: ".segment-content-box .markdown, [class*=\"segment-assistant\" i] .markdown, [class*=\"assistant\" i] .markdown",
                 gemini: false)
         }
-        if providerId == "gemini" {
-            return Spec(
-            composer: ["rich-textarea .ql-editor", ".ql-editor[contenteditable=\"true\"]"],
-            send: ["button[aria-label=\"Send message\"]", "button[aria-label*=\"发送消息\"]", "button[aria-label*=\"发送\"]", "button.send-button", "button[data-test-id=\"send-button\"]"],
-            stop: ["button[aria-label*=\"Stop response\" i]", "button[aria-label*=\"停止生成\"]"],
-            replies: "model-response message-content, model-response .model-response-text, .model-response-text",
-            users: "user-query",
-            rows: "model-response",
-            rowText: "message-content, .model-response-text",
-            countReliable: true,
-                gemini: true,
-                sendAnySize: true,
-                confirmAnyComposer: true,
-                // 355r Gemini-owned send picker (G1/G2,
-                // mirror Android): ready excludes disabled,
-                // readOnly, aria-disabled, display:none,
-                // visibility:hidden, hidden and aria-hidden
-                // (element or ancestor); visible usable
-                // first, then any-size usable (zero-size
-                // non-hidden screen-off fallback kept); none
-                // usable returns null (never force-click).
-                sendBtnJs: "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };",
-                netProbe: true)
-        }
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
         return nil
@@ -2928,6 +2673,24 @@ public enum SiteSeatScripts {
         // 354 B4 test hook: probe-retirement shape.
         netProbeOverride: Bool? = nil
     ) -> WebSeatScriptSet {
+        // 四腿独立引擎兼容分发：判定在各自对象里，
+        // 共享模板下方只服务 grok/muse/deepseek/qwen/kimi。
+        switch providerId {
+        case "gpt":
+            return GptSeatScripts.scriptSet(
+                netProbeOverride: netProbeOverride)
+        case "doubao":
+            return DoubaoSeatScripts.scriptSet(
+                netProbeOverride: netProbeOverride)
+        case "gemini":
+            return GeminiSeatScripts.scriptSet(
+                netProbeOverride: netProbeOverride)
+        case "claude":
+            return ClaudeSeatScripts.scriptSet(
+                netProbeOverride: netProbeOverride)
+        default:
+            break
+        }
         guard var spec = spec(providerId) else {
             return WebSeatScriptLibrary.genericSet()
         }
@@ -3585,15 +3348,15 @@ public enum WebSeatScriptLibrary {
     public static func builtinSet(driverId: String) -> WebSeatScriptSet {
         switch driverId {
         case WebSeatDriverKind.gpt:
-            return SiteSeatScripts.scriptSet(providerId: "gpt")
+            return GptSeatScripts.scriptSet()
         case WebSeatDriverKind.gemini:
-            return SiteSeatScripts.scriptSet(providerId: "gemini")
+            return GeminiSeatScripts.scriptSet()
         case WebSeatDriverKind.grok:
             return SiteSeatScripts.scriptSet(providerId: "grok")
         case WebSeatDriverKind.muse:
             return SiteSeatScripts.scriptSet(providerId: "muse")
         case WebSeatDriverKind.doubao:
-            return SiteSeatScripts.scriptSet(providerId: "doubao")
+            return DoubaoSeatScripts.scriptSet()
         case WebSeatDriverKind.deepseek:
             return SiteSeatScripts.scriptSet(providerId: "deepseek")
         case WebSeatDriverKind.qwen:
