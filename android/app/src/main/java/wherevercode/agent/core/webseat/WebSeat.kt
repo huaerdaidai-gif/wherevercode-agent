@@ -3039,6 +3039,12 @@ object SiteSeatScripts {
         // Defaults keep every other seat's pick unchanged.
         val sendAnySize: Boolean = false,
         val confirmAnyComposer: Boolean = false,
+        // Provider-owned send picker override (355r): a
+        // Spec may carry its own wcSendBtn JS (selector
+        // list via __WC_SEND_SELS__); null keeps the shared
+        // pick unchanged. Provider logic lives in its own
+        // Spec entry, not in the shared script constructor.
+        val sendBtnJs: String? = null,
         // Claude-only: strict body missing/empty falls back to
         // row visible text excluding thinking/tool/button nodes.
         val rowVisibleFallback: Boolean = false,
@@ -3167,6 +3173,21 @@ object SiteSeatScripts {
             sendAnySize = true,
             confirmAnyComposer = true,
             netProbe = true,
+            // 355r Gemini-owned send picker (G1/G2): wcVis
+            // does not exclude aria-disabled or hidden
+            // states, so a visible aria-disabled/hidden send
+            // button shadowed the any-size fallback and the
+            // send click no-opped. This picker lives in the
+            // Gemini Spec only: ready excludes disabled,
+            // readOnly, aria-disabled, display:none,
+            // visibility:hidden, hidden and aria-hidden
+            // (element or ancestor); visible usable first,
+            // then any-size usable (zero-size non-hidden
+            // screen-off fallback kept); none usable returns
+            // null (never force-click).
+            sendBtnJs =
+                "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { var cs = window.getComputedStyle ? getComputedStyle(n) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; if (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden')) return false; n = n.parentElement; } } catch (e) {} return true; }; " +
+                "const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };",
         )
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -3188,20 +3209,12 @@ object SiteSeatScripts {
         } else {
             "const wcPick = sels => { for (let i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (let j = 0; j < els.length; j++) { if (wcVis(els[j])) return els[j]; } } return null; };"
         }
-        // 355 Gemini-only: wcVis does not exclude
-        // aria-disabled, so a visible aria-disabled send
-        // button shadowed the any-size fallback and the
-        // send click no-opped (send_ready=0, StreamGenerate
-        // delta 0). The Gemini picker skips disabled and
-        // aria-disabled in both passes: visible usable
-        // first, then any-size usable; none usable returns
-        // null (never force-click). Other sendAnySize seats
-        // keep the previous text below. Confirm criteria and
-        // resend gating are unchanged (355).
-        val wcSendBtnJs = if (spec.gemini) {
-            "const wcGeminiSendReady = el => !!el && !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true'; " +
-            "const wcSendBtn = () => { const sels = ${jsList(spec.send)}; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };"
-        } else if (spec.sendAnySize) {
+        // 355r: provider-owned picker override from the
+        // Spec entry wins; otherwise the shared pick below
+        // is unchanged for every seat.
+        val wcSendBtnJs = spec.sendBtnJs
+            ?.replace("__WC_SEND_SELS__", jsList(spec.send))
+            ?: if (spec.sendAnySize) {
             "const wcSendBtn = () => { const vis = wcPick(${jsList(spec.send)}); if (vis) return vis; const sels = ${jsList(spec.send)}; for (var i = 0; i < sels.length; i++) { const els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { const el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
         } else {
             "const wcSendBtn = () => wcPick(${jsList(spec.send)});"
