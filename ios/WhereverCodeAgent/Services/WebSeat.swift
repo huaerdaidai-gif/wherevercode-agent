@@ -2701,6 +2701,13 @@ public enum SiteSeatScripts {
         // zero-size while the screen is off.
         var sendAnySize: Bool = false
         var confirmAnyComposer: Bool = false
+        // Provider-owned send picker override (355r,
+        // mirror Android): a Spec may carry its own
+        // wcSendBtn JS (selector list via
+        // __WC_SEND_SELS__); nil keeps the shared pick
+        // unchanged. Provider logic lives in its own Spec
+        // entry, not in the shared script constructor.
+        var sendBtnJs: String? = nil
         var rowVisibleFallback: Bool = false
         // 354r opt-ins (mirror Android): net probe and
         // watchdog default OFF; GPT probe+watchdog,
@@ -2826,7 +2833,16 @@ public enum SiteSeatScripts {
                 gemini: true,
                 sendAnySize: true,
                 confirmAnyComposer: true,
-                netProbe: true)
+                netProbe: true,
+                // 355r Gemini-owned send picker (G1/G2,
+                // mirror Android): ready excludes disabled,
+                // readOnly, aria-disabled, display:none,
+                // visibility:hidden, hidden and aria-hidden
+                // (element or ancestor); visible usable
+                // first, then any-size usable (zero-size
+                // non-hidden screen-off fallback kept); none
+                // usable returns null (never force-click).
+                sendBtnJs: "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { var cs = window.getComputedStyle ? getComputedStyle(n) : null; if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; if (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden')) return false; n = n.parentElement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };")
         }
         // Unknown provider: never silently run another site's
         // selectors (this used to fall through to Gemini).
@@ -2851,19 +2867,16 @@ public enum SiteSeatScripts {
         if let netProbeOverride {
             spec.netProbe = netProbeOverride
         }
-        // 355 Gemini-only (mirror Android): wcVis does not
-        // exclude aria-disabled, so a visible aria-disabled
-        // send button shadowed the any-size fallback and
-        // the send click no-opped (send_ready=0). The
-        // Gemini picker skips disabled and aria-disabled
-        // in both passes: visible usable first, then
-        // any-size usable; none usable returns null (never
-        // force-click). Other seats keep previous lines.
-        let sendBtnLine = spec.gemini
-            ? "const wcGeminiSendReady = el => !!el && !el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true'; const wcSendBtn = () => { const sels = \(jsList(spec.send)); var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };"
-            : spec.sendAnySize
+        // 355r: provider-owned picker override from the
+        // Spec entry wins; otherwise the shared pick below
+        // is unchanged for every seat.
+        let sendBtnLine = spec.sendBtnJs?
+            .replacingOccurrences(
+                of: "__WC_SEND_SELS__",
+                with: jsList(spec.send))
+            ?? (spec.sendAnySize
             ? "const wcSendBtn = () => { const v = wcPick(\(jsList(spec.send))); if (v) return v; const sels = \(jsList(spec.send)); for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!el.disabled && !el.readOnly && el.getAttribute('aria-disabled') !== 'true') return el; } } return null; };"
-            : "const wcSendBtn = () => wcPick(\(jsList(spec.send)));"
+            : "const wcSendBtn = () => wcPick(\(jsList(spec.send)));")
         // 354r mirror Android: strong-stop grading GPT-only,
         // net probe GPT/Gemini only; other seats keep
         // pre-354 behaviour (behaviour-equivalent, not
