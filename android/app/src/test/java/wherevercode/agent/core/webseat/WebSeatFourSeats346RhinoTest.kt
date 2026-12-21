@@ -698,7 +698,7 @@ class WebSeatFourSeats346RhinoTest {
         assertEquals(0, enterOut.getInt("clicks"))
         assertEquals(0, enterOut.getInt("keys"))
         assertEquals("", enterOut.getString("ceText"))
-        // Banner gone but page-local latch fresh: engine
+        // Banner gone but page-local latch (10 min) fresh: engine
         // retries still refuse, never a blind send.
         val latchedOut = run(
             gptRiskBody(
