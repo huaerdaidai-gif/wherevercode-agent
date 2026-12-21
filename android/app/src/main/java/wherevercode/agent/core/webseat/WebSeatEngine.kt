@@ -741,8 +741,8 @@ class WebSeatSession(
         try {
             withContext(Dispatchers.Main) {
                 val view = existingWebView()
-                    ?: return@withContext
-                        mapOf("engine_id" to engineId)
+                    ?: return@withContext mapOf(
+                        "engine_id" to engineId)
                 host.geometryCounts(view) +
                     ("engine_id" to engineId)
             }
