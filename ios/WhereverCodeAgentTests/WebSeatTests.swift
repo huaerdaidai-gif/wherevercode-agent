@@ -3271,7 +3271,7 @@ final class WebSeatTests: XCTestCase {
         // 仍断言；health.vis 随宿主窗口可见性变化
         // (SPM hidden / 模拟器 visible)，只断言取值域；
         // muse diag.rowTextLen 为 WebKit innerText
-        // 长度 8。真机 NOT_RUN。
+        // 长度 8（Android Rhino 夹具为 7）。真机 NOT_RUN。
         struct Golden {
             let msgsKnown: Bool
             let users: Int

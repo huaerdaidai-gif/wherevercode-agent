@@ -2624,7 +2624,38 @@ class WebSeatFourSeats346RhinoTest {
                             "'form div[contenteditable=\"true\"]'), " +
                             "qMsg: !!document.querySelector(" +
                             "'div[contenteditable=\"true\"]" +
-                            "[aria-label*=\"message\" i]')})")
+                            "[aria-label*=\"message\" i]'), " +
+                            "chain: (function() { var out = []; " +
+                            "var n = ce; while (n) { out.push(" +
+                            "n.tagName + ':hidden=' + " +
+                            "(n.hasAttribute && n.hasAttribute('hidden')) + " +
+                            "':inert=' + (n.hasAttribute && " +
+                            "n.hasAttribute('inert')) + ':ariaHidden=' + " +
+                            "(n.getAttribute && n.getAttribute('aria-hidden')) + " +
+                            "':style=' + (n.style ? " +
+                            "(n.style.display + '/' + n.style.visibility) : " +
+                            "'none-obj') + ':computed=' + " +
+                            "(function() { try { var cs = " +
+                            "window.getComputedStyle(n); return cs ? " +
+                            "(cs.display + '/' + cs.visibility) : 'null'; " +
+                            "} catch (e) { return 'err:' + e; } })()); " +
+                            "n = n.parentElement; } return out; })(), " +
+                            "visReplica: (function() { var e = ce; " +
+                            "if (!e || e.disabled || e.readOnly) return false; " +
+                            "var n = e; while (n) { if ((n.hasAttribute && " +
+                            "(n.hasAttribute('hidden') || " +
+                            "n.hasAttribute('inert'))) || (n.getAttribute && " +
+                            "n.getAttribute('aria-hidden') === 'true') || " +
+                            "(n.style && (n.style.display === 'none' || " +
+                            "n.style.visibility === 'hidden' || " +
+                            "n.style.visibility === 'collapse')) || " +
+                            "(typeof window !== 'undefined' && " +
+                            "window.getComputedStyle && (function() { try { " +
+                            "var cs = window.getComputedStyle(n); return !!cs && " +
+                            "(cs.display === 'none' || cs.visibility === 'hidden' || " +
+                            "cs.visibility === 'collapse'); } catch (err) { " +
+                            "return false; } })())) return false; " +
+                            "n = n.parentElement; } return true; })()})")
                         .getString("r"),
                 probe.getBoolean("composer"))
             assertTrue(provider + " probe.visComposer",
