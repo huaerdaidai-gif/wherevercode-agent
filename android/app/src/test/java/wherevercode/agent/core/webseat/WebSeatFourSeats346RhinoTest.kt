@@ -1015,6 +1015,44 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun gptMultilineInsertExactFoldsNewlines() {
+        // 357 device: multiline ask lands as <p> per line,
+        // textContent concatenates with no newline (typed 965
+        // vs composer_len 962). exact must fold whitespace.
+        val q = "第一行审查\n第二行内容\n第三行结论"
+        val out = run(
+            """
+            var ce = el('div',
+              {'id': 'prompt-textarea',
+               'contenteditable': 'true'},
+              [el('p', {}, ['第一行审查']),
+               el('p', {}, ['第二行内容']),
+               el('p', {}, ['第三行结论'])]);
+            var btn = el('button',
+              {'data-testid': 'send-button'}, []);
+            document.body = el('body', {}, [ce, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gpt").insert(q),
+        )
+        val ins = inner(out)
+        assertTrue(ins.getBoolean("exact"))
+        assertTrue(ins.getBoolean("ok"))
+        // Negative: different non-whitespace text is not exact
+        // (insert fallbacks append, still not equal).
+        val bad = inner(run(
+            """
+            var ce = el('div',
+              {'class': 'ProseMirror',
+               'contenteditable': 'true'},
+              [el('p', {}, ['完全不同的草稿'])]);
+            document.body = el('body', {}, [ce]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("doubao").insert(q),
+        ))
+        assertFalse(bad.getBoolean("exact"))
+    }
+
+    @Test
     fun diagPolicyHrefClassLastProbeAndHeartbeat() {
         // hrefClass: every class, null probe is -1 (never the
         // previous snapshot's class).
