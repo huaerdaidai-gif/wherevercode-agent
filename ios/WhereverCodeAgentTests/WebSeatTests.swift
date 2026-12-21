@@ -1772,6 +1772,55 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(ins["risk"] as? Bool, false)
     }
 
+    /// 355 rework: banner visible but ancestor hides it
+    /// (display/visibility/hidden/aria-hidden): no circuit,
+    /// draft kept, normal send still clicks. Mirror Android.
+    @MainActor
+    func testGptHiddenAncestorBannerDoesNotTrip()
+        async throws {
+        let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
+        func page(wrap: String) -> String {
+            "<html><body>" + wrap
+                + "<div id='prompt-textarea' "
+                + "contenteditable='true' "
+                + "style='width:200px;height:40px'>"
+                + "用户草稿</div>"
+                + "<button data-testid='send-button' "
+                + "style='width:60px;height:32px'>Send</button>"
+                + "<script>window.__sent=0;"
+                + "document.querySelector('button')"
+                + ".addEventListener('click',"
+                + "()=>{window.__sent++;});</script>"
+                + "</body></html>"
+        }
+        let inner = "<div role='alert'>Unusual activity "
+            + "detected</div>"
+        let wraps = [
+            "<div style='display:none'>" + inner + "</div>",
+            "<div style='visibility:hidden'>" + inner
+                + "</div>",
+            "<div hidden>" + inner + "</div>",
+            "<div aria-hidden='true'>" + inner + "</div>",
+        ]
+        let web = try await loadedWebView(page(wrap: wraps[0]))
+        for wrap in wraps {
+            try await load(page(wrap: wrap), into: web)
+            let probe = try await evalJSON(web, gpt.probe)
+            XCTAssertEqual(probe["risk"] as? Bool, false,
+                           "\(probe)")
+            let raw = try await web.evaluateJavaScript(
+                gpt.send) as? String
+            XCTAssertEqual(raw, "clicked")
+            let num = try await web.evaluateJavaScript(
+                "window.__sent") as? Int
+            XCTAssertEqual(num, 1)
+            let draft = try await web.evaluateJavaScript(
+                "document.getElementById('prompt-textarea')"
+                + ".innerText.trim()") as? String
+            XCTAssertEqual(draft, "用户草稿")
+        }
+    }
+
     /// 355 negative: risk circuit must not leak to other
     /// seats; Grok still clicks with the same banner text.
     @MainActor

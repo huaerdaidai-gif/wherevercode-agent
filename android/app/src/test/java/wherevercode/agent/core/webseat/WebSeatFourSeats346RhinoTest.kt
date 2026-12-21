@@ -789,6 +789,49 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun gptHiddenAncestorBannerDoesNotTrip() {
+        // 355 rework: banner itself visible but an ancestor
+        // hides it (display/visibility/hidden/aria-hidden):
+        // no circuit, draft kept, normal send still clicks.
+        val wraps = listOf(
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', {}, [inner]); " +
+                "banner.__computed = {display: 'none', " +
+                "visibility: 'visible'};",
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', {}, [inner]); " +
+                "banner.__computed = {display: 'block', " +
+                "visibility: 'hidden'};",
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', {'hidden': ''}, [inner]);",
+            "var inner = el('div', {'role': 'alert'}, " +
+                "['Unusual activity detected']); " +
+                "var banner = el('div', " +
+                "{'aria-hidden': 'true'}, [inner]);",
+        )
+        for (wrap in wraps) {
+            val probe = inner(run(
+                gptRiskBody(wrap, "用户草稿"),
+                SiteSeatScripts.scriptSet("gpt").probe,
+            ))
+            assertFalse(probe.getBoolean("risk"))
+            val out = run(
+                gptRiskBody(wrap, "用户草稿"),
+                SiteSeatScripts.scriptSet("gpt").send,
+                "JSON.stringify({r: __r, " +
+                    "clicks: btn.clicked || 0, " +
+                    "ceText: ce.innerText})",
+            )
+            assertEquals("clicked", out.getString("r"))
+            assertEquals(1, out.getInt("clicks"))
+            assertEquals("用户草稿", out.getString("ceText"))
+        }
+    }
+
+    @Test
     fun riskCircuitDoesNotLeakToOtherSeats() {
         for (provider in listOf(
             "grok", "gemini", "doubao", "claude")) {
