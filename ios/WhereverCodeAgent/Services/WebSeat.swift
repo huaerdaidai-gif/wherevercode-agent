@@ -1918,8 +1918,10 @@ public enum ClaudeSeatScripts {
         const wcShown = e => { if (!e) return false; try { const cs = getComputedStyle(e); if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false; } catch (err) {} return (e.offsetWidth > 0 && e.offsetHeight > 0); }; \
         const loginForm = Array.from(document.querySelectorAll('input[type="password"]')).some(wcShown) || Array.from(document.querySelectorAll('input[type="email"]')).some(e => wcShown(e) && !!e.closest('form') && /log in|sign in|continue with/i.test((e.closest('form').innerText || '') + ' ' + (e.closest('form').action || ''))); \
         const challenge = Array.from(document.querySelectorAll('iframe[src*="challenges.cloudflare.com" i], iframe[src*="turnstile" i], iframe[src*="hcaptcha.com" i], iframe[src*="recaptcha" i]')).some(wcShown); \
+        const limitRe = /hit your (usage )?limit|usage limit|limit will reset|reached your [^.]{0,40}limit|out of (free )?messages|用量上限|额度已用完|已达[^。]{0,20}上限|使用上限/i; \
+        const limitPage = /\/(settings\/usage|upgrade)(\/|$)/.test(location.pathname || '') || Array.from(document.querySelectorAll('[role="alert"],[role="dialog"],[aria-live]')).some(e => wcShown(e) && limitRe.test(e.innerText || '')); \
         const composerEnabled = !!ce && ce.getAttribute('aria-disabled') !== 'true'; \
-        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
+        return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, anyComposer: p.total > 0, visComposer: vis > 0, composerEnabled: composerEnabled, loginForm: loginForm, challenge: challenge, limitPage: limitPage, readyState: document.readyState || '', sendPresent: sendPresent, msgs: msgs, msgsKnown: true, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()
         """
 
     public static let assistantCount = """
@@ -2065,6 +2067,10 @@ public enum ClaudeLoginPolicy {
         /// explicitly NOT a strong negative (mirror
         /// Android Reason.CHALLENGE_WITH_COMPOSER).
         case challengeWithComposer = 11
+        /// 355: visible usage-limit page/notice. Unknown,
+        /// never loggedOut and never a quota verdict
+        /// (mirror Android Reason.LIMIT_PAGE).
+        case limitPage = 12
     }
     public struct Verdict: Equatable, Sendable {
         public var state: State
@@ -2077,7 +2083,9 @@ public enum ClaudeLoginPolicy {
         href: String?, anyComposer: Bool,
         visibleComposer: Bool, loginForm: Bool,
         challenge: Bool, readyState: String,
-        innerWidth: Int, innerHeight: Int
+        innerWidth: Int, innerHeight: Int,
+        // 355 Claude-only opt-in (probe limitPage).
+        limitPage: Bool = false
     ) -> Verdict {
         guard let href else {
             return Verdict(state: .unknown, reason: .probeNull)
@@ -2094,6 +2102,23 @@ public enum ClaudeLoginPolicy {
         // challenge is loggedOut on both ends.
         if loginForm {
             return Verdict(state: .loggedOut, reason: .loginForm)
+        }
+        // 355: limit page beats composer visibility, but
+        // is not a logout and not a quota judgement:
+        // unknown, not strong negative, merge preserves
+        // the previous known state. Off-site limit text
+        // never counts; usage/upgrade path counts even
+        // if an older probe did not report limitPage.
+        let limitPath: Bool = {
+            guard let path = URLComponents(string: href)?.path
+            else { return false }
+            return path == "/settings/usage"
+                || path.hasPrefix("/settings/usage/")
+                || path == "/upgrade"
+                || path.hasPrefix("/upgrade/")
+        }()
+        if claudeSite && (limitPage || limitPath) {
+            return Verdict(state: .unknown, reason: .limitPage)
         }
         if claudeSite && visibleComposer {
             return Verdict(
@@ -3479,6 +3504,8 @@ public struct WebSeatProbe: Equatable {
     public var composerEnabled: Bool = false
     public var loginForm: Bool = false
     public var challenge: Bool = false
+    /// 355 Claude-only opt-in; defaults elsewhere.
+    public var limitPage: Bool = false
     public var readyState: String = ""
 }
 
@@ -3740,6 +3767,7 @@ public final class WebSeatSession {
             composerEnabled: dict["composerEnabled"] as? Bool ?? false,
             loginForm: dict["loginForm"] as? Bool ?? false,
             challenge: dict["challenge"] as? Bool ?? false,
+            limitPage: dict["limitPage"] as? Bool ?? false,
             readyState: dict["readyState"] as? String ?? "")
     }
 
@@ -3883,7 +3911,8 @@ public final class WebSeatSession {
                 challenge: st?.challenge == true,
                 readyState: st?.readyState ?? "",
                 innerWidth: st?.innerWidth ?? 0,
-                innerHeight: st?.innerHeight ?? 0)
+                innerHeight: st?.innerHeight ?? 0,
+                limitPage: st?.limitPage == true)
             lastLoginReasonCode = verdict.reason.rawValue
             loginStateTracker.record(
                 verdict, now: monotonicNow())
@@ -4133,7 +4162,8 @@ public final class WebSeatSession {
             loginForm: st.loginForm, challenge: st.challenge,
             readyState: st.readyState,
             innerWidth: st.innerWidth,
-            innerHeight: st.innerHeight)
+            innerHeight: st.innerHeight,
+            limitPage: st.limitPage)
         lastLoginReasonCode = verdict.reason.rawValue
         loginStateTracker.record(verdict, now: monotonicNow())
         switch verdict.state {
