@@ -476,6 +476,107 @@ class WebSeatFourSeats346RhinoTest {
     }
 
     @Test
+    fun geminiHiddenSendDecoysDoNotShadowFallback() {
+        // 355r G1: display:none / visibility:hidden /
+        // hidden / aria-hidden decoys (sized, so wcVis
+        // alone would pick them) must not shadow the
+        // usable zero-size non-hidden fallback.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            ce.offsetWidth = 0; ce.offsetHeight = 0;
+            var host = el('rich-textarea', {}, [ce]);
+            var quill = {text: '草稿问题\n',
+              getText: function () { return this.text; },
+              setText: function (t) { this.text = t; }};
+            ce.__quill = quill;
+            var dDisplay = el('button',
+              {'aria-label': 'Send message'}, []);
+            dDisplay.offsetWidth = 40;
+            dDisplay.offsetHeight = 40;
+            dDisplay.__computed =
+              {display: 'none', visibility: 'visible'};
+            var dVis = el('button',
+              {'aria-label': 'Send message'}, []);
+            dVis.offsetWidth = 40; dVis.offsetHeight = 40;
+            dVis.__computed =
+              {display: 'block', visibility: 'hidden'};
+            var dHidden = el('button',
+              {'aria-label': 'Send message', 'hidden': ''}, []);
+            dHidden.offsetWidth = 40;
+            dHidden.offsetHeight = 40;
+            var dAria = el('button',
+              {'aria-label': 'Send message',
+               'aria-hidden': 'true'}, []);
+            dAria.offsetWidth = 40; dAria.offsetHeight = 40;
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            btn.offsetWidth = 0; btn.offsetHeight = 0;
+            document.body = el('body', {},
+              [host, dDisplay, dVis, dHidden, dAria, btn]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks: btn.clicked || 0," +
+                " decoys: (dDisplay.clicked || 0) +" +
+                " (dVis.clicked || 0) +" +
+                " (dHidden.clicked || 0) +" +
+                " (dAria.clicked || 0)})",
+        )
+        assertEquals("clicked", inner(out).getString("r"))
+        assertEquals(1, out.getInt("clicks"))
+        assertEquals(0, out.getInt("decoys"))
+    }
+
+    @Test
+    fun geminiOnlyHiddenSendNeverForceClicked() {
+        // 355r G1 negative: only hidden buttons exist ->
+        // no-send-btn, never force-click a hidden button.
+        val out = run(
+            """
+            var ce = el('div',
+              {'class': 'ql-editor', 'contenteditable': 'true'},
+              ['草稿问题']);
+            var host = el('rich-textarea', {}, [ce]);
+            var dDisplay = el('button',
+              {'aria-label': 'Send message'}, []);
+            dDisplay.offsetWidth = 40;
+            dDisplay.offsetHeight = 40;
+            dDisplay.__computed =
+              {display: 'none', visibility: 'visible'};
+            var dHidden = el('button',
+              {'aria-label': 'Send message', 'hidden': ''}, []);
+            dHidden.offsetWidth = 40;
+            dHidden.offsetHeight = 40;
+            var dAria = el('button',
+              {'aria-label': 'Send message',
+               'aria-hidden': 'true'}, []);
+            dAria.offsetWidth = 40; dAria.offsetHeight = 40;
+            document.body = el('body', {},
+              [host, dDisplay, dHidden, dAria]);
+            """.trimIndent(),
+            SiteSeatScripts.scriptSet("gemini").send,
+            "JSON.stringify({r: __r, clicks:" +
+                " (dDisplay.clicked || 0) +" +
+                " (dHidden.clicked || 0) +" +
+                " (dAria.clicked || 0)})",
+        )
+        assertEquals("no-send-btn", inner(out).getString("r"))
+        assertEquals(0, out.getInt("clicks"))
+        // Non-leak (G2): picker stays in the Gemini Spec.
+        assertTrue(
+            SiteSeatScripts.scriptSet("gemini").send
+                .contains("wcGeminiSendReady"))
+        for (provider in
+            listOf("gpt", "claude", "doubao", "grok")) {
+            assertFalse(
+                SiteSeatScripts.scriptSet(provider).send
+                    .contains("wcGeminiSendReady"))
+        }
+    }
+
+    @Test
     fun geminiQuillOnHostSubtreeSiblingResyncs() {
         // 351: __quill hangs on a rich-textarea subtree node
         // that is neither ce nor its ancestor.
