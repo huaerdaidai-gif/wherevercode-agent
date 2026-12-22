@@ -1399,7 +1399,8 @@ class WebSeatSession(
             streamGenerate = obj.optJSONObject("net")
                 ?.optInt("streamGenerate", 0) ?: 0,
             anchorCounts = obj.optJSONObject("anchors")?.let { a ->
-                listOf("turns","dataTurn","mainMd","srOnly","srAsst","srUser","mainKids","articles","msgRows","recvRows","sendRows","modelRows","userRows","bodyKids").associateWith { k -> a.optInt(k, -1) }
+                listOf("turns","dataTurn","mainMd","srOnly","srAsst","srUser","mainKids","articles","recvRows","modelRows","userRows","bodyKids","probe362")
+                    .associateWith { a.optInt(it, -1) }
             } ?: emptyMap(),
         )
     }

@@ -119,7 +119,7 @@ public enum GeminiSeatScripts {
         const wcUserMark = (wcRowsSel ? '[data-message-author-' + 'role="user"], ' : '') + '[data-turn="user"], [data-role="user"], [data-testid="user' + '-message"], [class*="user' + '-message" i]'; \
         const wcAsstMark = (wcRowsSel ? '[data-message-author-' + 'role="assistant"], ' : '') + '[data-turn="assistant"], [data-role="assistant"], [data-testid="assistant' + '-message"]'; \
         const wcRole = el => { try { let n = el; while (n && n !== document.body) { if (n.matches && n.matches(wcUserMark)) return 'user'; if (wcUsersSel && n.matches && n.matches(wcUsersSel)) return 'user'; if (n.matches && n.matches(wcAsstMark)) return 'assistant'; if (wcRowsSel && n.matches && n.matches(wcRowsSel)) return 'assistant'; n = n.parentElement; } const turn = el.closest ? el.closest('[data-testid^="conversation-turn"], [data-turn]') : null; if (turn) { if (turn.querySelector(wcUserMark)) return 'user'; if (wcUsersSel && turn.querySelector(wcUsersSel)) return 'user'; if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(Gemini|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant'; } } catch (e) {} return ''; }; \
-        const wcSrAsst = /(Gemini|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; if ((p.style && (p.style.display === 'none' || p.style.visibility === 'hidden' || p.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(p); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) continue; let t = (n.nodeValue || '').trim(); if (/^(AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length), mainKids: (()=>{try{return document.querySelector('main')?document.querySelector('main').children.length:-1}catch(e){return -2}})(), articles: q('article'), modelRows: q('model-response,[class*=model-response]'), userRows: q('user-query,[class*=user-query]'), bodyKids: document.body?document.body.children.length:-1, probe362: 2}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); if (out.length) wcLevel = 'sr'; return out; }; \
+        const wcSrAsst = /(Gemini|assistant|\\bAI\\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; if ((p.style && (p.style.display === 'none' || p.style.visibility === 'hidden' || p.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(p); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) continue; let t = (n.nodeValue || '').trim(); if (/^(AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length), mainKids: q('main > *'), articles: q('article'), modelRows: q('model-response'), userRows: q('user-query'), bodyKids: q('body > *'), probe362: 2}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set(); const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } }; const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} }; if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } } grab(wcRepliesSel, !!wcRowsSel); if (out.length) { wcLevel = 'replies'; return out; } /* turn/main/sr levels stay reachable for no-rows providers, each still needs positive assistant evidence, zero candidates stays none. */ const turnSels = ['[data-turn="assistant"]', '[data-testid^="conversation-turn"]']; for (let ti = 0; ti < turnSels.length; ti++) { const sel = turnSels[ti]; try { document.querySelectorAll(sel).forEach(turn => { if (wcRole(turn) !== 'assistant') return; if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return; push(wcRowText(turn)); }); } catch (e) {} if (out.length) { wcLevel = 'turn'; return out; } } grab('main .markdown.prose, main .markdown', true); if (out.length) { wcLevel = 'main'; return out; } wcSrSegments().filter(x => x.role === 'assistant').forEach(x => push(x.text)); if (out.length) wcLevel = 'sr'; return out; }; \
         const wcUsers = () => { const n = wcUsersSel ? document.querySelectorAll(wcUsersSel).length : 0; if (n > 0) return n; const turns = new Set(); document.querySelectorAll('[data-turn="user"], [data-testid^="conversation-turn"]').forEach(t => { if (wcRole(t) === 'user') turns.add(t); }); if (turns.size > 0) return turns.size; return wcSrAnchors().filter(x => x.role === 'user').length; }; \
         const wcRows = () => { const n = wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; if (n > 0) return n; const sr = wcSrAnchors().filter(x => x.role === 'assistant').length; return sr > 0 ? sr : wcCands().length; }; \
         const wcShown = e => { if (!e) return false; var n = e; while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentElement; } return true; }; \
@@ -158,6 +158,233 @@ public enum GeminiSeatScripts {
             + "raf_age_ms: raf.last ? Math.max(0, Math.round(Date.now() - raf.last)) : -1}; "
             + "if (!raf.kicked && !raf.pending && typeof requestAnimationFrame === 'function') { raf.kicked = 1; raf.pending = 1; window.__wcRaf = raf; try { requestAnimationFrame(() => { raf.count = (raf.count || 0) + 1; raf.pending = 0; raf.last = Date.now(); }); } catch (e) { raf.pending = 0; } } "
             + "return out; } catch (e) { return {btn_total: -1}; } }; "
+        // 361 transfer latch (mirror Android, JS
+        // text identical both ends): arm at
+        // insert/send, MutationObserver + poll
+        // scans latch real transfer transitions;
+        // confirm maps strong evidence to
+        // userMatch/users. See JS header.
+        let geminiTransferJs = """
+        /* 361 Gemini transfer latch. 360 device: provider
+           truly received and replied, yet SEND tries=10,
+           CONFIRM users=0, composer residual, stream delta
+           0 -- the user row is not a user-query node at
+           poll time (plain main line, virtualised away, or
+           a transient the 300/500ms polls missed), so the
+           old confirm (user-query slice match only) could
+           never pass and escalation risked double-send.
+           Arm at insert (baseline before typing) and keep
+           the same latch at send (arm there if insert arm
+           was lost); a MutationObserver plus every send /
+           confirm / extract poll scan latch real transfer
+           transitions: new user-query or main prompt line
+           carrying this prompt (element identity or count
+           growth over the arm baseline, composer / model-
+           response / nav / header excluded), new
+           model-response, path change, composer emptied
+           after holding this draft. Flags latch only after
+           submit fired, so history loading during insert
+           cannot credit this ask. Strong evidence (mapped
+           to userMatch + users>beforeUsers in confirm,
+           the only consumer-confirmed shape): new prompt
+           line itself, or model growth / path change
+           combined with composer-emptied and prompt
+           positively present outside the composer (model
+           growth alone, composer-empty alone, path alone
+           and an old prompt line alone never confirm).
+           Matching folds all whitespace: multiline prompts
+           render as block elements whose textContent has
+           no newline between blocks (357), so the old
+           newline-sensitive match could miss them too.
+           Loop-body bindings are var: Rhino const in a
+           for body does not rebind per iteration. */
+        const wcGeminiFold = s => (s || '').split('').filter(ch => [8203, 8204, 8205, 65279, 160].indexOf(ch.charCodeAt(0)) < 0).join('').replace(/\\s+/g, '');
+        const wcGeminiKeyOf = s => wcGeminiFold(s).slice(0, 120);
+        const wcGeminiExcluded = el => { try { return !!(el.closest && el.closest('rich-textarea, .ql-editor, [contenteditable], textarea, input, nav, aside, header, footer, button, [role="button"], [role="toolbar"], script, style, model-thoughts, .sr-only, .visually-hidden, [hidden], [aria-hidden="true"]')); } catch (e) { return true; } };
+        const wcGeminiMainPromptEls = (key, promptLen) => {
+          const out = [];
+          if (!key) return out;
+          try {
+            const main = document.querySelector('main') || document.body;
+            if (!main || !main.querySelectorAll) return out;
+            const els = Array.from(main.querySelectorAll('*'));
+            const hits = [];
+            for (var i = 0; i < els.length; i++) {
+              var el = els[i];
+              var tag = (el.tagName || '').toLowerCase();
+              if (tag === 'user-query' || tag === 'model-response') continue;
+              if (el.closest && el.closest('user-query, model-response')) continue;
+              if (wcGeminiExcluded(el)) continue;
+              var t = wcGeminiFold(el.textContent || el.innerText || '');
+              if (!t || t.length < key.length) continue;
+              if (t.length > promptLen + 240) continue;
+              if (t.indexOf(key) < 0) continue;
+              hits.push({el: el, text: t});
+            }
+            for (var a = 0; a < hits.length; a++) {
+              var containsOther = false;
+              for (var b = 0; b < hits.length; b++) {
+                if (a !== b && hits[a].el.contains && hits[a].el.contains(hits[b].el)) { containsOther = true; break; }
+              }
+              if (!containsOther) out.push(hits[a]);
+            }
+          } catch (e) {}
+          return out;
+        };
+        const wcGeminiUserEls = key => { try { return Array.from(document.querySelectorAll('user-query')).map(el => ({el: el, text: wcGeminiFold(el.textContent || el.innerText || '')})).filter(x => !!key && x.text.indexOf(key) >= 0); } catch (e) { return []; } };
+        const wcGeminiModelEls = () => { try { return Array.from(document.querySelectorAll('model-response')); } catch (e) { return []; } };
+        const wcGeminiUserCount = () => { try { return document.querySelectorAll('user-query').length; } catch (e) { return 0; } };
+        const wcGeminiIsNewHit = (hit, base) => { for (var i = 0; i < base.length; i++) { if (base[i].el === hit.el) return base[i].text !== hit.text; } return true; };
+        const wcGeminiTransferStrong = latch => {
+          if (!latch || !latch.submitted) return 0;
+          if (latch.sawUser || latch.sawMain) return 1;
+          if (latch.sawModel && latch.sawEmpty && latch.promptPresent) return 1;
+          if (latch.sawModel && latch.sawEmpty && latch.sawPath) return 1;
+          if (latch.sawPath && latch.sawEmpty && latch.promptPresent) return 1;
+          if (latch.sawModel && latch.sawEmpty && wcGeminiUserCount() > latch.users0) return 1;
+          return 0;
+        };
+        const wcGeminiTransferScan = (latch, fromObserver) => {
+          if (!latch) return latch;
+          try {
+            const ce = wcComposer() || wcAnyComposer();
+            if (ce) {
+              const draft = wcGeminiFold(wcText(ce));
+              if (draft && draft.indexOf(latch.key) >= 0) latch.draftSeen = 1;
+              if (latch.submitted && latch.draftSeen && !draft) latch.sawEmpty = 1;
+            }
+            if (!latch.submitted) return latch;
+            if (typeof location !== 'undefined' && location.pathname && latch.path0 && location.pathname !== latch.path0) latch.sawPath = 1;
+            const users = wcGeminiUserEls(latch.key);
+            if (users.some(h => wcGeminiIsNewHit(h, latch.baseUsers))) latch.sawUser = 1;
+            if (wcGeminiUserCount() > latch.users0 && users.length > latch.baseUsers.length) latch.sawUser = 1;
+            const now = Date.now();
+            if (!fromObserver || now - latch.lastMainScan >= 250) {
+              latch.lastMainScan = now;
+              const main = wcGeminiMainPromptEls(latch.key, latch.promptLen);
+              latch.mainNow = main.length;
+              if (main.some(h => wcGeminiIsNewHit(h, latch.baseMain))) latch.sawMain = 1;
+              if (main.length > latch.main0) latch.sawMain = 1;
+              latch.promptPresent = (users.length > 0 || main.length > 0) ? 1 : 0;
+            } else if (users.length > 0) {
+              latch.promptPresent = 1;
+            }
+            const models = wcGeminiModelEls();
+            latch.rowsNow = models.length;
+            if (models.length > latch.rows0) latch.sawModel = 1;
+            if (models.some(el => latch.baseModels.indexOf(el) < 0)) latch.sawModel = 1;
+            if (wcGeminiTransferStrong(latch) && latch.observer) { try { latch.observer.disconnect(); } catch (e) {} latch.observer = null; }
+          } catch (e) {}
+          return latch;
+        };
+        const wcGeminiTransferAdded = (latch, n) => {
+          try {
+            const tag = (n.tagName || '').toLowerCase();
+            const checkUser = el => { const t = wcGeminiFold(el.textContent || el.innerText || ''); if (t.indexOf(latch.key) >= 0 && wcGeminiIsNewHit({el: el, text: t}, latch.baseUsers)) { latch.sawUser = 1; latch.promptPresent = 1; } };
+            if (tag === 'user-query') checkUser(n);
+            if (n.querySelectorAll) Array.from(n.querySelectorAll('user-query')).forEach(checkUser);
+            const models = tag === 'model-response' ? [n] : (n.querySelectorAll ? Array.from(n.querySelectorAll('model-response')) : []);
+            if (models.some(el => latch.baseModels.indexOf(el) < 0)) latch.sawModel = 1;
+            /* Main prompt transient: a detached bare p/span
+               leaf is indistinguishable from a composer
+               paragraph, so only a container root or a
+               descendant of the added root counts here;
+               a persisting line is caught by the state
+               scan regardless. */
+            const cand = (tag === 'p' || tag === 'span') ? [] : [n];
+            if (n.querySelectorAll) Array.from(n.querySelectorAll('*')).forEach(el => cand.push(el));
+            for (var i = 0; i < cand.length; i++) {
+              var el = cand[i];
+              var t2 = (el.tagName || '').toLowerCase();
+              if (t2 === 'user-query' || t2 === 'model-response') continue;
+              if (el.closest && el.closest('user-query, model-response')) continue;
+              if (wcGeminiExcluded(el)) continue;
+              if (el.classList && el.classList.contains('ql-editor')) continue;
+              var t = wcGeminiFold(el.textContent || el.innerText || '');
+              if (t && t.length >= latch.key.length && t.length <= latch.promptLen + 240 && t.indexOf(latch.key) >= 0 && wcGeminiIsNewHit({el: el, text: t}, latch.baseMain)) { latch.sawMain = 1; latch.promptPresent = 1; break; }
+            }
+          } catch (e) {}
+        };
+        const wcGeminiTransferObserve = latch => {
+          try {
+            if (typeof MutationObserver === 'undefined') return;
+            const root = document.body || document.documentElement;
+            if (!root) return;
+            const obs = new MutationObserver(records => {
+              try {
+                if (window.__wcGeminiTransfer !== latch) { obs.disconnect(); return; }
+                if (latch.submitted && records) {
+                  for (var i = 0; i < records.length; i++) {
+                    const added = records[i].addedNodes || [];
+                    for (var j = 0; j < added.length; j++) {
+                      const n = added[j];
+                      if (!n || (n.nodeType !== undefined && n.nodeType !== 1)) continue;
+                      wcGeminiTransferAdded(latch, n);
+                    }
+                  }
+                }
+                wcGeminiTransferScan(latch, true);
+              } catch (e) {}
+            });
+            obs.observe(root, {childList: true, subtree: true, characterData: true});
+            latch.observer = obs;
+          } catch (e) {}
+        };
+        const wcGeminiTransferArm = (prompt, from, submitted) => {
+          const key = wcGeminiKeyOf(prompt);
+          if (!key) return null;
+          const old = window.__wcGeminiTransfer || null;
+          if (old && old.key === key && from !== 'insert') {
+            if (submitted) old.submitted = 1;
+            try { const ce0 = wcComposer() || wcAnyComposer(); if (ce0 && wcGeminiFold(wcText(ce0)).indexOf(key) >= 0) old.draftSeen = 1; } catch (e) {}
+            return old;
+          }
+          if (old && old.observer) { try { old.observer.disconnect(); } catch (e) {} }
+          const promptLen = wcGeminiFold(prompt).length;
+          const baseMain = wcGeminiMainPromptEls(key, promptLen);
+          const latch = {key: key, promptLen: promptLen, at: Date.now(), from: from, submitted: submitted ? 1 : 0, path0: (typeof location !== 'undefined' && location.pathname) || '', users0: wcGeminiUserCount(), rows0: wcGeminiModelEls().length, baseUsers: wcGeminiUserEls(key), baseMain: baseMain, baseModels: wcGeminiModelEls(), main0: baseMain.length, mainNow: baseMain.length, rowsNow: 0, draftSeen: 0, promptPresent: 0, sawUser: 0, sawMain: 0, sawModel: 0, sawPath: 0, sawEmpty: 0, observer: null, lastMainScan: 0};
+          latch.rowsNow = latch.rows0;
+          try { const ce = wcComposer() || wcAnyComposer(); if (ce && wcGeminiFold(wcText(ce)).indexOf(key) >= 0) latch.draftSeen = 1; } catch (e) {}
+          window.__wcGeminiTransfer = latch;
+          wcGeminiTransferObserve(latch);
+          return latch;
+        };
+        const wcGeminiMainAfterPrompt = latch => {
+          try {
+            if (!latch || !latch.submitted) return '';
+            const main = document.querySelector('main') || document.body;
+            if (!main || !main.querySelectorAll) return '';
+            const promptEls = wcGeminiMainPromptEls(latch.key, latch.promptLen).filter(h => wcGeminiIsNewHit(h, latch.baseMain));
+            const userEls = wcGeminiUserEls(latch.key).filter(h => wcGeminiIsNewHit(h, latch.baseUsers));
+            const anchor = promptEls.length ? promptEls[promptEls.length - 1].el : (userEls.length ? userEls[userEls.length - 1].el : null);
+            if (!anchor) return '';
+            const els = Array.from(main.querySelectorAll('*'));
+            const ai = els.indexOf(anchor);
+            if (ai < 0) return '';
+            const lines = [];
+            const seen = [];
+            for (var i = ai + 1; i < els.length; i++) {
+              var el = els[i];
+              var tag = (el.tagName || '').toLowerCase();
+              if (tag === 'user-query') break;
+              if (el.closest && el.closest('user-query')) continue;
+              if (wcGeminiExcluded(el)) continue;
+              var kids = el.children ? Array.from(el.children) : [];
+              if (kids.some(k => wcGeminiFold(k.textContent || k.innerText || '').length > 0)) continue;
+              var t = wcNorm(el.textContent || el.innerText || '');
+              if (!t) continue;
+              var f = wcGeminiFold(t);
+              if (f.indexOf(latch.key) >= 0 && f.length <= latch.promptLen + 240) continue;
+              if (/can make mistakes/i.test(t)) continue;
+              if (seen.indexOf(t) >= 0) continue;
+              seen.push(t);
+              lines.push(t);
+              if (lines.join('\\n').length > 20000) break;
+            }
+            return lines.join('\\n').trim();
+          } catch (e) { return ''; }
+        };
+        """
         // 359 submit machine (mirror Android, JS
         // text identical both ends): button first,
         // else editor Enter, evidence-verified
@@ -260,6 +487,12 @@ public enum GeminiSeatScripts {
           if (wcGeminiUsers() > latch.users0) return 1;
           const s = wcGeminiStream();
           if (s >= 0 && latch.stream0 >= 0 && s > latch.stream0) return 1;
+          /* 361: transfer already latched (new prompt line /
+             model+empty combo) or composer emptied
+             transiently after holding this draft: evidence,
+             never escalate into a double-send. Stage
+             semantics unchanged. */
+          try { const t = window.__wcGeminiTransfer; if (t && t.key === wcGeminiKeyOf(latch.draft)) { wcGeminiTransferScan(t, false); if (wcGeminiTransferStrong(t) || t.sawEmpty) return 1; } } catch (e) {}
           if (wcGeminiGenerating()) return 1;
           return 0;
         };
@@ -345,6 +578,7 @@ public enum GeminiSeatScripts {
           if (wcGeminiGenerating()) return finish('no-send-btn');
           try { ce.focus(); } catch (e) {}
           Object.assign(diag, wcGeminiForceSync(ce, draft));
+          wcGeminiTransferArm(draft, 'send', 1);
           latch = {draft: draft, stage: 0, polls: 0, wait: 3, at: Date.now(), users0: wcGeminiUsers(), stream0: wcGeminiStream(), formTried: 0};
           if (mode === 'enter') {
             wcGeminiInputEvents(ce, host, draft, false);
@@ -370,7 +604,7 @@ public enum GeminiSeatScripts {
             of: "__WC_STOP_SELS__",
             with: jsList(spec.stop))
         let geminiQuillJs = spec.gemini
-            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); const diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (!draft) return diag; const quill = wcFindQuill(ce); diag.quill_reachable_before = !!quill; if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { diag.set_text_called = true; try { quill.setText(draft + '\\n', 'user'); diag.set_text_ok = true; } catch (e) {} } diag.quill_reachable_after = !!wcFindQuill(ce); return diag; }; " + geminiBtnDiagJs + geminiSubmitJs
+            ? "const wcFindQuill = ce => { try { var n = ce; while (n) { if (n.__quill) return n.__quill; n = n.parentElement; } var host = ce.closest ? ce.closest('rich-textarea') : null; if (host) { var all = host.querySelectorAll('*'); for (var i = 0; i < all.length; i++) if (all[i].__quill) return all[i].__quill; } } catch (e) {} return null; }; const wcGeminiResync = ce => { const draft = wcText(ce); const diag = {quill_reachable_before: false, quill_reachable_after: false, set_text_called: false, set_text_ok: false}; if (!draft) return diag; const quill = wcFindQuill(ce); diag.quill_reachable_before = !!quill; if (quill && typeof quill.setText === 'function' && (typeof quill.getText !== 'function' || wcNorm(quill.getText()) !== draft)) { diag.set_text_called = true; try { quill.setText(draft + '\\n', 'user'); diag.set_text_ok = true; } catch (e) {} } diag.quill_reachable_after = !!wcFindQuill(ce); return diag; }; " + geminiBtnDiagJs + geminiTransferJs + geminiSubmitJs
             : ""
         let geminiState = spec.gemini ? """
         const host = ce.closest('rich-textarea'); \
@@ -385,14 +619,30 @@ public enum GeminiSeatScripts {
         let confirmCe = spec.confirmAnyComposer
             ? "wcComposer() || wcAnyComposer()" : "wcComposer()"
         // 352 confirm evidence (mirror Android).
+        // 361: strong evidence is the old user-query
+        // slice match (whitespace-folded) or
+        // transfer-latch strong evidence; either maps
+        // userMatch=true and users raised to
+        // beforeUsers+1 when the raw count lags
+        // (user-query dead/virtualised), so the
+        // consumer shape userMatch && users>before
+        // stays consistent. Raw counts stay in diag.
         let geminiConfirmJs = spec.gemini
             ? "const wcStripZw = s => (s || '').replace(/[\\u200b\\u200c\\u200d\\ufeff\\u00a0]/g, ''); "
                 + "const wcEmptyNorm = !!ce && (ce.classList.contains('ql-blank') && wcStripZw(wcText(ce)).trim().length === 0); "
-                + "const wcPrompt = wcStripZw(wcNorm(__WC_QUESTION_JSON__)); "
+                + "const wcPromptRaw = __WC_QUESTION_JSON__; "
+                + "const wcKey = wcGeminiKeyOf(wcPromptRaw); "
+                + "var wcLatch = window.__wcGeminiTransfer || null; "
+                + "if (!wcLatch || wcLatch.key !== wcKey) wcLatch = wcGeminiTransferArm(wcPromptRaw, 'confirm', 1); else if (window.__wcGeminiSubmit) wcLatch.submitted = 1; "
+                + "wcGeminiTransferScan(wcLatch, false); "
                 + "const wcUserNodes = Array.from(document.querySelectorAll('user-query')); "
-                + "const wcUserMatch = wcPrompt.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcStripZw(wcNorm(n.textContent || n.innerText || '')).indexOf(wcPrompt.slice(0, 120)) >= 0); "
+                + "const wcSliceMatch = wcKey.length > 0 && wcUserNodes.slice(__WC_BEFORE_USERS__).some(n => wcGeminiFold(n.textContent || n.innerText || '').indexOf(wcKey) >= 0); "
+                + "const wcTransferStrong = wcGeminiTransferStrong(wcLatch); "
+                + "const wcStrong = wcSliceMatch || wcTransferStrong === 1; "
+                + "const wcUsersRaw = wcUsers(); "
+                + "const wcUsersOut = wcStrong && wcUsersRaw <= __WC_BEFORE_USERS__ ? __WC_BEFORE_USERS__ + 1 : wcUsersRaw; "
                 + "const wcGeneratingNow = \(jsList(spec.stop)).some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny)); "
-                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcUserMatch, generating: wcGeneratingNow, "
+                + "const wcGeminiConfirm = {composerEmpty: wcEmptyNorm, qlBlank: !!ce && ce.classList.contains('ql-blank'), composerLenNorm: ce ? wcStripZw(wcText(ce)).trim().length : -1, userMatch: wcStrong, users: wcUsersOut, generating: wcGeneratingNow, transferStrong: wcTransferStrong, sawUser: wcLatch ? wcLatch.sawUser : 0, sawMain: wcLatch ? wcLatch.sawMain : 0, sawModel: wcLatch ? wcLatch.sawModel : 0, sawPath: wcLatch ? wcLatch.sawPath : 0, sawEmpty: wcLatch ? wcLatch.sawEmpty : 0, "
                 // 354 B4: probe retired (netProbe off) must
                 // not ReferenceError on wcNet; zero fields keep
                 // confirm fail-closed (uncertain, no resend).
@@ -402,7 +652,7 @@ public enum GeminiSeatScripts {
             : "const wcGeminiConfirm = {}; "
         let confirmEmptyJs = "wcGeminiConfirm.composerEmpty"
         let confirmScript =
-            "(() => { \(pre) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()"
+            "(() => { \(pre) \(geminiTransferJs) const ce = \(confirmCe); \(geminiConfirmJs) return JSON.stringify(Object.assign({path: location.pathname, blocks: wcCands().length, users: wcUsers(), composerEmpty: \(confirmEmptyJs), composerPresent: !!ce, diag: wcDiag()}, wcGeminiConfirm)); })()"
         // Send/enter (359): submit machine above.
         // Button first, else editor Enter; later
         // send polls verify evidence and escalate
@@ -418,7 +668,7 @@ public enum GeminiSeatScripts {
             insertTemplate: """
             (() => { \(pre) \(geminiQuillJs) const ce = wcComposer(); \
             if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); \
-            const q = __WC_QUESTION_JSON__; window.__wcGeminiSubmit = null; ce.focus(); \
+            const q = __WC_QUESTION_JSON__; window.__wcGeminiSubmit = null; ce.focus(); wcGeminiTransferArm(q, 'insert', 0); \
             const wcFoldWs = t => wcNorm(t).replace(/\\s+/g, ''); \
             const exact = () => wcFoldWs(wcText(ce)) === wcFoldWs(q); \
             \(geminiInsert) \
@@ -440,7 +690,12 @@ public enum GeminiSeatScripts {
             send: sendScript,
             sendEnter: sendEnterScript,
             confirm: confirmScript,
-            extract: "(() => { \(pre) const wcCs = wcCands(); return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: 20, stallPolls: 2147483647, candidates: wcCs, rows: wcRows(), users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
+            // 361 extract (mirror Android): plain main
+            // lines after the new prompt line become a
+            // candidate when no model-response candidate
+            // exists; sawModel with lagging raw rows
+            // maps rows to baseline+1.
+            extract: "(() => { \(pre) \(geminiTransferJs) const wcCs = wcCands(); const wcLatchE = window.__wcGeminiTransfer || null; wcGeminiTransferScan(wcLatchE, false); const wcAfter = wcLatchE ? wcGeminiMainAfterPrompt(wcLatchE) : ''; var wcRowsOut = wcRows(); if (wcAfter && !wcCs.some(c => c && (c.indexOf(wcAfter) >= 0 || wcAfter.indexOf(c) >= 0))) { wcCs.push(wcAfter); if (wcLevel === 'none') wcLevel = 'main-after-prompt'; } if (wcLatchE && wcLatchE.sawModel && wcRowsOut <= wcLatchE.rows0) wcRowsOut = wcLatchE.rows0 + 1; return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: 20, stallPolls: 2147483647, candidates: wcCs, rows: wcRowsOut, users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.textContent : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
