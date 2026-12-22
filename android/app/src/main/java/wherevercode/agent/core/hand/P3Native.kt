@@ -585,7 +585,7 @@ object P3Native {
      */
     /**
      * Strict identity verdict for a raw /global/health response:
-     * HTTP 200 only, JSON content type when declared, body must be
+     * HTTP 200 only, a required application/json media type, body
      * exactly one JSON object (chunked framing decoded, declared
      * Content-Length honoured), `healthy` when present must be the
      * boolean true, and an instance id field when present must equal
@@ -621,9 +621,13 @@ object P3Native {
             headers[line.substring(0, colon).trim().lowercase()] =
                 line.substring(colon + 1).trim()
         }
-        val contentType = headers["content-type"]
-        if (contentType != null &&
-            !contentType.lowercase().contains("application/json")) {
+        // Content-Type is required and its media type (before any
+        // parameters) must be exactly application/json: a missing
+        // header or a disguised value such as
+        // "text/plain; note=application/json" never passes.
+        val mediaType = headers["content-type"]
+            ?.substringBefore(';')?.trim()?.lowercase()
+        if (mediaType != "application/json") {
             return false
         }
         if (headers["transfer-encoding"]?.lowercase()
@@ -662,27 +666,40 @@ object P3Native {
         return obj.opt("healthy") == true
     }
 
-    /** Decode HTTP chunked framing; null when malformed/truncated. */
+    /**
+     * Decode HTTP chunked framing; null when malformed/truncated.
+     * Chunk sizes count bytes, so framing is walked on the raw
+     * UTF-8 bytes end to end: advancing by decoded character
+     * length would misalign any chunk carrying multi-byte text.
+     */
     private fun decodeChunked(body: String): String? {
-        val out = StringBuilder()
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        val out = java.io.ByteArrayOutputStream()
         var pos = 0
-        while (pos < body.length) {
-            val eol = body.indexOf("\r\n", pos)
+        while (pos < bytes.size) {
+            var eol = -1
+            var i = pos
+            while (i + 1 < bytes.size) {
+                if (bytes[i] == '\r'.code.toByte() &&
+                    bytes[i + 1] == '\n'.code.toByte()) {
+                    eol = i
+                    break
+                }
+                i++
+            }
             if (eol < 0) return null
-            val size = body.substring(pos, eol).trim()
-                .substringBefore(';').toIntOrNull(16) ?: return null
-            if (size == 0) return out.toString()
+            val size = String(bytes, pos, eol - pos, Charsets.US_ASCII)
+                .trim().substringBefore(';').toIntOrNull(16)
+                ?: return null
+            if (size == 0) {
+                return String(out.toByteArray(), Charsets.UTF_8)
+            }
             val start = eol + 2
-            // Chunk size counts bytes; health bodies are ASCII JSON,
-            // and any multi-byte content is re-checked by the strict
-            // JSON parse on the decoded text.
-            val chunkBytes = body.substring(start)
-                .toByteArray(Charsets.UTF_8)
-            if (chunkBytes.size < size) return null
-            out.append(String(chunkBytes, 0, size, Charsets.UTF_8))
-            val after = start +
-                String(chunkBytes, 0, size, Charsets.UTF_8).length
-            if (!body.startsWith("\r\n", after)) return null
+            val after = start + size
+            if (after + 2 > bytes.size) return null
+            if (bytes[after] != '\r'.code.toByte() ||
+                bytes[after + 1] != '\n'.code.toByte()) return null
+            out.write(bytes, start, size)
             pos = after + 2
         }
         return null
