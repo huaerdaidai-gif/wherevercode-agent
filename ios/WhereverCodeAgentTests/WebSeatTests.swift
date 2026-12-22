@@ -4808,7 +4808,7 @@ final class WebSeat322Tests: XCTestCase {
         let expected: [String: String] = [
             "claude": "Claude", "gemini": "Gemini",
             "gpt": "ChatGPT", "grok": "Grok", "muse": "Muse",
-            "doubao": "豆包", "deepseek": "DeepSeek",
+            "doubao": "Doubao", "deepseek": "DeepSeek",
             "qwen": "千问", "kimi": "Kimi",
         ]
         XCTAssertEqual(

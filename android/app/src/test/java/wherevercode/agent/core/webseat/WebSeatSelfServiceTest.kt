@@ -558,7 +558,7 @@ class WebSeatSelfServiceTest {
         val expected = mapOf(
             "claude" to "Claude", "gemini" to "Gemini",
             "gpt" to "ChatGPT", "grok" to "Grok", "muse" to "Muse",
-            "doubao" to "豆包", "deepseek" to "DeepSeek",
+            "doubao" to "Doubao", "deepseek" to "DeepSeek",
             "qwen" to "千问", "kimi" to "Kimi",
         )
         assertEquals(expected.keys, WebSeatPresets.DEDICATED_PROVIDER_IDS)
