@@ -59,6 +59,9 @@ class WebSeatException(message: String) : Exception(message)
 interface WebSeatWebViewHost {
     fun createWebView(): WebView
 
+    /** 363: provider-aware creation (doubao/gemini screen-off fix). */
+    fun createWebView(providerId: String): WebView = createWebView()
+
     /** 把席位 WebView 挂到一个不可见但存活的容器里（前台保活）。 */
     fun attachBackground(webView: WebView)
 
@@ -203,7 +206,7 @@ class WebSeatSession(
     fun webViewOnMain(): WebView {
         webViewRef?.let { return it }
         // WebView 远程调试保持关闭（系统默认）：开着时 USB 连入可窥见席位登录页，发版不带。
-        val created = host.createWebView()
+        val created = host.createWebView(resolved.providerId)
         created.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -1399,7 +1402,7 @@ class WebSeatSession(
             streamGenerate = obj.optJSONObject("net")
                 ?.optInt("streamGenerate", 0) ?: 0,
             anchorCounts = obj.optJSONObject("anchors")?.let { a ->
-                listOf("turns","dataTurn","mainMd","srOnly","srAsst","srUser","mainKids","articles","recvRows","modelRows","userRows","bodyKids","probe362")
+                listOf("turns","dataTurn","mainMd","srOnly","srAsst","srUser","mainKids","articles","recvRows","modelRows","userRows","bodyKids","probe362","raf_count","raf_age_ms")
                     .associateWith { a.optInt(it, -1) }
             } ?: emptyMap(),
         )
@@ -1861,7 +1864,8 @@ class WebSeatSession(
                                 "reply_chars" to lastPick.length,
                                 "rows" to (snap?.rows ?: -1),
                                 "candidates" to (snap?.candidates?.size ?: -1),
-                            ),
+                            ) + (snap?.anchorCounts?.filterKeys { it.startsWith("raf_") }
+                                ?: emptyMap()),
                         )
                         return GenericAskOutcome(
                             text = lastPick, href = href,
