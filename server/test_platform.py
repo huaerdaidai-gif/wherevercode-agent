@@ -215,7 +215,7 @@ class TestAuthAndProtocol(ServerMixin, unittest.TestCase):
         status, body = self.client.rpc("initialize", {"protocolVersion": "2024-11-05"})
         self.assertEqual(status, 200)
         self.assertEqual(body["result"]["protocolVersion"], "2024-11-05")
-        self.assertEqual(body["result"]["serverInfo"]["name"], "WhereverCode-Platform")
+        self.assertEqual(body["result"]["serverInfo"]["name"], platform.SERVER_NAME)
         status, body = self.client.rpc("ping")
         self.assertEqual(status, 200)
         self.assertEqual(body["result"], {})
@@ -277,7 +277,7 @@ class TestAuthAndProtocol(ServerMixin, unittest.TestCase):
     def test_rate_limit(self):
         _, token = self.make_agent()
         last = None
-        for _ in range(61):
+        for _ in range(platform.RATE_PER_MINUTE + 1):
             status, is_error, text = self.client.tool_text(token, "list_my_tasks", {})
             last = (status, is_error, text)
         self.assertEqual(last[0], 429)

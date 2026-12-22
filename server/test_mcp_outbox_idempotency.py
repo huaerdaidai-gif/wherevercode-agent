@@ -121,7 +121,8 @@ class OutboxIdempotencyTests(unittest.TestCase):
         # existing github tests set).
         self._env_patch = mock.patch.dict(
             os.environ, {"V5_GITHUB_TOKEN": "fake-token-for-tests",
-                         "V5_GITHUB_WRITES_ENABLED": "1"})
+                         "V5_GITHUB_WRITES_ENABLED": "1",
+                         "V5_GITHUB_REPOS": "huaerdaidai-gif/wherevercode-v5-platform"})
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
         self._seed_agent("owner", ["owner"])
