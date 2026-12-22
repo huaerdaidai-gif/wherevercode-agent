@@ -26,8 +26,11 @@ on:
   schedule:
     - cron: "17 18 * * *" # simulator-capture nightly (UTC); other jobs skip schedule
 
+# Main runs must not share a pending slot: GitHub replaces the older pending
+# run in a concurrency group even when cancel-in-progress is false. Feature
+# branches retain the old supersede behavior to avoid wasting runner time.
 concurrency:
-  group: ios-${{ github.ref }}
+  group: ${{ github.ref == 'refs/heads/main' && format('ios-main-{0}', github.run_id) || format('ios-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
@@ -724,8 +727,9 @@ jobs:
             exit 0
           fi
           for res in "${{ needs.contract-checks.result }}" "${{ needs.spm-tests.result }}" "${{ needs.gate-run.result }}"; do
-            if [ "$res" = "cancelled" ]; then
-              echo "::error::iOS Gate: upstream job was cancelled (contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}); run cancelled, not a test failure"
+            # Both cancellation and skipping are fail-closed: neither is test evidence.
+            if [ "$res" = "cancelled" ] || [ "$res" = "skipped" ]; then
+              echo "::error::iOS Gate: upstream job did not complete ($res); contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}"
               exit 1
             fi
             if [ "$res" != "success" ]; then
@@ -737,7 +741,9 @@ jobs:
 
   package-ipa:
     name: iOS Package Unsigned IPA (build)
-    needs: [changes] # B1: build in parallel with gate; upload-ipa waits for gate
+    # Keep packaging independent of path detection. On main/tags this job must
+    # run whenever the workflow is eligible; upload-ipa still waits for Gate.
+    # B1: build in parallel with gate; upload-ipa waits for gate
     # 354 B1: never package/upload an IPA from an unmerged
     # branch, workflow_dispatch included; main/tags only.
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
@@ -840,7 +846,8 @@ jobs:
   upload-ipa:
     name: iOS Upload Unsigned IPA (after gate)
     needs: [gate, package-ipa]
-    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+    # Do not let a skipped/cancelled upstream accidentally look uploadable.
+    if: ${{ always() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && needs.gate.result == 'success' && needs.package-ipa.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
