@@ -80,6 +80,9 @@ class Store(Protocol):
     def set_pending_state(self, key: str, state: str) -> None: ...
     def drop_pending(self, key: str) -> None: ...
     def list_pending(self) -> list: ...
+    def once_claimed(self, key) -> bool: ...
+    def claim_once_with_pending(self, once_key, now, key, payload, state) -> bool: ...
+    def drop_pending_and_release(self, key, once_key) -> None: ...
     def audit(self, event: dict) -> None: ...
 
 
@@ -128,6 +131,18 @@ class MemoryStore:
         with self._lock:
             return [dict(v) for v in self._pending.values()]
 
+    def once_claimed(self, key) -> bool: ...
+    def once_claimed(self,key):
+        with self._lock: return key in self._once
+    def claim_once_with_pending(self, once_key, now, key, payload, state):
+        with self._lock:
+            if once_key in self._once: return False
+            self._once.add(once_key)
+            self._pending[key]={"key":key,"payload":dict(payload),"state":state}
+            return True
+    def drop_pending_and_release(self, key, once_key):
+        with self._lock:
+            self._pending.pop(key,None); self._once.discard(once_key)
     def audit(self, event):
         with self._lock:
             self.events.append(dict(event))
@@ -202,6 +217,19 @@ class SqliteStore:
             return [{"key": k, "payload": json.loads(pl), "state": st}
                     for k, pl, st in rows]
 
+    def once_claimed(self, key) -> bool: ...
+    def once_claimed(self,key):
+        with self._lock: return self._db.execute('SELECT 1 FROM watchdog_once WHERE key=?',(key,)).fetchone() is not None
+    def claim_once_with_pending(self, once_key, now, key, payload, state):
+        with self._lock, self._db:
+            cur=self._db.execute("INSERT OR IGNORE INTO watchdog_once(key,claimed_at) VALUES(?,?)",(once_key,now))
+            if cur.rowcount!=1: return False
+            self._db.execute("INSERT INTO watchdog_pending(key,payload,state) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,state=excluded.state",(key,json.dumps(payload,ensure_ascii=False),state))
+            return True
+    def drop_pending_and_release(self, key, once_key):
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM watchdog_pending WHERE key=?",(key,))
+            if once_key: self._db.execute("DELETE FROM watchdog_once WHERE key=?",(once_key,))
     def audit(self, event):
         with self._lock, self._db:
             self._db.execute(
@@ -268,17 +296,22 @@ class TaskWatchdog:
         for row in self.store.list_pending():
             payload, key, state = row["payload"], row["key"], row["state"]
             snap = by_id.get(payload.get("task_id"))
+            if snap is None:
+                self.store.drop_pending(key)
+                self.store.audit({**payload,"result":"pending_orphan_dropped"})
+                continue
             if state == "intent":
                 proven = snap is not None and payload.get("new_seat") in (
                     snap.assignee, snap.claimed_by)
                 if not proven:
                     if snap is not None:
-                        self.store.drop_pending(key)
+                        self.store.drop_pending_and_release(key,payload.get("_once_key"))
                         self.store.audit({**payload,
                                           "result": "pending_intent_dropped"})
                     continue
                 self.store.set_pending_state(key, "ready")
-            action = WatchdogAction(**{**payload, "delivered": False,
+            clean={k:v for k,v in payload.items() if not k.startswith("_")}
+            action = WatchdogAction(**{**clean, "delivered": False,
                                        "conflict": False})
             try:
                 self.notifier(action)
@@ -354,7 +387,7 @@ class TaskWatchdog:
         # a restart, even though reassign bumped the version) cannot
         # churn the seat again; they fall back to nudging the assignee.
         once_key = f"watchdog:reassign_once:{task.task_id}:r{task.round}"
-        if not self.store.claim_once(once_key, now):
+        if self.store.once_claimed(once_key):
             self.store.audit({
                 "kind": "queued_reassign", "task_id": task.task_id,
                 "at": now, "result": "reassign_once_deduped",
@@ -373,7 +406,7 @@ class TaskWatchdog:
             return None
         candidates = self._idle_candidates(task)
         if candidates and self.reassigner is not None:
-            rejected = []
+            rejected = []; claimed=False
             for replacement in candidates:
                 action = WatchdogAction(
                     kind="queued_reassign", task_id=task.task_id,
@@ -387,8 +420,13 @@ class TaskWatchdog:
                     reason="queued_over_15m", at=now)
                 # Outbox intent BEFORE the CAS, ready AFTER it: crash
                 # either side is recoverable (see _flush_pending).
-                self.store.put_pending(action.idempotency_key,
-                                       asdict(action), "intent")
+                payload={**asdict(action),"_once_key":once_key}
+                if not claimed:
+                    if not self.store.claim_once_with_pending(once_key,now,action.idempotency_key,payload,"intent"):
+                        return None
+                    claimed=True
+                else:
+                    self.store.put_pending(action.idempotency_key,payload,"intent")
                 try:
                     # Fencing: host CAS on expected_version.
                     won = bool(self.reassigner(
@@ -404,8 +442,7 @@ class TaskWatchdog:
                     continue
                 if not won:
                     # CAS lost: release once-key + intent, retry later.
-                    self.store.drop_pending(action.idempotency_key)
-                    self.store.release_once(once_key)
+                    self.store.drop_pending_and_release(action.idempotency_key,once_key)
                     action.mentions, action.text = [], ""
                     action.conflict = True
                     self.store.audit({**asdict(action),
@@ -429,7 +466,11 @@ class TaskWatchdog:
             idempotency_key=f"watchdog:escalate:{task.task_id}:v{task.version}",
             old_seat=task.assignee, new_seat=self.chair_seat,
             reason="queued_over_15m_no_idle", at=now)
-        self.store.put_pending(action.idempotency_key, asdict(action), "ready")
+        payload={**asdict(action),"_once_key":once_key}
+        if 'claimed' in locals() and claimed:
+            self.store.put_pending(action.idempotency_key,payload,"ready")
+        elif not self.store.claim_once_with_pending(once_key,now,action.idempotency_key,payload,"ready"):
+            return None
         return self._emit_reliable(action)
 
     # -- 单B interface ------------------------------------------------------

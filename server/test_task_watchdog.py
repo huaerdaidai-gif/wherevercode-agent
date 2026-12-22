@@ -380,5 +380,32 @@ class ReworkRound2(unittest.TestCase):
         self.assertEqual(acts, []); self.assertEqual(sent, [])
         self.assertEqual(store.list_pending(), [])
 
+class ReworkRound3(unittest.TestCase):
+    def test_atomic_once_intent_survives_restart_no_duplicate(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"wd.db"); st=SqliteStore(path)
+            self.assertTrue(st.claim_once_with_pending("once1",T0,"k1",{"task_id":"t1","_once_key":"once1"},"intent"))
+            st2=SqliteStore(path)
+            self.assertTrue(st2.once_claimed("once1"))
+            self.assertEqual(len(st2.list_pending()),1)
+            self.assertFalse(st2.claim_once_with_pending("once1",T0,"k2",{"task_id":"t1"},"intent"))
+            self.assertEqual([r["key"] for r in st2.list_pending()],["k1"])
+    def test_crash_before_cas_releases_once_and_retries_after_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"wd.db"); st=SqliteStore(path)
+            from dataclasses import asdict
+            from task_watchdog import WatchdogAction
+            a=WatchdogAction(kind="queued_reassign",task_id="t1",mentions=["muse2"],text="@muse2",idempotency_key="watchdog:reassign:t1:v1",old_seat="muse1",new_seat="muse2",reason="queued_over_15m",at=T0)
+            st.claim_once_with_pending("watchdog:reassign_once:t1:r1",T0,a.idempotency_key,{**asdict(a),"_once_key":"watchdog:reassign_once:t1:r1"},"intent")
+            calls=[]; sent=[]
+            wd=TaskWatchdog(notifier=sent.append,idle_seats=lambda:["muse2"],reassigner=lambda t,v,s:calls.append(s) or True,store=SqliteStore(path),clock=lambda:T0)
+            acts=wd.scan([queued(20,assignee="muse1",version=1)],T0+60)
+            self.assertEqual(calls,["muse2"])
+            self.assertEqual([x.kind for x in acts],["queued_reassign"])
+    def test_orphan_pending_dropped(self):
+        store=MemoryStore(); store.put_pending("k",{"task_id":"gone","kind":"queued_escalate"},"ready")
+        wd=TaskWatchdog(notifier=lambda a:None,store=store,clock=lambda:T0)
+        self.assertEqual(wd.scan([],T0),[]); self.assertEqual(store.list_pending(),[])
+
 if __name__ == "__main__":
     unittest.main()
