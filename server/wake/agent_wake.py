@@ -895,14 +895,17 @@ class AgentWakeEngine:
                     # opaque-header seat that value IS the credential,
                     # so sync it into the profile header. Without this
                     # the stale header_value survives re-registration
-                    # and every wake 401s (manus1, 2026-12-13).
-                    header_name = profile_update.get(
-                        "header_name", prior_profile.get("header_name"))
+                    # and every wake 401s (2026-12-13). Preserve any
+                    # scheme prefix the prior header value carried;
+                    # the scheme itself is adapter-layer knowledge.
                     value = secret
-                    if (isinstance(header_name, str)
-                            and header_name.lower() == "authorization"
-                            and not value.lower().startswith("bearer ")):
-                        value = "Bearer " + value
+                    prior_value = prior_profile.get("header_value")
+                    if isinstance(prior_value, str) and " " in prior_value:
+                        scheme = prior_value.split(" ", 1)[0]
+                        if (scheme.isalpha()
+                                and not value.lower().startswith(
+                                    scheme.lower() + " ")):
+                            value = scheme + " " + value
                     profile_update["header_value"] = value
                 if profile_update:
                     clean_profile = _clean_profile(
