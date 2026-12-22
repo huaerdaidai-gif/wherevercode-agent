@@ -63,10 +63,10 @@ jobs:
           # not just the old 8-module list. Coverage include widened to server/*.py;
           # the >=50 gate still evaluates hand_server.py + check_coverage.py via
           # --include below so widening discovery cannot silently tank the gate.
-          PYTHONPATH=. python -m coverage run --include='server/*.py,scripts/check_coverage.py' -m unittest discover -s server -p 'test_*.py' -v
-          PYTHONPATH=. python -m unittest discover -s server/wake -p 'test_*.py' -v
-          PYTHONPATH=. python -m unittest discover -s server/awm/tests -p 'test_*.py' -v
-          PYTHONPATH=. python -m unittest discover -s server/scripts -p 'test_*.py' -v
+          PYTHONPATH=server:. python -m coverage run --include='server/*.py,scripts/check_coverage.py' -m unittest discover -s server -p 'test_*.py' -v
+          PYTHONPATH=server:. python -m unittest discover -s server/wake -p 'test_*.py' -v
+          PYTHONPATH=server:. python -m unittest discover -s server/awm/tests -p 'test_*.py' -v
+          PYTHONPATH=server:. python -m unittest discover -s server/scripts -p 'test_*.py' -v
           python3 scripts/package_hand.py --check
           python -m coverage report -m --include='server/hand_server.py,scripts/check_coverage.py'
           python -m coverage json --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.json
