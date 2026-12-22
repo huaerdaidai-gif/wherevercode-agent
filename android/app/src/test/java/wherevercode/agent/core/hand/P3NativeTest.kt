@@ -693,6 +693,123 @@ class P3NativeTest {
         assertEquals("absent", status.optString("state"))
     }
 
+
+    @Test
+    fun `sandbox env does not drift when own instance holds persisted port`() {
+        val state = tempDir()
+        // Bind a free port inside the sandbox range and serve an
+        // identity response carrying our instance id, like the real
+        // serve would on /global/health.
+        var server: java.net.ServerSocket? = null
+        var port = -1
+        for (p in P3Native.SANDBOX_PORT_RANGE_START..
+            P3Native.SANDBOX_PORT_RANGE_END) {
+            try {
+                server = java.net.ServerSocket(
+                    p, 5, java.net.InetAddress.getByName("127.0.0.1"))
+                port = p
+                break
+            } catch (_: Exception) { }
+        }
+        assertTrue("no free sandbox-range port for test", server != null)
+        val instanceId = "test-instance-c642"
+        val thread = Thread {
+            while (!server!!.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        val body = "{\"healthy\":true," +
+                            "\"instance_id\":\"$instanceId\"}"
+                        socket.getOutputStream().write(
+                            ("HTTP/1.1 200 OK\r\n" +
+                                "Content-Length: ${body.length}\r\n" +
+                                "Connection: close\r\n\r\n" + body)
+                                .toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val portFile = P3Native.portFile(state)
+            portFile.parentFile.mkdirs()
+            portFile.writeText(JSONObject()
+                .put("port", port)
+                .put("instance_id", instanceId).toString())
+            assertTrue(P3Native.probeOpencodeIdentity(port, instanceId))
+            val first = P3Native.sandboxEnv(emptyMap(), state)
+            val second = P3Native.sandboxEnv(emptyMap(), state)
+            assertEquals(port.toString(), first["P3_OPENCODE_PORT"])
+            assertEquals(port.toString(), second["P3_OPENCODE_PORT"])
+            assertEquals(instanceId, second["P3_OPENCODE_INSTANCE_ID"])
+            // Persisted file must not have drifted to another port.
+            assertEquals(port, JSONObject(portFile.readText())
+                .optInt("port"))
+        } finally {
+            server!!.close()
+            thread.join(2000)
+        }
+    }
+
+    @Test
+    fun `proxy probe config file is app reachable switch`() {
+        val state = tempDir()
+        // No file: default off even though env has no probe vars.
+        val off = P3Native.sandboxEnv(emptyMap(), state)
+        assertTrue(off["HTTPS_PROXY"] == null)
+        // Writing the state config file turns the probe on for the
+        // next sandboxEnv, with no env injection needed.
+        val cfg = P3Native.proxyProbeFile(state)
+        cfg.parentFile.mkdirs()
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://127.0.0.1:18080\"}")
+        val on = P3Native.sandboxEnv(emptyMap(), state)
+        assertEquals("http://127.0.0.1:18080", on["HTTPS_PROXY"])
+        assertEquals("127.0.0.1,localhost", on["NO_PROXY"])
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("source=file"))
+        // Non-loopback file URL is still rejected.
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://example.com:8080\"}")
+        val rejected = P3Native.sandboxEnv(emptyMap(), state)
+        assertTrue(rejected["HTTPS_PROXY"] == null)
+        // Explicit env still wins over the file.
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://127.0.0.1:18080\"}")
+        val envWins = P3Native.sandboxEnv(mapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:19090"), state)
+        assertEquals("http://127.0.0.1:19090", envWins["HTTPS_PROXY"])
+    }
+
+    @Test
+    fun `single newline free huge line is capped while streaming`() {
+        // Direct drain: 200k chars, no newline, cap 1000.
+        val cap = P3Native.CappedText(1000)
+        P3Native.drainCapped(
+            "x".repeat(200_000).byteInputStream(), cap)
+        assertEquals(199_000L, cap.droppedChars)
+        assertTrue(cap.text().length < 1200)
+        assertTrue(cap.text().contains("output truncated"))
+        // Through runCapture with a real child emitting one long line.
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = tempDir()
+        val env = mapOf("HOME" to state.path, "PATH" to "/usr/bin:/bin")
+        val r = P3Native.runCapture(
+            listOf(sh.path, "-c",
+                "printf '%200000s' '' | tr ' ' x"),
+            env, state, timeoutSeconds = 15, maxOutputChars = 1000)
+        assertEquals(0, r.exitCode)
+        assertTrue(r.droppedChars > 0)
+        assertTrue(r.stdout.length < 1200)
+        assertTrue(r.stdout.contains("output truncated"))
+    }
+
     @Test
     fun `run capture caps output and timeout kills descendant tree`() {
         val sh = File("/bin/sh")
