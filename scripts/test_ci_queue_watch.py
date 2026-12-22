@@ -189,5 +189,22 @@ check("other-workflow history does not supersede",
       evaluate([old], {"fix/w": "e" * 40}, now,
                history_runs=[other]) == [])
 
+# 12. Host loop: notify + dedup state + history diagnostic (GPT round3)
+import tempfile, os
+from ci_queue_watch import run_once
+class FakeGH:
+    repo="x/y"
+    def active_runs_with_jobs(self): return [{"run":run(50,IOS,"fix/q","a"*40,"in_progress","2026-12-22T21:30:00Z"),"jobs":[job("iOS Xcode Build & Simulator Tests","queued",None,created="2026-12-22T21:34:57Z")]}]
+    def branch_head(self,b): return "a"*40
+    def history_runs(self,b): raise RuntimeError("boom")
+    def cancel_run(self,i): return 202
+with tempfile.TemporaryDirectory() as d:
+    state=os.path.join(d,"s.json"); notes=os.path.join(d,"n.jsonl")
+    r1=run_once(FakeGH(),now=now,notify_cmd="cat >> "+notes,state_path=state)
+    r2=run_once(FakeGH(),now=now,notify_cmd="cat >> "+notes,state_path=state)
+    check("history failure diagnostic not silent", any(f["rule"]=="superseded_unknown" for f in r1["findings"]))
+    check("notify deduped second cycle", all(f.get("notify_result")=="deduped" for f in r2["findings"]))
+    check("notify delivered once per finding", open(notes).read().count("dedup_key")==2)
+
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)

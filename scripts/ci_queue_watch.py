@@ -345,8 +345,8 @@ class GitHub:
                 % (self.repo, urllib.parse.quote(branch, safe="")),
             )
             return data.get("workflow_runs", [])
-        except Exception:
-            return []
+        except Exception as err:
+            raise RuntimeError("history lookup failed for %s: %s"%(branch,err)) from None
 
     def branch_head(self, branch):
         try:
@@ -367,21 +367,36 @@ class GitHub:
 
 
 def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
-             now=None):
+             now=None, notify_cmd=None, state_path=None):
     now = now or datetime.now(timezone.utc)
     items = gh.active_runs_with_jobs()
     branches = {
         (i["run"].get("head_branch") or "") for i in items
     }
     heads = {b: gh.branch_head(b) for b in branches if b}
-    history = []
+    history = []; diagnostics=[]
     for b in branches:
         if b:
-            history.extend(gh.history_runs(b))
-    findings = evaluate(items, heads, now, history_runs=history)
+            try: history.extend(gh.history_runs(b))
+            except Exception as err: diagnostics.append({"rule":"superseded_unknown","branch":b,"reason":str(err),"cancel":False})
+    findings = evaluate(items, heads, now, history_runs=history)+diagnostics
+    seen=set()
+    if state_path and os.path.exists(state_path):
+        try: seen=set(json.load(open(state_path)))
+        except Exception: seen=set()
 
     for finding in findings:
         finding["mode"] = "apply" if apply else "dry-run"
+        key="%s:%s:%s"%(finding.get("rule"),finding.get("run_id"),finding.get("head_sha"))
+        finding["dedup_key"]=key
+        if key in seen:
+            finding["notify_result"]="deduped"; continue
+        seen.add(key)
+        if notify_cmd:
+            proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
+            finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
+        if finding.get("notify_result")=="deduped":
+            continue
         if finding.get("cancel"):
             if apply:
                 try:
@@ -412,6 +427,8 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
                     "(pass --execute-mac-build --mac-build-cmd to run it "
                     "on a machine that owns the Mac route)"
                 )
+    if state_path:
+        with open(state_path,"w") as fh: json.dump(sorted(seen),fh)
     return {
         "checked_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "repo": gh.repo,
@@ -469,21 +486,23 @@ def main(argv=None):
     parser.add_argument("--watch", type=int, default=0,
                         help="re-check every N seconds until no findings")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--notify-cmd",default=None,help="shell cmd receiving finding JSON on stdin (channel notifier)")
+    parser.add_argument("--state",default=None,help="dedup state JSON file")
+    parser.add_argument("--watch-max",type=int,default=0)
     parser.add_argument("--record", default=None,
                         help="append each report as one JSON line here")
     args = parser.parse_args(argv)
     if args.execute_mac_build and not args.mac_build_cmd:
         parser.error("--execute-mac-build requires --mac-build-cmd")
 
-    gh = GitHub(repo=args.repo)
+    gh = GitHub(repo=args.repo); cycles=0
     while True:
         try:
             report = run_once(
                 gh,
                 apply=args.apply,
                 execute_mac_build=args.execute_mac_build,
-                mac_build_cmd=args.mac_build_cmd,
-            )
+                mac_build_cmd=args.mac_build_cmd,notify_cmd=args.notify_cmd,state_path=args.state)
         except Exception as err:
             print("ci-queue-watch FAILED: %s" % err, file=sys.stderr)
             return 1
@@ -494,7 +513,8 @@ def main(argv=None):
         if args.record:
             with open(args.record, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(report, ensure_ascii=False) + "\n")
-        if not args.watch or not report["findings"]:
+        cycles+=1
+        if not args.watch or (args.watch_max and cycles>=args.watch_max):
             return 2 if report["findings"] else 0
         time.sleep(args.watch)
 
