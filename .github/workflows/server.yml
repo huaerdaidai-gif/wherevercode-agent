@@ -108,16 +108,78 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: 'cryptography>=41,<47'
           set +e
-          PYTHONPATH=server:. python -m unittest discover -s server -p 'test_*.py' > /tmp/discover.log 2>&1; rc1=$?
+          echo "=== discover suite: root (-s server) ===" > /tmp/discover.log
+          PYTHONPATH=server:. python -m unittest discover -s server -p 'test_*.py' >> /tmp/discover.log 2>&1; rc1=$?
+          echo "=== discover suite: wake (-s server/wake) ===" >> /tmp/discover.log
           PYTHONPATH=server:. python -m unittest discover -s server/wake -p 'test_*.py' >> /tmp/discover.log 2>&1; rc2=$?
+          echo "=== discover suite: awm (-s server/awm/tests) ===" >> /tmp/discover.log
           PYTHONPATH=server:. python -m unittest discover -s server/awm/tests -p 'test_*.py' >> /tmp/discover.log 2>&1; rc3=$?
+          echo "=== discover suite: scripts (-s server/scripts) ===" >> /tmp/discover.log
           PYTHONPATH=server:. python -m unittest discover -s server/scripts -p 'test_*.py' >> /tmp/discover.log 2>&1; rc4=$?
-          echo "::notice::discover FAIL total=$(grep -c '^FAIL: ' /tmp/discover.log || true)"
-          echo "::notice::discover ERROR total=$(grep -c '^ERROR: ' /tmp/discover.log || true)"
-          grep -E '^(FAIL|ERROR): ' /tmp/discover.log | sort | uniq -c | sort -rn | head -60 | while IFS= read -r l; do echo "::warning::discover $l"; done
+          # Per-class counts + full failure list, kept as a reviewable
+          # artifact (ea7d77a1 rework: totals alone are not auditable).
+          # FAIL/ERROR lines look like: FAIL: test_x (module.Class)
+          python3 - <<'PYEOF'
+          import collections, re
+          log = open('/tmp/discover.log', errors='replace').read().splitlines()
+          suite = '(unknown)'
+          tagged = []
+          for line in log:
+              m = re.match(r'^=== discover suite: (\w+) ', line)
+              if m:
+                  suite = m.group(1)
+              elif line.startswith(('FAIL: ', 'ERROR: ')):
+                  tagged.append((suite, line))
+          fails = [l for _, l in tagged if l.startswith('FAIL: ')]
+          errors = [l for _, l in tagged if l.startswith('ERROR: ')]
+          def cls(line):
+              m = re.search(r'\(([\w.]+)\)\s*$', line)
+              return m.group(1) if m else '(unknown)'
+          by_class = collections.Counter(cls(l) for _, l in tagged)
+          fail_by_class = collections.Counter(cls(l) for l in fails)
+          err_by_class = collections.Counter(cls(l) for l in errors)
+          suite_fail = collections.Counter(s for s, l in tagged if l.startswith('FAIL: '))
+          suite_err = collections.Counter(s for s, l in tagged if l.startswith('ERROR: '))
+          ran = [l for l in log if re.match(r'^(=== discover suite:|Ran \d+ tests|FAILED|OK)', l)]
+          with open('discover-summary.txt', 'w') as f:
+              f.write(f"FAIL total={len(fails)} ERROR total={len(errors)}\n")
+              f.write("per-suite counts:\n")
+              for name in ('root', 'wake', 'awm', 'scripts', '(unknown)'):
+                  if suite_fail[name] or suite_err[name] or name != '(unknown)':
+                      f.write(f"{name}\tFAIL={suite_fail[name]} ERROR={suite_err[name]}\n")
+              f.write("suites (root/wake/awm/scripts in order):\n")
+              for l in ran: f.write(l + "\n")
+              f.write(f"\nper-class counts ({len(by_class)} classes):\n")
+              for name, n in by_class.most_common():
+                  f.write(f"{n}\tFAIL={fail_by_class[name]} ERROR={err_by_class[name]}\t{name}\n")
+              f.write("\nfull failure list:\n")
+              for name, l in tagged: f.write(f"[{name}] {l}\n")
+          print(f"::notice::discover FAIL total={len(fails)} ERROR total={len(errors)} classes={len(by_class)}")
+          for name in ('root', 'wake', 'awm', 'scripts'):
+              print(f"::notice::discover suite {name} FAIL={suite_fail[name]} ERROR={suite_err[name]}")
+          for name, n in by_class.most_common():
+              print(f"::warning::discover class {name} FAIL={fail_by_class[name]} ERROR={err_by_class[name]}")
+          PYEOF
+          # Sanitized copy of the raw log for artifact upload: strip
+          # credential-looking values and runner home paths.
+          sed -E \
+            -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[redacted]/g' \
+            -e 's/((token|password|passwd|secret|api_key|apikey|authorization)[ ]*[:=][ ]*)[^ ,}]+/\1[redacted]/Ig' \
+            -e 's#/home/runner/work/[^/ ]+/[^/ ]+#<workspace>#g' \
+            /tmp/discover.log > discover.log
           grep -E '^Ran [0-9]+ tests|^FAILED|^OK' /tmp/discover.log | while IFS= read -r l; do echo "::notice::discover $l"; done
           echo "::notice::discover rc root=$rc1 wake=$rc2 awm=$rc3 scripts=$rc4 (non-blocking)"
           exit 0
+      - name: Upload discover log and per-class summary
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: hand-server-discover-${{ github.sha }}
+          path: |
+            discover.log
+            discover-summary.txt
+          if-no-files-found: warn
+          retention-days: 14
 
   hand-server-tests:
     name: hand-server-tests
