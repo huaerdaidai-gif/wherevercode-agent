@@ -128,19 +128,22 @@ def mac_build_instruction(run):
     }
 
 
-def evaluate(runs_with_jobs, branch_heads, now):
+def evaluate(runs_with_jobs, branch_heads, now, history_runs=()):
     """Pure decision logic. Returns a list of finding dicts.
 
     runs_with_jobs: [{run: {...}, jobs: [{...}, ...]}, ...] for runs in
     queued/waiting/pending/in_progress.
     branch_heads: {branch_name: head_sha or None if lookup failed}.
+    history_runs: recent run dicts for the same branches in ANY status
+    (incl. completed), so a newer already-finished run still proves an
+    older active run superseded.
     """
     findings = []
 
-    # Newest run per (workflow path, branch) for superseded detection.
+    # Newest run per (workflow path, branch) for superseded detection,
+    # over active + history (a completed newer run counts).
     newest = {}
-    for item in runs_with_jobs:
-        run = item["run"]
+    for run in [i["run"] for i in runs_with_jobs] + list(history_runs):
         key = (run.get("path"), run.get("head_branch"))
         created = run.get("created_at") or ""
         if key not in newest or created > (newest[key].get("created_at") or ""):
@@ -173,9 +176,16 @@ def evaluate(runs_with_jobs, branch_heads, now):
                 and j.get("conclusion") == "success"
             ]
             # Rule 1a: a substantive job itself has been queued >= 5 min.
-            # For a queued job, started_at is when it entered the queue.
+            # Real API shape: a queued job's started_at is null until it
+            # actually starts (some responses echo the queue time);
+            # created_at is when the job entered the queue and is the
+            # provable anchor. Fall back started_at -> run created_at.
+            queued_ages = []
             for job in queued:
-                q_age = age_s(now, job.get("started_at"))
+                anchor = (job.get("created_at") or job.get("started_at")
+                          or run.get("created_at"))
+                q_age = age_s(now, anchor)
+                queued_ages.append(q_age)
                 if q_age is not None and q_age >= QUEUE_LIMIT_S:
                     findings.append(
                         dict(
@@ -183,6 +193,7 @@ def evaluate(runs_with_jobs, branch_heads, now):
                             rule="ios_queued_5m",
                             job=job.get("name"),
                             queued_age_s=q_age,
+                            queue_anchor=anchor,
                             **{"mac": mac_build_instruction(run)},
                         )
                     )
@@ -191,7 +202,7 @@ def evaluate(runs_with_jobs, branch_heads, now):
             # and no substantive job has run yet.
             if (
                 run.get("status") in ("queued", "waiting", "pending")
-                and not queued
+                and not any(a is not None for a in queued_ages)
                 and not running
                 and not done_ok
                 and base["run_age_s"] is not None
@@ -324,6 +335,19 @@ class GitHub:
                 items.append({"run": run, "jobs": jobs.get("jobs", [])})
         return items
 
+    def history_runs(self, branch):
+        """Recent runs for a branch in any status (superseded proof
+        must include an already-completed newer run)."""
+        try:
+            _, data = self.call(
+                "GET",
+                "/repos/%s/actions/runs?branch=%s&per_page=50"
+                % (self.repo, urllib.parse.quote(branch, safe="")),
+            )
+            return data.get("workflow_runs", [])
+        except Exception:
+            return []
+
     def branch_head(self, branch):
         try:
             _, data = self.call(
@@ -350,7 +374,11 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
         (i["run"].get("head_branch") or "") for i in items
     }
     heads = {b: gh.branch_head(b) for b in branches if b}
-    findings = evaluate(items, heads, now)
+    history = []
+    for b in branches:
+        if b:
+            history.extend(gh.history_runs(b))
+    findings = evaluate(items, heads, now, history_runs=history)
 
     for finding in findings:
         finding["mode"] = "apply" if apply else "dry-run"

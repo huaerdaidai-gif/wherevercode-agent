@@ -22,8 +22,11 @@ def run(rid, path, branch, sha, status, created, name="iOS"):
             "name": name}
 
 
-def job(name, status, started, conclusion=None):
+def job(name, status, started, conclusion=None, created=None):
+    # Real API shape: queued job started_at is null until it starts;
+    # created_at is when it entered the queue.
     return {"name": name, "status": status, "started_at": started,
+            "created_at": created if created is not None else started,
             "conclusion": conclusion}
 
 
@@ -54,7 +57,7 @@ items = [{"run": run(51172474643, IOS, "main", "26537294" + "0" * 32,
           "jobs": [job("Detect iOS Changes", "completed",
                        "2026-12-22T21:34:12Z", "success"),
                    job("iOS Xcode Build & Simulator Tests", "queued",
-                       "2026-12-22T21:34:21Z"),
+                       None, created="2026-12-22T21:34:21Z"),
                    job("iOS Simulator Smoke Capture (Non-blocking)",
                        "queued", "2026-12-22T21:34:06Z")]}]
 now = datetime(2026, 12, 22, 21, 44, 57, tzinfo=timezone.utc)
@@ -66,7 +69,7 @@ check("mac instruction carries exact sha",
       f[0]["mac"]["head_sha"].startswith("26537294"))
 
 # 2. Queued only 3 minutes -> no finding.
-items[0]["jobs"][1]["started_at"] = "2026-12-22T21:42:00Z"
+items[0]["jobs"][1]["created_at"] = "2026-12-22T21:42:00Z"
 check("queued 3m no finding",
       evaluate(items, {"main": "26537294" + "0" * 32}, now) == [])
 
@@ -106,11 +109,11 @@ check("non-ios long run not cancelled",
 old = {"run": run(10, IOS, "fix/y", "d" * 40, "queued",
                   "2026-12-22T21:40:00Z"),
        "jobs": [job("iOS Xcode Build & Simulator Tests", "queued",
-                    "2026-12-22T21:43:00Z")]}
+                    None, created="2026-12-22T21:43:00Z")]}
 new = {"run": run(11, IOS, "fix/y", "e" * 40, "queued",
                   "2026-12-22T21:43:30Z"),
        "jobs": [job("iOS Xcode Build & Simulator Tests", "queued",
-                    "2026-12-22T21:44:00Z")]}
+                    None, created="2026-12-22T21:44:00Z")]}
 f = evaluate([old, new], {"fix/y": "e" * 40}, now)
 check("superseded branch run cancel candidate",
       len(f) == 1 and f[0]["rule"] == "superseded_cancel"
@@ -141,6 +144,50 @@ items = [{"run": run(20, IOS, "fix/docs", "f" * 40, "queued",
                        "2026-12-22T21:44:10Z", "skipped")]}]
 check("skipped job no finding",
       evaluate(items, {"fix/docs": "f" * 40}, now) == [])
+
+# 10. Real queued shape regression (GPT blocker): started_at=null,
+#     created_at 10 min ago -> must fire (old code read started_at).
+items = [{"run": run(30, IOS, "fix/z", "a" * 40, "in_progress",
+                     "2026-12-22T21:30:00Z"),
+          "jobs": [job("Detect iOS Changes", "completed",
+                       "2026-12-22T21:30:10Z", "success",
+                       created="2026-12-22T21:30:00Z"),
+                   job("iOS Xcode Build & Simulator Tests", "queued",
+                       None, created="2026-12-22T21:34:57Z")]}]
+f = evaluate(items, {"fix/z": "a" * 40}, now)
+check("queued started_at=null fires via created_at",
+      len(f) == 1 and f[0]["rule"] == "ios_queued_5m"
+      and abs(f[0]["queued_age_s"] - 600) < 2
+      and f[0]["queue_anchor"] == "2026-12-22T21:34:57Z")
+# Job created fresh (needs just finished) though run is old -> no fire.
+items[0]["jobs"][1]["created_at"] = "2026-12-22T21:43:57Z"
+check("queued job created 1m ago no finding",
+      evaluate(items, {"fix/z": "a" * 40}, now) == [])
+# No job timestamps at all -> run created_at fallback fires.
+items[0]["jobs"][1]["created_at"] = None
+f = evaluate(items, {"fix/z": "a" * 40}, now)
+check("queued no job ts falls back to run created_at",
+      len(f) == 1 and f[0]["rule"] == "ios_queued_5m")
+
+# 11. Superseded by an already-completed newer run (history).
+old = {"run": run(40, IOS, "fix/w", "d" * 40, "queued",
+                  "2026-12-22T21:40:00Z"),
+       "jobs": [job("iOS Xcode Build & Simulator Tests", "queued",
+                    None, created="2026-12-22T21:44:00Z")]}
+done_new = run(41, IOS, "fix/w", "e" * 40, "completed",
+               "2026-12-22T21:43:30Z")
+check("superseded needs history (active only misses)",
+      evaluate([old], {"fix/w": "e" * 40}, now) == [])
+f = evaluate([old], {"fix/w": "e" * 40}, now, history_runs=[done_new])
+check("superseded by completed newer run cancel candidate",
+      len(f) == 1 and f[0]["rule"] == "superseded_cancel"
+      and f[0]["newer_run_id"] == 41 and f[0]["cancel"] is True)
+# History from another workflow/branch must not prove superseded.
+other = run(42, ".github/workflows/android.yml", "fix/w", "e" * 40,
+            "completed", "2026-12-22T21:43:30Z", name="Android CI")
+check("other-workflow history does not supersede",
+      evaluate([old], {"fix/w": "e" * 40}, now,
+               history_runs=[other]) == [])
 
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)
