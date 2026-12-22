@@ -82,6 +82,11 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.WhereverCode" />
+        <activity
+            android:name=".ui.GatewayProbeActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.WhereverCode" />
 
         <!-- 352: specialUse type declared for Android 14+
              duty standby (seat poll/heartbeat + WebView ask
