@@ -721,6 +721,7 @@ class P3NativeTest {
                             "\"instance_id\":\"$instanceId\"}"
                         socket.getOutputStream().write(
                             ("HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/json\r\n" +
                                 "Content-Length: ${body.length}\r\n" +
                                 "Connection: close\r\n\r\n" + body)
                                 .toByteArray(Charsets.US_ASCII))
@@ -862,13 +863,10 @@ class P3NativeTest {
                 headers: String = "Content-Type: application/json"): String =
             "HTTP/1.1 $status\r\n$headers\r\n" +
                 "Content-Length: ${body.toByteArray().size}\r\n\r\n" + body
-        // Positive: matching instance, healthy-only, chunked framing.
+        // Positive: matching instance id, chunked framing.
         assertTrue(P3Native.isOpencodeIdentityResponse(
             raw("200 OK",
                 "{\"healthy\":true,\"instance_id\":\"$id\"}"), id))
-        assertTrue(P3Native.isOpencodeIdentityResponse(
-            raw("200 OK",
-                "{\"healthy\":true,\"version\":\"2.5.1\"}"), id))
         val chunkBody = "{\"healthy\":true,\"instance_id\":\"$id\"}"
         assertTrue(P3Native.isOpencodeIdentityResponse(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
@@ -929,10 +927,119 @@ class P3NativeTest {
             raw("200 OK", "{\"healthy\":true}",
                 headers = "Content-Type: application/jsonx"),
             "{\"healthy\":true,\"instance_id\":\"$id\"}",
+            // Identity required: healthy alone / version shape,
+            // missing id, conflicting id fields all reject.
+            raw("200 OK", "{\"healthy\":true}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"version\":\"2.5.1\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"instanceId\":\"other\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":123}"),
+            // Framing must be complete and unambiguous.
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n\r\n" +
+                "{\"healthy\":true,\"instance_id\":\"$id\"}",
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}") +
+                "trailing",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: 2\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Content-Length: 2\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: gzip, chunked\r\n\r\n" +
+                "0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunkedx\r\n\r\n0\r\n\r\n",
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}",
+                headers =
+                    "Content-Type: application/json; " +
+                        "charset=iso-8859-1"),
+            // Chunked: trailer/trailing/truncation strictness.
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\n\r\nextra",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\nBadTrailer\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\nContent-Length: 2\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "zz\r\n{}\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "fffffffff\r\n{}\r\n0\r\n\r\n",
         )) {
             assertFalse("must reject: $bad",
                 P3Native.isOpencodeIdentityResponse(bad, id))
         }
+    }
+
+
+    @Test
+    fun `round3 identity framing trailer cap and utf8 strict`() {
+        val id = "inst-123"
+        val body = "{\"healthy\":true,\"instance_id\":\"$id\"}"
+        // Valid trailer + chunk extension pass.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${body.length.toString(16)};ext=1\r\n$body\r\n" +
+                "0\r\nX-Trace: abc\r\n\r\n", id))
+        // Both id spellings agreeing pass; id without healthy passes.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n$body", id))
+        // Oversize response rejects whole, never prefix-judged.
+        val bigBody = "{\"healthy\":true,\"instance_id\":\"$id\"," +
+            "\"pad\":\"" + "x".repeat(9000) + "\"}"
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${bigBody.length}\r\n\r\n$bigBody",
+            id))
+        // Invalid UTF-8 in body rejects (no replacement decoding).
+        val head = ("HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/json\r\n").toByteArray()
+        val badBody = ("{\"healthy\":true,\"instance_id\":\"$id\"," +
+            "\"note\":\"").toByteArray() +
+            byteArrayOf(0xC3.toByte(), 0x28) +
+            "\"}".toByteArray()
+        val rawBad = head +
+            "Content-Length: ${badBody.size}\r\n\r\n".toByteArray() +
+            badBody
+        assertFalse(P3Native.isOpencodeIdentityResponse(rawBad, id))
+        // LF-only framing and malformed header lines reject.
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\nContent-Type: application/json\n" +
+                "Content-Length: ${body.length}\n\n$body", id))
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "BadHeaderLine\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n$body", id))
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${body.length}\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n$body", id))
     }
 
     @Test
