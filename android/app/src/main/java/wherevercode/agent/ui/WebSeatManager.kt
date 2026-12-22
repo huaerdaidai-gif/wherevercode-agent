@@ -14,8 +14,6 @@ package wherevercode.agent.ui
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.Dialog
-import android.os.PowerManager
-import java.io.File
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -70,10 +68,8 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     }
     private val container: FrameLayout by containerDelegate
 
-    private val offscreen = SeatOffscreenDisplay(activity)
-
     override fun createWebView(providerId: String): WebView =
-        if (providerId == "doubao" || providerId == "gemini") {
+        if (providerId == "gemini") {
             SeatWebView(activity).apply {
                 isFocusable = false
                 isFocusableInTouchMode = false
@@ -115,7 +111,6 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     }
 
     override fun dispose() {
-        offscreen.release()
         val root = if (containerDelegate.isInitialized()) container else null
         try {
             while (root != null && root.childCount > 0) {
@@ -162,26 +157,7 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     override fun ensureGeometry(
         webView: WebView, force: Boolean,
     ) {
-        routeForScreenState(webView)
         ensureViewGeometry(webView, force)
-    }
-
-    /** 363 fallback, off unless the flag file exists: screen off
-     *  moves a doubao/gemini WebView to a virtual display, screen
-     *  on moves it back. Runs on every engine wake. */
-    private fun routeForScreenState(webView: WebView) {
-        if (webView !is SeatWebView) return
-        val power = activity.getSystemService(Activity.POWER_SERVICE) as PowerManager
-        val enabled = File(activity.getExternalFilesDir(null), "webseat_vd").exists()
-        // Only move views we own the parent of: never pull one
-        // out of the visible login dialog.
-        if (enabled && !power.isInteractive &&
-            containerDelegate.isInitialized() && webView.parent === container
-        ) {
-            offscreen.take(webView)
-        } else if (power.isInteractive && offscreen.holds(webView)) {
-            attachBackground(webView)
-        }
     }
 
     /** Geometry core on a plain View so the actual-size
