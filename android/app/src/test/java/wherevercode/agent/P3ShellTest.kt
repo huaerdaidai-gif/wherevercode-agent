@@ -136,6 +136,36 @@ class P3ShellTest {
         }
     }
 
+
+    @Test
+    fun singleLineHugeOutputCappedAndProxyConfigFileReachable() {
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = java.nio.file.Files
+            .createTempDirectory("p3shell4").toFile()
+        try {
+            val capped = P3Shell.run(
+                state, "printf '%200000s' '' | tr ' ' x",
+                sh.absolutePath, maxOutputChars = 1000)
+            assertEquals(0, capped.exitCode)
+            assertTrue(capped.droppedChars > 0)
+            assertTrue(capped.output.length < 1400)
+            assertTrue(capped.output.contains("output truncated"))
+            // Proxy probe switch via state config file (Shell-reachable:
+            // HOME is the state dir), no env injection.
+            val cfg = File(state, "p3/proxy-probe.json")
+            cfg.parentFile.mkdirs()
+            cfg.writeText(
+                "{\"enabled\":true," +
+                    "\"proxy_url\":\"http://127.0.0.1:18080\"}")
+            val env = P3Shell.sandboxEnv(state)
+            assertEquals("http://127.0.0.1:18080", env["HTTPS_PROXY"])
+            assertEquals("127.0.0.1,localhost", env["NO_PROXY"])
+        } finally {
+            state.deleteRecursively()
+        }
+    }
+
     @Test
     fun concurrentRunRefusedExplicitlyNotSilently() {
         val sh = File("/bin/sh")
