@@ -955,6 +955,9 @@ class P3NativeTest {
         val state = tempDir()
         val portAsDir = P3Native.portFile(state)
         portAsDir.mkdirs()
+        // Non-empty: an empty dir would be replaced by the copy
+        // fallback (persist then genuinely succeeds).
+        File(portAsDir, "keep").writeText("x")
         try {
             P3Native.sandboxEnv(emptyMap(), state)
             error("expected port allocation failure")

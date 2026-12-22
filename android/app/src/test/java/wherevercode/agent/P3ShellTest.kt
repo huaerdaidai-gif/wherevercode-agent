@@ -198,7 +198,9 @@ class P3ShellTest {
         try {
             // Port file path is a directory: persist rename+copy
             // fail, sandboxEnv must throw, never return port-less.
-            File(state, "p3/opencode-port.json").mkdirs()
+            val portAsDir = File(state, "p3/opencode-port.json")
+            portAsDir.mkdirs()
+            File(portAsDir, "keep").writeText("x")
             try {
                 P3Shell.sandboxEnv(state)
                 error("expected port allocation failure")
