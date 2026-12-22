@@ -162,7 +162,7 @@ class WebSeatSelfServiceTest {
     @Test
     fun unifiedPresetsAndStableIdentity() {
         assertEquals(
-            "gemini-web",
+            "gemini",
             WebSeatPresets.stableSeatId("https://gemini.google.com/app", ""),
         )
         assertEquals(
@@ -276,7 +276,7 @@ class WebSeatSelfServiceTest {
         assertEquals("gpt", gpt.effectiveProviderId)
         assertEquals("gpt-web", gpt.effectiveDriverId)
         assertFalse(gpt.isGenericDriver)
-        assertEquals("gpt-web", gpt.effectivePlatformAgentId)
+        assertEquals("chatgpt", gpt.effectivePlatformAgentId)
         assertEquals("https://chatgpt.com/", gpt.effectiveHomeUrl)
         val gemini = WebSeatRecord(
             seatId = "web-custom-0bb600da", driverId = "generic-web",
@@ -285,7 +285,7 @@ class WebSeatSelfServiceTest {
         )
         assertEquals("gemini", gemini.effectiveProviderId)
         assertEquals("gemini-web", gemini.effectiveDriverId)
-        assertEquals("gemini-web", gemini.effectivePlatformAgentId)
+        assertEquals("gemini", gemini.effectivePlatformAgentId)
         assertEquals("https://gemini.google.com/app", gemini.effectiveHomeUrl)
         val grok = WebSeatRecord(
             seatId = "web-custom-grok1", driverId = "generic-web",
@@ -344,7 +344,7 @@ class WebSeatSelfServiceTest {
         assertFalse(gptResolved.usesGenericDriver)
         assertEquals("https://chatgpt.com/", gptResolved.homeUrl)
         assertEquals("https://chatgpt.com/", gptResolved.loginUrl)
-        assertEquals("gpt-web", gptResolved.platformAgentId)
+        assertEquals("chatgpt", gptResolved.platformAgentId)
         val gptScripts = WebSeatScriptLibrary.builtinSet(gptResolved.driverId)
         assertTrue(gptScripts.probe.contains("#prompt-textarea"))
         assertFalse(gptScripts.probe.contains("ql-editor"))
@@ -365,7 +365,7 @@ class WebSeatSelfServiceTest {
         assertFalse(geminiResolved.usesGenericDriver)
         assertEquals("https://gemini.google.com/app", geminiResolved.homeUrl)
         assertEquals("https://gemini.google.com/app", geminiResolved.loginUrl)
-        assertEquals("gemini-web", geminiResolved.platformAgentId)
+        assertEquals("gemini", geminiResolved.platformAgentId)
         val geminiScripts = WebSeatScriptLibrary.builtinSet(geminiResolved.driverId)
         assertTrue(geminiScripts.probe.contains("ql-editor"))
         assertFalse(geminiScripts.probe.contains("#prompt-textarea"))
@@ -426,7 +426,7 @@ class WebSeatSelfServiceTest {
             assertFalse(resolved.usesGenericDriver)
             assertEquals(home, resolved.homeUrl)
             assertEquals(home, resolved.loginUrl)
-            assertEquals("$provider-web", resolved.platformAgentId)
+            assertEquals(if (provider == "doubao") "doubao" else "$provider-web", resolved.platformAgentId)
             val scripts = WebSeatScriptLibrary.builtinSet(resolved.driverId)
             assertTrue(scripts.probe.contains(marker))
             assertFalse(scripts.probe.contains("ql-editor"))
@@ -454,7 +454,7 @@ class WebSeatSelfServiceTest {
         assertEquals("claude-web", claudeResolved.driverId)
         assertFalse(claudeResolved.usesGenericDriver)
         assertEquals("https://claude.ai/new", claudeResolved.homeUrl)
-        assertEquals("claude-web", claudeResolved.platformAgentId)
+        assertEquals("claude", claudeResolved.platformAgentId)
     }
 
     @Test

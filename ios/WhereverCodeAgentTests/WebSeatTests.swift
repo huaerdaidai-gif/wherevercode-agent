@@ -761,14 +761,14 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(gpt.effectiveProviderId, "gpt")
         XCTAssertEqual(gpt.effectiveDriverId, "gpt-web")
         XCTAssertFalse(gpt.isGenericDriver)
-        XCTAssertEqual(gpt.effectivePlatformAgentId, "gpt-web")
+        XCTAssertEqual(gpt.effectivePlatformAgentId, "chatgpt")
         XCTAssertEqual(gpt.effectiveHomeURL?.absoluteString, "https://chatgpt.com/")
         var gemini = gpt
         gemini.displayName = "Gemini（网页版）"
         gemini.platformAgentId = "web-custom-0BB600DA"
         XCTAssertEqual(gemini.effectiveProviderId, "gemini")
         XCTAssertEqual(gemini.effectiveDriverId, "gemini-web")
-        XCTAssertEqual(gemini.effectivePlatformAgentId, "gemini-web")
+        XCTAssertEqual(gemini.effectivePlatformAgentId, "gemini")
         XCTAssertEqual(
             gemini.effectiveHomeURL?.absoluteString,
             "https://gemini.google.com/app")
@@ -833,7 +833,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(gptResolved?.usesGenericDriver ?? true)
         XCTAssertEqual(gptResolved?.homeURL.absoluteString, "https://chatgpt.com/")
         XCTAssertEqual(gptResolved?.loginURL.absoluteString, "https://chatgpt.com/")
-        XCTAssertEqual(gptResolved?.platformAgentId, "gpt-web")
+        XCTAssertEqual(gptResolved?.platformAgentId, "chatgpt")
         let gptScripts = store.scriptSet(driverId: gptResolved!.driverId)
         XCTAssertTrue(gptScripts.probe.contains("#prompt-textarea"))
         XCTAssertFalse(gptScripts.probe.contains("ql-editor"))
@@ -851,7 +851,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(
             geminiResolved?.loginURL.absoluteString,
             "https://gemini.google.com/app")
-        XCTAssertEqual(geminiResolved?.platformAgentId, "gemini-web")
+        XCTAssertEqual(geminiResolved?.platformAgentId, "gemini")
         let geminiScripts = store.scriptSet(driverId: geminiResolved!.driverId)
         XCTAssertTrue(geminiScripts.probe.contains("ql-editor"))
         XCTAssertFalse(geminiScripts.probe.contains("#prompt-textarea"))
@@ -891,7 +891,7 @@ final class WebSeatTests: XCTestCase {
             XCTAssertFalse(resolved?.usesGenericDriver ?? true)
             XCTAssertEqual(resolved?.homeURL.absoluteString, home)
             XCTAssertEqual(resolved?.loginURL.absoluteString, home)
-            XCTAssertEqual(resolved?.platformAgentId, "\(provider)-web")
+            XCTAssertEqual(resolved?.platformAgentId, provider == "doubao" ? "doubao" : "\(provider)-web")
             let scripts = store.scriptSet(driverId: resolved!.driverId)
             XCTAssertTrue(scripts.probe.contains(marker))
             XCTAssertFalse(scripts.probe.contains("ql-editor"))
@@ -917,7 +917,7 @@ final class WebSeatTests: XCTestCase {
         XCTAssertFalse(claudeResolved?.usesGenericDriver ?? true)
         XCTAssertEqual(
             claudeResolved?.homeURL.absoluteString, "https://claude.ai/new")
-        XCTAssertEqual(claudeResolved?.platformAgentId, "claude-web")
+        XCTAssertEqual(claudeResolved?.platformAgentId, "claude")
     }
 
     /// 357 device: multiline ask lands as <p> per line and
@@ -4499,12 +4499,12 @@ final class WebSeatCustomSiteTests: XCTestCase {
             homeText: "https://gemini.google.com/app",
             loginText: "").site
         XCTAssertEqual(gemini?.name, "Gemini")
-        XCTAssertEqual(gemini?.platformAgentId, "gemini-web")
+        XCTAssertEqual(gemini?.platformAgentId, "gemini")
         let labelled = WebSeatCustomSite.validated(
             id: "pending", name: "Gemini",
             homeText: "https://gemini.google.com/app",
             loginText: "", accountLabel: "主号").site
-        XCTAssertNotEqual(labelled?.platformAgentId, "gemini-web")
+        XCTAssertNotEqual(labelled?.platformAgentId, "gemini")
         XCTAssertTrue(labelled?.platformAgentId.hasPrefix("gemini-web-") ?? false)
         let meta = WebSeatPresets.all.first { $0.providerId == "meta" }
         XCTAssertEqual(meta?.seatId, "meta-web")

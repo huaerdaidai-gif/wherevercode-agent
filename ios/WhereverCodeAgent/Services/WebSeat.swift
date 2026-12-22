@@ -45,7 +45,7 @@ public struct WebSeatSite: Equatable, Sendable {
         homeURL: URL(string: "https://claude.ai/new")!,
         mentionHandles: ["@Claude", "@Claude（网页版）", "@Claude(网页版)",
                          "@claude-web", "@所有人"],
-        platformAgentId: "claude-web")
+        platformAgentId: "claude")
 
     public static let all: [WebSeatSite] = [.claude]
 
@@ -249,19 +249,19 @@ public enum WebSeatPresets {
     public static let all: [WebSeatPreset] = [
         .init(providerId: "claude", name: "Claude", hosts: ["claude.ai"],
               entryURL: URL(string: "https://claude.ai/new")!,
-              seatId: "claude-web",
+              seatId: "claude",
               mentionHandles: ["@Claude", "@Claude（网页版）", "@claude-web"],
               connectorVerified: false, region: "北美", verificationLevel: "verified"),
         .init(providerId: "gemini", name: "Gemini",
               hosts: ["gemini.google.com"],
               entryURL: URL(string: "https://gemini.google.com/app")!,
-              seatId: "gemini-web",
+              seatId: "gemini",
               mentionHandles: ["@Gemini", "@Gemini（网页版）", "@gemini-web"],
               connectorVerified: true, region: "北美", verificationLevel: "verified"),
         .init(providerId: "gpt", name: "ChatGPT",
               hosts: ["chatgpt.com", "chat.openai.com"],
               entryURL: URL(string: "https://chatgpt.com/")!,
-              seatId: "gpt-web",
+              seatId: "chatgpt",
               mentionHandles: ["@ChatGPT", "@GPT Chat（网页版）", "@GPT Chat", "@gpt-web", "@GPT"],
               connectorVerified: false, region: "北美", verificationLevel: "verified"),
         .init(providerId: "meta", name: "Meta AI",
@@ -284,7 +284,7 @@ public enum WebSeatPresets {
         .init(providerId: "doubao", name: "豆包",
               hosts: ["doubao.com", "www.doubao.com"],
               entryURL: URL(string: "https://www.doubao.com/chat/")!,
-              seatId: "doubao-web",
+              seatId: "doubao",
               mentionHandles: ["@豆包", "@豆包（网页版）", "@doubao-web"],
               connectorVerified: false, region: "中国", verificationLevel: "first_batch_unverified"),
         .init(providerId: "deepseek", name: "DeepSeek",
@@ -437,7 +437,7 @@ public enum WebSeatPresets {
         case "gpt": return "ChatGPT"
         case "grok": return "Grok"
         case "muse": return "Muse"
-        case "doubao": return "豆包"
+        case "doubao": return "Doubao"
         case "deepseek": return "DeepSeek"
         case "qwen": return "千问"
         case "kimi": return "Kimi"
@@ -865,17 +865,20 @@ public struct WebSeatRecord: Codable, Equatable, Identifiable, Sendable {
     }
     public var isGenericDriver: Bool { effectiveDriverId == WebSeatDriverKind.generic }
 
-    /// Unified identity: dedicated providers always use the preset
-    /// seat id (gpt-web/gemini-web/claude-web), never a legacy
-    /// web-custom-* id the platform does not know.
+    /// Unified identity (Funk 2026-12-22): the four connector
+    /// providers' embedded leg binds to the connector seat itself
+    /// (chatgpt/gemini/claude/doubao) -- one seat, two paths.
+    /// Driver ids stay *-web; only the platform identity merges.
+    /// Other dedicated providers keep their preset seat id, never
+    /// a legacy web-custom-* id the platform does not know.
     public var effectivePlatformAgentId: String {
         switch effectiveProviderId.lowercased() {
-        case "gpt": return "gpt-web"
-        case "gemini": return "gemini-web"
-        case "claude": return "claude-web"
+        case "gpt": return "chatgpt"
+        case "gemini": return "gemini"
+        case "claude": return "claude"
         case "grok": return "grok-web"
         case "muse": return "muse-web"
-        case "doubao": return "doubao-web"
+        case "doubao": return "doubao"
         case "deepseek": return "deepseek-web"
         case "qwen": return "qwen-web"
         case "kimi": return "kimi-web"

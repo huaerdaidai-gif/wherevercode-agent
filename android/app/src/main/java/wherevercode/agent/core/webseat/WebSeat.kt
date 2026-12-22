@@ -59,7 +59,7 @@ data class WebSeatSite(
                 "@Claude", "@Claude（网页版）", "@Claude(网页版)",
                 "@claude-web", "@所有人",
             ),
-            platformAgentId = "claude-web",
+            platformAgentId = "claude",
         )
 
         val ALL: List<WebSeatSite> = listOf(CLAUDE)
@@ -171,17 +171,20 @@ data class WebSeatRecord(
     val effectiveDriverId: String
         get() = WebSeatDriverKind.forProvider(effectiveProviderId, driverId)
 
-    /** Unified identity: dedicated providers always use the preset
-     * seat id (gpt-web/gemini-web/claude-web), never a legacy
-     * web-custom-* id the platform does not know. */
+    /** Unified identity (Funk 2026-12-22): the four connector
+     * providers' embedded leg binds to the connector seat itself
+     * (chatgpt/gemini/claude/doubao) -- one seat, two paths.
+     * Driver ids stay *-web; only the platform identity merges.
+     * Other dedicated providers keep their preset seat id, never
+     * a legacy web-custom-* id the platform does not know. */
     val effectivePlatformAgentId: String
         get() = when (effectiveProviderId.lowercase()) {
-            "gpt" -> "gpt-web"
-            "gemini" -> "gemini-web"
-            "claude" -> "claude-web"
+            "gpt" -> "chatgpt"
+            "gemini" -> "gemini"
+            "claude" -> "claude"
             "grok" -> "grok-web"
             "muse" -> "muse-web"
-            "doubao" -> "doubao-web"
+            "doubao" -> "doubao"
             "deepseek" -> "deepseek-web"
             "qwen" -> "qwen-web"
             "kimi" -> "kimi-web"
@@ -3090,14 +3093,14 @@ data class WebSeatPreset(
 object WebSeatPresets {
     val ALL = listOf(
         WebSeatPreset("claude", "Claude", listOf("claude.ai"),
-            "https://claude.ai/new", "claude-web",
+            "https://claude.ai/new", "claude",
             listOf("@Claude", "@Claude（网页版）", "@claude-web"), region = "北美", verificationLevel = "verified"),
         WebSeatPreset("gemini", "Gemini", listOf("gemini.google.com"),
-            "https://gemini.google.com/app", "gemini-web",
+            "https://gemini.google.com/app", "gemini",
             listOf("@Gemini", "@Gemini（网页版）", "@gemini-web"),
             connectorVerified = true, region = "北美", verificationLevel = "verified"),
         WebSeatPreset("gpt", "ChatGPT", listOf("chatgpt.com", "chat.openai.com"),
-            "https://chatgpt.com/", "gpt-web",
+            "https://chatgpt.com/", "chatgpt",
             listOf("@ChatGPT", "@GPT Chat（网页版）", "@GPT Chat", "@gpt-web", "@GPT"),
             region = "北美", verificationLevel = "verified"),
         WebSeatPreset("meta", "Meta AI", listOf("meta.ai", "www.meta.ai"),
@@ -3110,7 +3113,7 @@ object WebSeatPresets {
             "https://muse.ai/", "muse-web",
             listOf("@Muse", "@Muse（网页版）", "@muse-web"), region = "北美"),
         WebSeatPreset("doubao", "豆包", listOf("doubao.com", "www.doubao.com"),
-            "https://www.doubao.com/chat/", "doubao-web",
+            "https://www.doubao.com/chat/", "doubao",
             listOf("@豆包", "@豆包（网页版）", "@doubao-web"), region = "中国", verificationLevel = "first_batch_unverified"),
         WebSeatPreset("deepseek", "DeepSeek",
             listOf("chat.deepseek.com", "deepseek.com"),
@@ -3236,7 +3239,7 @@ object WebSeatPresets {
             "gpt" -> "ChatGPT"
             "grok" -> "Grok"
             "muse" -> "Muse"
-            "doubao" -> "豆包"
+            "doubao" -> "Doubao"
             "deepseek" -> "DeepSeek"
             "qwen" -> "千问"
             "kimi" -> "Kimi"
