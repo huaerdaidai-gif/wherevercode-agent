@@ -3871,11 +3871,13 @@ final class WebSeatTests: XCTestCase {
             head
             + "<button aria-label='发送' onclick=\""
             + "var u=document.createElement('div');"
-            + "u.innerHTML=\"<div data-testid='message_text_content'>361口令</div>\";"
-            + "document.body.appendChild(u);"
+            + "u.setAttribute('data-testid','message_text_content');"
+            + "u.textContent='361口令';document.body.appendChild(u);"
             + "var r=document.createElement('div');"
             + "r.setAttribute('data-testid','receive_message');"
-            + "r.innerHTML=\"<div data-testid='message_text_content'>361回复</div>\";"
+            + "var t=document.createElement('div');"
+            + "t.setAttribute('data-testid','message_text_content');"
+            + "t.textContent='361回复';r.appendChild(t);"
             + "document.body.appendChild(r)\"></button>"
             + "</body></html>")
         var ins = try await evalJSON(
