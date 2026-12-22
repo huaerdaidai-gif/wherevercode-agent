@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -552,5 +553,640 @@ class P3NativeTest {
             server.close()
             responder.interrupt()
         }
+    }
+
+    @Test
+    fun `diag log appends sanitized capped lines and status transitions`() {
+        val state = tempDir()
+        P3Native.appendDiag(state, "shell_exit", mapOf(
+            "cmd" to "opencode", "note" to "line1\nline2"))
+        val log = P3Native.diagPath(state).readText()
+        assertTrue(log.contains("event=shell_exit"))
+        assertTrue(log.contains("note=line1 line2"))
+        assertEquals(1, log.trim().lines().size)
+        P3Native.writeStatus(state, "preparing")
+        P3Native.writeStatus(state, "ready")
+        val log2 = P3Native.diagPath(state).readText()
+        assertTrue(log2.contains("event=status_transition"))
+        assertTrue(log2.contains("from=preparing"))
+        assertTrue(log2.contains("to=ready"))
+        // Cap: flooding keeps the file bounded with a marker.
+        repeat(600) {
+            P3Native.appendDiag(state, "flood", mapOf(
+                "i" to it, "pad" to "x".repeat(2000)))
+        }
+        assertTrue(P3Native.diagPath(state).length() <=
+            P3Native.DIAG_LOG_MAX_BYTES + 4096)
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("diag truncated"))
+    }
+
+    @Test
+    fun `exit signal decode and descendant pids`() {
+        assertEquals("SIGKILL", P3Native.exitSignalName(137))
+        assertEquals("SIGSEGV", P3Native.exitSignalName(139))
+        assertTrue(P3Native.exitSignalName(0) == null)
+        assertTrue(P3Native.exitSignalName(1) == null)
+        assertTrue(P3Native.describeExit(137).contains("signal=SIGKILL"))
+        assertEquals(42L, P3Native.parseProcStatPpid(
+            "123 (opencode serve) S 42 1 2 3"))
+        assertEquals(-1L, P3Native.parseProcStatPpid("garbage"))
+        val ppid = mapOf(2L to 1L, 3L to 2L, 4L to 1L, 5L to 99L)
+        assertEquals(listOf(3L, 2L, 4L),
+            P3Native.descendantPids(1L, ppid))
+    }
+
+    @Test
+    fun `capped text keeps head and counts dropped`() {
+        val cap = P3Native.CappedText(10)
+        cap.appendLine("12345678")
+        cap.appendLine("abcdefghij")
+        assertTrue(cap.droppedChars > 0)
+        assertTrue(cap.text().contains("output truncated"))
+        assertTrue(cap.text().startsWith("12345678"))
+    }
+
+    @Test
+    fun `proxy probe default off strips inherited proxy vars`() {
+        val env = mutableMapOf(
+            "HTTPS_PROXY" to "http://127.0.0.1:9999",
+            "http_proxy" to "http://127.0.0.1:9999")
+        val decision = P3Native.applyProxyProbe(env)
+        assertEquals(false, decision.enabled)
+        assertEquals("probe_off_default", decision.reason)
+        assertTrue(env["HTTPS_PROXY"] == null)
+        assertTrue(env["http_proxy"] == null)
+    }
+
+    @Test
+    fun `proxy probe on only for loopback credential free url`() {
+        val env = mutableMapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:18080")
+        val decision = P3Native.applyProxyProbe(env)
+        assertEquals(true, decision.enabled)
+        assertEquals("http://127.0.0.1:18080", env["HTTPS_PROXY"])
+        assertEquals("http://127.0.0.1:18080", env["http_proxy"])
+        assertEquals("127.0.0.1,localhost", env["NO_PROXY"])
+        for (bad in listOf(
+            "http://example.com:8080",
+            "http://user:pass@127.0.0.1:8080",
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "not a url",
+        )) {
+            val d = P3Native.proxyProbeDecision(mapOf(
+                P3Native.PROXY_PROBE_ENV to "1",
+                P3Native.PROXY_URL_ENV to bad))
+            assertEquals("must reject $bad", false, d.enabled)
+        }
+    }
+
+    @Test
+    fun `port allocation persists avoids container port and retries`() {
+        val state = tempDir()
+        val first = P3Native.allocateOpencodePort(
+            state, isFree = { true })
+        assertEquals(P3Native.SANDBOX_PORT_RANGE_START, first.port)
+        assertTrue(first.port != P3Native.RESERVED_CONTAINER_PORT)
+        val second = P3Native.allocateOpencodePort(
+            state, isFree = { true })
+        assertEquals(first.port, second.port)
+        assertEquals(first.instanceId, second.instanceId)
+        assertEquals(true, second.reusedPersisted)
+        // Persisted port occupied by a foreign listener: retry next.
+        val third = P3Native.allocateOpencodePort(
+            state, isFree = { it != first.port })
+        assertEquals(first.port + 1, third.port)
+        assertEquals(first.instanceId, third.instanceId)
+        // Occupied but identity-verified as our own instance: reuse.
+        val fourth = P3Native.allocateOpencodePort(
+            state, isFree = { false },
+            identityProbe = { port, id ->
+                port == third.port && id == first.instanceId })
+        assertEquals(third.port, fourth.port)
+        assertEquals(true, fourth.identityVerified)
+        // Range exhausted: loud failure, never 49374 fallback.
+        try {
+            P3Native.allocateOpencodePort(
+                tempDir(), isFree = { false },
+                rangeStart = 49375, rangeEnd = 49376)
+            error("expected port exhaustion")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("49374"))
+        }
+    }
+
+    @Test
+    fun `sandbox env carries allocated port and no proxy by default`() {
+        val state = tempDir()
+        val env = P3Native.sandboxEnv(
+            mapOf("HTTPS_PROXY" to "http://127.0.0.1:9999"), state)
+        val port = env["P3_OPENCODE_PORT"]!!.toInt()
+        assertTrue(port in P3Native.SANDBOX_PORT_RANGE_START..
+            P3Native.SANDBOX_PORT_RANGE_END)
+        assertTrue(port != P3Native.RESERVED_CONTAINER_PORT)
+        assertEquals(port.toString(), env["OPENCODE_PORT"])
+        assertTrue(env["P3_OPENCODE_INSTANCE_ID"]!!.isNotBlank())
+        assertTrue(env["HTTPS_PROXY"] == null)
+        val status = P3Native.readStatus(state)
+        assertEquals("absent", status.optString("state"))
+    }
+
+
+    @Test
+    fun `sandbox env does not drift when own instance holds persisted port`() {
+        val state = tempDir()
+        // Bind a free port inside the sandbox range and serve an
+        // identity response carrying our instance id, like the real
+        // serve would on /global/health.
+        var server: java.net.ServerSocket? = null
+        var port = -1
+        for (p in P3Native.SANDBOX_PORT_RANGE_START..
+            P3Native.SANDBOX_PORT_RANGE_END) {
+            try {
+                server = java.net.ServerSocket(
+                    p, 5, java.net.InetAddress.getByName("127.0.0.1"))
+                port = p
+                break
+            } catch (_: Exception) { }
+        }
+        assertTrue("no free sandbox-range port for test", server != null)
+        val instanceId = "test-instance-c642"
+        val thread = Thread {
+            while (!server!!.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        val body = "{\"healthy\":true," +
+                            "\"instance_id\":\"$instanceId\"}"
+                        socket.getOutputStream().write(
+                            ("HTTP/1.1 200 OK\r\n" +
+                                "Content-Type: application/json\r\n" +
+                                "Content-Length: ${body.length}\r\n" +
+                                "Connection: close\r\n\r\n" + body)
+                                .toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            val portFile = P3Native.portFile(state)
+            portFile.parentFile.mkdirs()
+            portFile.writeText(JSONObject()
+                .put("port", port)
+                .put("instance_id", instanceId).toString())
+            assertTrue(P3Native.probeOpencodeIdentity(port, instanceId))
+            val first = P3Native.sandboxEnv(emptyMap(), state)
+            val second = P3Native.sandboxEnv(emptyMap(), state)
+            assertEquals(port.toString(), first["P3_OPENCODE_PORT"])
+            assertEquals(port.toString(), second["P3_OPENCODE_PORT"])
+            assertEquals(instanceId, second["P3_OPENCODE_INSTANCE_ID"])
+            // Persisted file must not have drifted to another port.
+            assertEquals(port, JSONObject(portFile.readText())
+                .optInt("port"))
+        } finally {
+            server!!.close()
+            thread.join(2000)
+        }
+    }
+
+    @Test
+    fun `proxy probe config file is app reachable switch`() {
+        val state = tempDir()
+        // No file: default off even though env has no probe vars.
+        val off = P3Native.sandboxEnv(emptyMap(), state)
+        assertTrue(off["HTTPS_PROXY"] == null)
+        // Writing the state config file turns the probe on for the
+        // next sandboxEnv, with no env injection needed.
+        val cfg = P3Native.proxyProbeFile(state)
+        cfg.parentFile.mkdirs()
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://127.0.0.1:18080\"}")
+        val on = P3Native.sandboxEnv(emptyMap(), state)
+        assertEquals("http://127.0.0.1:18080", on["HTTPS_PROXY"])
+        assertEquals("127.0.0.1,localhost", on["NO_PROXY"])
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("source=file"))
+        // Non-loopback file URL is still rejected.
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://example.com:8080\"}")
+        val rejected = P3Native.sandboxEnv(emptyMap(), state)
+        assertTrue(rejected["HTTPS_PROXY"] == null)
+        // Explicit env still wins over the file.
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://127.0.0.1:18080\"}")
+        val envWins = P3Native.sandboxEnv(mapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:19090"), state)
+        assertEquals("http://127.0.0.1:19090", envWins["HTTPS_PROXY"])
+    }
+
+    @Test
+    fun `single newline free huge line is capped while streaming`() {
+        // Direct drain: 200k chars, no newline, cap 1000.
+        val cap = P3Native.CappedText(1000)
+        P3Native.drainCapped(
+            "x".repeat(200_000).byteInputStream(), cap)
+        assertEquals(199_000L, cap.droppedChars)
+        assertTrue(cap.text().length < 1200)
+        assertTrue(cap.text().contains("output truncated"))
+        // Through runCapture with a real child emitting one long line.
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = tempDir()
+        val env = mapOf("HOME" to state.path, "PATH" to "/usr/bin:/bin")
+        val r = P3Native.runCapture(
+            listOf(sh.path, "-c",
+                "printf '%200000s' '' | tr ' ' x"),
+            env, state, timeoutSeconds = 15, maxOutputChars = 1000)
+        assertEquals(0, r.exitCode)
+        assertTrue(r.droppedChars > 0)
+        assertTrue(r.stdout.length < 1200)
+        assertTrue(r.stdout.contains("output truncated"))
+    }
+
+    @Test
+    fun `run capture caps output and timeout kills descendant tree`() {
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = tempDir()
+        val env = mapOf("HOME" to state.path, "PATH" to "/usr/bin:/bin")
+        val capped = P3Native.runCapture(
+            listOf(sh.path, "-c",
+                "i=0; while [ \$i -lt 200 ]; do echo 0123456789; " +
+                    "i=\$((i+1)); done"),
+            env, state, timeoutSeconds = 10, maxOutputChars = 100)
+        assertEquals(0, capped.exitCode)
+        assertTrue(capped.droppedChars > 0)
+        assertTrue(capped.stdout.contains("output truncated"))
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("event=proc_exit"))
+        // Timeout: background grandchild must not survive.
+        val pidFile = File(state, "child.pid")
+        try {
+            P3Native.runCapture(
+                listOf(sh.path, "-c",
+                    "sleep 30 & echo \$! > ${pidFile.path}; wait"),
+                env, state, timeoutSeconds = 1)
+            error("expected timeout")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("timed out"))
+            assertTrue(e.message!!.contains("killed descendants"))
+        }
+        val childPid = pidFile.readText().trim().toLong()
+        var childGone = false
+        repeat(40) {
+            val stat = File("/proc/$childPid/stat")
+            if (!stat.exists() ||
+                stat.readText().substringAfterLast(')')
+                    .trim().startsWith("Z")) {
+                childGone = true
+                return@repeat
+            }
+            Thread.sleep(100)
+        }
+        assertTrue(childGone)
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("event=proc_timeout"))
+    }
+
+    @Test
+    fun `round3 identity response strict http and json`() {
+        val id = "inst-123"
+        fun raw(status: String, body: String,
+                headers: String = "Content-Type: application/json"): String =
+            "HTTP/1.1 $status\r\n$headers\r\n" +
+                "Content-Length: ${body.toByteArray().size}\r\n\r\n" + body
+        // Positive: matching instance id, chunked framing.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}"), id))
+        val chunkBody = "{\"healthy\":true,\"instance_id\":\"$id\"}"
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${chunkBody.length.toString(16)}\r\n$chunkBody\r\n" +
+                "0\r\n\r\n", id))
+        // Media-type parameters are fine; the type itself is exact.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK", "{\"healthy\":true,\"instance_id\":\"$id\"}",
+                headers =
+                    "Content-Type: application/json; charset=utf-8"),
+            id))
+        // Non-ASCII chunked body: chunk sizes count bytes, and a
+        // chunk boundary may split a multi-byte UTF-8 sequence.
+        val utf8Body = "{\"healthy\":true,\"instance_id\":\"$id\"," +
+            "\"note\":\"中文健康\"}"
+        val utf8Bytes = utf8Body.toByteArray(Charsets.UTF_8)
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${utf8Bytes.size.toString(16)}\r\n$utf8Body\r\n" +
+                "0\r\n\r\n", id))
+        fun chunk(bytes: ByteArray): ByteArray =
+            "${bytes.size.toString(16)}\r\n"
+                .toByteArray(Charsets.US_ASCII) + bytes +
+                "\r\n".toByteArray(Charsets.US_ASCII)
+        val splitAt = utf8Bytes.size - 4 // inside the last character
+        val chunkedRaw =
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n")
+                .toByteArray(Charsets.US_ASCII) +
+                chunk(utf8Bytes.copyOfRange(0, splitAt)) +
+                chunk(utf8Bytes.copyOfRange(splitAt, utf8Bytes.size)) +
+                "0\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        assertTrue(P3Native.isOpencodeIdentityResponse(chunkedRaw, id))
+        // Nested objects/arrays without duplicate keys pass.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"meta\":{\"a\":[1,{\"b\":\"x\\\"y\"}]}}"),
+            id))
+        // Negative: every loose shape the old substring probe passed.
+        for (bad in listOf(
+            raw("500 Internal Server Error",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}"),
+            raw("404 Not Found", "{\"healthy\":true}"),
+            raw("200 OK", "opencode healthy $id"),
+            raw("200 OK", "{\"healthy\":\"true\"}"),
+            raw("200 OK",
+                "{\"healthy\":false,\"instance_id\":\"$id\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"other\"}"),
+            raw("200 OK", "{}"),
+            raw("200 OK", "[]"),
+            raw("200 OK", "{\"healthy\":true} trailing"),
+            raw("200 OK", "{\"healthy\":true}",
+                headers = "Content-Type: text/html"),
+            // Missing or disguised Content-Type never passes.
+            "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n" +
+                "{\"healthy\":true}",
+            raw("200 OK", "{\"healthy\":true}",
+                headers =
+                    "Content-Type: text/plain; note=application/json"),
+            raw("200 OK", "{\"healthy\":true}",
+                headers = "Content-Type: application/jsonx"),
+            "{\"healthy\":true,\"instance_id\":\"$id\"}",
+            // Identity required: healthy alone / version shape,
+            // missing id, conflicting id fields all reject.
+            raw("200 OK", "{\"healthy\":true}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"version\":\"2.5.1\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"instanceId\":\"other\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":123}"),
+            // Duplicate JSON keys reject in either order: org.json
+            // last-value-wins must not let a foreign id hide behind
+            // a second matching member (or vice versa).
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"other\"," +
+                    "\"instance_id\":\"$id\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"instance_id\":\"other\"}"),
+            raw("200 OK",
+                "{\"healthy\":false,\"healthy\":true," +
+                    "\"instance_id\":\"$id\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"healthy\":false," +
+                    "\"instance_id\":\"$id\"}"),
+            // Escaped spelling of the same key still collides.
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"other\"," +
+                    "\"instance\\u005fid\":\"$id\"}"),
+            // Duplicates nested in objects/arrays reject too.
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"meta\":{\"a\":1,\"a\":2}}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"meta\":[{\"a\":1,\"a\":1}]}"),
+            // Framing must be complete and unambiguous.
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n\r\n" +
+                "{\"healthy\":true,\"instance_id\":\"$id\"}",
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}") +
+                "trailing",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Content-Length: 2\r\n\r\n{}",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Content-Length: 2\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: gzip, chunked\r\n\r\n" +
+                "0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunkedx\r\n\r\n0\r\n\r\n",
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}",
+                headers =
+                    "Content-Type: application/json; " +
+                        "charset=iso-8859-1"),
+            // Chunked: trailer/trailing/truncation strictness.
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\n\r\nextra",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\nBadTrailer\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "2\r\n{}\r\n0\r\nContent-Length: 2\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "zz\r\n{}\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "fffffffff\r\n{}\r\n0\r\n\r\n",
+        )) {
+            assertFalse("must reject: $bad",
+                P3Native.isOpencodeIdentityResponse(bad, id))
+        }
+    }
+
+
+    @Test
+    fun `round3 identity framing trailer cap and utf8 strict`() {
+        val id = "inst-123"
+        val body = "{\"healthy\":true,\"instance_id\":\"$id\"}"
+        // Valid trailer + chunk extension pass.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${body.length.toString(16)};ext=1\r\n$body\r\n" +
+                "0\r\nX-Trace: abc\r\n\r\n", id))
+        // Both id spellings agreeing pass; id without healthy passes.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n$body", id))
+        // Oversize response rejects whole, never prefix-judged.
+        val bigBody = "{\"healthy\":true,\"instance_id\":\"$id\"," +
+            "\"pad\":\"" + "x".repeat(9000) + "\"}"
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${bigBody.length}\r\n\r\n$bigBody",
+            id))
+        // Invalid UTF-8 in body rejects (no replacement decoding).
+        val head = ("HTTP/1.1 200 OK\r\n" +
+            "Content-Type: application/json\r\n").toByteArray()
+        val badBody = ("{\"healthy\":true,\"instance_id\":\"$id\"," +
+            "\"note\":\"").toByteArray() +
+            byteArrayOf(0xC3.toByte(), 0x28) +
+            "\"}".toByteArray()
+        val rawBad = head +
+            "Content-Length: ${badBody.size}\r\n\r\n".toByteArray() +
+            badBody
+        assertFalse(P3Native.isOpencodeIdentityResponse(rawBad, id))
+        // LF-only framing and malformed header lines reject.
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\nContent-Type: application/json\n" +
+                "Content-Length: ${body.length}\n\n$body", id))
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "BadHeaderLine\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n$body", id))
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Content-Length: ${body.length}\r\n" +
+                "Content-Length: ${body.length}\r\n\r\n$body", id))
+        // Chunked healthy-only (no identity) and duplicate
+        // Transfer-Encoding reject as well.
+        val healthyOnly = "{\"healthy\":true}"
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${healthyOnly.length.toString(16)}\r\n" +
+                "$healthyOnly\r\n0\r\n\r\n", id))
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", id))
+        // Duplicate identity key over chunked framing rejects too.
+        val dupBody = "{\"healthy\":true,\"instance_id\":\"other\"," +
+            "\"instance_id\":\"$id\"}"
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${dupBody.length.toString(16)}\r\n$dupBody\r\n" +
+                "0\r\n\r\n", id))
+    }
+
+    @Test
+    fun `round3 proxy url pure origin and diag redacted`() {
+        for ((bad, reason) in listOf(
+            "http://127.0.0.1:18080/path" to "proxy_url_has_path",
+            "http://127.0.0.1:18080/?token=secret" to
+                "proxy_url_has_query",
+            "http://127.0.0.1:18080/#frag" to
+                "proxy_url_has_fragment",
+            "http://user:pass@127.0.0.1:18080" to
+                "proxy_url_has_credentials",
+        )) {
+            val d = P3Native.proxyProbeDecision(mapOf(
+                P3Native.PROXY_PROBE_ENV to "1",
+                P3Native.PROXY_URL_ENV to bad))
+            assertFalse("must reject $bad", d.enabled)
+            assertEquals(reason, d.reason)
+            assertEquals("", P3Native.proxyDiagValue(d))
+        }
+        // Bare origin (with or without trailing slash) normalizes.
+        val ok = P3Native.proxyProbeDecision(mapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:18080/"))
+        assertTrue(ok.enabled)
+        assertEquals("http://127.0.0.1:18080", ok.proxyUrl)
+        assertEquals("http://127.0.0.1:18080",
+            P3Native.proxyDiagValue(ok))
+        // A token-bearing file URL never reaches diag.log.
+        val state = tempDir()
+        val cfg = P3Native.proxyProbeFile(state)
+        cfg.parentFile.mkdirs()
+        cfg.writeText(
+            "{\"enabled\":true,\"proxy_url\":" +
+                "\"http://127.0.0.1:18080/x?token=TOPSECRET\"}")
+        val env = P3Native.sandboxEnv(emptyMap(), state)
+        assertTrue(env["HTTPS_PROXY"] == null)
+        val log = P3Native.diagPath(state).readText()
+        assertFalse(log.contains("TOPSECRET"))
+        assertFalse(log.contains("/x"))
+        assertTrue(log.contains("reason=proxy_url_has_path"))
+    }
+
+    @Test
+    fun `round3 persist failure and port alloc failure throw`() {
+        // B: p3 is a regular file, so persist cannot mkdir/write.
+        val blocked = tempDir()
+        File(blocked, "p3").writeText("not a dir")
+        try {
+            P3Native.allocateOpencodePort(blocked, isFree = { true })
+            error("expected persist failure")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("persist"))
+        }
+        // B+A: port file path is a directory, rename+copy both fail;
+        // sandboxEnv must throw P3Error, not continue port-less.
+        val state = tempDir()
+        val portAsDir = P3Native.portFile(state)
+        portAsDir.mkdirs()
+        // Non-empty: an empty dir would be replaced by the copy
+        // fallback (persist then genuinely succeeds).
+        File(portAsDir, "keep").writeText("x")
+        try {
+            P3Native.sandboxEnv(emptyMap(), state)
+            error("expected port allocation failure")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("persist"))
+        }
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("event=port_alloc_failed"))
+    }
+
+    @Test
+    fun `round3 diag tail is utf8 byte bounded`() {
+        // Helper: tail starts at a line boundary, byte-bounded.
+        val lines = (1..100).joinToString("\n") {
+            "line$it-" + "界".repeat(20)
+        } + "\n"
+        val bytes = lines.toByteArray(Charsets.UTF_8)
+        val tail = P3Native.diagTailBytes(bytes, 1000)
+        assertTrue(tail.size <= 1000)
+        val tailText = String(tail, Charsets.UTF_8)
+        assertFalse(tailText.contains('\uFFFD'))
+        assertTrue(tailText.startsWith("line"))
+        // End to end: flooding with CJK keeps the file byte-bounded
+        // with no split characters.
+        val state = tempDir()
+        repeat(600) {
+            P3Native.appendDiag(state, "flood", mapOf(
+                "i" to it, "pad" to "界".repeat(2000)))
+        }
+        assertTrue(P3Native.diagPath(state).length() <=
+            P3Native.DIAG_LOG_MAX_BYTES + 4096)
+        val log = P3Native.diagPath(state).readText()
+        assertTrue(log.contains("diag truncated"))
+        assertFalse(log.contains('\uFFFD'))
     }
 }

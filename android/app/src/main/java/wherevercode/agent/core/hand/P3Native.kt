@@ -2,6 +2,7 @@ package wherevercode.agent.core.hand
 
 import java.io.BufferedReader
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -25,6 +26,8 @@ import org.json.JSONObject
  *   <state>/p3/work         (small ACP project/cwd; no binary/xdg/tmp inside)
  *   <state>/p3-status.json       (UI status, atomic writes)
  *   <state>/p3/acp-probe.log     (last ACP probe evidence, full text)
+ *   <state>/p3/diag.log          (hosting diagnostics, capped)
+ *   <state>/p3/opencode-port.json (allocated sandbox port + instance id)
  *
  * Every file is size- and SHA-256-checked; a zero-byte or mismatched
  * file is rejected loudly (the exact failure that once produced
@@ -99,6 +102,7 @@ object P3Native {
     }
 
     fun writeStatus(stateDir: File, state: String, fields: JSONObject = JSONObject()): JSONObject {
+        val previousState = readStatus(stateDir).optString("state", "absent")
         stateDir.mkdirs()
         val payload = JSONObject()
             .put("state", state)
@@ -113,6 +117,10 @@ object P3Native {
         val tmp = File(statusPath(stateDir).path + ".tmp")
         tmp.writeText(payload.toString())
         check(tmp.renameTo(statusPath(stateDir))) { "p3 status rename failed" }
+        if (previousState != state) {
+            appendDiag(stateDir, "status_transition", mapOf(
+                "from" to previousState, "to" to state))
+        }
         return payload
     }
 
@@ -120,6 +128,1032 @@ object P3Native {
         JSONObject(statusPath(stateDir).readText())
     } catch (_: Exception) {
         JSONObject().put("state", "absent").put("error", "")
+    }
+
+    // ---- Sandbox diagnostics / port / proxy probe (20261223) ----
+    // First step of the sandbox-opencode repair: evidence on disk
+    // before any behaviour change is claimed. Nothing here proves
+    // the sandbox opencode can reach the network; the B-route proxy
+    // probe is default-off and must be verified on a real device.
+
+    /** Container (Termux) opencode owns this port on K70; never reuse. */
+    const val RESERVED_CONTAINER_PORT = 49374
+    const val SANDBOX_PORT_RANGE_START = 49375
+    const val SANDBOX_PORT_RANGE_END = 49474
+    const val DIAG_LOG_MAX_BYTES = 256 * 1024
+    const val PROC_OUTPUT_MAX_CHARS = 256_000
+    const val PROXY_PROBE_ENV = "P3_PROXY_PROBE"
+    const val PROXY_URL_ENV = "P3_PROXY_URL"
+    /** App-reachable proxy-probe switch: <state>/p3/proxy-probe.json. */
+    const val PROXY_PROBE_FILE = "p3/proxy-probe.json"
+
+    fun diagPath(stateDir: File): File = File(stateDir, "p3/diag.log")
+
+    /** App pid via /proc/self (no Android API dependency); -1 unknown. */
+    fun appPid(): Long = try {
+        File("/proc/self").canonicalFile.name.toLongOrNull() ?: -1L
+    } catch (_: Exception) {
+        -1L
+    }
+
+    /** One sanitized diag line; values never carry raw newlines. */
+    fun diagLine(
+        event: String,
+        fields: Map<String, Any?> = emptyMap(),
+        epochMs: Long = System.currentTimeMillis(),
+        pid: Long = appPid(),
+    ): String {
+        fun clean(v: Any?): String = v.toString()
+            .replace('\n', ' ').replace('\r', ' ')
+            .take(500)
+        val sb = StringBuilder()
+        sb.append(epochMs).append(" pid=").append(pid)
+            .append(" event=").append(clean(event))
+        for ((k, v) in fields) {
+            sb.append(' ').append(clean(k)).append('=').append(clean(v))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Last [maxBytes] bytes of [bytes], cut at a line boundary so a
+     * multi-byte UTF-8 sequence is never split: the partial first
+     * line (which may start mid-character) is dropped entirely.
+     * Byte-accurate: a char-count tail would keep up to 3x the byte
+     * budget for CJK text and could start inside a character.
+     */
+    fun diagTailBytes(bytes: ByteArray, maxBytes: Int): ByteArray {
+        if (bytes.size <= maxBytes) return bytes
+        val start = bytes.size - maxBytes
+        var cut = start
+        while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) cut++
+        if (cut < bytes.size) return bytes.copyOfRange(cut + 1, bytes.size)
+        // No newline in the tail window: skip UTF-8 continuation
+        // bytes so the kept tail starts on a character boundary.
+        var i = start
+        while (i < bytes.size &&
+            (bytes[i].toInt() and 0xC0) == 0x80) i++
+        return bytes.copyOfRange(i, bytes.size)
+    }
+
+    /**
+     * Append one diag line to <state>/p3/diag.log, trimming the head
+     * past [DIAG_LOG_MAX_BYTES] by UTF-8 bytes (see [diagTailBytes]).
+     * Fail-soft: diagnostics must never break hosting, so IO errors
+     * are swallowed after one attempt.
+     */
+    @Synchronized
+    fun appendDiag(
+        stateDir: File,
+        event: String,
+        fields: Map<String, Any?> = emptyMap(),
+    ) {
+        try {
+            val log = diagPath(stateDir)
+            log.parentFile?.mkdirs()
+            log.appendText(diagLine(event, fields) + "\n")
+            if (log.length() > DIAG_LOG_MAX_BYTES) {
+                val tail = diagTailBytes(
+                    log.readBytes(), DIAG_LOG_MAX_BYTES / 2)
+                log.outputStream().use { out ->
+                    out.write(
+                        "[diag truncated, head dropped]\n"
+                            .toByteArray(Charsets.UTF_8))
+                    out.write(tail)
+                }
+            }
+        } catch (_: Exception) {
+            // Diagnostics are evidence, not a hosting dependency.
+        }
+    }
+
+    /** Signal name for a 128+signal exit code, else null. */
+    fun exitSignalName(exitCode: Int): String? {
+        if (exitCode <= 128 || exitCode > 192) return null
+        return when (exitCode - 128) {
+            1 -> "SIGHUP"; 2 -> "SIGINT"; 3 -> "SIGQUIT"
+            4 -> "SIGILL"; 6 -> "SIGABRT"; 7 -> "SIGBUS"
+            8 -> "SIGFPE"; 9 -> "SIGKILL"; 11 -> "SIGSEGV"
+            13 -> "SIGPIPE"; 15 -> "SIGTERM"
+            else -> "SIG${exitCode - 128}"
+        }
+    }
+
+    /** Human exit description: code plus signal when 128+signal. */
+    fun describeExit(exitCode: Int): String {
+        val sig = exitSignalName(exitCode)
+        return if (sig != null) "exit=$exitCode signal=$sig"
+        else "exit=$exitCode"
+    }
+
+    /** Pid of a child process via reflection; -1 when unavailable. */
+    fun processPid(proc: Process): Long = try {
+        val m = proc.javaClass.getMethod("pid")
+        (m.invoke(proc) as Number).toLong()
+    } catch (_: Exception) {
+        Regex("""pid=(\d+)""").find(proc.toString())
+            ?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+    }
+
+    /** Parse ppid from /proc/<pid>/stat content; -1 when malformed. */
+    fun parseProcStatPpid(stat: String): Long {
+        // comm may contain spaces/parens: fields after the last ')'.
+        val close = stat.lastIndexOf(')')
+        if (close < 0) return -1L
+        val rest = stat.substring(close + 1).trim().split(Regex("\\s+"))
+        // rest[0]=state, rest[1]=ppid
+        return rest.getOrNull(1)?.toLongOrNull() ?: -1L
+    }
+
+    /** All descendants of [root] in [ppidByPid], deepest first. */
+    fun descendantPids(root: Long, ppidByPid: Map<Long, Long>): List<Long> {
+        val children = HashMap<Long, MutableList<Long>>()
+        for ((pid, ppid) in ppidByPid) {
+            children.getOrPut(ppid) { mutableListOf() }.add(pid)
+        }
+        val out = mutableListOf<Long>()
+        fun walk(pid: Long) {
+            for (child in children[pid].orEmpty()) {
+                walk(child)
+                out.add(child)
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    /** Snapshot pid->ppid from /proc; empty when unreadable. */
+    fun readPpidMap(procRoot: File = File("/proc")): Map<Long, Long> {
+        val map = HashMap<Long, Long>()
+        try {
+            procRoot.listFiles()?.forEach { dir ->
+                val pid = dir.name.toLongOrNull() ?: return@forEach
+                try {
+                    val ppid = parseProcStatPpid(
+                        File(dir, "stat").readText())
+                    if (ppid >= 0) map[pid] = ppid
+                } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
+        return map
+    }
+
+    /**
+     * Kill [proc] and its whole descendant tree (timeout path only:
+     * a shell that daemonized a service and exited normally must not
+     * have that service killed). Descendants are snapshotted before
+     * the root dies, then SIGKILLed deepest-first via /system/bin/kill
+     * (fallback: kill on PATH). Returns descendant pids signalled.
+     */
+    fun killProcessTree(proc: Process): List<Long> {
+        val rootPid = processPid(proc)
+        val descendants = if (rootPid > 0) {
+            descendantPids(rootPid, readPpidMap())
+        } else {
+            emptyList()
+        }
+        if (descendants.isNotEmpty()) {
+            for (kill in listOf("/system/bin/kill", "kill")) {
+                try {
+                    val p = ProcessBuilder(
+                        listOf(kill, "-9") +
+                            descendants.map { it.toString() })
+                        .redirectErrorStream(true).start()
+                    p.waitFor(2, TimeUnit.SECONDS)
+                    break
+                } catch (_: Exception) {
+                    // Try the next kill location.
+                }
+            }
+        }
+        try { proc.destroyForcibly() } catch (_: Exception) { }
+        return descendants
+    }
+
+    /** Bounded text accumulator: keeps head, counts dropped chars. */
+    class CappedText(private val maxChars: Int) {
+        private val buf = StringBuilder()
+        var droppedChars: Long = 0L
+            private set
+
+        @Synchronized
+        fun appendLine(line: String) {
+            val text = line + "\n"
+            val room = maxChars - buf.length
+            if (room <= 0) {
+                droppedChars += text.length
+            } else if (text.length <= room) {
+                buf.append(text)
+            } else {
+                buf.append(text.substring(0, room))
+                droppedChars += text.length - room
+            }
+        }
+
+        /**
+         * Append one streamed chunk, keeping at most [maxChars] total.
+         * The chunk is a fixed-size read buffer, so a single line with
+         * no newline can never be materialised whole in memory: the
+         * cap is enforced as bytes arrive, not after a line is read.
+         */
+        @Synchronized
+        fun appendChunk(chunk: CharArray, count: Int) {
+            if (count <= 0) return
+            val room = maxChars - buf.length
+            if (room <= 0) {
+                droppedChars += count
+            } else if (count <= room) {
+                buf.append(chunk, 0, count)
+            } else {
+                buf.append(chunk, 0, room)
+                droppedChars += count - room
+            }
+        }
+
+        @Synchronized
+        fun text(): String = if (droppedChars > 0) {
+            buf.toString() +
+                "[output truncated: $droppedChars chars dropped, " +
+                "cap $maxChars]\n"
+        } else {
+            buf.toString()
+        }
+    }
+
+    /**
+     * Drain [input] into [out] in fixed 8K-char chunks. Never reads a
+     * whole line: a newline-free multi-MB line is capped chunk by
+     * chunk instead of being loaded into memory first (OOM guard).
+     */
+    fun drainCapped(input: InputStream, out: CappedText) {
+        val reader = InputStreamReader(input, Charsets.UTF_8)
+        val chunk = CharArray(8192)
+        while (true) {
+            val n = reader.read(chunk)
+            if (n < 0) break
+            out.appendChunk(chunk, n)
+        }
+    }
+
+    data class ProxyProbeDecision(
+        val enabled: Boolean,
+        val proxyUrl: String?,
+        val reason: String,
+        val source: String = "env",
+    )
+
+    fun proxyProbeFile(stateDir: File): File =
+        File(stateDir, PROXY_PROBE_FILE)
+
+    /**
+     * Proxy-probe settings from the App-reachable config file
+     * <state>/p3/proxy-probe.json, e.g.
+     * {"enabled": true, "proxy_url": "http://127.0.0.1:18080"}
+     * (the P3_PROXY_PROBE / P3_PROXY_URL key spellings are also
+     * accepted). This is the on-device switch: sandboxEnv runs before
+     * any Shell command, so variables set inside a Shell command can
+     * never reach the probe decision; writing this file from the
+     * Shell (HOME is the state dir) and re-running can. Missing or
+     * corrupt file means no file settings (probe stays default-off).
+     */
+    fun proxyProbeFileEnv(stateDir: File): Map<String, String> {
+        val file = proxyProbeFile(stateDir)
+        if (!file.isFile) return emptyMap()
+        return try {
+            val obj = JSONObject(file.readText())
+            val out = mutableMapOf<String, String>()
+            val enabled = when {
+                obj.has("enabled") -> obj.optBoolean("enabled", false)
+                obj.optString(PROXY_PROBE_ENV) == "1" -> true
+                else -> false
+            }
+            if (enabled) out[PROXY_PROBE_ENV] = "1"
+            val url = obj.optString("proxy_url")
+                .ifBlank { obj.optString(PROXY_URL_ENV) }
+            if (url.isNotBlank()) out[PROXY_URL_ENV] = url
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    /**
+     * B-route proxy probe decision (default OFF). Enabled only when
+     * P3_PROXY_PROBE=1 and P3_PROXY_URL is a credential-free loopback
+     * http URL (the App-local proxy). Anything else stays off with a
+     * reason; whether sandbox opencode/pair honours proxy env at all
+     * is unverified until real-device testing.
+     */
+    fun proxyProbeDecision(env: Map<String, String>): ProxyProbeDecision {
+        if (env[PROXY_PROBE_ENV] != "1") {
+            return ProxyProbeDecision(false, null, "probe_off_default")
+        }
+        val url = env[PROXY_URL_ENV]?.trim().orEmpty()
+        if (url.isEmpty()) {
+            return ProxyProbeDecision(false, null, "proxy_url_missing")
+        }
+        val parsed = try { URL(url) } catch (_: Exception) { null }
+            ?: return ProxyProbeDecision(false, null, "proxy_url_invalid")
+        if (parsed.protocol != "http") {
+            return ProxyProbeDecision(false, null, "proxy_url_not_http")
+        }
+        if (!parsed.userInfo.isNullOrEmpty()) {
+            return ProxyProbeDecision(
+                false, null, "proxy_url_has_credentials")
+        }
+        val host = parsed.host.orEmpty()
+        if (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+            return ProxyProbeDecision(false, null, "proxy_url_not_loopback")
+        }
+        if (parsed.port !in 1..65535) {
+            return ProxyProbeDecision(false, null, "proxy_url_no_port")
+        }
+        // Pure origin only: a path/query/fragment can carry a token
+        // and is meaningless for a proxy origin; reject, never strip
+        // silently. A bare "/" is the origin itself.
+        val path = parsed.path.orEmpty()
+        if (path.isNotEmpty() && path != "/") {
+            return ProxyProbeDecision(false, null, "proxy_url_has_path")
+        }
+        if (parsed.query != null) {
+            return ProxyProbeDecision(false, null, "proxy_url_has_query")
+        }
+        if (parsed.ref != null) {
+            return ProxyProbeDecision(
+                false, null, "proxy_url_has_fragment")
+        }
+        val hostPart = if (host.contains(':')) "[$host]" else host
+        return ProxyProbeDecision(
+            true, "http://$hostPart:${parsed.port}",
+            "probe_on_loopback")
+    }
+
+    /**
+     * Diag-safe proxy value: scheme://host:port origin only, never
+     * userinfo/path/query/fragment, so diag.log can never carry a
+     * credential or token from a configured proxy URL.
+     */
+    fun proxyDiagValue(decision: ProxyProbeDecision): String {
+        val url = decision.proxyUrl ?: return ""
+        val parsed = try { URL(url) } catch (_: Exception) {
+            return ""
+        }
+        val host = parsed.host.orEmpty()
+        if (host.isEmpty() || parsed.port !in 1..65535) return ""
+        val hostPart = if (host.contains(':')) "[$host]" else host
+        return "${parsed.protocol}://$hostPart:${parsed.port}"
+    }
+
+    /**
+     * Apply the proxy probe to a sandbox env copy: probe on sets
+     * HTTP(S)_PROXY (both cases) + NO_PROXY loopback; probe off
+     * strips inherited proxy vars so the default really is direct.
+     */
+    fun applyProxyProbe(
+        env: MutableMap<String, String>,
+        stateDir: File? = null,
+    ): ProxyProbeDecision {
+        // Explicit env wins; the config file only fills gaps, so the
+        // on-device file switch works when no env was injected.
+        val fileEnv = stateDir?.let { proxyProbeFileEnv(it) }
+            ?: emptyMap()
+        val effective = fileEnv + env
+        val fromFile = env[PROXY_PROBE_ENV] != "1" &&
+            fileEnv[PROXY_PROBE_ENV] == "1"
+        val raw = proxyProbeDecision(effective)
+        val decision = if (fromFile) {
+            raw.copy(source = "file")
+        } else {
+            raw
+        }
+        val proxyKeys = listOf(
+            "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy",
+            "NO_PROXY", "no_proxy")
+        if (!decision.enabled) {
+            proxyKeys.forEach { env.remove(it) }
+            return decision
+        }
+        env["HTTPS_PROXY"] = decision.proxyUrl!!
+        env["HTTP_PROXY"] = decision.proxyUrl
+        env["https_proxy"] = decision.proxyUrl
+        env["http_proxy"] = decision.proxyUrl
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+        return decision
+    }
+
+    /** Hard cap for an identity-probe response; over-cap rejects. */
+    const val IDENTITY_RESPONSE_MAX_BYTES = 8192
+
+    data class PortAllocation(
+        val port: Int,
+        val instanceId: String,
+        val reusedPersisted: Boolean,
+        val identityVerified: Boolean,
+    )
+
+    fun portFile(stateDir: File): File =
+        File(stateDir, "p3/opencode-port.json")
+
+    /** True when nothing listens on 127.0.0.1:[port] right now. */
+    fun isLoopbackPortFree(port: Int): Boolean = try {
+        java.net.ServerSocket(
+            port, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            .use { true }
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Allocate the sandbox opencode port: persisted under
+     * <state>/p3/opencode-port.json with a stable instance id,
+     * always avoiding the container port 49374. A persisted port
+     * that is free is reused; an occupied persisted port is reused
+     * only when [identityProbe] proves the listener is our own
+     * instance (response carries our instance id), otherwise the
+     * next free ports in range are tried and persisted. Exhausting
+     * the range is a loud P3Error, never a silent fallback to 49374.
+     * Note the free-check is inherently racy (TOCTOU): the caller
+     * must still handle bind failure on the real device.
+     */
+    /**
+     * Real identity probe for an occupied persisted port: bounded
+     * HTTP GET /global/health on loopback, capped read. True only
+     * when the listener answers like our sandbox opencode instance
+     * (carries our instance id, or an opencode health payload).
+     * Anything else (refused, timeout, foreign service) is false, so
+     * allocation moves on instead of pointing env at a stranger.
+     * Whether the real serve echoes the instance id is a device
+     * probe item; the health shape is the fallback evidence.
+     */
+    /**
+     * Strict identity verdict for a raw /global/health response:
+     * HTTP 200 only, a required application/json media type, and
+     * a body that is exactly one JSON object under complete,
+     * unambiguous framing (exactly one of strict chunked or an
+     * exact Content-Length; no duplicate/conflicting framing
+     * headers, no trailing bytes). An instance id field
+     * (instance_id or instanceId) is REQUIRED and every such
+     * field present must equal [instanceId] exactly: healthy=true
+     * alone never proves ownership, because any local service can
+     * answer that. `healthy` when present must be boolean true.
+     * Duplicate JSON object keys at any depth reject before
+     * parsing, so last-value-wins cannot smuggle a foreign id
+     * past the check behind a second, matching member.
+     * Responses over the 8192-byte probe cap are rejected whole,
+     * never judged on a truncated prefix.
+     */
+    fun isOpencodeIdentityResponse(
+        raw: String,
+        instanceId: String,
+    ): Boolean = isOpencodeIdentityResponse(
+        raw.toByteArray(Charsets.UTF_8), instanceId)
+
+    fun isOpencodeIdentityResponse(
+        raw: ByteArray,
+        instanceId: String,
+    ): Boolean {
+        if (instanceId.isBlank() || raw.size > IDENTITY_RESPONSE_MAX_BYTES) {
+            return false
+        }
+        // Framing (header split, chunk sizes, Content-Length) is
+        // byte-counted, so the verdict walks the raw socket bytes
+        // and only decodes the final body as UTF-8 JSON text.
+        // Only CRLF framing is accepted; LF-only is malformed here.
+        val sep = indexOfBytes(raw, byteArrayOf(13, 10, 13, 10))
+        if (sep < 0) return false
+        val headBytes = raw.copyOfRange(0, sep)
+        // Header block must be printable ASCII plus CRLF/TAB:
+        // control bytes (including a bare LF) are malformed.
+        for (i in headBytes.indices) {
+            val c = headBytes[i].toInt() and 0xff
+            if (c == 10 && (i == 0 ||
+                    headBytes[i - 1] != 13.toByte())) return false
+            if (c == 13 && (i + 1 >= headBytes.size ||
+                    headBytes[i + 1] != 10.toByte())) return false
+            if ((c < 32 && c != 13 && c != 10 && c != 9) || c > 126) {
+                return false
+            }
+        }
+        val head = String(headBytes, Charsets.US_ASCII)
+        var bodyBytes = raw.copyOfRange(sep + 4, raw.size)
+        val lines = head.split("\r\n")
+        val status = lines.firstOrNull().orEmpty()
+        if (!Regex("""HTTP/1\.[01] 200( [ -~]*)?""").matches(status)) {
+            return false
+        }
+        // Collect every header occurrence: duplicates of framing /
+        // identity headers are ambiguous and rejected below, and a
+        // malformed header line (no colon, empty name, obs-fold)
+        // rejects the whole response instead of being skipped.
+        val headers = mutableMapOf<String, MutableList<String>>()
+        for (line in lines.drop(1)) {
+            if (line.isEmpty() || line[0] == ' ' || line[0] == '\t') {
+                return false
+            }
+            val colon = line.indexOf(':')
+            if (colon <= 0) return false
+            val name = line.substring(0, colon)
+            if (!Regex("[!#\$%&'*+.^_`|~0-9A-Za-z-]+").matches(name)) {
+                return false
+            }
+            val value = line.substring(colon + 1).trim()
+            headers.getOrPut(name.lowercase()) { mutableListOf() }
+                .add(value)
+        }
+        fun single(name: String): String? {
+            val values = headers[name] ?: return null
+            return if (values.size == 1) values[0] else null
+        }
+        if (listOf("content-type", "content-length",
+                "transfer-encoding").any {
+                (headers[it]?.size ?: 0) > 1 }) {
+            return false
+        }
+        // Content-Type is required and its media type (before any
+        // parameters) must be exactly application/json: a missing
+        // header or a disguised value such as
+        // "text/plain; note=application/json" never passes. A
+        // declared charset, when present, must be UTF-8.
+        val contentType = single("content-type") ?: return false
+        val ctParts = contentType.split(';').map { it.trim() }
+        if (ctParts.firstOrNull()?.lowercase() != "application/json") {
+            return false
+        }
+        for (param in ctParts.drop(1)) {
+            val eq = param.indexOf('=')
+            if (eq <= 0) return false
+            val pName = param.substring(0, eq).trim().lowercase()
+            val pValue = param.substring(eq + 1).trim()
+                .trim('"').lowercase()
+            if (pName == "charset" && pValue != "utf-8") return false
+        }
+        // Exactly one complete framing: strict chunked XOR an
+        // exact Content-Length. Transfer-Encoding must be the
+        // single token "chunked" (gzip etc. is not decoded, and
+        // "gzip, chunked" must not be read as plain chunked);
+        // TE together with Content-Length is a smuggling shape.
+        // No framing header at all means completeness is unproven
+        // (close-delimited), so it is rejected too.
+        val transferEncoding = single("transfer-encoding")
+        val contentLength = single("content-length")
+        if (transferEncoding != null && contentLength != null) {
+            return false
+        }
+        if (transferEncoding != null) {
+            val tokens = transferEncoding.split(',')
+                .map { it.trim().lowercase() }
+            if (tokens != listOf("chunked")) return false
+            bodyBytes = decodeChunked(bodyBytes) ?: return false
+        } else if (contentLength != null) {
+            if (!Regex("[0-9]+").matches(contentLength)) return false
+            val declared = contentLength.toLongOrNull() ?: return false
+            // Exact length: short is truncated, long is trailing
+            // data; neither may be judged as the identity body.
+            if (declared != bodyBytes.size.toLong()) return false
+        } else {
+            return false
+        }
+        // Strict UTF-8: malformed sequences reject instead of
+        // being replacement-char decoded into a passing body.
+        val body = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(
+                    java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(
+                    java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bodyBytes))
+                .toString()
+        } catch (_: Exception) {
+            return false
+        }
+        if (!DuplicateKeyScanner(body).scan()) return false
+        val obj = try {
+            val tokener = org.json.JSONTokener(body.trim())
+            val value = tokener.nextValue()
+            if (tokener.nextClean().code != 0) return false
+            value as? JSONObject ?: return false
+        } catch (_: Exception) {
+            return false
+        }
+        if (obj.has("healthy") && obj.opt("healthy") != true) {
+            return false
+        }
+        // Identity is required: at least one id field, and every
+        // id field present must be a string exactly equal to our
+        // instance id. healthy=true with no id (another local
+        // service), a mismatched id, or conflicting id fields all
+        // reject; the port then moves on instead of adopting a
+        // stranger. If the real serve never echoes the id, reuse
+        // simply never happens (safe direction, device probe item).
+        val idFields = listOf("instance_id", "instanceId")
+            .filter { obj.has(it) }
+        if (idFields.isEmpty()) return false
+        return idFields.all { obj.opt(it) == instanceId }
+    }
+
+    /**
+     * Strict JSON shape scan run before org.json parsing: true
+     * only for exactly one well-formed JSON value whose objects
+     * carry no duplicate member name at any depth. Keys are
+     * compared after string unescaping, so an escaped spelling
+     * of instance_id still collides with the plain one. Without
+     * this, org.json last-value-wins semantics would let
+     * {"instance_id":"foreign","instance_id":"<ours>"} pass the
+     * identity check as our own instance.
+     */
+    private class DuplicateKeyScanner(private val text: String) {
+        private var pos = 0
+
+        fun scan(): Boolean {
+            if (!value(0)) return false
+            skipWhitespace()
+            return pos == text.length
+        }
+
+        private fun skipWhitespace() {
+            while (pos < text.length &&
+                text[pos] in " \t\n\r") pos++
+        }
+
+        private fun value(depth: Int): Boolean {
+            if (depth > 64) return false
+            skipWhitespace()
+            if (pos >= text.length) return false
+            return when (text[pos]) {
+                '{' -> objectValue(depth)
+                '[' -> arrayValue(depth)
+                '"' -> stringValue() != null
+                't' -> literal("true")
+                'f' -> literal("false")
+                'n' -> literal("null")
+                else -> numberValue()
+            }
+        }
+
+        private fun objectValue(depth: Int): Boolean {
+            pos++ // '{'
+            skipWhitespace()
+            if (pos < text.length && text[pos] == '}') {
+                pos++
+                return true
+            }
+            val keys = mutableSetOf<String>()
+            while (true) {
+                skipWhitespace()
+                val key = stringValue() ?: return false
+                if (!keys.add(key)) return false
+                skipWhitespace()
+                if (pos >= text.length || text[pos] != ':') {
+                    return false
+                }
+                pos++
+                if (!value(depth + 1)) return false
+                skipWhitespace()
+                if (pos >= text.length) return false
+                when (text[pos]) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return true
+                    }
+                    else -> return false
+                }
+            }
+        }
+
+        private fun arrayValue(depth: Int): Boolean {
+            pos++ // '['
+            skipWhitespace()
+            if (pos < text.length && text[pos] == ']') {
+                pos++
+                return true
+            }
+            while (true) {
+                if (!value(depth + 1)) return false
+                skipWhitespace()
+                if (pos >= text.length) return false
+                when (text[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return true
+                    }
+                    else -> return false
+                }
+            }
+        }
+
+        private fun stringValue(): String? {
+            if (pos >= text.length || text[pos] != '"') return null
+            pos++
+            val out = StringBuilder()
+            while (pos < text.length) {
+                val c = text[pos++]
+                when {
+                    c == '"' -> return out.toString()
+                    c == '\\' -> {
+                        if (pos >= text.length) return null
+                        when (val e = text[pos++]) {
+                            '"', '\\', '/' -> out.append(e)
+                            'b' -> out.append('\b')
+                            'f' -> out.append('\u000C')
+                            'n' -> out.append('\n')
+                            'r' -> out.append('\r')
+                            't' -> out.append('\t')
+                            'u' -> {
+                                if (pos + 4 > text.length) return null
+                                val hex = text.substring(pos, pos + 4)
+                                if (hex.any {
+                                        it !in '0'..'9' &&
+                                            it !in 'a'..'f' &&
+                                            it !in 'A'..'F' }) {
+                                    return null
+                                }
+                                out.append(hex.toInt(16).toChar())
+                                pos += 4
+                            }
+                            else -> return null
+                        }
+                    }
+                    c < ' ' -> return null
+                    else -> out.append(c)
+                }
+            }
+            return null
+        }
+
+        private fun literal(word: String): Boolean {
+            if (!text.startsWith(word, pos)) return false
+            pos += word.length
+            return true
+        }
+
+        private fun numberValue(): Boolean {
+            val start = pos
+            if (pos < text.length && text[pos] == '-') pos++
+            if (pos >= text.length) return false
+            if (text[pos] == '0') {
+                pos++
+            } else if (text[pos] in '1'..'9') {
+                while (pos < text.length &&
+                    text[pos] in '0'..'9') pos++
+            } else {
+                return false
+            }
+            if (pos < text.length && text[pos] == '.') {
+                pos++
+                if (pos >= text.length ||
+                    text[pos] !in '0'..'9') return false
+                while (pos < text.length &&
+                    text[pos] in '0'..'9') pos++
+            }
+            if (pos < text.length &&
+                (text[pos] == 'e' || text[pos] == 'E')) {
+                pos++
+                if (pos < text.length &&
+                    (text[pos] == '+' || text[pos] == '-')) pos++
+                if (pos >= text.length ||
+                    text[pos] !in '0'..'9') return false
+                while (pos < text.length &&
+                    text[pos] in '0'..'9') pos++
+            }
+            return pos > start
+        }
+    }
+
+    private fun indexOfBytes(
+        haystack: ByteArray,
+        needle: ByteArray,
+    ): Int {
+        if (needle.isEmpty() || haystack.size < needle.size) return -1
+        outer@ for (i in 0..haystack.size - needle.size) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
+    }
+
+    /**
+     * Decode HTTP chunked framing; null when malformed/truncated.
+     * Chunk sizes count bytes, so framing is walked on the raw
+     * bytes end to end: advancing by decoded character length
+     * would misalign any chunk carrying multi-byte text, and a
+     * chunk may even split a multi-byte UTF-8 sequence.
+     */
+    private fun decodeChunked(bytes: ByteArray): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        var pos = 0
+        while (true) {
+            val eol = indexOfBytes(
+                bytes.copyOfRange(pos, bytes.size),
+                byteArrayOf(13, 10)).let { if (it < 0) -1 else pos + it }
+            if (eol < 0) return null
+            // Chunk-size line: hex size, optional ";ext" extensions.
+            // Signs, spaces inside the size, empty size and values
+            // overflowing the remaining bytes are all malformed.
+            val sizeLine = String(
+                bytes, pos, eol - pos, Charsets.US_ASCII)
+            val sizeText = sizeLine.substringBefore(';')
+            if (!Regex("[0-9A-Fa-f]+").matches(sizeText)) return null
+            if (sizeLine.contains(';') &&
+                sizeLine.substringAfter(';').isBlank()) return null
+            val size = sizeText.toLongOrNull(16) ?: return null
+            if (size > bytes.size) return null
+            if (size == 0L) {
+                // Trailer section: header lines until the final
+                // empty line, then EOF exactly. A missing final
+                // CRLF, a malformed trailer line, a framing header
+                // smuggled in trailers, or any trailing byte after
+                // the terminator rejects the whole response.
+                var tPos = eol + 2
+                while (true) {
+                    if (tPos + 2 > bytes.size) return null
+                    if (bytes[tPos] == 13.toByte() &&
+                        bytes[tPos + 1] == 10.toByte()) {
+                        return if (tPos + 2 == bytes.size) {
+                            out.toByteArray()
+                        } else {
+                            null
+                        }
+                    }
+                    val tEolRel = indexOfBytes(
+                        bytes.copyOfRange(tPos, bytes.size),
+                        byteArrayOf(13, 10))
+                    if (tEolRel < 0) return null
+                    val tEol = tPos + tEolRel
+                    val trailer = String(
+                        bytes, tPos, tEol - tPos, Charsets.US_ASCII)
+                    val colon = trailer.indexOf(':')
+                    if (colon <= 0 || trailer[0] == ' ' ||
+                        trailer[0] == '\t') return null
+                    val tName = trailer.substring(0, colon)
+                        .lowercase()
+                    if (!Regex("[!#\$%&'*+.^_`|~0-9A-Za-z-]+")
+                            .matches(tName)) return null
+                    if (tName in setOf("content-length",
+                            "transfer-encoding", "content-type",
+                            "trailer")) return null
+                    tPos = tEol + 2
+                }
+            }
+            val start = eol + 2
+            val after = start + size.toInt()
+            if (after + 2 > bytes.size) return null
+            if (bytes[after] != 13.toByte() ||
+                bytes[after + 1] != 10.toByte()) return null
+            out.write(bytes, start, size.toInt())
+            pos = after + 2
+            if (pos > bytes.size) return null
+        }
+    }
+
+    // Round-2 blockers: identity probe wired into both sandboxEnv
+    // production paths, streaming capped reads, proxy config file.
+    // Round-3: strict HTTP 200 + JSON identity verdict above.
+    fun probeOpencodeIdentity(
+        port: Int,
+        instanceId: String,
+        timeoutMs: Int = 400,
+    ): Boolean {
+        return try {
+            java.net.Socket().use { socket ->
+                socket.connect(
+                    java.net.InetSocketAddress("127.0.0.1", port),
+                    timeoutMs)
+                socket.soTimeout = timeoutMs
+                val req = "GET /global/health HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                socket.getOutputStream().write(
+                    req.toByteArray(Charsets.US_ASCII))
+                socket.getOutputStream().flush()
+                val buf = ByteArray(IDENTITY_RESPONSE_MAX_BYTES)
+                var total = 0
+                val input = socket.getInputStream()
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n < 0) break
+                    total += n
+                }
+                // Cap reached: one more byte means the response is
+                // oversize/truncated at the cap and must not be
+                // judged on its prefix; exact-cap EOF is fine.
+                if (total == buf.size && input.read() >= 0) {
+                    return false
+                }
+                isOpencodeIdentityResponse(
+                    buf.copyOf(total), instanceId)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun allocateOpencodePort(
+        stateDir: File,
+        isFree: (Int) -> Boolean = ::isLoopbackPortFree,
+        identityProbe: ((Int, String) -> Boolean)? = null,
+        rangeStart: Int = SANDBOX_PORT_RANGE_START,
+        rangeEnd: Int = SANDBOX_PORT_RANGE_END,
+    ): PortAllocation {
+        val file = portFile(stateDir)
+        var instanceId: String? = null
+        var persistedPort: Int? = null
+        try {
+            if (file.isFile) {
+                val obj = JSONObject(file.readText())
+                instanceId = obj.optString("instance_id")
+                    .takeIf { it.isNotBlank() }
+                persistedPort = obj.optInt("port", -1)
+                    .takeIf { it in 1..65535 }
+            }
+        } catch (_: Exception) {
+            // Corrupt port file: reallocate below, never trust it.
+        }
+        val resolvedInstanceId: String = instanceId
+            ?: java.util.UUID.randomUUID().toString()
+        fun persist(port: Int) {
+            // Persistence failure is a loud P3Error, never swallowed:
+            // returning an unpersisted port would drift on the next
+            // run and could point env at a stranger. mkdir, write,
+            // rename and the copy fallback are all checked, and the
+            // persisted file is read back and verified.
+            try {
+                val parent = file.parentFile
+                if (parent != null && !parent.isDirectory) {
+                    parent.mkdirs()
+                    if (!parent.isDirectory) {
+                        throw P3Error(
+                            "persist sandbox opencode port failed: " +
+                                "cannot create ${parent.path}")
+                    }
+                }
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(JSONObject()
+                    .put("port", port)
+                    .put("instance_id", resolvedInstanceId)
+                    .put("updated_at", System.currentTimeMillis() / 1000)
+                    .toString())
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    if (!tmp.delete() && tmp.exists()) {
+                        throw P3Error(
+                            "persist sandbox opencode port failed: " +
+                                "cannot remove ${tmp.path}")
+                    }
+                }
+                val saved = JSONObject(file.readText())
+                if (saved.optInt("port", -1) != port ||
+                    saved.optString("instance_id") !=
+                        resolvedInstanceId) {
+                    throw P3Error(
+                        "persist sandbox opencode port failed: " +
+                            "read-back mismatch in ${file.path}")
+                }
+            } catch (e: P3Error) {
+                throw e
+            } catch (e: Exception) {
+                throw P3Error(
+                    "persist sandbox opencode port failed: " +
+                        "${file.path}: ${e.message ?: e.toString()}")
+            }
+        }
+        val candidates = mutableListOf<Int>()
+        if (persistedPort != null &&
+            persistedPort != RESERVED_CONTAINER_PORT &&
+            persistedPort in rangeStart..rangeEnd) {
+            candidates.add(persistedPort)
+        }
+        for (p in rangeStart..rangeEnd) {
+            if (p != RESERVED_CONTAINER_PORT && p !in candidates) {
+                candidates.add(p)
+            }
+        }
+        for (port in candidates) {
+            if (isFree(port)) {
+                persist(port)
+                return PortAllocation(
+                    port, resolvedInstanceId,
+                    reusedPersisted = port == persistedPort,
+                    identityVerified = false)
+            }
+            if (port == persistedPort && identityProbe != null &&
+                try {
+                    identityProbe(port, resolvedInstanceId)
+                } catch (_: Exception) {
+                    false
+                }) {
+                return PortAllocation(
+                    port, resolvedInstanceId,
+                    reusedPersisted = true, identityVerified = true)
+            }
+        }
+        throw P3Error(
+            "no free sandbox opencode port in $rangeStart..$rangeEnd " +
+                "(reserved container port $RESERVED_CONTAINER_PORT " +
+                "never reused)")
     }
 
     fun sha256(file: File): String {
@@ -221,6 +1255,40 @@ object P3Native {
         val cfgDir = File(env["XDG_CONFIG_HOME"], "opencode").apply { mkdirs() }
         val cfg = File(cfgDir, "opencode.json")
         if (!cfg.exists()) cfg.writeText("{}\n")
+        // B-route proxy probe: default off (inherited proxy vars are
+        // stripped); on only via P3_PROXY_PROBE=1 + loopback
+        // P3_PROXY_URL. Unverified on device: do not claim the
+        // sandbox opencode/pair channel honours proxy env yet.
+        val proxy = applyProxyProbe(env, stateDir)
+        if (proxy.enabled || base[PROXY_PROBE_ENV] == "1" ||
+            proxyProbeFile(stateDir).isFile) {
+            appendDiag(stateDir, "proxy_probe", mapOf(
+                "enabled" to proxy.enabled, "reason" to proxy.reason,
+                "source" to proxy.source,
+                "proxy" to proxyDiagValue(proxy)))
+        }
+        // App-allocated sandbox port (persisted, never the container
+        // port 49374). Exposed for serve/pair commands and the shell
+        // (`opencode serve --port $P3_OPENCODE_PORT
+        // --hostname 127.0.0.1`); whether opencode reads the env
+        // itself is a real-device probe item, not claimed here.
+        try {
+            val alloc = allocateOpencodePort(
+                stateDir, identityProbe = ::probeOpencodeIdentity)
+            env["P3_OPENCODE_PORT"] = alloc.port.toString()
+            env["P3_OPENCODE_INSTANCE_ID"] = alloc.instanceId
+            env["OPENCODE_PORT"] = alloc.port.toString()
+        } catch (e: Exception) {
+            // Allocation failure blocks startup loudly (P3Error):
+            // continuing without an allocated port would silently
+            // fall back to defaults and can collide with the
+            // container instance on 49374.
+            appendDiag(stateDir, "port_alloc_failed", mapOf(
+                "error" to (e.message ?: e.toString())))
+            throw if (e is P3Error) e else P3Error(
+                "sandbox opencode port allocation failed: " +
+                    (e.message ?: e.toString()))
+        }
         return env
     }
 
@@ -772,29 +1840,91 @@ object P3Native {
         return wrapper
     }
 
-    data class ProcResult(val exitCode: Int, val stdout: String, val stderr: String)
+    data class ProcResult(
+        val exitCode: Int,
+        val stdout: String,
+        val stderr: String,
+        val timedOut: Boolean = false,
+        val droppedChars: Long = 0L,
+        val killedDescendants: List<Long> = emptyList(),
+    )
 
+    /**
+     * Run [argv] capturing capped stdout/stderr. On timeout the
+     * whole descendant tree is killed (not just the direct child,
+     * which left serve/tool grandchildren behind), and the error
+     * carries exit/signal, dropped-output and killed-pid evidence.
+     * A diag line lands in <HOME>/p3/diag.log when HOME is a state
+     * dir; argv is logged by basename + subcommand only, never in
+     * full (arguments may carry prompts or secrets).
+     */
     fun runCapture(
         argv: List<String>, env: Map<String, String>, cwd: File,
         timeoutSeconds: Long = 30,
+        maxOutputChars: Int = PROC_OUTPUT_MAX_CHARS,
     ): ProcResult {
+        val stateDir = env["HOME"]?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+        val label = listOfNotNull(
+            argv.firstOrNull()?.let { File(it).name },
+            argv.getOrNull(1)?.takeIf { !it.startsWith("/") },
+        ).joinToString(" ")
+        val pidBefore = appPid()
+        stateDir?.let {
+            appendDiag(it, "proc_start", mapOf(
+                "cmd" to label, "app_pid_before" to pidBefore))
+        }
         val pb = ProcessBuilder(argv).directory(cwd)
         pb.environment().clear()
         pb.environment().putAll(env)
         val proc = pb.start()
-        val out = StringBuilder()
-        val err = StringBuilder()
-        val tOut = Thread { proc.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } }
-        val tErr = Thread { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } }
+        val out = CappedText(maxOutputChars)
+        val err = CappedText(maxOutputChars)
+        val tOut = Thread {
+            try {
+                drainCapped(proc.inputStream, out)
+            } catch (_: Exception) { }
+        }
+        val tErr = Thread {
+            try {
+                drainCapped(proc.errorStream, err)
+            } catch (_: Exception) { }
+        }
         tOut.isDaemon = true; tErr.isDaemon = true
         tOut.start(); tErr.start()
         if (!proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            proc.destroyForcibly()
-            throw P3Error("command timed out after ${timeoutSeconds}s: ${argv.joinToString(" ")}" +
-                "\nstdout: $out\nstderr: $err")
+            val killed = killProcessTree(proc)
+            proc.waitFor(2, TimeUnit.SECONDS)
+            tOut.join(2000); tErr.join(2000)
+            val code = try { proc.exitValue() } catch (_: Exception) { -1 }
+            stateDir?.let {
+                appendDiag(it, "proc_timeout", mapOf(
+                    "cmd" to label, "app_pid_before" to pidBefore,
+                    "app_pid_after" to appPid(),
+                    "exit" to describeExit(code),
+                    "killed_descendants" to killed.joinToString(","),
+                    "dropped_chars" to
+                        (out.droppedChars + err.droppedChars)))
+            }
+            throw P3Error(
+                "command timed out after ${timeoutSeconds}s: $label" +
+                    " (${describeExit(code)}, killed descendants " +
+                    "${killed.size}: ${killed.joinToString(",")})" +
+                    "\nstdout: ${out.text()}\nstderr: ${err.text()}")
         }
         tOut.join(2000); tErr.join(2000)
-        return ProcResult(proc.exitValue(), out.toString(), err.toString())
+        val code = proc.exitValue()
+        stateDir?.let {
+            appendDiag(it, "proc_exit", mapOf(
+                "cmd" to label, "app_pid_before" to pidBefore,
+                "app_pid_after" to appPid(),
+                "exit" to describeExit(code),
+                "dropped_chars" to
+                    (out.droppedChars + err.droppedChars)))
+        }
+        return ProcResult(
+            code, out.text(), err.text(),
+            droppedChars = out.droppedChars + err.droppedChars)
     }
 
     fun probeVersion(wrapper: File, env: Map<String, String>, cwd: File): String {
@@ -847,10 +1977,24 @@ object P3Native {
         // Clear stale ACP evidence from a previous build/install so
         // the UI never shows an old "cannot load serve" as current.
         try { File(stateDir, "p3/acp-probe.log").delete() } catch (_: Exception) { }
+        val pidBefore = appPid()
+        appendDiag(stateDir, "prepare_start", mapOf(
+            "app_pid_before" to pidBefore,
+            "import" to (tarball != null), "probe" to probe))
         writeStatus(stateDir, if (tarball != null) "importing" else "preparing")
         try {
-            return prepareInner(stateDir, shimDir, tarball, download, probe, env, cwd)
+            val wrapper = prepareInner(
+                stateDir, shimDir, tarball, download, probe, env, cwd)
+            appendDiag(stateDir, "prepare_ok", mapOf(
+                "app_pid_before" to pidBefore,
+                "app_pid_after" to appPid(),
+                "status" to readStatus(stateDir).optString("state")))
+            return wrapper
         } catch (e: Exception) {
+            appendDiag(stateDir, "prepare_error", mapOf(
+                "app_pid_before" to pidBefore,
+                "app_pid_after" to appPid(),
+                "error" to (e.message ?: e.toString())))
             writeStatus(stateDir, "error", JSONObject().put("error", e.toString()))
             throw e
         }
@@ -923,6 +2067,12 @@ object P3Native {
         }
         writeStatus(stateDir, "ready", JSONObject()
             .put("wrapper", wrapper.path)
+            .put("opencode_port",
+                runEnv["P3_OPENCODE_PORT"]?.toIntOrNull() ?: JSONObject.NULL)
+            .put("opencode_instance_id",
+                runEnv["P3_OPENCODE_INSTANCE_ID"] ?: "")
+            .put("proxy_probe", proxyProbeDecision(runEnv).reason)
+            .put("diag_log", diagPath(stateDir).path)
             .put("binary_bytes", binary.length())
             .put("agents", JSONArray().put(agent))
             .put("error", agent.optString("acp_error", "")))
@@ -1041,23 +2191,50 @@ class AcpSession(
     private val writer: java.io.BufferedWriter
     private val lineReader: TimedLineReader
     private val stderrBuf = StringBuilder()
+    private var stderrDroppedChars = 0L
     private var nextId = 1
     @Volatile private var closed = false
+    // HOME is the Hand state dir in every production caller
+    // (sandboxEnv pins it), so diag evidence lands next to
+    // p3-status.json without changing caller signatures.
+    private val diagStateDir: File? =
+        env["HOME"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+    private val label: String = listOfNotNull(
+        argv.firstOrNull()?.let { File(it).name },
+        argv.getOrNull(1)?.takeIf { !it.startsWith("/") },
+    ).joinToString(" ")
+    private val appPidBefore: Long = P3Native.appPid()
 
     init {
         val pb = ProcessBuilder(argv).directory(cwd)
         pb.environment().clear()
         pb.environment().putAll(env)
         proc = pb.start()
+        diagStateDir?.let {
+            P3Native.appendDiag(it, "acp_start", mapOf(
+                "cmd" to label,
+                "app_pid_before" to appPidBefore,
+                "child_pid" to P3Native.processPid(proc),
+                "port" to (env["P3_OPENCODE_PORT"] ?: ""),
+                "proxy_probe" to
+                    P3Native.proxyProbeDecision(env).reason))
+        }
         writer = proc.outputStream.bufferedWriter()
         lineReader = TimedLineReader(proc.inputStream)
         Thread {
             try {
-                proc.errorStream.bufferedReader().forEachLine {
+                val reader = InputStreamReader(
+                    proc.errorStream, Charsets.UTF_8)
+                val chunk = CharArray(8192)
+                while (true) {
+                    val n = reader.read(chunk)
+                    if (n < 0) break
                     synchronized(stderrBuf) {
-                        stderrBuf.append(it).append('\n')
+                        stderrBuf.append(chunk, 0, n)
                         if (stderrBuf.length > 64_000) {
-                            stderrBuf.delete(0, stderrBuf.length - 64_000)
+                            val drop = stderrBuf.length - 64_000
+                            stderrDroppedChars += drop
+                            stderrBuf.delete(0, drop)
                         }
                     }
                 }
@@ -1065,15 +2242,51 @@ class AcpSession(
         }.apply { isDaemon = true; name = "acp-stderr"; start() }
     }
 
-    fun stderrText(): String = synchronized(stderrBuf) { stderrBuf.toString() }
+    fun stderrText(): String = synchronized(stderrBuf) {
+        if (stderrDroppedChars > 0) {
+            "[stderr truncated: $stderrDroppedChars chars dropped, " +
+                "keeping last 64000]\n" + stderrBuf.toString()
+        } else {
+            stderrBuf.toString()
+        }
+    }
     fun isAlive(): Boolean = proc.isAlive
-    fun destroy() { proc.destroyForcibly() }
+
+    private fun logExit(event: String, killed: List<Long> = emptyList()) {
+        val code = try {
+            if (proc.isAlive) null else proc.exitValue()
+        } catch (_: Exception) {
+            null
+        }
+        diagStateDir?.let {
+            P3Native.appendDiag(it, event, mapOf(
+                "cmd" to label,
+                "app_pid_before" to appPidBefore,
+                "app_pid_after" to P3Native.appPid(),
+                "exit" to (code?.let { c -> P3Native.describeExit(c) }
+                    ?: "still_running"),
+                "killed_descendants" to killed.joinToString(",")))
+        }
+    }
+
+    /** Kill the ACP child and its serve/tool descendants. */
+    fun destroy() {
+        val killed = P3Native.killProcessTree(proc)
+        proc.waitFor(2, TimeUnit.SECONDS)
+        logExit("acp_destroy", killed)
+    }
 
     fun close() {
         if (closed) return
         closed = true
         try { writer.close() } catch (_: Exception) { }
-        if (!proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
+        if (!proc.waitFor(2, TimeUnit.SECONDS)) {
+            val killed = P3Native.killProcessTree(proc)
+            proc.waitFor(2, TimeUnit.SECONDS)
+            logExit("acp_close_killed", killed)
+        } else {
+            logExit("acp_exit")
+        }
     }
 
     @Synchronized
@@ -1131,7 +2344,7 @@ class AcpSession(
                             "\nstderr: ${stderrText()}"
                     } else {
                         "ACP stdout closed waiting for $method" +
-                            " (exit=${proc.exitValue()})" +
+                            " (${P3Native.describeExit(proc.exitValue())})" +
                             "\nstderr: ${stderrText()}"
                     })
             lastLineAt = System.currentTimeMillis()

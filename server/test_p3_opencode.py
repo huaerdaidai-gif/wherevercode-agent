@@ -11,7 +11,17 @@ import unittest
 sys.path.insert(
     0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "android", "app", "src", "main", "python"))
-import p3_opencode as p3  # noqa: E402
+try:
+    import p3_opencode as p3  # noqa: E402
+except ImportError:
+    # The embedded-Python p3_opencode module was replaced by the
+    # Kotlin P3Native port; legacy classes below skip, and the
+    # contract tests at the end pin the Kotlin hosting surface.
+    p3 = None
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_LEGACY_SKIP = unittest.skipIf(
+    p3 is None, "p3_opencode.py replaced by Kotlin P3Native")
 
 
 def _make_tarball(path, members):
@@ -23,6 +33,7 @@ def _make_tarball(path, members):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
 
 
+@_LEGACY_SKIP
 class P3OpencodeTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -154,6 +165,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
+@_LEGACY_SKIP
 class P3AcpGateTest(P3OpencodeTest):
     def _prepare(self, acp_probe):
         tar = os.path.join(self.tmp.name, "oc.tar.gz")
@@ -224,6 +236,7 @@ class P3AcpGateTest(P3OpencodeTest):
             p3.install_shims(self.shim, os.path.join(self.tmp.name, "lib2"))
 
 
+@_LEGACY_SKIP
 class P3ProbeEnvTest(P3AcpGateTest):
     def test_probe_uses_final_dispatch_env_and_cwd(self):
         seen = {}
@@ -260,6 +273,7 @@ class P3ProbeEnvTest(P3AcpGateTest):
         self.assertEqual(seen["version_cwd"], self.tmp.name)
 
 
+@_LEGACY_SKIP
 class HandHostPrepareP3Test(unittest.TestCase):
     """308 regression: import while Hand thread alive must extract."""
 
@@ -301,6 +315,7 @@ class HandHostPrepareP3Test(unittest.TestCase):
 
 
 
+@_LEGACY_SKIP
 class P3SandboxEnvTest(P3AcpGateTest):
     """309: acp rc=1 in App sandbox (no TMPDIR/XDG), stderr hidden."""
 
@@ -353,3 +368,62 @@ class P3SandboxEnvTest(P3AcpGateTest):
             acp_client.probe_acp_initialize([script], timeout=5)
         self.assertIn("rc=1", str(ctx.exception))
         self.assertIn("fatal: no config dir", str(ctx.exception))
+
+
+class P3SandboxProbeContractTest(unittest.TestCase):
+    """20261223 first step: diag/port/proxy-probe Kotlin contracts.
+
+    Static source contracts only: they pin that the hosting layer
+    carries the diagnostics, port allocation and default-off proxy
+    probe. They do not prove sandbox opencode reaches the network;
+    that is a real-device probe item (NOT_RUN here).
+    """
+
+    def _read(self, rel):
+        with open(os.path.join(_REPO, rel), encoding="utf-8") as fh:
+            return fh.read()
+
+    def setUp(self):
+        self.native = self._read(
+            "android/app/src/main/java/wherevercode/agent/"
+            "core/hand/P3Native.kt")
+        self.shell = self._read(
+            "android/app/src/main/java/wherevercode/agent/P3Shell.kt")
+
+    def test_reserved_container_port_never_allocated(self):
+        self.assertIn("RESERVED_CONTAINER_PORT = 49374", self.native)
+        self.assertIn("SANDBOX_PORT_RANGE_START = 49375", self.native)
+        self.assertIn("opencode-port.json", self.native)
+        self.assertIn("identityProbe", self.native)
+        self.assertIn("P3_OPENCODE_PORT", self.native)
+        self.assertIn("P3_OPENCODE_PORT", self.shell)
+
+    def test_proxy_probe_default_off_loopback_only(self):
+        self.assertIn('PROXY_PROBE_ENV = "P3_PROXY_PROBE"', self.native)
+        self.assertIn("probe_off_default", self.native)
+        self.assertIn("proxy_url_not_loopback", self.native)
+        self.assertIn("proxy_url_has_credentials", self.native)
+        self.assertIn('"NO_PROXY" to', self.native.replace(
+            'env["NO_PROXY"] =', '"NO_PROXY" to'))
+        self.assertIn("applyProxyProbe", self.shell)
+
+    def test_diag_log_and_process_tree_kill(self):
+        self.assertIn("p3/diag.log", self.native)
+        self.assertIn("status_transition", self.native)
+        self.assertIn("app_pid_before", self.native)
+        self.assertIn("killProcessTree", self.native)
+        self.assertIn("killProcessTree", self.shell)
+        self.assertIn("CappedText", self.native)
+        self.assertIn("output truncated", self.native)
+        self.assertIn("busyMessage", self.shell)
+        self.assertIn("shell_timeout", self.shell)
+
+    def test_no_zero_host_binding_in_sandbox_hosting(self):
+        # Sandbox serve must stay loopback; 0.0.0.0 exposure has no
+        # requirement and must not creep into the hosting layer.
+        self.assertNotIn("0.0.0.0", self.native)
+        self.assertNotIn("0.0.0.0", self.shell)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14815,7 +14815,11 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val cmd = input.text.toString().trim()
                 if (cmd.isEmpty()) return@setOnClickListener
-                if (phase != P3Shell.Phase.OPEN) return@setOnClickListener
+                if (phase != P3Shell.Phase.OPEN) {
+                    // Never silently swallow the tap (doctor running).
+                    P3Shell.busyMessage(phase)?.let { output.append(it) }
+                    return@setOnClickListener
+                }
                 phase = P3Shell.nextPhase(phase, "run")
                 input.text.clear()
                 output.append("\n$ " + cmd + "\n")
