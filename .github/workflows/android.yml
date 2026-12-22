@@ -168,6 +168,19 @@ jobs:
                   print(f"::error::{e}")
           sys.exit(rc)
           PYEOF
+      - name: Annotate Android gate failure
+        if: ${{ failure() }}
+        run: |
+          echo "::error::Android gradle gate failed (stage=gate-run); see gradle-gate.log artifact"
+          tail -n 30 /tmp/gradle-gate.log | while IFS= read -r line; do echo "::error::$line"; done || true
+      - name: Upload gradle gate log on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: android-gradle-gate-log-${{ github.sha }}
+          path: /tmp/gradle-gate.log
+          if-no-files-found: warn
+          retention-days: 14
       - name: Evaluate Android coverage gate
         run: |
           set -euo pipefail
@@ -235,6 +248,10 @@ jobs:
           if [ "${{ needs.changes.outputs.android }}" != "true" ]; then
             echo "No Android paths changed; Android Gate passed without running Gradle."
             exit 0
+          fi
+          if [ "${{ needs.gate-run.result }}" = "cancelled" ]; then
+            echo "::error::Android Gate: upstream job was cancelled (gate-run=cancelled); run cancelled, not a test failure"
+            exit 1
           fi
           if [ "${{ needs.gate-run.result }}" != "success" ]; then
             echo "Android Gate compile/unit tests failed (${{ needs.gate-run.result }})."

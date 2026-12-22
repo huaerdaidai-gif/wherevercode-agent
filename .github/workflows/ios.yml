@@ -120,7 +120,9 @@ jobs:
           if [ "$rc" -ne 0 ]; then
             grep -E '(: error:|fatal error:|Test Case .* failed|^error: )' /tmp/spm-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"
-            done
+            done || true
+            echo "::error::SPM swift test failed (stage=spm-tests, rc=$rc); last 30 log lines follow"
+            tail -n 30 /tmp/spm-test.log | while IFS= read -r line; do echo "::error::$line"; done || true
             exit "$rc"
           fi
           CODECOV_JSON="$(swift test --package-path ios --show-codecov-path)"
@@ -424,7 +426,9 @@ jobs:
           if [ "$build_rc" -ne 0 ]; then
             grep -E '(: error:|fatal error:|\*\* TEST BUILD FAILED \*\*)' /tmp/xcode-build.log | head -n 12 | while IFS= read -r line; do
               echo "::error::$line"
-            done
+            done || true
+            echo "::error::xcodebuild build-for-testing failed (stage=gate-run-build, rc=$build_rc); last 30 log lines follow"
+            tail -n 30 /tmp/xcode-build.log | while IFS= read -r line; do echo "::error::$line"; done || true
             exit "$build_rc"
           fi
 
@@ -601,6 +605,7 @@ jobs:
               -resultBundlePath .build/TestResults.xcresult \
               -only-testing:WhereverCodeAgentTests/FlagshipRoutesParityTests \
               -only-testing:WhereverCodeAgentTests/HandClientTests \
+              -only-testing:WhereverCodeAgentTests/AcpModelSwitchTests \
               -only-testing:WhereverCodeAgentTests/ModelDecoupleTests \
               -only-testing:WhereverCodeAgentTests/TabNavigationTests \
               -only-testing:WhereverCodeAgentTests/ConnectionStatusTests \
@@ -661,7 +666,9 @@ jobs:
           if [ "$rc" -ne 0 ] && [ -f /tmp/ios-sim-test.log ]; then
             grep -E "(Test Case .* failed|failed \([0-9]|error:|Fatal error|Restarting after|Signal|CRASH|Testing failed|\*\* TEST EXECUTE FAILED \*\*)" /tmp/ios-sim-test.log | head -n 15 | while IFS= read -r line; do
               echo "::error::$line"
-            done
+            done || true
+            echo "::error::Simulator unit tests failed (stage=gate-run-simulator, rc=$rc); last 30 log lines follow"
+            tail -n 30 /tmp/ios-sim-test.log | while IFS= read -r line; do echo "::error::$line"; done || true
           fi
           exit "$rc"
 
@@ -715,6 +722,10 @@ jobs:
             exit 0
           fi
           for res in "${{ needs.contract-checks.result }}" "${{ needs.spm-tests.result }}" "${{ needs.gate-run.result }}"; do
+            if [ "$res" = "cancelled" ]; then
+              echo "::error::iOS Gate: upstream job was cancelled (contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}); run cancelled, not a test failure"
+              exit 1
+            fi
             if [ "$res" != "success" ]; then
               echo "iOS Gate failed: contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}"
               exit 1
