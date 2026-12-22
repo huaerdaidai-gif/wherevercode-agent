@@ -55,11 +55,15 @@
    49374**；持久端口空闲则复用，被占时生产路径
    （P3Shell/P3Native 两个 sandboxEnv）都接真实身份探针
    `probeOpencodeIdentity`（loopback 有界 HTTP GET
-   `/global/health`、限长读，严格验 HTTP 200 + 单个 JSON 对象：
-   healthy 须布尔 true、instance_id 字段在场须与自家一致，
-   子串命中不算）证明是自家实例才复用、不漂移，
-   否则顺延重试并持久化；真机 serve 是否回 instance_id 未证实，
-   仍属真机探针项。端口持久化失败（mkdir/write/rename/copy）
+   `/global/health`、8192 字节限长读（超限整拒、不按截断前缀判定），
+   严格验 HTTP 200 + 必需的 application/json media type + 完整无歧义
+   framing（严格 chunked 与精确 Content-Length 二选一，重复/冲突头、
+   trailer 畸形、尾随字节全拒）+ 单个 JSON 对象：instance_id/instanceId
+   必需且在场字段须全部与自家精确一致，healthy=true 单独不算身份
+   （其他本机服务可伪造），healthy 在场须布尔 true，子串命中不算）
+   证明是自家实例才复用、不漂移，否则顺延重试并持久化；
+   真机 serve 是否回 instance_id 未证实，若不回则永不复用被占端口
+   （安全方向、可能顺延），仍属真机探针项。端口持久化失败（mkdir/write/rename/copy）
    与分配失败一律抛 P3Error 阻启动，不静默无端口继续；
    范围耗尽抛完整错误，不静默回落 49374。env 暴露
    `P3_OPENCODE_PORT` / `P3_OPENCODE_INSTANCE_ID` / `OPENCODE_PORT`，
