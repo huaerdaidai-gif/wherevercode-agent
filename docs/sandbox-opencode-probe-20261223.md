@@ -58,7 +58,7 @@
    `/global/health`、8192 字节限长读（超限整拒、不按截断前缀判定），
    严格验 HTTP 200 + 必需的 application/json media type + 完整无歧义
    framing（严格 chunked 与精确 Content-Length 二选一，重复/冲突头、
-   trailer 畸形、尾随字节全拒）+ 单个 JSON 对象：instance_id/instanceId
+   trailer 畸形、尾随字节全拒）+ 单个 JSON 对象（重复同名 JSON key 任意深度、转义解码后比较，解析前整拒，防后值覆盖冒充）：instance_id/instanceId
    必需且在场字段须全部与自家精确一致，healthy=true 单独不算身份
    （其他本机服务可伪造），healthy 在场须布尔 true，子串命中不算）
    证明是自家实例才复用、不漂移，否则顺延重试并持久化；
