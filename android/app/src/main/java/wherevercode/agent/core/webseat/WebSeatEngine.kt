@@ -2345,6 +2345,13 @@ class WebSeatEngine(
          */
         @Volatile
         private var dutyEngine: WebSeatEngine? = null
+        /** Highest engineId that has ever owned duty. An older
+         * instance can never (re)claim duty after a newer one
+         * owned it, even once dutyEngine is released to null:
+         * a delayed callback from a destroyed Activity must
+         * not revive duty after the owner stopped. */
+        @Volatile
+        private var highestDutyEngineId: Int = 0
         private var nextEngineIdSeq: Int = 0
         private fun newEngineId(): Int = synchronized(this) {
             nextEngineIdSeq += 1
@@ -2546,6 +2553,9 @@ class WebSeatEngine(
 
     fun start() {
         if (running || retired) return
+        // An older instance never claims after a newer owner,
+        // even if duty was released (dutyEngine == null).
+        if (engineId < highestDutyEngineId) return
         val previous = dutyEngine
         // 360r B1: an older instance can never steal duty
         // back from a newer owner (delayed start callback
@@ -2561,6 +2571,9 @@ class WebSeatEngine(
         running = true
         dutyLifecycle.onHostForeground()
         dutyEngine = this
+        if (engineId > highestDutyEngineId) {
+            highestDutyEngineId = engineId
+        }
         refreshDriverPackage()
         // 席位是外围功能：状态刷新要碰令牌仓库（Keystore），出任何问题
         // 只降级本功能，绝不能把异常抛进宿主 Activity 的生命周期。
@@ -2615,12 +2628,14 @@ class WebSeatEngine(
         // callback must not supersede the current owner
         // or register itself as dutyEngine.
         if (retired) return
-        val previous = dutyEngine
-        if (previous != null && previous !== this) return
+        // Only the current legitimate owner may background:
+        // dutyEngine == null (owner released / never started)
+        // never grants duty to a non-owner or never-started
+        // instance. Claiming duty is start() only.
+        if (dutyEngine !== this) return
         dutyLifecycle.onHostBackground()
         if (dutyLifecycle.pollShouldRun) {
             running = true
-            dutyEngine = this
             try {
                 for (seat in seats()) {
                     if (seat.enabled && store.hasToken(seat.seatId)) {
