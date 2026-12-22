@@ -25,6 +25,8 @@ import org.json.JSONObject
  *   <state>/p3/work         (small ACP project/cwd; no binary/xdg/tmp inside)
  *   <state>/p3-status.json       (UI status, atomic writes)
  *   <state>/p3/acp-probe.log     (last ACP probe evidence, full text)
+ *   <state>/p3/diag.log          (hosting diagnostics, capped)
+ *   <state>/p3/opencode-port.json (allocated sandbox port + instance id)
  *
  * Every file is size- and SHA-256-checked; a zero-byte or mismatched
  * file is rejected loudly (the exact failure that once produced
@@ -99,6 +101,7 @@ object P3Native {
     }
 
     fun writeStatus(stateDir: File, state: String, fields: JSONObject = JSONObject()): JSONObject {
+        val previousState = readStatus(stateDir).optString("state", "absent")
         stateDir.mkdirs()
         val payload = JSONObject()
             .put("state", state)
@@ -113,6 +116,10 @@ object P3Native {
         val tmp = File(statusPath(stateDir).path + ".tmp")
         tmp.writeText(payload.toString())
         check(tmp.renameTo(statusPath(stateDir))) { "p3 status rename failed" }
+        if (previousState != state) {
+            appendDiag(stateDir, "status_transition", mapOf(
+                "from" to previousState, "to" to state))
+        }
         return payload
     }
 
@@ -120,6 +127,383 @@ object P3Native {
         JSONObject(statusPath(stateDir).readText())
     } catch (_: Exception) {
         JSONObject().put("state", "absent").put("error", "")
+    }
+
+    // ---- Sandbox diagnostics / port / proxy probe (20261223) ----
+    // First step of the sandbox-opencode repair: evidence on disk
+    // before any behaviour change is claimed. Nothing here proves
+    // the sandbox opencode can reach the network; the B-route proxy
+    // probe is default-off and must be verified on a real device.
+
+    /** Container (Termux) opencode owns this port on K70; never reuse. */
+    const val RESERVED_CONTAINER_PORT = 49374
+    const val SANDBOX_PORT_RANGE_START = 49375
+    const val SANDBOX_PORT_RANGE_END = 49474
+    const val DIAG_LOG_MAX_BYTES = 256 * 1024
+    const val PROC_OUTPUT_MAX_CHARS = 256_000
+    const val PROXY_PROBE_ENV = "P3_PROXY_PROBE"
+    const val PROXY_URL_ENV = "P3_PROXY_URL"
+
+    fun diagPath(stateDir: File): File = File(stateDir, "p3/diag.log")
+
+    /** App pid via /proc/self (no Android API dependency); -1 unknown. */
+    fun appPid(): Long = try {
+        File("/proc/self").canonicalFile.name.toLongOrNull() ?: -1L
+    } catch (_: Exception) {
+        -1L
+    }
+
+    /** One sanitized diag line; values never carry raw newlines. */
+    fun diagLine(
+        event: String,
+        fields: Map<String, Any?> = emptyMap(),
+        epochMs: Long = System.currentTimeMillis(),
+        pid: Long = appPid(),
+    ): String {
+        fun clean(v: Any?): String = v.toString()
+            .replace('\n', ' ').replace('\r', ' ')
+            .take(500)
+        val sb = StringBuilder()
+        sb.append(epochMs).append(" pid=").append(pid)
+            .append(" event=").append(clean(event))
+        for ((k, v) in fields) {
+            sb.append(' ').append(clean(k)).append('=').append(clean(v))
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Append one diag line to <state>/p3/diag.log, trimming the head
+     * past [DIAG_LOG_MAX_BYTES]. Fail-soft: diagnostics must never
+     * break hosting, so IO errors are swallowed after one attempt.
+     */
+    @Synchronized
+    fun appendDiag(
+        stateDir: File,
+        event: String,
+        fields: Map<String, Any?> = emptyMap(),
+    ) {
+        try {
+            val log = diagPath(stateDir)
+            log.parentFile?.mkdirs()
+            log.appendText(diagLine(event, fields) + "\n")
+            if (log.length() > DIAG_LOG_MAX_BYTES) {
+                val text = log.readText()
+                val tail = text.takeLast(DIAG_LOG_MAX_BYTES / 2)
+                val cut = tail.indexOf('\n')
+                log.writeText(
+                    "[diag truncated, head dropped]\n" +
+                        if (cut >= 0) tail.substring(cut + 1) else tail)
+            }
+        } catch (_: Exception) {
+            // Diagnostics are evidence, not a hosting dependency.
+        }
+    }
+
+    /** Signal name for a 128+signal exit code, else null. */
+    fun exitSignalName(exitCode: Int): String? {
+        if (exitCode <= 128 || exitCode > 192) return null
+        return when (exitCode - 128) {
+            1 -> "SIGHUP"; 2 -> "SIGINT"; 3 -> "SIGQUIT"
+            4 -> "SIGILL"; 6 -> "SIGABRT"; 7 -> "SIGBUS"
+            8 -> "SIGFPE"; 9 -> "SIGKILL"; 11 -> "SIGSEGV"
+            13 -> "SIGPIPE"; 15 -> "SIGTERM"
+            else -> "SIG${exitCode - 128}"
+        }
+    }
+
+    /** Human exit description: code plus signal when 128+signal. */
+    fun describeExit(exitCode: Int): String {
+        val sig = exitSignalName(exitCode)
+        return if (sig != null) "exit=$exitCode signal=$sig"
+        else "exit=$exitCode"
+    }
+
+    /** Pid of a child process via reflection; -1 when unavailable. */
+    fun processPid(proc: Process): Long = try {
+        val m = proc.javaClass.getMethod("pid")
+        (m.invoke(proc) as Number).toLong()
+    } catch (_: Exception) {
+        Regex("""pid=(\d+)""").find(proc.toString())
+            ?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+    }
+
+    /** Parse ppid from /proc/<pid>/stat content; -1 when malformed. */
+    fun parseProcStatPpid(stat: String): Long {
+        // comm may contain spaces/parens: fields after the last ')'.
+        val close = stat.lastIndexOf(')')
+        if (close < 0) return -1L
+        val rest = stat.substring(close + 1).trim().split(Regex("\\s+"))
+        // rest[0]=state, rest[1]=ppid
+        return rest.getOrNull(1)?.toLongOrNull() ?: -1L
+    }
+
+    /** All descendants of [root] in [ppidByPid], deepest first. */
+    fun descendantPids(root: Long, ppidByPid: Map<Long, Long>): List<Long> {
+        val children = HashMap<Long, MutableList<Long>>()
+        for ((pid, ppid) in ppidByPid) {
+            children.getOrPut(ppid) { mutableListOf() }.add(pid)
+        }
+        val out = mutableListOf<Long>()
+        fun walk(pid: Long) {
+            for (child in children[pid].orEmpty()) {
+                walk(child)
+                out.add(child)
+            }
+        }
+        walk(root)
+        return out
+    }
+
+    /** Snapshot pid->ppid from /proc; empty when unreadable. */
+    fun readPpidMap(procRoot: File = File("/proc")): Map<Long, Long> {
+        val map = HashMap<Long, Long>()
+        try {
+            procRoot.listFiles()?.forEach { dir ->
+                val pid = dir.name.toLongOrNull() ?: return@forEach
+                try {
+                    val ppid = parseProcStatPpid(
+                        File(dir, "stat").readText())
+                    if (ppid >= 0) map[pid] = ppid
+                } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { }
+        return map
+    }
+
+    /**
+     * Kill [proc] and its whole descendant tree (timeout path only:
+     * a shell that daemonized a service and exited normally must not
+     * have that service killed). Descendants are snapshotted before
+     * the root dies, then SIGKILLed deepest-first via /system/bin/kill
+     * (fallback: kill on PATH). Returns descendant pids signalled.
+     */
+    fun killProcessTree(proc: Process): List<Long> {
+        val rootPid = processPid(proc)
+        val descendants = if (rootPid > 0) {
+            descendantPids(rootPid, readPpidMap())
+        } else {
+            emptyList()
+        }
+        if (descendants.isNotEmpty()) {
+            for (kill in listOf("/system/bin/kill", "kill")) {
+                try {
+                    val p = ProcessBuilder(
+                        listOf(kill, "-9") +
+                            descendants.map { it.toString() })
+                        .redirectErrorStream(true).start()
+                    p.waitFor(2, TimeUnit.SECONDS)
+                    break
+                } catch (_: Exception) {
+                    // Try the next kill location.
+                }
+            }
+        }
+        try { proc.destroyForcibly() } catch (_: Exception) { }
+        return descendants
+    }
+
+    /** Bounded text accumulator: keeps head, counts dropped chars. */
+    class CappedText(private val maxChars: Int) {
+        private val buf = StringBuilder()
+        var droppedChars: Long = 0L
+            private set
+
+        @Synchronized
+        fun appendLine(line: String) {
+            val text = line + "\n"
+            val room = maxChars - buf.length
+            if (room <= 0) {
+                droppedChars += text.length
+            } else if (text.length <= room) {
+                buf.append(text)
+            } else {
+                buf.append(text.substring(0, room))
+                droppedChars += text.length - room
+            }
+        }
+
+        @Synchronized
+        fun text(): String = if (droppedChars > 0) {
+            buf.toString() +
+                "[output truncated: $droppedChars chars dropped, " +
+                "cap $maxChars]\n"
+        } else {
+            buf.toString()
+        }
+    }
+
+    data class ProxyProbeDecision(
+        val enabled: Boolean,
+        val proxyUrl: String?,
+        val reason: String,
+    )
+
+    /**
+     * B-route proxy probe decision (default OFF). Enabled only when
+     * P3_PROXY_PROBE=1 and P3_PROXY_URL is a credential-free loopback
+     * http URL (the App-local proxy). Anything else stays off with a
+     * reason; whether sandbox opencode/pair honours proxy env at all
+     * is unverified until real-device testing.
+     */
+    fun proxyProbeDecision(env: Map<String, String>): ProxyProbeDecision {
+        if (env[PROXY_PROBE_ENV] != "1") {
+            return ProxyProbeDecision(false, null, "probe_off_default")
+        }
+        val url = env[PROXY_URL_ENV]?.trim().orEmpty()
+        if (url.isEmpty()) {
+            return ProxyProbeDecision(false, null, "proxy_url_missing")
+        }
+        val parsed = try { URL(url) } catch (_: Exception) { null }
+            ?: return ProxyProbeDecision(false, null, "proxy_url_invalid")
+        if (parsed.protocol != "http") {
+            return ProxyProbeDecision(false, null, "proxy_url_not_http")
+        }
+        if (!parsed.userInfo.isNullOrEmpty()) {
+            return ProxyProbeDecision(
+                false, null, "proxy_url_has_credentials")
+        }
+        val host = parsed.host.orEmpty()
+        if (host != "127.0.0.1" && host != "localhost" && host != "::1") {
+            return ProxyProbeDecision(false, null, "proxy_url_not_loopback")
+        }
+        if (parsed.port !in 1..65535) {
+            return ProxyProbeDecision(false, null, "proxy_url_no_port")
+        }
+        return ProxyProbeDecision(true, url, "probe_on_loopback")
+    }
+
+    /**
+     * Apply the proxy probe to a sandbox env copy: probe on sets
+     * HTTP(S)_PROXY (both cases) + NO_PROXY loopback; probe off
+     * strips inherited proxy vars so the default really is direct.
+     */
+    fun applyProxyProbe(
+        env: MutableMap<String, String>,
+    ): ProxyProbeDecision {
+        val decision = proxyProbeDecision(env)
+        val proxyKeys = listOf(
+            "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy",
+            "NO_PROXY", "no_proxy")
+        if (!decision.enabled) {
+            proxyKeys.forEach { env.remove(it) }
+            return decision
+        }
+        env["HTTPS_PROXY"] = decision.proxyUrl!!
+        env["HTTP_PROXY"] = decision.proxyUrl
+        env["https_proxy"] = decision.proxyUrl
+        env["http_proxy"] = decision.proxyUrl
+        env["NO_PROXY"] = "127.0.0.1,localhost"
+        env["no_proxy"] = "127.0.0.1,localhost"
+        return decision
+    }
+
+    data class PortAllocation(
+        val port: Int,
+        val instanceId: String,
+        val reusedPersisted: Boolean,
+        val identityVerified: Boolean,
+    )
+
+    fun portFile(stateDir: File): File =
+        File(stateDir, "p3/opencode-port.json")
+
+    /** True when nothing listens on 127.0.0.1:[port] right now. */
+    fun isLoopbackPortFree(port: Int): Boolean = try {
+        java.net.ServerSocket(
+            port, 1, java.net.InetAddress.getByName("127.0.0.1"))
+            .use { true }
+    } catch (_: Exception) {
+        false
+    }
+
+    /**
+     * Allocate the sandbox opencode port: persisted under
+     * <state>/p3/opencode-port.json with a stable instance id,
+     * always avoiding the container port 49374. A persisted port
+     * that is free is reused; an occupied persisted port is reused
+     * only when [identityProbe] proves the listener is our own
+     * instance (response carries our instance id), otherwise the
+     * next free ports in range are tried and persisted. Exhausting
+     * the range is a loud P3Error, never a silent fallback to 49374.
+     * Note the free-check is inherently racy (TOCTOU): the caller
+     * must still handle bind failure on the real device.
+     */
+    fun allocateOpencodePort(
+        stateDir: File,
+        isFree: (Int) -> Boolean = ::isLoopbackPortFree,
+        identityProbe: ((Int, String) -> Boolean)? = null,
+        rangeStart: Int = SANDBOX_PORT_RANGE_START,
+        rangeEnd: Int = SANDBOX_PORT_RANGE_END,
+    ): PortAllocation {
+        val file = portFile(stateDir)
+        var instanceId: String? = null
+        var persistedPort: Int? = null
+        try {
+            if (file.isFile) {
+                val obj = JSONObject(file.readText())
+                instanceId = obj.optString("instance_id")
+                    .takeIf { it.isNotBlank() }
+                persistedPort = obj.optInt("port", -1)
+                    .takeIf { it in 1..65535 }
+            }
+        } catch (_: Exception) {
+            // Corrupt port file: reallocate below, never trust it.
+        }
+        val resolvedInstanceId: String = instanceId
+            ?: java.util.UUID.randomUUID().toString()
+        fun persist(port: Int) {
+            try {
+                file.parentFile?.mkdirs()
+                val tmp = File(file.path + ".tmp")
+                tmp.writeText(JSONObject()
+                    .put("port", port)
+                    .put("instance_id", resolvedInstanceId)
+                    .put("updated_at", System.currentTimeMillis() / 1000)
+                    .toString())
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            } catch (_: Exception) {
+                // Allocation still returns; persistence is best-effort
+                // when the state dir is not writable (unit tests).
+            }
+        }
+        val candidates = mutableListOf<Int>()
+        if (persistedPort != null &&
+            persistedPort != RESERVED_CONTAINER_PORT &&
+            persistedPort in rangeStart..rangeEnd) {
+            candidates.add(persistedPort)
+        }
+        for (p in rangeStart..rangeEnd) {
+            if (p != RESERVED_CONTAINER_PORT && p !in candidates) {
+                candidates.add(p)
+            }
+        }
+        for (port in candidates) {
+            if (isFree(port)) {
+                persist(port)
+                return PortAllocation(
+                    port, resolvedInstanceId,
+                    reusedPersisted = port == persistedPort,
+                    identityVerified = false)
+            }
+            if (port == persistedPort && identityProbe != null &&
+                try {
+                    identityProbe(port, resolvedInstanceId)
+                } catch (_: Exception) {
+                    false
+                }) {
+                return PortAllocation(
+                    port, resolvedInstanceId,
+                    reusedPersisted = true, identityVerified = true)
+            }
+        }
+        throw P3Error(
+            "no free sandbox opencode port in $rangeStart..$rangeEnd " +
+                "(reserved container port $RESERVED_CONTAINER_PORT " +
+                "never reused)")
     }
 
     fun sha256(file: File): String {
@@ -221,6 +605,32 @@ object P3Native {
         val cfgDir = File(env["XDG_CONFIG_HOME"], "opencode").apply { mkdirs() }
         val cfg = File(cfgDir, "opencode.json")
         if (!cfg.exists()) cfg.writeText("{}\n")
+        // B-route proxy probe: default off (inherited proxy vars are
+        // stripped); on only via P3_PROXY_PROBE=1 + loopback
+        // P3_PROXY_URL. Unverified on device: do not claim the
+        // sandbox opencode/pair channel honours proxy env yet.
+        val proxy = applyProxyProbe(env)
+        if (proxy.enabled || base[PROXY_PROBE_ENV] == "1") {
+            appendDiag(stateDir, "proxy_probe", mapOf(
+                "enabled" to proxy.enabled, "reason" to proxy.reason,
+                "proxy" to (proxy.proxyUrl ?: "")))
+        }
+        // App-allocated sandbox port (persisted, never the container
+        // port 49374). Exposed for serve/pair commands and the shell
+        // (`opencode serve --port $P3_OPENCODE_PORT
+        // --hostname 127.0.0.1`); whether opencode reads the env
+        // itself is a real-device probe item, not claimed here.
+        try {
+            val alloc = allocateOpencodePort(stateDir)
+            env["P3_OPENCODE_PORT"] = alloc.port.toString()
+            env["P3_OPENCODE_INSTANCE_ID"] = alloc.instanceId
+            env["OPENCODE_PORT"] = alloc.port.toString()
+        } catch (e: Exception) {
+            env.remove("P3_OPENCODE_PORT")
+            env.remove("OPENCODE_PORT")
+            appendDiag(stateDir, "port_alloc_failed", mapOf(
+                "error" to (e.message ?: e.toString())))
+        }
         return env
     }
 
@@ -772,29 +1182,95 @@ object P3Native {
         return wrapper
     }
 
-    data class ProcResult(val exitCode: Int, val stdout: String, val stderr: String)
+    data class ProcResult(
+        val exitCode: Int,
+        val stdout: String,
+        val stderr: String,
+        val timedOut: Boolean = false,
+        val droppedChars: Long = 0L,
+        val killedDescendants: List<Long> = emptyList(),
+    )
 
+    /**
+     * Run [argv] capturing capped stdout/stderr. On timeout the
+     * whole descendant tree is killed (not just the direct child,
+     * which left serve/tool grandchildren behind), and the error
+     * carries exit/signal, dropped-output and killed-pid evidence.
+     * A diag line lands in <HOME>/p3/diag.log when HOME is a state
+     * dir; argv is logged by basename + subcommand only, never in
+     * full (arguments may carry prompts or secrets).
+     */
     fun runCapture(
         argv: List<String>, env: Map<String, String>, cwd: File,
         timeoutSeconds: Long = 30,
+        maxOutputChars: Int = PROC_OUTPUT_MAX_CHARS,
     ): ProcResult {
+        val stateDir = env["HOME"]?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+        val label = listOfNotNull(
+            argv.firstOrNull()?.let { File(it).name },
+            argv.getOrNull(1)?.takeIf { !it.startsWith("/") },
+        ).joinToString(" ")
+        val pidBefore = appPid()
+        stateDir?.let {
+            appendDiag(it, "proc_start", mapOf(
+                "cmd" to label, "app_pid_before" to pidBefore))
+        }
         val pb = ProcessBuilder(argv).directory(cwd)
         pb.environment().clear()
         pb.environment().putAll(env)
         val proc = pb.start()
-        val out = StringBuilder()
-        val err = StringBuilder()
-        val tOut = Thread { proc.inputStream.bufferedReader().forEachLine { out.append(it).append('\n') } }
-        val tErr = Thread { proc.errorStream.bufferedReader().forEachLine { err.append(it).append('\n') } }
+        val out = CappedText(maxOutputChars)
+        val err = CappedText(maxOutputChars)
+        val tOut = Thread {
+            try {
+                proc.inputStream.bufferedReader()
+                    .forEachLine { out.appendLine(it) }
+            } catch (_: Exception) { }
+        }
+        val tErr = Thread {
+            try {
+                proc.errorStream.bufferedReader()
+                    .forEachLine { err.appendLine(it) }
+            } catch (_: Exception) { }
+        }
         tOut.isDaemon = true; tErr.isDaemon = true
         tOut.start(); tErr.start()
         if (!proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
-            proc.destroyForcibly()
-            throw P3Error("command timed out after ${timeoutSeconds}s: ${argv.joinToString(" ")}" +
-                "\nstdout: $out\nstderr: $err")
+            val killed = killProcessTree(proc)
+            proc.waitFor(2, TimeUnit.SECONDS)
+            tOut.join(2000); tErr.join(2000)
+            val code = try { proc.exitValue() } catch (_: Exception) { -1 }
+            stateDir?.let {
+                appendDiag(it, "proc_timeout", mapOf(
+                    "cmd" to label, "app_pid_before" to pidBefore,
+                    "app_pid_after" to appPid(),
+                    "exit" to describeExit(code),
+                    "killed_descendants" to killed.joinToString(","),
+                    "dropped_chars" to
+                        (out.droppedChars + err.droppedChars)))
+            }
+            throw P3Error(
+                "command timed out after ${timeoutSeconds}s: $label" +
+                    " (${describeExit(code)}, killed descendants " +
+                    "${killed.size}: ${killed.joinToString(",")})" +
+                    "
+stdout: ${out.text()}
+stderr: ${err.text()}")
         }
         tOut.join(2000); tErr.join(2000)
-        return ProcResult(proc.exitValue(), out.toString(), err.toString())
+        val code = proc.exitValue()
+        stateDir?.let {
+            appendDiag(it, "proc_exit", mapOf(
+                "cmd" to label, "app_pid_before" to pidBefore,
+                "app_pid_after" to appPid(),
+                "exit" to describeExit(code),
+                "dropped_chars" to
+                    (out.droppedChars + err.droppedChars)))
+        }
+        return ProcResult(
+            code, out.text(), err.text(),
+            droppedChars = out.droppedChars + err.droppedChars)
     }
 
     fun probeVersion(wrapper: File, env: Map<String, String>, cwd: File): String {
@@ -847,10 +1323,24 @@ object P3Native {
         // Clear stale ACP evidence from a previous build/install so
         // the UI never shows an old "cannot load serve" as current.
         try { File(stateDir, "p3/acp-probe.log").delete() } catch (_: Exception) { }
+        val pidBefore = appPid()
+        appendDiag(stateDir, "prepare_start", mapOf(
+            "app_pid_before" to pidBefore,
+            "import" to (tarball != null), "probe" to probe))
         writeStatus(stateDir, if (tarball != null) "importing" else "preparing")
         try {
-            return prepareInner(stateDir, shimDir, tarball, download, probe, env, cwd)
+            val wrapper = prepareInner(
+                stateDir, shimDir, tarball, download, probe, env, cwd)
+            appendDiag(stateDir, "prepare_ok", mapOf(
+                "app_pid_before" to pidBefore,
+                "app_pid_after" to appPid(),
+                "status" to readStatus(stateDir).optString("state")))
+            return wrapper
         } catch (e: Exception) {
+            appendDiag(stateDir, "prepare_error", mapOf(
+                "app_pid_before" to pidBefore,
+                "app_pid_after" to appPid(),
+                "error" to (e.message ?: e.toString())))
             writeStatus(stateDir, "error", JSONObject().put("error", e.toString()))
             throw e
         }
@@ -923,6 +1413,12 @@ object P3Native {
         }
         writeStatus(stateDir, "ready", JSONObject()
             .put("wrapper", wrapper.path)
+            .put("opencode_port",
+                runEnv["P3_OPENCODE_PORT"]?.toIntOrNull() ?: JSONObject.NULL)
+            .put("opencode_instance_id",
+                runEnv["P3_OPENCODE_INSTANCE_ID"] ?: "")
+            .put("proxy_probe", proxyProbeDecision(runEnv).reason)
+            .put("diag_log", diagPath(stateDir).path)
             .put("binary_bytes", binary.length())
             .put("agents", JSONArray().put(agent))
             .put("error", agent.optString("acp_error", "")))
@@ -1041,14 +1537,34 @@ class AcpSession(
     private val writer: java.io.BufferedWriter
     private val lineReader: TimedLineReader
     private val stderrBuf = StringBuilder()
+    private var stderrDroppedChars = 0L
     private var nextId = 1
     @Volatile private var closed = false
+    // HOME is the Hand state dir in every production caller
+    // (sandboxEnv pins it), so diag evidence lands next to
+    // p3-status.json without changing caller signatures.
+    private val diagStateDir: File? =
+        env["HOME"]?.takeIf { it.isNotBlank() }?.let { File(it) }
+    private val label: String = listOfNotNull(
+        argv.firstOrNull()?.let { File(it).name },
+        argv.getOrNull(1)?.takeIf { !it.startsWith("/") },
+    ).joinToString(" ")
+    private val appPidBefore: Long = P3Native.appPid()
 
     init {
         val pb = ProcessBuilder(argv).directory(cwd)
         pb.environment().clear()
         pb.environment().putAll(env)
         proc = pb.start()
+        diagStateDir?.let {
+            P3Native.appendDiag(it, "acp_start", mapOf(
+                "cmd" to label,
+                "app_pid_before" to appPidBefore,
+                "child_pid" to P3Native.processPid(proc),
+                "port" to (env["P3_OPENCODE_PORT"] ?: ""),
+                "proxy_probe" to
+                    P3Native.proxyProbeDecision(env).reason))
+        }
         writer = proc.outputStream.bufferedWriter()
         lineReader = TimedLineReader(proc.inputStream)
         Thread {
@@ -1057,7 +1573,9 @@ class AcpSession(
                     synchronized(stderrBuf) {
                         stderrBuf.append(it).append('\n')
                         if (stderrBuf.length > 64_000) {
-                            stderrBuf.delete(0, stderrBuf.length - 64_000)
+                            val drop = stderrBuf.length - 64_000
+                            stderrDroppedChars += drop
+                            stderrBuf.delete(0, drop)
                         }
                     }
                 }
@@ -1065,15 +1583,51 @@ class AcpSession(
         }.apply { isDaemon = true; name = "acp-stderr"; start() }
     }
 
-    fun stderrText(): String = synchronized(stderrBuf) { stderrBuf.toString() }
+    fun stderrText(): String = synchronized(stderrBuf) {
+        if (stderrDroppedChars > 0) {
+            "[stderr truncated: $stderrDroppedChars chars dropped, " +
+                "keeping last 64000]\n" + stderrBuf.toString()
+        } else {
+            stderrBuf.toString()
+        }
+    }
     fun isAlive(): Boolean = proc.isAlive
-    fun destroy() { proc.destroyForcibly() }
+
+    private fun logExit(event: String, killed: List<Long> = emptyList()) {
+        val code = try {
+            if (proc.isAlive) null else proc.exitValue()
+        } catch (_: Exception) {
+            null
+        }
+        diagStateDir?.let {
+            P3Native.appendDiag(it, event, mapOf(
+                "cmd" to label,
+                "app_pid_before" to appPidBefore,
+                "app_pid_after" to P3Native.appPid(),
+                "exit" to (code?.let { c -> P3Native.describeExit(c) }
+                    ?: "still_running"),
+                "killed_descendants" to killed.joinToString(",")))
+        }
+    }
+
+    /** Kill the ACP child and its serve/tool descendants. */
+    fun destroy() {
+        val killed = P3Native.killProcessTree(proc)
+        proc.waitFor(2, TimeUnit.SECONDS)
+        logExit("acp_destroy", killed)
+    }
 
     fun close() {
         if (closed) return
         closed = true
         try { writer.close() } catch (_: Exception) { }
-        if (!proc.waitFor(2, TimeUnit.SECONDS)) proc.destroyForcibly()
+        if (!proc.waitFor(2, TimeUnit.SECONDS)) {
+            val killed = P3Native.killProcessTree(proc)
+            proc.waitFor(2, TimeUnit.SECONDS)
+            logExit("acp_close_killed", killed)
+        } else {
+            logExit("acp_exit")
+        }
     }
 
     @Synchronized
@@ -1131,7 +1685,7 @@ class AcpSession(
                             "\nstderr: ${stderrText()}"
                     } else {
                         "ACP stdout closed waiting for $method" +
-                            " (exit=${proc.exitValue()})" +
+                            " (${P3Native.describeExit(proc.exitValue())})" +
                             "\nstderr: ${stderrText()}"
                     })
             lastLineAt = System.currentTimeMillis()

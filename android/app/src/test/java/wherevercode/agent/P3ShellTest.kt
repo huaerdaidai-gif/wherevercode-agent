@@ -76,4 +76,85 @@ class P3ShellTest {
             q = P3Shell.nextPhase(q, "run"); q = P3Shell.nextPhase(q, "done")
             assertEquals(P3Shell.Phase.OPEN, q) }
     }
+
+    @Test fun busyMessageExplicitWhenRunning() {
+        assertTrue(P3Shell.busyMessage(P3Shell.Phase.OPEN) == null)
+        assertTrue(P3Shell.busyMessage(P3Shell.Phase.RUNNING)!!
+            .contains("未执行"))
+        assertTrue(P3Shell.busyMessage(P3Shell.Phase.CLOSED)!!
+            .contains("未执行"))
+    }
+
+    @Test
+    fun runCapsOutputLogsDiagAndTimeoutKillsTree() {
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = java.nio.file.Files.createTempDirectory("p3shell2").toFile()
+        try {
+            val capped = P3Shell.run(
+                state,
+                "i=0; while [ \$i -lt 200 ]; do echo 0123456789; " +
+                    "i=\$((i+1)); done",
+                sh.absolutePath, maxOutputChars = 100)
+            assertEquals(0, capped.exitCode)
+            assertTrue(capped.droppedChars > 0)
+            assertTrue(capped.output.contains("output truncated"))
+            assertTrue(capped.output.contains("[exit=0]"))
+            val diag = File(state, "p3/diag.log").readText()
+            assertTrue(diag.contains("event=shell_start"))
+            assertTrue(diag.contains("event=shell_exit"))
+            assertTrue(diag.contains("app_pid_before="))
+            // Sandbox env port: allocated, never container 49374.
+            val env = P3Shell.sandboxEnv(state)
+            val port = env.getValue("P3_OPENCODE_PORT").toInt()
+            assertTrue(port != 49374)
+            assertTrue(port in 49375..49474)
+            // Timeout kills background grandchild too.
+            val pidFile = File(state, "child.pid")
+            val timed = P3Shell.run(
+                state, "sleep 30 & echo \$! > ${pidFile.absolutePath}; wait",
+                sh.absolutePath, timeoutSeconds = 1)
+            assertTrue(timed.timedOut)
+            assertTrue(timed.output.contains("killed tree"))
+            val childPid = pidFile.readText().trim().toLong()
+            var childGone = false
+            repeat(40) {
+                val stat = File("/proc/$childPid/stat")
+                if (!stat.exists() ||
+                    stat.readText().substringAfterLast(')')
+                        .trim().startsWith("Z")) {
+                    childGone = true
+                    return@repeat
+                }
+                Thread.sleep(100)
+            }
+            assertTrue(childGone)
+            assertTrue(File(state, "p3/diag.log").readText()
+                .contains("event=shell_timeout"))
+        } finally {
+            state.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun concurrentRunRefusedExplicitlyNotSilently() {
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = java.nio.file.Files.createTempDirectory("p3shell3").toFile()
+        try {
+            val worker = Thread {
+                P3Shell.run(state, "sleep 3", sh.absolutePath)
+            }.apply { isDaemon = true; start() }
+            Thread.sleep(500)
+            val second = P3Shell.run(state, "echo nope", sh.absolutePath)
+            assertTrue(second.busy)
+            assertTrue(second.output.contains("未执行"))
+            worker.join(10_000)
+            val third = P3Shell.run(state, "echo after", sh.absolutePath)
+            assertEquals(0, third.exitCode)
+            assertTrue(third.output.contains("after"))
+        } finally {
+            state.deleteRecursively()
+        }
+    }
 }

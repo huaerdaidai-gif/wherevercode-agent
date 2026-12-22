@@ -5,6 +5,7 @@ import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -552,5 +553,188 @@ class P3NativeTest {
             server.close()
             responder.interrupt()
         }
+    }
+
+    @Test
+    fun `diag log appends sanitized capped lines and status transitions`() {
+        val state = tempDir()
+        P3Native.appendDiag(state, "shell_exit", mapOf(
+            "cmd" to "opencode", "note" to "line1\nline2"))
+        val log = P3Native.diagPath(state).readText()
+        assertTrue(log.contains("event=shell_exit"))
+        assertTrue(log.contains("note=line1 line2"))
+        assertEquals(1, log.trim().lines().size)
+        P3Native.writeStatus(state, "preparing")
+        P3Native.writeStatus(state, "ready")
+        val log2 = P3Native.diagPath(state).readText()
+        assertTrue(log2.contains("event=status_transition"))
+        assertTrue(log2.contains("from=preparing"))
+        assertTrue(log2.contains("to=ready"))
+        // Cap: flooding keeps the file bounded with a marker.
+        repeat(600) {
+            P3Native.appendDiag(state, "flood", mapOf(
+                "i" to it, "pad" to "x".repeat(2000)))
+        }
+        assertTrue(P3Native.diagPath(state).length() <=
+            P3Native.DIAG_LOG_MAX_BYTES + 4096)
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("diag truncated"))
+    }
+
+    @Test
+    fun `exit signal decode and descendant pids`() {
+        assertEquals("SIGKILL", P3Native.exitSignalName(137))
+        assertEquals("SIGSEGV", P3Native.exitSignalName(139))
+        assertTrue(P3Native.exitSignalName(0) == null)
+        assertTrue(P3Native.exitSignalName(1) == null)
+        assertTrue(P3Native.describeExit(137).contains("signal=SIGKILL"))
+        assertEquals(42L, P3Native.parseProcStatPpid(
+            "123 (opencode serve) S 42 1 2 3"))
+        assertEquals(-1L, P3Native.parseProcStatPpid("garbage"))
+        val ppid = mapOf(2L to 1L, 3L to 2L, 4L to 1L, 5L to 99L)
+        assertEquals(listOf(3L, 2L, 4L),
+            P3Native.descendantPids(1L, ppid))
+    }
+
+    @Test
+    fun `capped text keeps head and counts dropped`() {
+        val cap = P3Native.CappedText(10)
+        cap.appendLine("12345678")
+        cap.appendLine("abcdefghij")
+        assertTrue(cap.droppedChars > 0)
+        assertTrue(cap.text().contains("output truncated"))
+        assertTrue(cap.text().startsWith("12345678"))
+    }
+
+    @Test
+    fun `proxy probe default off strips inherited proxy vars`() {
+        val env = mutableMapOf(
+            "HTTPS_PROXY" to "http://127.0.0.1:9999",
+            "http_proxy" to "http://127.0.0.1:9999")
+        val decision = P3Native.applyProxyProbe(env)
+        assertEquals(false, decision.enabled)
+        assertEquals("probe_off_default", decision.reason)
+        assertTrue(env["HTTPS_PROXY"] == null)
+        assertTrue(env["http_proxy"] == null)
+    }
+
+    @Test
+    fun `proxy probe on only for loopback credential free url`() {
+        val env = mutableMapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:18080")
+        val decision = P3Native.applyProxyProbe(env)
+        assertEquals(true, decision.enabled)
+        assertEquals("http://127.0.0.1:18080", env["HTTPS_PROXY"])
+        assertEquals("http://127.0.0.1:18080", env["http_proxy"])
+        assertEquals("127.0.0.1,localhost", env["NO_PROXY"])
+        for (bad in listOf(
+            "http://example.com:8080",
+            "http://user:pass@127.0.0.1:8080",
+            "https://127.0.0.1:8080",
+            "http://127.0.0.1",
+            "not a url",
+        )) {
+            val d = P3Native.proxyProbeDecision(mapOf(
+                P3Native.PROXY_PROBE_ENV to "1",
+                P3Native.PROXY_URL_ENV to bad))
+            assertEquals("must reject $bad", false, d.enabled)
+        }
+    }
+
+    @Test
+    fun `port allocation persists avoids container port and retries`() {
+        val state = tempDir()
+        val first = P3Native.allocateOpencodePort(
+            state, isFree = { true })
+        assertEquals(P3Native.SANDBOX_PORT_RANGE_START, first.port)
+        assertTrue(first.port != P3Native.RESERVED_CONTAINER_PORT)
+        val second = P3Native.allocateOpencodePort(
+            state, isFree = { true })
+        assertEquals(first.port, second.port)
+        assertEquals(first.instanceId, second.instanceId)
+        assertEquals(true, second.reusedPersisted)
+        // Persisted port occupied by a foreign listener: retry next.
+        val third = P3Native.allocateOpencodePort(
+            state, isFree = { it != first.port })
+        assertEquals(first.port + 1, third.port)
+        assertEquals(first.instanceId, third.instanceId)
+        // Occupied but identity-verified as our own instance: reuse.
+        val fourth = P3Native.allocateOpencodePort(
+            state, isFree = { false },
+            identityProbe = { port, id ->
+                port == third.port && id == first.instanceId })
+        assertEquals(third.port, fourth.port)
+        assertEquals(true, fourth.identityVerified)
+        // Range exhausted: loud failure, never 49374 fallback.
+        try {
+            P3Native.allocateOpencodePort(
+                tempDir(), isFree = { false },
+                rangeStart = 49375, rangeEnd = 49376)
+            error("expected port exhaustion")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("49374"))
+        }
+    }
+
+    @Test
+    fun `sandbox env carries allocated port and no proxy by default`() {
+        val state = tempDir()
+        val env = P3Native.sandboxEnv(
+            mapOf("HTTPS_PROXY" to "http://127.0.0.1:9999"), state)
+        val port = env["P3_OPENCODE_PORT"]!!.toInt()
+        assertTrue(port in P3Native.SANDBOX_PORT_RANGE_START..
+            P3Native.SANDBOX_PORT_RANGE_END)
+        assertTrue(port != P3Native.RESERVED_CONTAINER_PORT)
+        assertEquals(port.toString(), env["OPENCODE_PORT"])
+        assertTrue(env["P3_OPENCODE_INSTANCE_ID"]!!.isNotBlank())
+        assertTrue(env["HTTPS_PROXY"] == null)
+        val status = P3Native.readStatus(state)
+        assertEquals("absent", status.optString("state"))
+    }
+
+    @Test
+    fun `run capture caps output and timeout kills descendant tree`() {
+        val sh = File("/bin/sh")
+        if (!sh.canExecute()) return
+        val state = tempDir()
+        val env = mapOf("HOME" to state.path, "PATH" to "/usr/bin:/bin")
+        val capped = P3Native.runCapture(
+            listOf(sh.path, "-c",
+                "i=0; while [ \$i -lt 200 ]; do echo 0123456789; " +
+                    "i=\$((i+1)); done"),
+            env, state, timeoutSeconds = 10, maxOutputChars = 100)
+        assertEquals(0, capped.exitCode)
+        assertTrue(capped.droppedChars > 0)
+        assertTrue(capped.stdout.contains("output truncated"))
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("event=proc_exit"))
+        // Timeout: background grandchild must not survive.
+        val pidFile = File(state, "child.pid")
+        try {
+            P3Native.runCapture(
+                listOf(sh.path, "-c",
+                    "sleep 30 & echo \$! > ${pidFile.path}; wait"),
+                env, state, timeoutSeconds = 1)
+            error("expected timeout")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("timed out"))
+            assertTrue(e.message!!.contains("killed descendants"))
+        }
+        val childPid = pidFile.readText().trim().toLong()
+        var childGone = false
+        repeat(40) {
+            val stat = File("/proc/$childPid/stat")
+            if (!stat.exists() ||
+                stat.readText().substringAfterLast(')')
+                    .trim().startsWith("Z")) {
+                childGone = true
+                return@repeat
+            }
+            Thread.sleep(100)
+        }
+        assertTrue(childGone)
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("event=proc_timeout"))
     }
 }
