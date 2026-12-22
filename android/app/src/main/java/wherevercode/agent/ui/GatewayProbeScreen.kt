@@ -93,9 +93,9 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
         append("探针开关打开，随机串 gwprobe=$token，启动 loopback 代理…")
         val myGeneration = ++generation
         scope.launch {
-            val started = GatewayLoopbackProxy { event ->
+            val started = GatewayLoopbackProxy(onEvent = { event ->
                 scope.launch(Dispatchers.Main) { append(event) }
-            }
+            })
             proxy = started
             try {
                 val startedPort = withContext(Dispatchers.IO) { started.start() }
