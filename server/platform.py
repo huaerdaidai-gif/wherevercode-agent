@@ -3489,7 +3489,7 @@ class Store:
                     created_by="owner", idempotency_key=None,
                     channel_id=None, source_message_id=None,
                     dispatch_route=None, grant_id=None, depends_on=None,
-                    pool_binding=None):
+                    pool_binding=None, kind="work", parent_id=None):
         goal = _text(goal, "goal", MAX_GOAL_CHARS)
         project_id = _text(project_id, "project_id", 120)
         # Dependency validation runs before any write: a bad
@@ -3503,6 +3503,60 @@ class Store:
                 raise PlatformError(exc.message, exc.http_status, exc.code)
         title = (title.strip()[:100] if isinstance(title, str) and title.strip()
                  else goal.splitlines()[0][:100])
+        # Dispatched review tasks (verdict-landing fix 2026-12-23): a
+        # coordinator/owner may formally dispatch a review of an
+        # existing work task. kind must be explicit and bound to its
+        # parent; silently building it as kind='work' (the old
+        # behaviour, since start_task had no kind at all) made the
+        # verdict impossible to land (submit_verdict refuses work
+        # tasks). Fail closed on every malformed combination.
+        if kind not in ("work", "review"):
+            raise PlatformError("kind 只能是 work 或 review", 400,
+                                "invalid_task_kind")
+        parent = None
+        if kind == "review":
+            if not parent_id or not isinstance(parent_id, str):
+                raise PlatformError(
+                    "派审查单必须带 parent_task_id（被审的开发任务）",
+                    400, "review_parent_required")
+            if depends_on:
+                raise PlatformError("审查单不能带 depends_on", 400,
+                                    "review_depends_on_forbidden")
+            if pool_binding:
+                raise PlatformError("审查单不能走号池派单", 400,
+                                    "review_pool_forbidden")
+            parent = self._row(parent_id)
+            if parent is None or parent["kind"] != "work":
+                raise PlatformError("被审的父任务不存在或不是开发任务",
+                                    404, "review_parent_not_found")
+            if parent["state"] != REVIEWING:
+                # Fail closed at dispatch too: a review child of a
+                # queued/claimed/approved/cancelled parent could only
+                # ever 409 at verdict time (review 2026-12-23 r2).
+                raise PlatformError(
+                    "被审的父任务不在审查中，不能派审查单"
+                    f"（state={parent['state']}）",
+                    409, "parent_not_reviewing")
+            if assignee_id is not None and assignee_id in (
+                    parent["assignee_id"], parent["claimed_by_id"]):
+                raise PlatformError(
+                    "审查人不能是父任务的执行者（防自审）", 409,
+                    "self_review_forbidden")
+            # The assignee IS the designated reviewer; a conflicting
+            # reviewer argument is refused instead of silently split.
+            if reviewer_id is not None and assignee_id is not None \
+                    and reviewer_id != assignee_id:
+                raise PlatformError(
+                    "审查单的 agent 与 reviewer 必须是同一审查席位",
+                    400, "review_reviewer_conflict")
+            if reviewer_id is None:
+                reviewer_id, reviewer_name = assignee_id, assignee_name
+            project_id = parent["project_id"]
+            if channel_id is None:
+                channel_id = parent.get("channel_id")
+        elif parent_id:
+            raise PlatformError("只有审查单能带 parent_task_id", 400,
+                                "parent_only_for_review")
         # F6: a named source message must exist and belong to the named
         # channel; a cross-channel backlink is rejected, never stored.
         if source_message_id and not channel_id:
@@ -3528,6 +3582,7 @@ class Store:
             request_hash = hashlib.sha256(json.dumps(
                 {"project_id": project_id, "goal": goal, "title": title,
                  "assignee_id": assignee_id, "reviewer_id": reviewer_id,
+                 "kind": kind, "parent_id": parent_id,
                  "channel_id": channel_id,
                  "source_message_id": source_message_id,
                  "created_by": created_by, "pool_binding": pool_binding},
@@ -3585,16 +3640,24 @@ class Store:
                         " round, max_rounds, created_at, updated_at, created_by,"
                         " channel_id, source_message_id, dispatch_route, grant_id,"
                         " seat_pool_id, seat_pool_member_id, seat_pool_task_type,"
-                        " seat_pool_quota_charged)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (task_id, project_id, "work", None, assignee_id, assignee_name,
+                        " seat_pool_quota_charged, bound_generation,"
+                        " summary, branch, commit_sha, pr_url)"
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (task_id, project_id, kind, parent_id, assignee_id, assignee_name,
                          reviewer_id, reviewer_name, reviewer_id, reviewer_name,
-                         title, goal, QUEUED, 1, 3, now, now,
+                         title, goal, QUEUED,
+                         parent["round"] if parent else 1,
+                         parent["max_rounds"] if parent else 3, now, now,
                          created_by, channel_id, source_message_id,
                          dispatch_route, grant_id,
                          pool_binding["pool_id"] if pool_binding else None,
                          pool_binding["member_id"] if pool_binding else None,
-                         pool_binding["task_type"] if pool_binding else None, 0.0))
+                         pool_binding["task_type"] if pool_binding else None, 0.0,
+                         int(parent["attempt"] or 0) if parent else None,
+                         parent.get("summary") if parent else None,
+                         parent.get("branch") if parent else None,
+                         parent.get("commit_sha") if parent else None,
+                         parent.get("pr_url") if parent else None))
                     self._event(task_id, created_by, "created",
                                 f"任务已派给 {assignee_name}" if assignee_name
                                 else "任务已进入公开队列，未指定执行者，等待任意席位领取",
@@ -3619,7 +3682,7 @@ class Store:
                     if self.wake_outbox is not None:
                         report = self.wake_outbox.record_pending_for_task(
                             {"task_id": task_id, "project_id": project_id,
-                             "kind": "work", "parent_id": None,
+                             "kind": kind, "parent_id": parent_id,
                              "assignee_id": assignee_id,
                              "assignee_name": assignee_name,
                              "reviewer_id": reviewer_id,
@@ -3782,7 +3845,8 @@ class Store:
                                 reviewer_name=None, title=None,
                                 channel_id=None, source_message_id=None,
                                 idempotency_key=None, depends_on=None,
-                                pool_binding=None):
+                                pool_binding=None, kind="work",
+                                parent_id=None):
         """Atomic coordinator dispatch (F2). The grant check, membership
         checks, task creation (with its idempotency claim) and the
         persistent dispatch outbox row are committed under one store
@@ -3814,7 +3878,8 @@ class Store:
                 idempotency_key=idempotency_key, channel_id=channel_id,
                 source_message_id=source_message_id,
                 grant_id=grant["grant_id"] if grant else None,
-                depends_on=depends_on, pool_binding=pool_binding)
+                depends_on=depends_on, pool_binding=pool_binding,
+                kind=kind, parent_id=parent_id)
             if task["dispatch_route"] == "app":
                 # Atomic delivery: the outbox row is part of the same
                 # transaction — any failure rolls the whole create
@@ -5519,9 +5584,21 @@ class Store:
         summary = _text(summary, "summary", MAX_SUMMARY_CHARS)
         with self._lock:
             row = self._row(task_id)
-            if row is None or (row["assignee_id"] != agent_id
-                               and row["claimed_by_id"] != agent_id):
+            if row is None:
                 raise PlatformError("任务不存在", 404, "task_not_found")
+            if (row["assignee_id"] != agent_id
+                    and row["claimed_by_id"] != agent_id):
+                # Non-designated verdict: refuse AND leave an audit
+                # event (verdict-landing fix 2026-12-23). The old
+                # task_not_found left no trace of the attempt.
+                self._event(task_id, agent_name, "verdict_refused",
+                            f"{agent_name} 提交审查结论被拒：不是本单的"
+                            "指定审查人/领取者", actor_id=agent_id)
+                self._commit()
+                raise PlatformError(
+                    "没有本任务的审查授权：只有指定审查人或经 coordinator "
+                    "正式派单领取的审查席位才能提交结论",
+                    403, "review_not_authorized")
             parent = self._row(row["parent_id"]) if row.get("parent_id") else None
             if parent is not None and not self.creator_grant_active(parent):
                 raise PlatformError("创建方 coordinator 授权已撤销，审查结论不可提交",
@@ -5546,24 +5623,24 @@ class Store:
             _designated = not row.get("pool_claimed") and \
                 agent_id in (row["assignee_id"], row["claimed_by_id"])
             if agent_id not in _assigned and not _designated:
+                self._event(task_id, agent_name, "verdict_refused",
+                            f"{agent_name} 提交审查结论被拒：不是指定审查人，"
+                            "且非 coordinator 正式派单领取",
+                            actor_id=agent_id)
+                self._commit()
                 raise PlatformError(
                     "没有本任务的审查授权：只有指定审查人或经 coordinator "
                     "正式派单领取的审查席位才能提交结论",
                     403, "review_not_authorized")
             self._require_review_binding(row)
-            # Stale-review guard (task 3a688455): a review is bound to
-            # the submission commit it was opened against. If the work
-            # task's recorded commit has moved since (evidence rebind),
-            # a verdict arriving now is late and must not take effect.
-            _work = self._row(row["parent_id"]) if row["parent_id"] else None
-            if _work is not None and _work["state"] == REVIEWING \
-                    and _work["commit_sha"] \
-                    and row["commit_sha"] != _work["commit_sha"]:
-                raise PlatformError(
-                    "本审查单绑定的提交已变更（审查单绑定 "
-                    f"{(row['commit_sha'] or '')[:12]}，任务当前 "
-                    f"{_work['commit_sha'][:12]}）：旧审查结论已失效，"
-                    "拒绝迟到结论", 409, "stale_review")
+            # The stale-binding and parent-state checks run INSIDE the
+            # write transaction below (review 2026-12-23 r2): checking
+            # the parent here, before BEGIN IMMEDIATE, left a race in
+            # which the parent could leave REVIEWING between the check
+            # and the transaction, and the child still committed DONE
+            # with only a verdict_ignored event on the parent.
+            refusal_committed = False
+            wake_target = None
             self._begin_atomic()
             try:
                 row = self._row(task_id)
@@ -5576,6 +5653,31 @@ class Store:
                 if stored is not None:
                     self._end_atomic(ok=True)
                     return stored
+                # Re-read the parent inside the same write transaction
+                # and refuse BEFORE any child update, so a parent that
+                # left REVIEWING after the pre-checks can never strand
+                # a DONE child with an unlanded verdict.
+                work = self._row(row["parent_id"]) if row["parent_id"] else None
+                if work is not None and work["state"] == REVIEWING \
+                        and work["commit_sha"] \
+                        and row["commit_sha"] != work["commit_sha"]:
+                    raise PlatformError(
+                        "本审查单绑定的提交已变更（审查单绑定 "
+                        f"{(row['commit_sha'] or '')[:12]}，任务当前 "
+                        f"{work['commit_sha'][:12]}）：旧审查结论已失效，"
+                        "拒绝迟到结论", 409, "stale_review")
+                if work is not None and work["state"] != REVIEWING:
+                    # Only the refusal audit commits; the child stays
+                    # CLAIMED and no verdict event is written.
+                    self._event(task_id, agent_name, "verdict_refused",
+                                f"{agent_name} 提交审查结论被拒：父任务不在审查中"
+                                f"（state={work['state']}），结论未落账",
+                                actor_id=agent_id)
+                    refusal_committed = True
+                    self._end_atomic(ok=True)
+                    raise PlatformError(
+                        "父任务不在审查中，审查结论无法落账（未记录）",
+                        409, "parent_not_reviewing")
                 reviewed_at = _now()
                 self._update(task_id, expected_version=row["version"],
                              state=DONE, verdict=verdict, feedback=summary,
@@ -5594,13 +5696,19 @@ class Store:
                 if work is None:
                     pass
                 elif work["state"] != REVIEWING:
-                    self._event(work["task_id"], agent_name, "verdict_ignored", "任务已不在审查中，结论未生效",
-                                actor_id=agent_id, generation=row.get("bound_generation"))
+                    # Unreachable after the in-transaction parent check
+                    # above; if it ever fires, roll the whole verdict
+                    # back instead of committing a DONE child whose
+                    # verdict never landed on the parent.
+                    raise PlatformError(
+                        "父任务不在审查中，审查结论无法落账（未记录）",
+                        409, "parent_not_reviewing")
                 elif verdict == "approve":
                     self._update(work["task_id"], state=APPROVED, verdict=verdict, feedback=summary,
                                  reviewer_id=agent_id, reviewer_name=agent_name,
                                  reviewed_at=reviewed_at, approval_validity='verified',
                                  decision_reason=None, claimed_by_id=None, claimed_by_name=None,
+                                 lease_until=None,
                                  reserved_for_id=None, reserved_until=None)
                     self._event(work["task_id"], agent_name, "approved", "审查通过\n" + summary,
                                 actor_id=agent_id, generation=row.get("bound_generation"))
@@ -5610,6 +5718,7 @@ class Store:
                                  reviewer_id=agent_id, reviewer_name=agent_name,
                                  reviewed_at=reviewed_at, approval_validity='verified',
                                  round=work["round"] + 1, claimed_by_id=None, claimed_by_name=None,
+                                 lease_until=None,
                                  rework_pending=0,
                                  reserved_for_id=reserved,
                                  reserved_until=_now() + self.lease_seconds if reserved else None)
@@ -5617,6 +5726,19 @@ class Store:
                                 f"审查要求修改，自动打回给 {work['claimed_by_name'] or work['assignee_name']}"
                                 f"（第 {work['round'] + 1} 轮）\n" + summary,
                                 actor_id=agent_id, generation=row.get("bound_generation"))
+                    # Audit event for the task-watchdog (task A) to
+                    # consume and @ the original executor; the wake
+                    # outbox rework row below is the delivery path.
+                    self._event(work["task_id"], agent_name, "rework_requeued",
+                                f"verdict=changes_requested 已落账：清租约回 queued，"
+                                f"待原席位 {work['claimed_by_name'] or work['assignee_name']} 返工"
+                                f"（第 {work['round'] + 1} 轮）",
+                                actor_id=agent_id, generation=row.get("bound_generation"))
+                    # Public-pool parents may have no assignee: the
+                    # rework wake must target the original claimer
+                    # saved in reserved_for_id, not assignee_id
+                    # (review 2026-12-23 r2).
+                    wake_target = reserved or work.get("assignee_id")
                     # Wake fix (75153627): a rework re-queues the work
                     # task, so the executor needs a rework wake. Record
                     # it in the SAME transaction as the re-queue (the
@@ -5637,6 +5759,7 @@ class Store:
                                  reviewed_at=reviewed_at, approval_validity='verified',
                                  feedback=summary, decision_reason="rounds_exceeded",
                                  claimed_by_id=None, claimed_by_name=None,
+                                 lease_until=None,
                                  reserved_for_id=None, reserved_until=None)
                     self._event(work["task_id"], agent_name, "rounds_exceeded",
                                 "返工轮数已用完，转为需要项目负责人决定",
@@ -5647,7 +5770,8 @@ class Store:
                 self._record_attempt(task_id, "submit_result", attempt_id, result)
                 self._commit()
             except BaseException:
-                self._end_atomic(ok=False)
+                if not refusal_committed:
+                    self._end_atomic(ok=False)
                 raise
             self._end_atomic(ok=True)
             if self.wake_outbox is not None and wake_recorded:
@@ -5656,7 +5780,8 @@ class Store:
                 # already-committed verdict back.
                 try:
                     self.wake_outbox.deliver_pending(
-                        kind="rework", target=work["assignee_id"],
+                        kind="rework",
+                        target=wake_target or work["assignee_id"],
                         ref_id=work["task_id"], limit=1)
                 except Exception:
                     pass
@@ -5675,15 +5800,18 @@ class Store:
         # it the child is unattributed, and the coordinator visibility
         # predicate (unattributed = denied) would hide it from exactly
         # the channel-scoped grants meant to discover it (b87764d6).
+        _rev_id = work.get("assigned_reviewer_id") if "assigned_reviewer_id" in work else work["reviewer_id"]
+        _rev_name = work.get("assigned_reviewer_name") if "assigned_reviewer_name" in work else work["reviewer_name"]
         self._conn.execute(
             "INSERT INTO tasks (task_id, project_id, kind, parent_id, assignee_id,"
-            " assignee_name, title, goal, state, round, max_rounds,"
+            " assignee_name, reviewer_id, reviewer_name,"
+            " assigned_reviewer_id, assigned_reviewer_name,"
+            " title, goal, state, round, max_rounds,"
             " summary, branch, commit_sha, pr_url, created_at, updated_at,"
             " channel_id, source_message_id, bound_generation)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (review_id, work["project_id"], "review", work["task_id"],
-             work.get("assigned_reviewer_id") if "assigned_reviewer_id" in work else work["reviewer_id"],
-             work.get("assigned_reviewer_name") if "assigned_reviewer_name" in work else work["reviewer_name"],
+             _rev_id, _rev_name, _rev_id, _rev_name, _rev_id, _rev_name,
              "审查：" + work["title"][:110], work["goal"], QUEUED,
              work["round"], work["max_rounds"],
              summary, branch, commit, pr_url, now, now,
@@ -14963,6 +15091,8 @@ OWNER_TOOL_DEFS = [
          "pool_label": _string("号池组标签（可选；填写后由号池自动选号，忽略 agent）", 120),
          "pool_task_type": _string("号池任务类型：work 或 review（可选，默认 work）", 20),
          "reviewer": _string("审查的 Agent id（可选，不填进公开审查池）", 120),
+         "kind": _string("任务类型：work（默认）或 review（正式派审查单，须带 parent_task_id，agent 即指定审查人）", 10),
+         "parent_task_id": _string("被审的开发任务编号（kind=review 时必填）", 120),
          "title": _string("任务标题（可选，不填就用 goal 第一行）", 100),
          "channel_id": _string("派单来源频道编号（回链，可选，缺省用 cloud_channel_id）", 120),
          "source_message_id": _string("派单来源消息编号（回链，可选）", 120),
@@ -15281,6 +15411,8 @@ COORDINATOR_TOOL_DEFS = [
          "pool_label": _string("号池组标签（可选；填写后由号池自动选号，忽略 agent）", 120),
          "pool_task_type": _string("号池任务类型：work 或 review（可选，默认 work）", 20),
          "reviewer": _string("审查的 Agent id（可选，不填进公开审查池）", 120),
+         "kind": _string("任务类型：work（默认）或 review（正式派审查单，须带 parent_task_id，agent 即指定审查人）", 10),
+         "parent_task_id": _string("被审的开发任务编号（kind=review 时必填）", 120),
          "title": _string("任务标题（可选，不填就用 goal 第一行）", 100),
          "source_message_id": _string("派单来源消息编号（回链，可选）", 120),
          "depends_on": {"type": "array", "items": {"type": "string"},
@@ -16625,6 +16757,18 @@ class MCPService:
                 if reviewer is None:
                     raise PlatformError(f"reviewer {reviewer_id} 不存在")
                 reviewer_name = reviewer["name"]
+            task_kind = a.get("kind") or "work"
+            if task_kind not in ("work", "review"):
+                raise PlatformError("kind 只能是 work 或 review", 400,
+                                    "invalid_task_kind")
+            parent_task_id = a.get("parent_task_id")
+            if task_kind == "review" and not parent_task_id:
+                raise PlatformError(
+                    "派审查单必须带 parent_task_id（被审的开发任务）",
+                    400, "review_parent_required")
+            if task_kind == "work" and parent_task_id:
+                raise PlatformError("只有审查单能带 parent_task_id", 400,
+                                    "parent_only_for_review")
             depends_on = a.get("depends_on")
             if depends_on is not None and (
                     not isinstance(depends_on, list)
@@ -16642,7 +16786,8 @@ class MCPService:
                     channel_id=cloud_channel_id,
                     source_message_id=a.get("source_message_id"),
                     idempotency_key=a.get("idempotency_key"),
-                    depends_on=depends_on, pool_binding=pool_binding)
+                    depends_on=depends_on, pool_binding=pool_binding,
+                    kind=task_kind, parent_id=parent_task_id)
             else:
                 task = s.create_task(a.get("project_id"), a.get("goal"), agent_arg,
                                      target["name"] if target else None, reviewer_id=reviewer_id,
@@ -16651,7 +16796,8 @@ class MCPService:
                                      idempotency_key=a.get("idempotency_key"),
                                      channel_id=a.get("channel_id") or cloud_channel_id,
                                      source_message_id=a.get("source_message_id"),
-                                     depends_on=depends_on, pool_binding=pool_binding)
+                                     depends_on=depends_on, pool_binding=pool_binding,
+                                     kind=task_kind, parent_id=parent_task_id)
             self.seats.enqueue_task(task, cloud_channel_id=cloud_channel_id)
             task = s.get_task(task["task_id"])
             return {"task": owner_view(task, s), "state": task["state"]}
