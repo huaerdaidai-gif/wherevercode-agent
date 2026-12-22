@@ -176,9 +176,31 @@ object P3Native {
     }
 
     /**
+     * Last [maxBytes] bytes of [bytes], cut at a line boundary so a
+     * multi-byte UTF-8 sequence is never split: the partial first
+     * line (which may start mid-character) is dropped entirely.
+     * Byte-accurate: a char-count tail would keep up to 3x the byte
+     * budget for CJK text and could start inside a character.
+     */
+    fun diagTailBytes(bytes: ByteArray, maxBytes: Int): ByteArray {
+        if (bytes.size <= maxBytes) return bytes
+        val start = bytes.size - maxBytes
+        var cut = start
+        while (cut < bytes.size && bytes[cut] != '\n'.code.toByte()) cut++
+        if (cut < bytes.size) return bytes.copyOfRange(cut + 1, bytes.size)
+        // No newline in the tail window: skip UTF-8 continuation
+        // bytes so the kept tail starts on a character boundary.
+        var i = start
+        while (i < bytes.size &&
+            (bytes[i].toInt() and 0xC0) == 0x80) i++
+        return bytes.copyOfRange(i, bytes.size)
+    }
+
+    /**
      * Append one diag line to <state>/p3/diag.log, trimming the head
-     * past [DIAG_LOG_MAX_BYTES]. Fail-soft: diagnostics must never
-     * break hosting, so IO errors are swallowed after one attempt.
+     * past [DIAG_LOG_MAX_BYTES] by UTF-8 bytes (see [diagTailBytes]).
+     * Fail-soft: diagnostics must never break hosting, so IO errors
+     * are swallowed after one attempt.
      */
     @Synchronized
     fun appendDiag(
@@ -191,12 +213,14 @@ object P3Native {
             log.parentFile?.mkdirs()
             log.appendText(diagLine(event, fields) + "\n")
             if (log.length() > DIAG_LOG_MAX_BYTES) {
-                val text = log.readText()
-                val tail = text.takeLast(DIAG_LOG_MAX_BYTES / 2)
-                val cut = tail.indexOf('\n')
-                log.writeText(
-                    "[diag truncated, head dropped]\n" +
-                        if (cut >= 0) tail.substring(cut + 1) else tail)
+                val tail = diagTailBytes(
+                    log.readBytes(), DIAG_LOG_MAX_BYTES / 2)
+                log.outputStream().use { out ->
+                    out.write(
+                        "[diag truncated, head dropped]\n"
+                            .toByteArray(Charsets.UTF_8))
+                    out.write(tail)
+                }
             }
         } catch (_: Exception) {
             // Diagnostics are evidence, not a hosting dependency.
@@ -444,7 +468,40 @@ object P3Native {
         if (parsed.port !in 1..65535) {
             return ProxyProbeDecision(false, null, "proxy_url_no_port")
         }
-        return ProxyProbeDecision(true, url, "probe_on_loopback")
+        // Pure origin only: a path/query/fragment can carry a token
+        // and is meaningless for a proxy origin; reject, never strip
+        // silently. A bare "/" is the origin itself.
+        val path = parsed.path.orEmpty()
+        if (path.isNotEmpty() && path != "/") {
+            return ProxyProbeDecision(false, null, "proxy_url_has_path")
+        }
+        if (parsed.query != null) {
+            return ProxyProbeDecision(false, null, "proxy_url_has_query")
+        }
+        if (parsed.ref != null) {
+            return ProxyProbeDecision(
+                false, null, "proxy_url_has_fragment")
+        }
+        val hostPart = if (host.contains(':')) "[$host]" else host
+        return ProxyProbeDecision(
+            true, "http://$hostPart:${parsed.port}",
+            "probe_on_loopback")
+    }
+
+    /**
+     * Diag-safe proxy value: scheme://host:port origin only, never
+     * userinfo/path/query/fragment, so diag.log can never carry a
+     * credential or token from a configured proxy URL.
+     */
+    fun proxyDiagValue(decision: ProxyProbeDecision): String {
+        val url = decision.proxyUrl ?: return ""
+        val parsed = try { URL(url) } catch (_: Exception) {
+            return ""
+        }
+        val host = parsed.host.orEmpty()
+        if (host.isEmpty() || parsed.port !in 1..65535) return ""
+        val hostPart = if (host.contains(':')) "[$host]" else host
+        return "${parsed.protocol}://$hostPart:${parsed.port}"
     }
 
     /**
@@ -526,8 +583,114 @@ object P3Native {
      * Whether the real serve echoes the instance id is a device
      * probe item; the health shape is the fallback evidence.
      */
+    /**
+     * Strict identity verdict for a raw /global/health response:
+     * HTTP 200 only, JSON content type when declared, body must be
+     * exactly one JSON object (chunked framing decoded, declared
+     * Content-Length honoured), `healthy` when present must be the
+     * boolean true, and an instance id field when present must equal
+     * [instanceId]. With no instance id field, boolean healthy=true
+     * is required. Substring matches ("opencode" anywhere, a quoted
+     * "healthy") never pass: a foreign service must not be adopted.
+     */
+    fun isOpencodeIdentityResponse(
+        raw: String,
+        instanceId: String,
+    ): Boolean {
+        val sep = raw.indexOf("\r\n\r\n")
+        val head: String
+        var body: String
+        if (sep >= 0) {
+            head = raw.substring(0, sep)
+            body = raw.substring(sep + 4)
+        } else {
+            val sep2 = raw.indexOf("\n\n")
+            if (sep2 < 0) return false
+            head = raw.substring(0, sep2)
+            body = raw.substring(sep2 + 2)
+        }
+        val lines = head.split(Regex("\r?\n"))
+        val status = lines.firstOrNull()?.trim().orEmpty()
+        if (!Regex("""HTTP/1\.[01] 200(\s.*)?""").matches(status)) {
+            return false
+        }
+        val headers = mutableMapOf<String, String>()
+        for (line in lines.drop(1)) {
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            headers[line.substring(0, colon).trim().lowercase()] =
+                line.substring(colon + 1).trim()
+        }
+        val contentType = headers["content-type"]
+        if (contentType != null &&
+            !contentType.lowercase().contains("application/json")) {
+            return false
+        }
+        if (headers["transfer-encoding"]?.lowercase()
+                ?.contains("chunked") == true) {
+            body = decodeChunked(body) ?: return false
+        } else {
+            val declared = headers["content-length"]?.toIntOrNull()
+            if (declared != null) {
+                val bodyBytes = body.toByteArray(Charsets.UTF_8)
+                if (bodyBytes.size < declared) return false
+                body = String(
+                    bodyBytes, 0, declared, Charsets.UTF_8)
+            }
+        }
+        val obj = try {
+            val tokener = org.json.JSONTokener(body.trim())
+            val value = tokener.nextValue()
+            if (tokener.nextClean().code != 0) return false
+            value as? JSONObject ?: return false
+        } catch (_: Exception) {
+            return false
+        }
+        if (obj.has("healthy") &&
+            obj.opt("healthy") != true) {
+            return false
+        }
+        val idField = listOf("instance_id", "instanceId")
+            .firstOrNull { obj.has(it) }
+        if (idField != null) {
+            val claimedId = obj.opt(idField) as? String
+                ?: return false
+            return instanceId.isNotBlank() && claimedId == instanceId
+        }
+        // No identity field: only an explicit boolean healthy=true
+        // counts (a missing or non-boolean healthy never passes).
+        return obj.opt("healthy") == true
+    }
+
+    /** Decode HTTP chunked framing; null when malformed/truncated. */
+    private fun decodeChunked(body: String): String? {
+        val out = StringBuilder()
+        var pos = 0
+        while (pos < body.length) {
+            val eol = body.indexOf("\r\n", pos)
+            if (eol < 0) return null
+            val size = body.substring(pos, eol).trim()
+                .substringBefore(';').toIntOrNull(16) ?: return null
+            if (size == 0) return out.toString()
+            val start = eol + 2
+            // Chunk size counts bytes; health bodies are ASCII JSON,
+            // and any multi-byte content is re-checked by the strict
+            // JSON parse on the decoded text.
+            val chunkBytes = body.substring(start)
+                .toByteArray(Charsets.UTF_8)
+            if (chunkBytes.size < size) return null
+            out.append(String(chunkBytes, 0, size, Charsets.UTF_8))
+            val after = start +
+                String(chunkBytes, 0, size, Charsets.UTF_8).length
+            if (!body.startsWith("\r\n", after)) return null
+            pos = after + 2
+        }
+        return null
+    }
+
     // Round-2 blockers: identity probe wired into both sandboxEnv
     // production paths, streaming capped reads, proxy config file.
+    // Round-3: strict HTTP 200 + JSON identity verdict above.
     fun probeOpencodeIdentity(
         port: Int,
         instanceId: String,
@@ -552,10 +715,8 @@ object P3Native {
                     if (n < 0) break
                     total += n
                 }
-                val body = String(buf, 0, total, Charsets.UTF_8)
-                (instanceId.isNotBlank() && body.contains(instanceId)) ||
-                    body.contains("\"healthy\"") ||
-                    body.contains("opencode", ignoreCase = true)
+                val raw = String(buf, 0, total, Charsets.UTF_8)
+                isOpencodeIdentityResponse(raw, instanceId)
             }
         } catch (_: Exception) {
             false
@@ -586,8 +747,21 @@ object P3Native {
         val resolvedInstanceId: String = instanceId
             ?: java.util.UUID.randomUUID().toString()
         fun persist(port: Int) {
+            // Persistence failure is a loud P3Error, never swallowed:
+            // returning an unpersisted port would drift on the next
+            // run and could point env at a stranger. mkdir, write,
+            // rename and the copy fallback are all checked, and the
+            // persisted file is read back and verified.
             try {
-                file.parentFile?.mkdirs()
+                val parent = file.parentFile
+                if (parent != null && !parent.isDirectory) {
+                    parent.mkdirs()
+                    if (!parent.isDirectory) {
+                        throw P3Error(
+                            "persist sandbox opencode port failed: " +
+                                "cannot create ${parent.path}")
+                    }
+                }
                 val tmp = File(file.path + ".tmp")
                 tmp.writeText(JSONObject()
                     .put("port", port)
@@ -596,11 +770,26 @@ object P3Native {
                     .toString())
                 if (!tmp.renameTo(file)) {
                     tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
+                    if (!tmp.delete() && tmp.exists()) {
+                        throw P3Error(
+                            "persist sandbox opencode port failed: " +
+                                "cannot remove ${tmp.path}")
+                    }
                 }
-            } catch (_: Exception) {
-                // Allocation still returns; persistence is best-effort
-                // when the state dir is not writable (unit tests).
+                val saved = JSONObject(file.readText())
+                if (saved.optInt("port", -1) != port ||
+                    saved.optString("instance_id") !=
+                        resolvedInstanceId) {
+                    throw P3Error(
+                        "persist sandbox opencode port failed: " +
+                            "read-back mismatch in ${file.path}")
+                }
+            } catch (e: P3Error) {
+                throw e
+            } catch (e: Exception) {
+                throw P3Error(
+                    "persist sandbox opencode port failed: " +
+                        "${file.path}: ${e.message ?: e.toString()}")
             }
         }
         val candidates = mutableListOf<Int>()
@@ -748,7 +937,7 @@ object P3Native {
             appendDiag(stateDir, "proxy_probe", mapOf(
                 "enabled" to proxy.enabled, "reason" to proxy.reason,
                 "source" to proxy.source,
-                "proxy" to (proxy.proxyUrl ?: "")))
+                "proxy" to proxyDiagValue(proxy)))
         }
         // App-allocated sandbox port (persisted, never the container
         // port 49374). Exposed for serve/pair commands and the shell
@@ -762,10 +951,15 @@ object P3Native {
             env["P3_OPENCODE_INSTANCE_ID"] = alloc.instanceId
             env["OPENCODE_PORT"] = alloc.port.toString()
         } catch (e: Exception) {
-            env.remove("P3_OPENCODE_PORT")
-            env.remove("OPENCODE_PORT")
+            // Allocation failure blocks startup loudly (P3Error):
+            // continuing without an allocated port would silently
+            // fall back to defaults and can collide with the
+            // container instance on 49374.
             appendDiag(stateDir, "port_alloc_failed", mapOf(
                 "error" to (e.message ?: e.toString())))
+            throw if (e is P3Error) e else P3Error(
+                "sandbox opencode port allocation failed: " +
+                    (e.message ?: e.toString()))
         }
         return env
     }

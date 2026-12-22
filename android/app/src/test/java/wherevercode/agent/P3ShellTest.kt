@@ -9,7 +9,10 @@ import java.io.File
 class P3ShellTest {
     @Test
     fun sandboxEnvPinsWritableDirsAndShellPath() {
-        val state = File("/data/app/files/hand-host")
+        // Real temp dir: port persist failure now throws (round3 B),
+        // so a fake unwritable path can no longer build an env.
+        val state = java.nio.file.Files
+            .createTempDirectory("p3shell-env").toFile()
         val env = P3Shell.sandboxEnv(state, mapOf("PATH" to "/custom"))
         assertEquals(state.absolutePath, env["HOME"])
         assertTrue(env.getValue("TMPDIR").startsWith(state.absolutePath))
@@ -183,6 +186,27 @@ class P3ShellTest {
             val third = P3Shell.run(state, "echo after", sh.absolutePath)
             assertEquals(0, third.exitCode)
             assertTrue(third.output.contains("after"))
+        } finally {
+            state.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun portAllocFailureThrowsInsteadOfPortlessEnv() {
+        val state = java.nio.file.Files
+            .createTempDirectory("p3shell-portfail").toFile()
+        try {
+            // Port file path is a directory: persist rename+copy
+            // fail, sandboxEnv must throw, never return port-less.
+            File(state, "p3/opencode-port.json").mkdirs()
+            try {
+                P3Shell.sandboxEnv(state)
+                error("expected port allocation failure")
+            } catch (e: wherevercode.agent.core.hand.P3Native.P3Error) {
+                assertTrue(e.message!!.contains("persist"))
+            }
+            assertTrue(File(state, "p3/diag.log").readText()
+                .contains("event=port_alloc_failed"))
         } finally {
             state.deleteRecursively()
         }

@@ -854,4 +854,140 @@ class P3NativeTest {
         assertTrue(P3Native.diagPath(state).readText()
             .contains("event=proc_timeout"))
     }
+
+    @Test
+    fun `round3 identity response strict http and json`() {
+        val id = "inst-123"
+        fun raw(status: String, body: String,
+                headers: String = "Content-Type: application/json"): String =
+            "HTTP/1.1 $status\r\n$headers\r\n" +
+                "Content-Length: ${body.toByteArray().size}\r\n\r\n" + body
+        // Positive: matching instance, healthy-only, chunked framing.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}"), id))
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK",
+                "{\"healthy\":true,\"version\":\"2.5.1\"}"), id))
+        val chunkBody = "{\"healthy\":true,\"instance_id\":\"$id\"}"
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${chunkBody.length.toString(16)}\r\n$chunkBody\r\n" +
+                "0\r\n\r\n", id))
+        // Negative: every loose shape the old substring probe passed.
+        for (bad in listOf(
+            raw("500 Internal Server Error",
+                "{\"healthy\":true,\"instance_id\":\"$id\"}"),
+            raw("404 Not Found", "{\"healthy\":true}"),
+            raw("200 OK", "opencode healthy $id"),
+            raw("200 OK", "{\"healthy\":\"true\"}"),
+            raw("200 OK",
+                "{\"healthy\":false,\"instance_id\":\"$id\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"other\"}"),
+            raw("200 OK", "{}"),
+            raw("200 OK", "[]"),
+            raw("200 OK", "{\"healthy\":true} trailing"),
+            raw("200 OK", "{\"healthy\":true}",
+                headers = "Content-Type: text/html"),
+            "{\"healthy\":true,\"instance_id\":\"$id\"}",
+        )) {
+            assertFalse("must reject: $bad",
+                P3Native.isOpencodeIdentityResponse(bad, id))
+        }
+    }
+
+    @Test
+    fun `round3 proxy url pure origin and diag redacted`() {
+        for ((bad, reason) in listOf(
+            "http://127.0.0.1:18080/path" to "proxy_url_has_path",
+            "http://127.0.0.1:18080/?token=secret" to
+                "proxy_url_has_query",
+            "http://127.0.0.1:18080/#frag" to
+                "proxy_url_has_fragment",
+            "http://user:pass@127.0.0.1:18080" to
+                "proxy_url_has_credentials",
+        )) {
+            val d = P3Native.proxyProbeDecision(mapOf(
+                P3Native.PROXY_PROBE_ENV to "1",
+                P3Native.PROXY_URL_ENV to bad))
+            assertFalse("must reject $bad", d.enabled)
+            assertEquals(reason, d.reason)
+            assertEquals("", P3Native.proxyDiagValue(d))
+        }
+        // Bare origin (with or without trailing slash) normalizes.
+        val ok = P3Native.proxyProbeDecision(mapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:18080/"))
+        assertTrue(ok.enabled)
+        assertEquals("http://127.0.0.1:18080", ok.proxyUrl)
+        assertEquals("http://127.0.0.1:18080",
+            P3Native.proxyDiagValue(ok))
+        // A token-bearing file URL never reaches diag.log.
+        val state = tempDir()
+        val cfg = P3Native.proxyProbeFile(state)
+        cfg.parentFile.mkdirs()
+        cfg.writeText(
+            "{\"enabled\":true,\"proxy_url\":" +
+                "\"http://127.0.0.1:18080/x?token=TOPSECRET\"}")
+        val env = P3Native.sandboxEnv(emptyMap(), state)
+        assertTrue(env["HTTPS_PROXY"] == null)
+        val log = P3Native.diagPath(state).readText()
+        assertFalse(log.contains("TOPSECRET"))
+        assertFalse(log.contains("/x"))
+        assertTrue(log.contains("reason=proxy_url_has_path"))
+    }
+
+    @Test
+    fun `round3 persist failure and port alloc failure throw`() {
+        // B: p3 is a regular file, so persist cannot mkdir/write.
+        val blocked = tempDir()
+        File(blocked, "p3").writeText("not a dir")
+        try {
+            P3Native.allocateOpencodePort(blocked, isFree = { true })
+            error("expected persist failure")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("persist"))
+        }
+        // B+A: port file path is a directory, rename+copy both fail;
+        // sandboxEnv must throw P3Error, not continue port-less.
+        val state = tempDir()
+        val portAsDir = P3Native.portFile(state)
+        portAsDir.mkdirs()
+        try {
+            P3Native.sandboxEnv(emptyMap(), state)
+            error("expected port allocation failure")
+        } catch (e: P3Native.P3Error) {
+            assertTrue(e.message!!.contains("persist"))
+        }
+        assertTrue(P3Native.diagPath(state).readText()
+            .contains("event=port_alloc_failed"))
+    }
+
+    @Test
+    fun `round3 diag tail is utf8 byte bounded`() {
+        // Helper: tail starts at a line boundary, byte-bounded.
+        val lines = (1..100).joinToString("\n") {
+            "line$it-" + "界".repeat(20)
+        } + "\n"
+        val bytes = lines.toByteArray(Charsets.UTF_8)
+        val tail = P3Native.diagTailBytes(bytes, 1000)
+        assertTrue(tail.size <= 1000)
+        val tailText = String(tail, Charsets.UTF_8)
+        assertFalse(tailText.contains('\uFFFD'))
+        assertTrue(tailText.startsWith("line"))
+        // End to end: flooding with CJK keeps the file byte-bounded
+        // with no split characters.
+        val state = tempDir()
+        repeat(600) {
+            P3Native.appendDiag(state, "flood", mapOf(
+                "i" to it, "pad" to "界".repeat(2000)))
+        }
+        assertTrue(P3Native.diagPath(state).length() <=
+            P3Native.DIAG_LOG_MAX_BYTES + 4096)
+        val log = P3Native.diagPath(state).readText()
+        assertTrue(log.contains("diag truncated"))
+        assertFalse(log.contains('\uFFFD'))
+    }
 }

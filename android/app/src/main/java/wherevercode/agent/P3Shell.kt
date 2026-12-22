@@ -54,7 +54,8 @@ object P3Shell {
             P3Native.appendDiag(stateDir, "proxy_probe", mapOf(
                 "enabled" to proxy.enabled, "reason" to proxy.reason,
                 "source" to proxy.source,
-                "proxy" to (proxy.proxyUrl ?: ""), "via" to "shell"))
+                "proxy" to P3Native.proxyDiagValue(proxy),
+                "via" to "shell"))
         }
         try {
             val alloc = P3Native.allocateOpencodePort(
@@ -64,10 +65,16 @@ object P3Shell {
             env["P3_OPENCODE_INSTANCE_ID"] = alloc.instanceId
             env["OPENCODE_PORT"] = alloc.port.toString()
         } catch (e: Exception) {
-            env.remove("P3_OPENCODE_PORT")
-            env.remove("OPENCODE_PORT")
+            // Allocation failure blocks the shell loudly (P3Error,
+            // surfaced by the UI catch): continuing without an
+            // allocated port can collide with the container
+            // instance on 49374.
             P3Native.appendDiag(stateDir, "port_alloc_failed", mapOf(
                 "error" to (e.message ?: e.toString()), "via" to "shell"))
+            throw if (e is P3Native.P3Error) e
+            else P3Native.P3Error(
+                "sandbox opencode port allocation failed: " +
+                    (e.message ?: e.toString()))
         }
         return env
     }

@@ -10,7 +10,8 @@
 
 ## 本单改了什么（代码侧）
 
-1. **诊断日志落盘** `<state>/p3/diag.log`（上限 256KB，超限截头留标记）：
+1. **诊断日志落盘** `<state>/p3/diag.log`（上限 256KB，超限按 UTF-8
+   字节截头留标记、行边界切分不劈多字节字符）：
    - `status_transition`：p3-status 状态变迁（from→to）+ App PID；
    - `prepare_start/prepare_ok/prepare_error`：App PID 前后；
    - `shell_start/shell_exit/shell_timeout/shell_busy`：命令首 token
@@ -44,7 +45,9 @@
    （仅 loopback、仅 http、无凭据）时才注入
    `HTTPS_PROXY/HTTP_PROXY/https_proxy/http_proxy` +
    `NO_PROXY=127.0.0.1,localhost`；默认关时剥掉继承的代理变量，
-   保证默认直连。非法 URL 不启用并在 diag.log 记 reason。
+   保证默认直连。URL 须纯 origin（loopback http、无凭据、无
+   path/query/fragment）；非法 URL 不启用并在 diag.log 记 reason，
+   日志只记 scheme://host:port，不记完整 URL。
    **未证实**：沙盒 opencode 与 pair 通道是否认代理 env，
    必须真机验证，不许宣称已通。App 本地代理服务本身不在本单范围。
 6. **端口 App 分配**：`<state>/p3/opencode-port.json` 持久化
@@ -52,10 +55,12 @@
    49374**；持久端口空闲则复用，被占时生产路径
    （P3Shell/P3Native 两个 sandboxEnv）都接真实身份探针
    `probeOpencodeIdentity`（loopback 有界 HTTP GET
-   `/global/health`、限长读，响应含 instance_id 或 opencode
-   health 形状才算自家实例）证明是自家实例才复用、不漂移，
+   `/global/health`、限长读，严格验 HTTP 200 + 单个 JSON 对象：
+   healthy 须布尔 true、instance_id 字段在场须与自家一致，
+   子串命中不算）证明是自家实例才复用、不漂移，
    否则顺延重试并持久化；真机 serve 是否回 instance_id 未证实，
-   health 形状是兜底证据，仍属真机探针项；
+   仍属真机探针项。端口持久化失败（mkdir/write/rename/copy）
+   与分配失败一律抛 P3Error 阻启动，不静默无端口继续；
    范围耗尽抛完整错误，不静默回落 49374。env 暴露
    `P3_OPENCODE_PORT` / `P3_OPENCODE_INSTANCE_ID` / `OPENCODE_PORT`，
    p3-status ready 带 `opencode_port`。注意 free-check 有 TOCTOU
