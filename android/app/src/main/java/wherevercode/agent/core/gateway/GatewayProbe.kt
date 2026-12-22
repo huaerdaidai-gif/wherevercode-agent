@@ -25,6 +25,7 @@ import java.net.Proxy
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
@@ -226,6 +227,46 @@ object GatewayDestinationPolicy {
 }
 
 /**
+ * loopback 调用方凭证（返工阻断：调用方认证）：每次启动生成
+ * 32 字节不可猜测随机密码，只在进程内存传递给本 App 的探针
+ * 客户端，不写日志/不落盘。入口转发前验证
+ * Proxy-Authorization，缺失/错误一律 407 fail-closed，不连
+ * 目标。本机其他进程扫到临时端口也用不了。
+ */
+data class GatewayCallerCredential(val username: String, val password: String) {
+    val headerValue: String
+        get() = "Basic " + Base64.getEncoder()
+            .encodeToString("$username:$password".toByteArray(Charsets.UTF_8))
+
+    /** 只认恰好一条 Proxy-Authorization: Basic <base64>，常量时间比较。 */
+    fun isAuthorized(headerText: String): Boolean {
+        val values = headerText.split("\r\n").drop(1)
+            .filter { it.lowercase().startsWith("proxy-authorization:") }
+            .map { it.substringAfter(':').trim() }
+        if (values.size != 1) return false
+        val parts = values[0].split(" ", limit = 2)
+        if (parts.size != 2 || !parts[0].equals("Basic", ignoreCase = true)) {
+            return false
+        }
+        val decoded = runCatching {
+            String(Base64.getDecoder().decode(parts[1]), Charsets.UTF_8)
+        }.getOrNull() ?: return false
+        return MessageDigest.isEqual(
+            decoded.toByteArray(Charsets.UTF_8),
+            "$username:$password".toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    companion object {
+        fun make(): GatewayCallerCredential {
+            val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+            val password = bytes.joinToString("") { "%02x".format(it) }
+            return GatewayCallerCredential("gwprobe", password)
+        }
+    }
+}
+
+/**
  * 最简 loopback 转发代理：只听 127.0.0.1 临时端口，
  * CONNECT 隧道（HTTPS / WSS / 长连接）与绝对 URI 的
  * 明文 HTTP 都转发到系统出口，并把每条连接记进事件流。
@@ -263,6 +304,11 @@ class GatewayLoopbackProxy(
     var port: Int? = null
         private set
 
+    /** 本次启动的调用方凭证；stop 后清空，下次启动重新生成。 */
+    @Volatile
+    var credential: GatewayCallerCredential? = null
+        private set
+
     private val running = AtomicBoolean(false)
     // 活动 client/target 连接登记（返工阻断 3）：stop 统一关闭。
     private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
@@ -278,6 +324,7 @@ class GatewayLoopbackProxy(
     /** 启动并返回实际端口；失败抛错，调用方必须 fail-closed。 */
     fun start(): Int {
         port?.let { return it }
+        credential = GatewayCallerCredential.make()
         val socket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         server = socket
         port = socket.localPort
@@ -304,17 +351,22 @@ class GatewayLoopbackProxy(
         runCatching { server?.close() }
         server = null
         port = null
+        credential = null
         val active = activeSockets.toList()
         activeSockets.clear()
         active.forEach { runCatching { it.close() } }
         onEvent("loopback 代理已停止（活动连接已全部关闭）")
     }
 
-    private fun reject(client: Socket, status: String, reason: String) {
+    private fun reject(
+        client: Socket, status: String, reason: String,
+        extraHeaders: String = "",
+    ) {
         onEvent("代理拒绝 $status：$reason")
         runCatching {
             client.getOutputStream().write(
-                ("HTTP/1.1 $status\r\nContent-Length: 0\r\n" +
+                ("HTTP/1.1 $status\r\n$extraHeaders" +
+                    "Content-Length: 0\r\n" +
                     "Connection: close\r\n\r\n").toByteArray(),
             )
             client.getOutputStream().flush()
@@ -363,6 +415,17 @@ class GatewayLoopbackProxy(
             client.soTimeout = 30_000
             val input = BufferedInputStream(client.getInputStream())
             val header = readHeader(input) ?: return
+            // 调用方认证在任何转发/解析目标之前：缺失/错误凭证
+            // 407 fail-closed，不连目标、不计数、凭证不进日志。
+            val caller = credential
+            if (caller == null || !caller.isAuthorized(header.text)) {
+                reject(
+                    client, "407 Proxy Authentication Required",
+                    "调用方凭证缺失或错误，拒绝转发（fail-closed）",
+                    "Proxy-Authenticate: Basic realm=\"gateway-probe\"\r\n",
+                )
+                return
+            }
             val connect = GatewayConnectRequest.parse(header.text)
             if (connect != null) {
                 target = connectAllowed(client, connect.host, connect.port, false)
@@ -385,7 +448,7 @@ class GatewayLoopbackProxy(
             if (rewritten == null) {
                 reject(
                     client, "405 Method Not Allowed",
-                    "只支持 CONNECT 与绝对 URI HTTP：${header.text.take(80)}",
+                    "只支持 CONNECT 与绝对 URI HTTP",
                 )
                 return
             }
@@ -472,8 +535,11 @@ object GatewayProbeClient {
         Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
 
     /** 返回 (status, body)。失败抛错，调用方明说，不改直连。 */
-    fun httpsGetViaProxy(url: String, port: Int): Pair<Int, String> {
+    fun httpsGetViaProxy(
+        url: String, port: Int, credential: GatewayCallerCredential,
+    ): Pair<Int, String> {
         val connection = URL(url).openConnection(javaProxy(port)) as HttpURLConnection
+        connection.setRequestProperty("Proxy-Authorization", credential.headerValue)
         connection.connectTimeout = 15_000
         connection.readTimeout = 30_000
         connection.instanceFollowRedirects = false
@@ -493,7 +559,10 @@ object GatewayProbeClient {
      * 做 TLS 与 WebSocket 握手，发送随机串并读回一帧。
      * 任一步失败抛错（看代理日志有无 CONNECT 判覆盖）。
      */
-    fun webSocketEchoViaProxy(host: String, path: String, token: String, port: Int): String {
+    fun webSocketEchoViaProxy(
+        host: String, path: String, token: String, port: Int,
+        credential: GatewayCallerCredential,
+    ): String {
         Socket().use { raw ->
             raw.connect(InetSocketAddress("127.0.0.1", port), 15_000)
             raw.soTimeout = 30_000
@@ -501,6 +570,7 @@ object GatewayProbeClient {
             val rawIn = BufferedInputStream(raw.getInputStream())
             rawOut.write(
                 ("CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n" +
+                    "Proxy-Authorization: ${credential.headerValue}\r\n" +
                     "Proxy-Connection: keep-alive\r\n\r\n").toByteArray(),
             )
             rawOut.flush()
@@ -612,6 +682,11 @@ object GatewayProbeClient {
  */
 object GatewayWebViewProxy {
     /** 成功返回 null；失败返回明说的原因。 */
+    /**
+     * 凭证经 WebViewClient.onReceivedHttpAuthRequest 应答
+     * （只应答 127.0.0.1 代理的 407），见探针页；规则本身
+     * 不嵌凭证，避免凭证进 ProxyConfig 字符串/日志。
+     */
     fun apply(port: Int): String? = runCatching {
         val controllerClass = Class.forName("androidx.webkit.ProxyController")
         val configBuilderClass = Class.forName("androidx.webkit.ProxyConfig\$Builder")

@@ -72,7 +72,9 @@ final class GatewayProbeTests: XCTestCase {
     }
 
     func testURLSessionConfigurationCarriesLoopbackProxyNoFailover() {
-        let configuration = GatewayProbeConfiguration.urlSessionConfiguration(port: 18080)
+        let configuration = GatewayProbeConfiguration.urlSessionConfiguration(
+            port: 18080,
+            credential: GatewayCallerCredential(username: "gwprobe", password: "test-only"))
         XCTAssertEqual(configuration.proxyConfigurations.count, 1)
         XCTAssertEqual(configuration.proxyConfigurations.first?.allowFailover, false)
     }
@@ -129,5 +131,41 @@ final class GatewayProbeTests: XCTestCase {
         XCTAssertNil(GatewayConnectRequest.parseAuthority("httpbin.org:abc"))
         XCTAssertNil(GatewayConnectRequest.parseAuthority("[::1]443"))
         XCTAssertNil(GatewayConnectRequest.parseAuthority(":443"))
+    }
+
+    func testCallerCredentialRequiredBeforeForwarding() {
+        let credential = GatewayCallerCredential(
+            username: "gwprobe", password: "correct-test-password")
+        let base = "CONNECT httpbin.org:443 HTTP/1.1\r\nHost: httpbin.org:443"
+        // 无凭证 / 错误凭证 / 重复头 / 格式错：全部拒绝（407 路径）
+        XCTAssertFalse(credential.isAuthorized(headerText: base))
+        let wrong = GatewayCallerCredential(
+            username: "gwprobe", password: "wrong-test-password")
+        XCTAssertFalse(credential.isAuthorized(
+            headerText: base + "\r\nProxy-Authorization: \(wrong.headerValue)"))
+        XCTAssertFalse(credential.isAuthorized(
+            headerText: base + "\r\nProxy-Authorization: Basic not-base64!!"))
+        XCTAssertFalse(credential.isAuthorized(
+            headerText: base + "\r\nProxy-Authorization: Bearer abc"))
+        XCTAssertFalse(credential.isAuthorized(
+            headerText: base
+                + "\r\nProxy-Authorization: \(credential.headerValue)"
+                + "\r\nProxy-Authorization: \(credential.headerValue)"))
+        // 正确凭证（大小写不敏感的 scheme/头名）才放行
+        XCTAssertTrue(credential.isAuthorized(
+            headerText: base + "\r\nProxy-Authorization: \(credential.headerValue)"))
+        XCTAssertTrue(credential.isAuthorized(
+            headerText: "GET http://httpbin.org/get HTTP/1.1\r\nHost: httpbin.org"
+                + "\r\nproxy-authorization: \(credential.headerValue)"))
+    }
+
+    func testCallerCredentialGeneratedUnpredictablePerStart() {
+        let first = GatewayCallerCredential.make()
+        let second = GatewayCallerCredential.make()
+        XCTAssertEqual(first.password.count, 64) // 32 字节 hex
+        XCTAssertNotEqual(first.password, second.password)
+        XCTAssertFalse(first.isAuthorized(
+            headerText: "CONNECT httpbin.org:443 HTTP/1.1\r\n"
+                + "Proxy-Authorization: \(second.headerValue)"))
     }
 }

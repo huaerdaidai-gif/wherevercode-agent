@@ -22,6 +22,12 @@
   地址落入 loopback/private/link-local/reserved 整单拒绝，
   且只连已校验 IP（防 DNS rebinding）。随机端口与 UI 开关
   不作为安全边界。
+- 调用方认证（双端统一）：每次启动生成 32 字节不可猜测随机
+  凭证，只在进程内存交给本 App 探针客户端（iOS
+  `ProxyConfiguration.applyCredential`；安卓网络库/WebSocket
+  带 `Proxy-Authorization`，WebView 只应答 127.0.0.1 代理的
+  407），不写日志/不落盘。入口转发前验证，缺失/错误一律
+  407 fail-closed、不连目标；stop 清空，下次启动重新生成。
 - 证据三件套对上才算真走本地网关：探针随机串 `gwprobe=<16 位>`
   被 echo 服务回显、代理日志出现对应 `CONNECT host:443`、
   代理计数（CONNECT 数 / 上下行字节）增加。

@@ -10,7 +10,9 @@
 
 package wherevercode.agent.ui
 
+import android.webkit.HttpAuthHandler
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -119,6 +121,10 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    fun requireCredential() = proxy?.credential.also {
+        if (it == null) append("调用方凭证未就绪，拒绝加载（fail-closed）")
+    }
+
     fun requirePort(): Int? =
         when (val decision = GatewayProbePolicy.decision(enabled, port)) {
             is GatewayProbePolicy.Decision.ViaProxy -> decision.port
@@ -161,12 +167,13 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             enabled = port != null,
             onClick = {
                 val p = requirePort() ?: return@Button
+                val credential = requireCredential() ?: return@Button
                 val url = GatewayProbeToken.echoUrl(token)
                 append("网络库探针 GET $url（经 127.0.0.1:$p）")
                 scope.launch {
                     try {
                         val (status, body) = withContext(Dispatchers.IO) {
-                            GatewayProbeClient.httpsGetViaProxy(url, p)
+                            GatewayProbeClient.httpsGetViaProxy(url, p, credential)
                         }
                         append("网络库回话 status=$status 随机串回显=${body.contains(token)}")
                     } catch (e: Exception) {
@@ -200,12 +207,13 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             enabled = port != null,
             onClick = {
                 val p = requirePort() ?: return@Button
+                val credential = requireCredential() ?: return@Button
                 append("WebSocket 探针 wss://ws.postman-echo.com/raw（经 127.0.0.1:$p），发送随机串 $token")
                 scope.launch {
                     try {
                         val reply = withContext(Dispatchers.IO) {
                             GatewayProbeClient.webSocketEchoViaProxy(
-                                "ws.postman-echo.com", "/raw", token, p,
+                                "ws.postman-echo.com", "/raw", token, p, credential,
                             )
                         }
                         append("WebSocket 回话：${reply.take(120)} 随机串回显=${reply.contains(token)}")
@@ -221,13 +229,14 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             enabled = port != null,
             onClick = {
                 val p = requirePort() ?: return@Button
+                val credential = requireCredential() ?: return@Button
                 val url = GatewayProbeToken.delayUrl(token)
                 append("长连接探针 GET $url（服务端延迟 3 秒，经 127.0.0.1:$p）")
                 scope.launch {
                     val startedAt = System.currentTimeMillis()
                     try {
                         val (status, body) = withContext(Dispatchers.IO) {
-                            GatewayProbeClient.httpsGetViaProxy(url, p)
+                            GatewayProbeClient.httpsGetViaProxy(url, p, credential)
                         }
                         val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
                         append(
@@ -250,6 +259,22 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
                 factory = { context ->
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
+                        // 只应答本机 loopback 代理的 407 调用方认证，
+                        // 其他 host 的 HTTP auth 一律取消（fail-closed）。
+                        webViewClient = object : WebViewClient() {
+                            override fun onReceivedHttpAuthRequest(
+                                view: WebView?, handler: HttpAuthHandler?,
+                                host: String?, realm: String?,
+                            ) {
+                                val credential = proxy?.credential
+                                if (host == "127.0.0.1" && credential != null) {
+                                    handler?.proceed(
+                                        credential.username, credential.password)
+                                } else {
+                                    handler?.cancel()
+                                }
+                            }
+                        }
                         loadUrl(GatewayProbeToken.echoUrl(token))
                     }
                 },

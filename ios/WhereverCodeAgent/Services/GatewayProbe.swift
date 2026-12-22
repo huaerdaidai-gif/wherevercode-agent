@@ -11,6 +11,7 @@
 
 import Foundation
 import Network
+import Security
 
 /// 探针开关与加载决策（纯逻辑，可单测）。
 public enum GatewayProbePolicy {
@@ -203,29 +204,90 @@ public enum GatewayDestinationPolicy {
     }
 }
 
+/// loopback 调用方凭证（返工阻断：调用方认证）：每次启动生成
+/// 32 字节不可猜测随机密码，只在进程内存传递给本 App 的探针
+/// 客户端（ProxyConfiguration.applyCredential），不写日志/不落盘。
+/// 入口转发前验证 Proxy-Authorization，缺失/错误一律 407
+/// fail-closed，不连目标。本机其他进程扫到临时端口也用不了。
+public struct GatewayCallerCredential: Equatable, Sendable {
+    public let username: String
+    public let password: String
+
+    public init(username: String, password: String) {
+        self.username = username
+        self.password = password
+    }
+
+    public static func make() -> GatewayCallerCredential {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(status == errSecSuccess, "secure random unavailable")
+        let password = bytes.map { String(format: "%02x", $0) }.joined()
+        return GatewayCallerCredential(username: "gwprobe", password: password)
+    }
+
+    public var headerValue: String {
+        "Basic " + Data("\(username):\(password)".utf8).base64EncodedString()
+    }
+
+    /// 只认恰好一条 Proxy-Authorization: Basic <base64(user:pass)>，
+    /// 常量时间比较；缺失/重复/格式错/凭证错全部拒绝。
+    public func isAuthorized(headerText: String) -> Bool {
+        let values = headerText.components(separatedBy: "\r\n").dropFirst()
+            .filter { $0.lowercased().hasPrefix("proxy-authorization:") }
+            .map { String($0.dropFirst("proxy-authorization:".count))
+                .trimmingCharacters(in: .whitespaces) }
+        guard values.count == 1 else { return false }
+        let parts = values[0].split(separator: " ", maxSplits: 1)
+        guard parts.count == 2, parts[0].lowercased() == "basic",
+              let decoded = Data(base64Encoded: String(parts[1])),
+              let text = String(data: decoded, encoding: .utf8)
+        else { return false }
+        let expected = Array("\(username):\(password)".utf8)
+        let actual = Array(text.utf8)
+        var diff = expected.count ^ actual.count
+        for i in 0..<max(expected.count, actual.count) {
+            let a = i < expected.count ? expected[i] : 0
+            let b = i < actual.count ? actual[i] : 0
+            diff |= Int(a ^ b)
+        }
+        return diff == 0
+    }
+}
+
 /// 给 URLSession / WKWebsiteDataStore 共用的代理配置。
 /// allowFailover=false 是 fail-closed 的系统侧一半。
 public enum GatewayProbeConfiguration {
-    public static func proxyConfiguration(port: UInt16) -> ProxyConfiguration {
+    public static func proxyConfiguration(
+        port: UInt16, credential: GatewayCallerCredential
+    ) -> ProxyConfiguration {
         let endpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"),
             port: NWEndpoint.Port(rawValue: port)!)
         var proxy = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: nil)
         proxy.allowFailover = false
+        proxy.applyCredential(username: credential.username,
+                              password: credential.password)
         return proxy
     }
 
     /// URLSession 同步配置：与 WebView 用同一个 loopback 端口。
-    public static func urlSessionConfiguration(port: UInt16) -> URLSessionConfiguration {
+    public static func urlSessionConfiguration(
+        port: UInt16, credential: GatewayCallerCredential
+    ) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.proxyConfigurations = [proxyConfiguration(port: port)]
+        configuration.proxyConfigurations = [
+            proxyConfiguration(port: port, credential: credential)]
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
         return configuration
     }
 
-    public static func urlSession(port: UInt16) -> URLSession {
-        URLSession(configuration: urlSessionConfiguration(port: port))
+    public static func urlSession(
+        port: UInt16, credential: GatewayCallerCredential
+    ) -> URLSession {
+        URLSession(configuration: urlSessionConfiguration(
+            port: port, credential: credential))
     }
 }
 
@@ -248,6 +310,8 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     private var snapshot = Snapshot()
     private var startContinuation: CheckedContinuation<UInt16, Error>?
     public private(set) var port: UInt16?
+    /// 本次启动的调用方凭证；stop 后清空，下次启动重新生成。
+    public private(set) var credential: GatewayCallerCredential?
 
     /// 事件回调（任意队列）：CONNECT 目标、字节数、失败原因。
     public var onEvent: (@Sendable (String) -> Void)?
@@ -262,6 +326,7 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     /// 启动并返回实际端口；失败抛错，调用方必须 fail-closed。
     public func start() async throws -> UInt16 {
         if let port { return port }
+        credential = GatewayCallerCredential.make()
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"), port: NWEndpoint.Port.any)
@@ -311,14 +376,16 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         let active = Array(connections.values)
         connections.removeAll()
         port = nil
+        credential = nil
         lock.unlock()
         active.forEach { $0.cancel() }
         emit("loopback 代理已停止")
     }
 
     private func accept(_ connection: NWConnection) {
+        guard let credential else { connection.cancel(); return }
         let handler = GatewayProxyConnection(
-            client: connection, queue: queue,
+            client: connection, queue: queue, credential: credential,
             onEvent: { [weak self] event in self?.record(event) },
             onFinish: { [weak self] finished in
                 guard let self else { return }
@@ -382,6 +449,7 @@ enum GatewayProxyEvent {
 final class GatewayProxyConnection: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
+    private let credential: GatewayCallerCredential
     private let onEvent: (GatewayProxyEvent) -> Void
     private let onFinish: (GatewayProxyConnection) -> Void
     private var target: NWConnection?
@@ -390,10 +458,12 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private let lock = NSLock()
 
     init(client: NWConnection, queue: DispatchQueue,
+         credential: GatewayCallerCredential,
          onEvent: @escaping (GatewayProxyEvent) -> Void,
          onFinish: @escaping (GatewayProxyConnection) -> Void) {
         self.client = client
         self.queue = queue
+        self.credential = credential
         self.onEvent = onEvent
         self.onFinish = onFinish
     }
@@ -417,9 +487,11 @@ final class GatewayProxyConnection: @unchecked Sendable {
         onFinish(self)
     }
 
-    private func fail(_ status: String, reason: String) {
+    private func fail(_ status: String, reason: String,
+                      extraHeaders: String = "") {
         onEvent(.message("代理拒绝/失败 \(status)：\(reason)"))
-        let response = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let response = "HTTP/1.1 \(status)\r\n\(extraHeaders)"
+            + "Content-Length: 0\r\nConnection: close\r\n\r\n"
         client.send(content: Data(response.utf8),
                     completion: .contentProcessed { [weak self] _ in
                         self?.cancel()
@@ -452,6 +524,14 @@ final class GatewayProxyConnection: @unchecked Sendable {
     }
 
     private func handle(headerText: String, leftover: Data) {
+        // 调用方认证在任何转发/解析目标之前：缺失/错误凭证
+        // 407 fail-closed，不连目标、不计数、凭证不进日志。
+        guard credential.isAuthorized(headerText: headerText) else {
+            fail("407 Proxy Authentication Required",
+                 reason: "调用方凭证缺失或错误，拒绝转发（fail-closed）",
+                 extraHeaders: "Proxy-Authenticate: Basic realm=\"gateway-probe\"\r\n")
+            return
+        }
         if let connect = GatewayConnectRequest.parse(headerText: headerText) {
             guard GatewayDestinationPolicy.isAllowed(
                 host: connect.host, port: connect.port, plainHTTP: false)
@@ -485,7 +565,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
               let rewritten = Self.rewriteAbsoluteHTTP(headerText: headerText)
         else {
             fail("405 Method Not Allowed",
-                 reason: "只支持 CONNECT 与绝对 URI HTTP：\(headerText.prefix(80))")
+                 reason: "只支持 CONNECT 与绝对 URI HTTP")
             return
         }
         _ = firstLine
