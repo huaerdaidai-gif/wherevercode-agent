@@ -48,14 +48,18 @@ object P3Shell {
             "SHELL" to SHELL_PATH,
             "LANG" to (base["LANG"] ?: "C.UTF-8"),
         )).toMutableMap()
-        val proxy = P3Native.applyProxyProbe(env)
-        if (proxy.enabled || base[P3Native.PROXY_PROBE_ENV] == "1") {
+        val proxy = P3Native.applyProxyProbe(env, stateDir)
+        if (proxy.enabled || base[P3Native.PROXY_PROBE_ENV] == "1" ||
+            P3Native.proxyProbeFile(stateDir).isFile) {
             P3Native.appendDiag(stateDir, "proxy_probe", mapOf(
                 "enabled" to proxy.enabled, "reason" to proxy.reason,
+                "source" to proxy.source,
                 "proxy" to (proxy.proxyUrl ?: ""), "via" to "shell"))
         }
         try {
-            val alloc = P3Native.allocateOpencodePort(stateDir)
+            val alloc = P3Native.allocateOpencodePort(
+                stateDir,
+                identityProbe = P3Native::probeOpencodeIdentity)
             env["P3_OPENCODE_PORT"] = alloc.port.toString()
             env["P3_OPENCODE_INSTANCE_ID"] = alloc.instanceId
             env["OPENCODE_PORT"] = alloc.port.toString()
@@ -168,8 +172,7 @@ object P3Shell {
         val out = P3Native.CappedText(maxOutputChars)
         val reader = Thread {
             try {
-                proc.inputStream.bufferedReader()
-                    .forEachLine { out.appendLine(it) }
+                P3Native.drainCapped(proc.inputStream, out)
             } catch (_: Exception) { }
         }.apply { isDaemon = true; start() }
         val finished = proc.waitFor(timeoutSeconds, TimeUnit.SECONDS)
