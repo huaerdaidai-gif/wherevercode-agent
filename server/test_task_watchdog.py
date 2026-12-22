@@ -1,7 +1,7 @@
 import os, sys, tempfile, threading, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from task_watchdog import (MemoryStore, SqliteStore, TaskSnapshot,
-                           TaskWatchdog)
+from task_watchdog import (MemoryStore, ReassignRejected, SqliteStore,
+                           TaskSnapshot, TaskWatchdog)
 
 T0 = 1_000_000.0
 
@@ -176,14 +176,17 @@ class _FakeStore:
         self._conn.executescript(
             "CREATE TABLE tasks (task_id TEXT, title TEXT, state TEXT,"
             " assignee_id TEXT, claimed_by_id TEXT, version INTEGER,"
-            " round INTEGER, updated_at REAL, channel_id TEXT,"
+            " round INTEGER, updated_at REAL, created_at REAL, channel_id TEXT,"
             " project_id TEXT, verdict TEXT, reviewed_at REAL);"
             "CREATE TABLE task_events (task_id TEXT, at REAL, kind TEXT);")
         self.posts = []; self.reassigns = []
+        self.members = None  # None = everyone member
     def list_agents(self):
         return [{"id": s, "enabled": 1}
                 for s in ("muse", "muse1", "muse2", "muse3")]
     def get_member_role(self, channel_id, agent_id):
+        if self.members is not None and agent_id not in self.members:
+            return None
         return "member"
     def post_message(self, agent_id, name, channel_id, text,
                      mentions=None, idempotency_key=None):
@@ -193,6 +196,10 @@ class _FakeStore:
     def coordinator_reassign_task(self, agent_id, task_id, new_seat,
                                   reason, expected_version=None,
                                   unrestricted=False):
+        if self.get_member_role("chan1", new_seat) is None:
+            err = RuntimeError("新执行者不是该频道的成员")
+            err.code = "assignee_not_member"
+            raise err
         row = self._conn.execute(
             "SELECT version FROM tasks WHERE task_id=?", (task_id,)).fetchone()
         if row["version"] != expected_version:
@@ -215,7 +222,7 @@ class HostWiring(unittest.TestCase):
         store = _FakeStore()
         store._conn.execute(
             "INSERT INTO tasks VALUES ('t1','demo','queued','muse1',NULL,"
-            "1,1,?, 'chan1','chan1',NULL,NULL)", (T0 - 20 * 60,))
+            "1,1,?,?, 'chan1','chan1',NULL,NULL)", (T0 - 20 * 60, T0 - 20 * 60))
         store._conn.commit()
         host = self._host(store)
         acts = host.scan_once(T0)
@@ -233,7 +240,7 @@ class HostWiring(unittest.TestCase):
         store = _FakeStore()
         store._conn.execute(
             "INSERT INTO tasks VALUES ('t2','demo','claimed','muse3','muse3',"
-            "3,1,?, 'chan1','chan1',NULL,NULL)", (T0 - 3600,))
+            "3,1,?,?, 'chan1','chan1',NULL,NULL)", (T0 - 3600, T0 - 3600))
         store._conn.execute(
             "INSERT INTO task_events VALUES ('t2',?,'claimed')",
             (T0 - 20 * 60,))
@@ -245,13 +252,133 @@ class HostWiring(unittest.TestCase):
         store = _FakeStore()
         store._conn.execute(
             "INSERT INTO tasks VALUES ('t3','demo','queued','muse1',NULL,"
-            "6,2,?, 'chan1','chan1','changes_requested',?)",
-            (T0 - 60, T0 - 60))
+            "6,2,?,?, 'chan1','chan1','changes_requested',?)",
+            (T0 - 60, T0 - 60, T0 - 60))
         store._conn.commit()
         host = self._host(store)
         acts = host.scan_once(T0)
         self.assertEqual([a.kind for a in acts], ["changes_requested_notice"])
         self.assertEqual(host.scan_once(T0 + 30), [])  # deduped
+
+
+class ReworkRound2(unittest.TestCase):
+    """GPT round-2: member filter, queued anchor, reliable notice."""
+    def _host(self, store):
+        from task_watchdog_host import WatchdogHost
+        d = tempfile.mkdtemp()
+        return WatchdogHost(store, os.path.join(d, "watchdog.db"),
+                            clock=lambda: T0)
+    def _queued_row(self, store, updated, created=None):
+        store._conn.execute(
+            "INSERT INTO tasks VALUES ('t1','demo','queued','muse1',NULL,"
+            "1,1,?,?, 'chan1','chan1',NULL,NULL)",
+            (updated, created if created is not None else updated))
+        store._conn.commit()
+    def test_first_candidate_nonmember_second_member_reassigned(self):
+        store = _FakeStore()
+        store.members = {"muse", "muse1", "muse3"}  # muse2 not member
+        self._queued_row(store, T0 - 20 * 60)
+        store._conn.execute(
+            "INSERT INTO task_events VALUES ('t1',?,'created')",
+            (T0 - 20 * 60,)); store._conn.commit()
+        acts = self._host(store).scan_once(T0)
+        self.assertEqual(store.reassigns, [("t1", "muse3")])
+        self.assertEqual(acts[0].new_seat, "muse3")
+    def test_rejected_candidate_tries_next_then_escalates(self):
+        calls = []
+        def reassigner(t, v, seat):
+            calls.append(seat)
+            raise ReassignRejected("assignee_not_member")
+        wd, sent = make(idle=["muse2", "muse3"], reassigner=reassigner)
+        acts = wd.scan([queued(16)], T0)
+        self.assertEqual(calls, ["muse2", "muse3"])  # each tried once
+        self.assertEqual(acts[0].kind, "queued_escalate")
+        acts = wd.scan([queued(30)], T0 + 900)
+        self.assertEqual(calls, ["muse2", "muse3"])  # no unbounded retry
+        self.assertEqual([a.kind for a in acts], ["queued_nudge"])
+    def test_queued_anchor_ignores_updated_at_writes(self):
+        store = _FakeStore()
+        # updated_at fresh (queued-state write), created/anchor old.
+        self._queued_row(store, T0 - 60, created=T0 - 20 * 60)
+        store._conn.execute(
+            "INSERT INTO task_events VALUES ('t1',?,'created')",
+            (T0 - 20 * 60,))
+        store._conn.execute(
+            "INSERT INTO task_events VALUES ('t1',?,'progress')",
+            (T0 - 60,)); store._conn.commit()
+        acts = self._host(store).scan_once(T0)
+        self.assertEqual([a.kind for a in acts], ["queued_reassign"])
+    def test_reassign_anchor_restarts_new_assignee_timer(self):
+        store = _FakeStore()
+        self._queued_row(store, T0 - 60, created=T0 - 3600)
+        store._conn.execute(
+            "INSERT INTO task_events VALUES ('t1',?,'created')",
+            (T0 - 3600,))
+        store._conn.execute(
+            "INSERT INTO task_events VALUES ('t1',?,'reassigned')",
+            (T0 - 60,)); store._conn.commit()
+        self.assertEqual(self._host(store).scan_once(T0), [])
+    def test_notice_failure_retried_next_scan_no_reassign(self):
+        store = _FakeStore()
+        self._queued_row(store, T0 - 20 * 60)
+        store._conn.execute(
+            "INSERT INTO task_events VALUES ('t1',?,'created')",
+            (T0 - 20 * 60,)); store._conn.commit()
+        host = self._host(store)
+        real_post = store.post_message
+        store.post_message = lambda *a, **k: (_ for _ in ()).throw(
+            RuntimeError("channel down"))
+        acts = host.scan_once(T0)
+        self.assertEqual(store.reassigns, [("t1", "muse2")])
+        self.assertFalse(acts[0].delivered)
+        store.post_message = real_post
+        acts = host.scan_once(T0 + 60)
+        self.assertEqual(store.reassigns, [("t1", "muse2")])  # no churn
+        self.assertEqual([a.kind for a in acts],
+                         ["queued_reassign", "queued_nudge"])
+        self.assertTrue(acts[0].delivered)
+        self.assertIn("muse2", store.posts[-1]["mentions"])
+    def test_crash_after_cas_intent_recovered_from_snapshot(self):
+        # Simulate: intent persisted, CAS landed, process died before
+        # ready/notify. New watchdog over same sqlite store recovers.
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "wd.db")
+            store = SqliteStore(path)
+            from dataclasses import asdict
+            from task_watchdog import WatchdogAction
+            action = WatchdogAction(
+                kind="queued_reassign", task_id="t1",
+                mentions=["muse2", "muse"], text="@muse2 改派",
+                idempotency_key="watchdog:reassign:t1:v1",
+                old_seat="muse1", new_seat="muse2",
+                reason="queued_over_15m", at=T0)
+            store.put_pending(action.idempotency_key, asdict(action),
+                              "intent")
+            store.claim_once("watchdog:reassign_once:t1:r1", T0)
+            sent = []
+            wd = TaskWatchdog(notifier=sent.append, store=SqliteStore(path),
+                              clock=lambda: T0)
+            snap = queued(20, assignee="muse2", version=2)
+            acts = wd.scan([snap], T0 + 60)
+            self.assertEqual([a.kind for a in acts],
+                             ["queued_reassign", "queued_nudge"])
+            self.assertIn("muse2", sent[0].mentions)
+    def test_crash_before_cas_intent_never_announced(self):
+        store = MemoryStore()
+        from dataclasses import asdict
+        from task_watchdog import WatchdogAction
+        action = WatchdogAction(
+            kind="queued_reassign", task_id="t1", mentions=["muse2"],
+            text="@muse2 改派", idempotency_key="watchdog:reassign:t1:v1",
+            old_seat="muse1", new_seat="muse2",
+            reason="queued_over_15m", at=T0)
+        store.put_pending(action.idempotency_key, asdict(action), "intent")
+        sent = []
+        wd = TaskWatchdog(notifier=sent.append, store=store,
+                          clock=lambda: T0)
+        acts = wd.scan([queued(4, assignee="muse1", version=1)], T0)
+        self.assertEqual(acts, []); self.assertEqual(sent, [])
+        self.assertEqual(store.list_pending(), [])
 
 if __name__ == "__main__":
     unittest.main()

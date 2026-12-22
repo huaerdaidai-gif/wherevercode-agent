@@ -33,6 +33,12 @@ DEFAULT_NUDGE_INTERVAL = 5 * 60
 CHAIR_SEAT = "muse"
 
 
+class ReassignRejected(Exception):
+    """Candidate is ineligible (e.g. not a channel member): not a CAS
+    conflict. The watchdog excludes this candidate and tries the next
+    idle seat instead of retrying the same head candidate forever."""
+
+
 @dataclass(frozen=True)
 class TaskSnapshot:
     task_id: str
@@ -69,6 +75,11 @@ class Store(Protocol):
         """Atomically claim a permanent once-key; True iff first caller."""
     def release_once(self, key: str) -> None:
         """Release a once-key (CAS lost; a later scan may retry)."""
+    def put_pending(self, key: str, payload: dict, state: str) -> None:
+        """Persist a notice outbox row: state intent|ready."""
+    def set_pending_state(self, key: str, state: str) -> None: ...
+    def drop_pending(self, key: str) -> None: ...
+    def list_pending(self) -> list: ...
     def audit(self, event: dict) -> None: ...
 
 
@@ -77,6 +88,7 @@ class MemoryStore:
         self._lock = threading.Lock()
         self._notices: dict[str, float] = {}
         self._once: set[str] = set()
+        self._pending: dict[str, dict] = {}
         self.events: list[dict] = []
 
     def claim_notice(self, key, now, interval):
@@ -97,6 +109,24 @@ class MemoryStore:
     def release_once(self, key):
         with self._lock:
             self._once.discard(key)
+
+    def put_pending(self, key, payload, state):
+        with self._lock:
+            self._pending[key] = {"key": key, "payload": dict(payload),
+                                  "state": state}
+
+    def set_pending_state(self, key, state):
+        with self._lock:
+            if key in self._pending:
+                self._pending[key]["state"] = state
+
+    def drop_pending(self, key):
+        with self._lock:
+            self._pending.pop(key, None)
+
+    def list_pending(self):
+        with self._lock:
+            return [dict(v) for v in self._pending.values()]
 
     def audit(self, event):
         with self._lock:
@@ -120,6 +150,10 @@ class SqliteStore:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS watchdog_once "
                 "(key TEXT PRIMARY KEY, claimed_at REAL NOT NULL)")
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS watchdog_pending "
+                "(key TEXT PRIMARY KEY, payload TEXT NOT NULL, "
+                "state TEXT NOT NULL)")
 
     def claim_notice(self, key, now, interval):
         with self._lock, self._db:
@@ -141,6 +175,32 @@ class SqliteStore:
         with self._lock, self._db:
             self._db.execute(
                 "DELETE FROM watchdog_once WHERE key=?", (key,))
+
+    def put_pending(self, key, payload, state):
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO watchdog_pending(key, payload, state) "
+                "VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET "
+                "payload=excluded.payload, state=excluded.state",
+                (key, json.dumps(payload, ensure_ascii=False), state))
+
+    def set_pending_state(self, key, state):
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE watchdog_pending SET state=? WHERE key=?",
+                (state, key))
+
+    def drop_pending(self, key):
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM watchdog_pending WHERE key=?", (key,))
+
+    def list_pending(self):
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT key, payload, state FROM watchdog_pending").fetchall()
+            return [{"key": k, "payload": json.loads(pl), "state": st}
+                    for k, pl, st in rows]
 
     def audit(self, event):
         with self._lock, self._db:
@@ -181,17 +241,78 @@ class TaskWatchdog:
         self.store.audit({**asdict(action), "result": "sent"})
         return action
 
-    def _idle_replacement(self, exclude: Optional[str]) -> Optional[str]:
-        for seat in self.idle_seats() or []:
-            if seat and seat != exclude and seat != self.chair_seat:
-                return seat
-        return None
+    def _idle_candidates(self, task: TaskSnapshot) -> list:
+        # Host may filter by the task's channel membership; older
+        # zero-arg callables stay supported.
+        try:
+            seats = self.idle_seats(task)
+        except TypeError:
+            seats = self.idle_seats()
+        out = []
+        for seat in seats or []:
+            if seat and seat != task.assignee and seat != self.chair_seat \
+                    and seat not in out:
+                out.append(seat)
+        return out
+
+    def _flush_pending(self, tasks, now) -> list:
+        """Reliable notice outbox: a reassign/escalate notice persisted
+        before/with the CAS is (re)sent on a later scan if the process
+        died or the channel post failed. 'intent' rows (persisted
+        before CAS) only send once the live snapshot proves the new
+        seat actually holds the task; otherwise they are dropped, so
+        a crash before CAS never announces a reassign that did not
+        happen, and a crash after CAS never loses the notice."""
+        by_id = {t.task_id: t for t in tasks}
+        recovered = []
+        for row in self.store.list_pending():
+            payload, key, state = row["payload"], row["key"], row["state"]
+            snap = by_id.get(payload.get("task_id"))
+            if state == "intent":
+                proven = snap is not None and payload.get("new_seat") in (
+                    snap.assignee, snap.claimed_by)
+                if not proven:
+                    if snap is not None:
+                        self.store.drop_pending(key)
+                        self.store.audit({**payload,
+                                          "result": "pending_intent_dropped"})
+                    continue
+                self.store.set_pending_state(key, "ready")
+            action = WatchdogAction(**{**payload, "delivered": False,
+                                       "conflict": False})
+            try:
+                self.notifier(action)
+            except Exception as exc:
+                self.store.audit({**asdict(action),
+                                  "result": "pending_notify_failed",
+                                  "error": repr(exc)})
+                continue
+            action.delivered = True
+            self.store.drop_pending(key)
+            self.store.audit({**asdict(action), "result": "pending_sent"})
+            recovered.append(action)
+        return recovered
+
+    def _emit_reliable(self, action: WatchdogAction) -> WatchdogAction:
+        """Send a notice already persisted as ready in the outbox;
+        on failure it stays pending for the next scan to retry."""
+        try:
+            self.notifier(action)
+            action.delivered = True
+        except Exception as exc:
+            self.store.audit({**asdict(action), "result": "notify_failed",
+                              "error": repr(exc)})
+            return action
+        self.store.drop_pending(action.idempotency_key)
+        self.store.audit({**asdict(action), "result": "sent"})
+        return action
 
     # -- main scan ---------------------------------------------------------
     def scan(self, tasks: Iterable[TaskSnapshot],
              now: Optional[float] = None) -> list[WatchdogAction]:
         now = self.clock() if now is None else now
-        actions: list[WatchdogAction] = []
+        tasks = list(tasks)
+        actions: list[WatchdogAction] = self._flush_pending(tasks, now)
         for task in tasks:
             action = self._scan_one(task, now)
             if action is not None:
@@ -250,42 +371,66 @@ class TaskWatchdog:
                     old_seat=task.assignee, reason="queued_over_15m_after_reassign",
                     at=now))
             return None
-        replacement = self._idle_replacement(task.assignee)
-        if replacement and self.reassigner is not None:
-            # Fencing: host CAS on expected_version. Concurrent claim/reassign
-            # bumps version, so exactly one of them can succeed.
-            won = bool(self.reassigner(task.task_id, task.version, replacement))
-            if not won:
-                # CAS lost to a concurrent claim/reassign: release the
-                # once-key so a later scan can retry if still queued.
-                self.store.release_once(once_key)
+        candidates = self._idle_candidates(task)
+        if candidates and self.reassigner is not None:
+            rejected = []
+            for replacement in candidates:
                 action = WatchdogAction(
-                    kind="queued_reassign", task_id=task.task_id, mentions=[],
-                    text="", old_seat=task.assignee, new_seat=replacement,
-                    reason="queued_over_15m", at=now, conflict=True,
-                    idempotency_key=f"watchdog:reassign:{task.task_id}:v{task.version}")
-                self.store.audit({**asdict(action), "result": "cas_conflict"})
-                return action
-            return self._emit(WatchdogAction(
-                kind="queued_reassign", task_id=task.task_id,
-                mentions=[replacement, self.chair_seat],
-                text=(f"@{replacement} @{self.chair_seat} 超时改派：任务 {task.task_id}"
-                      f"「{task.title}」queued {int(waited // 60)} 分钟未领，"
-                      f"由 {task.assignee} 改派 {replacement}（原因 queued_over_15m），"
-                      f"请新席位立刻 claim 并 report_progress。"),
-                idempotency_key=f"watchdog:reassign:{task.task_id}:v{task.version}",
-                old_seat=task.assignee, new_seat=replacement,
-                reason="queued_over_15m", at=now), dedup=False)
+                    kind="queued_reassign", task_id=task.task_id,
+                    mentions=[replacement, self.chair_seat],
+                    text=(f"@{replacement} @{self.chair_seat} 超时改派：任务 {task.task_id}"
+                          f"「{task.title}」queued {int(waited // 60)} 分钟未领，"
+                          f"由 {task.assignee} 改派 {replacement}（原因 queued_over_15m），"
+                          f"请新席位立刻 claim 并 report_progress。"),
+                    idempotency_key=f"watchdog:reassign:{task.task_id}:v{task.version}",
+                    old_seat=task.assignee, new_seat=replacement,
+                    reason="queued_over_15m", at=now)
+                # Outbox intent BEFORE the CAS, ready AFTER it: crash
+                # either side is recoverable (see _flush_pending).
+                self.store.put_pending(action.idempotency_key,
+                                       asdict(action), "intent")
+                try:
+                    # Fencing: host CAS on expected_version.
+                    won = bool(self.reassigner(
+                        task.task_id, task.version, replacement))
+                except ReassignRejected as exc:
+                    # Ineligible candidate (e.g. non-member): exclude
+                    # and try the next idle seat, never retry the head.
+                    rejected.append(replacement)
+                    self.store.drop_pending(action.idempotency_key)
+                    self.store.audit({**asdict(action),
+                                      "result": "candidate_rejected",
+                                      "error": repr(exc)})
+                    continue
+                if not won:
+                    # CAS lost: release once-key + intent, retry later.
+                    self.store.drop_pending(action.idempotency_key)
+                    self.store.release_once(once_key)
+                    action.mentions, action.text = [], ""
+                    action.conflict = True
+                    self.store.audit({**asdict(action),
+                                      "result": "cas_conflict"})
+                    return action
+                self.store.set_pending_state(action.idempotency_key, "ready")
+                return self._emit_reliable(action)
+            # Every candidate ineligible: fall through to escalate
+            # (once-key stays consumed; no unbounded retry loop).
+            self.store.audit({"kind": "queued_reassign",
+                              "task_id": task.task_id, "at": now,
+                              "result": "all_candidates_rejected",
+                              "rejected": rejected})
         # No idle seat (or no CAS port): escalate to chair, mention old seat too.
         mentions = [self.chair_seat] + ([task.assignee] if task.assignee else [])
-        return self._emit(WatchdogAction(
+        action = WatchdogAction(
             kind="queued_escalate", task_id=task.task_id, mentions=mentions,
             text=(f"@{self.chair_seat} 超时升级：任务 {task.task_id}「{task.title}」"
                   f"queued {int(waited // 60)} 分钟未领（原指派 {task.assignee}），"
-                  f"无空闲席位可改派，请主席位接管或改派并明示。"),
+                  f"无空闲合法席位可改派，请主席位接管或改派并明示。"),
             idempotency_key=f"watchdog:escalate:{task.task_id}:v{task.version}",
             old_seat=task.assignee, new_seat=self.chair_seat,
-            reason="queued_over_15m_no_idle", at=now))
+            reason="queued_over_15m_no_idle", at=now)
+        self.store.put_pending(action.idempotency_key, asdict(action), "ready")
+        return self._emit_reliable(action)
 
     # -- 单B interface ------------------------------------------------------
     def on_changes_requested(self, task: TaskSnapshot,

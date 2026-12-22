@@ -30,11 +30,19 @@ import os
 import threading
 import time
 
-from task_watchdog import SqliteStore, TaskSnapshot, TaskWatchdog
+from task_watchdog import (ReassignRejected, SqliteStore, TaskSnapshot,
+                           TaskWatchdog)
 
 _log = logging.getLogger(__name__)
 CHAIR_SEAT = "muse"
 _PROGRESS_KINDS = ("progress", "claimed", "rework_started")
+# Events that (re)enter queued / change the assignee: the queued timer
+# anchors here, never on tasks.updated_at (any queued-state write
+# would otherwise reset the timeout). A reassignment intentionally
+# restarts the new assignee's timer.
+_QUEUED_ANCHOR_KINDS = ("created", "reassigned", "requeued",
+                        "changes_requested", "rework_started",
+                        "lease_expired")
 
 
 class WatchdogHost:
@@ -44,6 +52,7 @@ class WatchdogHost:
         self.clock = clock
         self.seat_allowlist = seat_allowlist
         self._channels: dict[str, str] = {}
+        self._member_channels: dict[str, str] = {}
         self.watchdog = TaskWatchdog(
             notifier=self._notify,
             reassigner=self._reassign,
@@ -58,7 +67,8 @@ class WatchdogHost:
         with self.store._lock:
             rows = conn.execute(
                 "SELECT task_id, title, state, assignee_id, claimed_by_id,"
-                " version, round, updated_at, channel_id, project_id,"
+                " version, round, updated_at, created_at, channel_id,"
+                " project_id,"
                 " verdict, reviewed_at FROM tasks"
                 " WHERE state IN ('queued','claimed')").fetchall()
             snaps, verdicts = [], {}
@@ -68,14 +78,20 @@ class WatchdogHost:
                     "SELECT MAX(at) AS at FROM task_events"
                     " WHERE task_id=? AND kind IN (?,?,?)",
                     (r["task_id"], *_PROGRESS_KINDS)).fetchone()["at"]
+                anchor = conn.execute(
+                    "SELECT MAX(at) AS at FROM task_events"
+                    " WHERE task_id=? AND kind IN (%s)"
+                    % ",".join("?" * len(_QUEUED_ANCHOR_KINDS)),
+                    (r["task_id"], *_QUEUED_ANCHOR_KINDS)).fetchone()["at"]
                 channel = r.get("channel_id") or r.get("project_id")
                 self._channels[r["task_id"]] = channel
+                self._member_channels[r["task_id"]] = r.get("channel_id")
                 snaps.append(TaskSnapshot(
                     task_id=r["task_id"], title=r["title"],
                     state=r["state"], assignee=r["assignee_id"],
                     claimed_by=r["claimed_by_id"], version=r["version"],
                     round=r["round"] or 1,
-                    queued_at=r["updated_at"],
+                    queued_at=anchor or r.get("created_at") or r["updated_at"],
                     last_progress_at=last or r["updated_at"],
                     channel_id=channel))
                 if r["state"] == "queued" and r.get("verdict") == "changes_requested":
@@ -101,12 +117,17 @@ class WatchdogHost:
                 "watchdog: queued 超 15 分钟未领，自动改派空闲席位",
                 expected_version=expected_version, unrestricted=True)
             return True
-        except Exception as exc:  # CAS conflict / state moved: not a win
+        except Exception as exc:
+            code = getattr(exc, "code", "")
+            if code == "assignee_not_member" or "不存在" in str(exc):
+                # Eligibility rejection, not a CAS race: let the
+                # watchdog exclude this candidate and try the next.
+                raise ReassignRejected(f"{code or exc}: seat={new_seat}")
             _log.info("watchdog reassign lost task=%s seat=%s: %s",
                       task_id, new_seat, exc)
             return False
 
-    def _idle_seats(self):
+    def _idle_seats(self, task=None):
         conn = self.store._conn
         with self.store._lock:
             busy = {r[0] for r in conn.execute(
@@ -120,6 +141,17 @@ class WatchdogHost:
                      and a["id"] != CHAIR_SEAT]
         if self.seat_allowlist is not None:
             seats = [s for s in seats if s in self.seat_allowlist]
+        # Membership filter (review blocker): coordinator_reassign_task
+        # rejects non-members of the task channel, so a non-member
+        # head candidate must never be offered for that task.
+        member_channel = None
+        if task is not None:
+            member_channel = (self._member_channels.get(task.task_id)
+                              or getattr(task, "channel_id", None))
+        if member_channel:
+            seats = [s for s in seats
+                     if self.store.get_member_role(member_channel, s)
+                     is not None]
         return seats
 
     # -- scan --------------------------------------------------------------
@@ -147,7 +179,7 @@ class _Runner:
             target=self._loop, name="task-watchdog", daemon=True)
 
     def _loop(self):
-        while not self._stop.wait(self.interval):
+        while True:
             try:
                 actions = self.host.scan_once()
                 for a in actions:
@@ -155,6 +187,8 @@ class _Runner:
                               a.kind, a.task_id, a.delivered, a.conflict)
             except Exception:
                 _log.exception("watchdog scan failed; retrying next tick")
+            if self._stop.wait(self.interval):
+                return
 
     def start(self):
         self._thread.start()
