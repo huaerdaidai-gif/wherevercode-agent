@@ -1040,6 +1040,18 @@ class P3NativeTest {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
                 "Content-Length: ${body.length}\r\n" +
                 "Content-Length: ${body.length}\r\n\r\n$body", id))
+        // Chunked healthy-only (no identity) and duplicate
+        // Transfer-Encoding reject as well.
+        val healthyOnly = "{\"healthy\":true}"
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${healthyOnly.length.toString(16)}\r\n" +
+                "$healthyOnly\r\n0\r\n\r\n", id))
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", id))
     }
 
     @Test
