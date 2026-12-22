@@ -585,8 +585,8 @@ object P3Native {
      */
     /**
      * Strict identity verdict for a raw /global/health response:
-     * HTTP 200 only, a required application/json media type, body
-     * exactly one JSON object (chunked framing decoded, declared
+     * HTTP 200 only, a required application/json media type, and
+     * a body that is exactly one JSON object (chunked framing decoded, declared
      * Content-Length honoured), `healthy` when present must be the
      * boolean true, and an instance id field when present must equal
      * [instanceId]. With no instance id field, boolean healthy=true
@@ -596,18 +596,27 @@ object P3Native {
     fun isOpencodeIdentityResponse(
         raw: String,
         instanceId: String,
+    ): Boolean = isOpencodeIdentityResponse(
+        raw.toByteArray(Charsets.UTF_8), instanceId)
+
+    fun isOpencodeIdentityResponse(
+        raw: ByteArray,
+        instanceId: String,
     ): Boolean {
-        val sep = raw.indexOf("\r\n\r\n")
+        // Framing (header split, chunk sizes, Content-Length) is
+        // byte-counted, so the verdict walks the raw socket bytes
+        // and only decodes the final body as UTF-8 JSON text.
+        val sep = indexOfBytes(raw, byteArrayOf(13, 10, 13, 10))
         val head: String
-        var body: String
+        var bodyBytes: ByteArray
         if (sep >= 0) {
-            head = raw.substring(0, sep)
-            body = raw.substring(sep + 4)
+            head = String(raw, 0, sep, Charsets.US_ASCII)
+            bodyBytes = raw.copyOfRange(sep + 4, raw.size)
         } else {
-            val sep2 = raw.indexOf("\n\n")
+            val sep2 = indexOfBytes(raw, byteArrayOf(10, 10))
             if (sep2 < 0) return false
-            head = raw.substring(0, sep2)
-            body = raw.substring(sep2 + 2)
+            head = String(raw, 0, sep2, Charsets.US_ASCII)
+            bodyBytes = raw.copyOfRange(sep2 + 2, raw.size)
         }
         val lines = head.split(Regex("\r?\n"))
         val status = lines.firstOrNull()?.trim().orEmpty()
@@ -632,16 +641,17 @@ object P3Native {
         }
         if (headers["transfer-encoding"]?.lowercase()
                 ?.contains("chunked") == true) {
-            body = decodeChunked(body) ?: return false
+            bodyBytes = decodeChunked(bodyBytes) ?: return false
         } else {
             val declared = headers["content-length"]?.toIntOrNull()
             if (declared != null) {
-                val bodyBytes = body.toByteArray(Charsets.UTF_8)
-                if (bodyBytes.size < declared) return false
-                body = String(
-                    bodyBytes, 0, declared, Charsets.UTF_8)
+                if (declared < 0 || bodyBytes.size < declared) {
+                    return false
+                }
+                bodyBytes = bodyBytes.copyOfRange(0, declared)
             }
         }
+        val body = String(bodyBytes, Charsets.UTF_8)
         val obj = try {
             val tokener = org.json.JSONTokener(body.trim())
             val value = tokener.nextValue()
@@ -666,14 +676,28 @@ object P3Native {
         return obj.opt("healthy") == true
     }
 
+    private fun indexOfBytes(
+        haystack: ByteArray,
+        needle: ByteArray,
+    ): Int {
+        if (needle.isEmpty() || haystack.size < needle.size) return -1
+        outer@ for (i in 0..haystack.size - needle.size) {
+            for (j in needle.indices) {
+                if (haystack[i + j] != needle[j]) continue@outer
+            }
+            return i
+        }
+        return -1
+    }
+
     /**
      * Decode HTTP chunked framing; null when malformed/truncated.
      * Chunk sizes count bytes, so framing is walked on the raw
-     * UTF-8 bytes end to end: advancing by decoded character
-     * length would misalign any chunk carrying multi-byte text.
+     * bytes end to end: advancing by decoded character length
+     * would misalign any chunk carrying multi-byte text, and a
+     * chunk may even split a multi-byte UTF-8 sequence.
      */
-    private fun decodeChunked(body: String): String? {
-        val bytes = body.toByteArray(Charsets.UTF_8)
+    private fun decodeChunked(bytes: ByteArray): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         var pos = 0
         while (pos < bytes.size) {
@@ -691,9 +715,8 @@ object P3Native {
             val size = String(bytes, pos, eol - pos, Charsets.US_ASCII)
                 .trim().substringBefore(';').toIntOrNull(16)
                 ?: return null
-            if (size == 0) {
-                return String(out.toByteArray(), Charsets.UTF_8)
-            }
+            if (size < 0) return null
+            if (size == 0) return out.toByteArray()
             val start = eol + 2
             val after = start + size
             if (after + 2 > bytes.size) return null
@@ -732,8 +755,8 @@ object P3Native {
                     if (n < 0) break
                     total += n
                 }
-                val raw = String(buf, 0, total, Charsets.UTF_8)
-                isOpencodeIdentityResponse(raw, instanceId)
+                isOpencodeIdentityResponse(
+                    buf.copyOf(total), instanceId)
             }
         } catch (_: Exception) {
             false
