@@ -69,7 +69,7 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     private val container: FrameLayout by containerDelegate
 
     override fun createWebView(providerId: String): WebView =
-        if (providerId == "gemini") {
+        if (providerId == "gemini" || providerId == "claude") {
             SeatWebView(activity).apply {
                 isFocusable = false
                 isFocusableInTouchMode = false
