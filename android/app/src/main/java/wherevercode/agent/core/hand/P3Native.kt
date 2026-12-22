@@ -542,6 +542,9 @@ object P3Native {
         return decision
     }
 
+    /** Hard cap for an identity-probe response; over-cap rejects. */
+    const val IDENTITY_RESPONSE_MAX_BYTES = 8192
+
     data class PortAllocation(
         val port: Int,
         val instanceId: String,
@@ -586,12 +589,16 @@ object P3Native {
     /**
      * Strict identity verdict for a raw /global/health response:
      * HTTP 200 only, a required application/json media type, and
-     * a body that is exactly one JSON object (chunked framing decoded, declared
-     * Content-Length honoured), `healthy` when present must be the
-     * boolean true, and an instance id field when present must equal
-     * [instanceId]. With no instance id field, boolean healthy=true
-     * is required. Substring matches ("opencode" anywhere, a quoted
-     * "healthy") never pass: a foreign service must not be adopted.
+     * a body that is exactly one JSON object under complete,
+     * unambiguous framing (exactly one of strict chunked or an
+     * exact Content-Length; no duplicate/conflicting framing
+     * headers, no trailing bytes). An instance id field
+     * (instance_id or instanceId) is REQUIRED and every such
+     * field present must equal [instanceId] exactly: healthy=true
+     * alone never proves ownership, because any local service can
+     * answer that. `healthy` when present must be boolean true.
+     * Responses over the 8192-byte probe cap are rejected whole,
+     * never judged on a truncated prefix.
      */
     fun isOpencodeIdentityResponse(
         raw: String,
@@ -603,55 +610,120 @@ object P3Native {
         raw: ByteArray,
         instanceId: String,
     ): Boolean {
+        if (instanceId.isBlank() || raw.size > IDENTITY_RESPONSE_MAX_BYTES) {
+            return false
+        }
         // Framing (header split, chunk sizes, Content-Length) is
         // byte-counted, so the verdict walks the raw socket bytes
         // and only decodes the final body as UTF-8 JSON text.
+        // Only CRLF framing is accepted; LF-only is malformed here.
         val sep = indexOfBytes(raw, byteArrayOf(13, 10, 13, 10))
-        val head: String
-        var bodyBytes: ByteArray
-        if (sep >= 0) {
-            head = String(raw, 0, sep, Charsets.US_ASCII)
-            bodyBytes = raw.copyOfRange(sep + 4, raw.size)
-        } else {
-            val sep2 = indexOfBytes(raw, byteArrayOf(10, 10))
-            if (sep2 < 0) return false
-            head = String(raw, 0, sep2, Charsets.US_ASCII)
-            bodyBytes = raw.copyOfRange(sep2 + 2, raw.size)
+        if (sep < 0) return false
+        val headBytes = raw.copyOfRange(0, sep)
+        // Header block must be printable ASCII plus CRLF/TAB:
+        // control bytes (including a bare LF) are malformed.
+        for (i in headBytes.indices) {
+            val c = headBytes[i].toInt() and 0xff
+            if (c == 10 && (i == 0 ||
+                    headBytes[i - 1] != 13.toByte())) return false
+            if (c == 13 && (i + 1 >= headBytes.size ||
+                    headBytes[i + 1] != 10.toByte())) return false
+            if ((c < 32 && c != 13 && c != 10 && c != 9) || c > 126) {
+                return false
+            }
         }
-        val lines = head.split(Regex("\r?\n"))
-        val status = lines.firstOrNull()?.trim().orEmpty()
-        if (!Regex("""HTTP/1\.[01] 200(\s.*)?""").matches(status)) {
+        val head = String(headBytes, Charsets.US_ASCII)
+        var bodyBytes = raw.copyOfRange(sep + 4, raw.size)
+        val lines = head.split("\r\n")
+        val status = lines.firstOrNull().orEmpty()
+        if (!Regex("""HTTP/1\.[01] 200( [ -~]*)?""").matches(status)) {
             return false
         }
-        val headers = mutableMapOf<String, String>()
+        // Collect every header occurrence: duplicates of framing /
+        // identity headers are ambiguous and rejected below, and a
+        // malformed header line (no colon, empty name, obs-fold)
+        // rejects the whole response instead of being skipped.
+        val headers = mutableMapOf<String, MutableList<String>>()
         for (line in lines.drop(1)) {
+            if (line.isEmpty() || line[0] == ' ' || line[0] == '\t') {
+                return false
+            }
             val colon = line.indexOf(':')
-            if (colon <= 0) continue
-            headers[line.substring(0, colon).trim().lowercase()] =
-                line.substring(colon + 1).trim()
+            if (colon <= 0) return false
+            val name = line.substring(0, colon)
+            if (!Regex("[!#\$%&'*+.^_`|~0-9A-Za-z-]+").matches(name)) {
+                return false
+            }
+            val value = line.substring(colon + 1).trim()
+            headers.getOrPut(name.lowercase()) { mutableListOf() }
+                .add(value)
+        }
+        fun single(name: String): String? {
+            val values = headers[name] ?: return null
+            return if (values.size == 1) values[0] else null
+        }
+        if (listOf("content-type", "content-length",
+                "transfer-encoding").any {
+                (headers[it]?.size ?: 0) > 1 }) {
+            return false
         }
         // Content-Type is required and its media type (before any
         // parameters) must be exactly application/json: a missing
         // header or a disguised value such as
-        // "text/plain; note=application/json" never passes.
-        val mediaType = headers["content-type"]
-            ?.substringBefore(';')?.trim()?.lowercase()
-        if (mediaType != "application/json") {
+        // "text/plain; note=application/json" never passes. A
+        // declared charset, when present, must be UTF-8.
+        val contentType = single("content-type") ?: return false
+        val ctParts = contentType.split(';').map { it.trim() }
+        if (ctParts.firstOrNull()?.lowercase() != "application/json") {
             return false
         }
-        if (headers["transfer-encoding"]?.lowercase()
-                ?.contains("chunked") == true) {
-            bodyBytes = decodeChunked(bodyBytes) ?: return false
-        } else {
-            val declared = headers["content-length"]?.toIntOrNull()
-            if (declared != null) {
-                if (declared < 0 || bodyBytes.size < declared) {
-                    return false
-                }
-                bodyBytes = bodyBytes.copyOfRange(0, declared)
-            }
+        for (param in ctParts.drop(1)) {
+            val eq = param.indexOf('=')
+            if (eq <= 0) return false
+            val pName = param.substring(0, eq).trim().lowercase()
+            val pValue = param.substring(eq + 1).trim()
+                .trim('"').lowercase()
+            if (pName == "charset" && pValue != "utf-8") return false
         }
-        val body = String(bodyBytes, Charsets.UTF_8)
+        // Exactly one complete framing: strict chunked XOR an
+        // exact Content-Length. Transfer-Encoding must be the
+        // single token "chunked" (gzip etc. is not decoded, and
+        // "gzip, chunked" must not be read as plain chunked);
+        // TE together with Content-Length is a smuggling shape.
+        // No framing header at all means completeness is unproven
+        // (close-delimited), so it is rejected too.
+        val transferEncoding = single("transfer-encoding")
+        val contentLength = single("content-length")
+        if (transferEncoding != null && contentLength != null) {
+            return false
+        }
+        if (transferEncoding != null) {
+            val tokens = transferEncoding.split(',')
+                .map { it.trim().lowercase() }
+            if (tokens != listOf("chunked")) return false
+            bodyBytes = decodeChunked(bodyBytes) ?: return false
+        } else if (contentLength != null) {
+            if (!Regex("[0-9]+").matches(contentLength)) return false
+            val declared = contentLength.toLongOrNull() ?: return false
+            // Exact length: short is truncated, long is trailing
+            // data; neither may be judged as the identity body.
+            if (declared != bodyBytes.size.toLong()) return false
+        } else {
+            return false
+        }
+        // Strict UTF-8: malformed sequences reject instead of
+        // being replacement-char decoded into a passing body.
+        val body = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(
+                    java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(
+                    java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(bodyBytes))
+                .toString()
+        } catch (_: Exception) {
+            return false
+        }
         val obj = try {
             val tokener = org.json.JSONTokener(body.trim())
             val value = tokener.nextValue()
@@ -660,20 +732,20 @@ object P3Native {
         } catch (_: Exception) {
             return false
         }
-        if (obj.has("healthy") &&
-            obj.opt("healthy") != true) {
+        if (obj.has("healthy") && obj.opt("healthy") != true) {
             return false
         }
-        val idField = listOf("instance_id", "instanceId")
-            .firstOrNull { obj.has(it) }
-        if (idField != null) {
-            val claimedId = obj.opt(idField) as? String
-                ?: return false
-            return instanceId.isNotBlank() && claimedId == instanceId
-        }
-        // No identity field: only an explicit boolean healthy=true
-        // counts (a missing or non-boolean healthy never passes).
-        return obj.opt("healthy") == true
+        // Identity is required: at least one id field, and every
+        // id field present must be a string exactly equal to our
+        // instance id. healthy=true with no id (another local
+        // service), a mismatched id, or conflicting id fields all
+        // reject; the port then moves on instead of adopting a
+        // stranger. If the real serve never echoes the id, reuse
+        // simply never happens (safe direction, device probe item).
+        val idFields = listOf("instance_id", "instanceId")
+            .filter { obj.has(it) }
+        if (idFields.isEmpty()) return false
+        return idFields.all { obj.opt(it) == instanceId }
     }
 
     private fun indexOfBytes(
@@ -700,32 +772,68 @@ object P3Native {
     private fun decodeChunked(bytes: ByteArray): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
         var pos = 0
-        while (pos < bytes.size) {
-            var eol = -1
-            var i = pos
-            while (i + 1 < bytes.size) {
-                if (bytes[i] == '\r'.code.toByte() &&
-                    bytes[i + 1] == '\n'.code.toByte()) {
-                    eol = i
-                    break
-                }
-                i++
-            }
+        while (true) {
+            val eol = indexOfBytes(
+                bytes.copyOfRange(pos, bytes.size),
+                byteArrayOf(13, 10)).let { if (it < 0) -1 else pos + it }
             if (eol < 0) return null
-            val size = String(bytes, pos, eol - pos, Charsets.US_ASCII)
-                .trim().substringBefore(';').toIntOrNull(16)
-                ?: return null
-            if (size < 0) return null
-            if (size == 0) return out.toByteArray()
+            // Chunk-size line: hex size, optional ";ext" extensions.
+            // Signs, spaces inside the size, empty size and values
+            // overflowing the remaining bytes are all malformed.
+            val sizeLine = String(
+                bytes, pos, eol - pos, Charsets.US_ASCII)
+            val sizeText = sizeLine.substringBefore(';')
+            if (!Regex("[0-9A-Fa-f]+").matches(sizeText)) return null
+            if (sizeLine.contains(';') &&
+                sizeLine.substringAfter(';').isBlank()) return null
+            val size = sizeText.toLongOrNull(16) ?: return null
+            if (size > bytes.size) return null
+            if (size == 0L) {
+                // Trailer section: header lines until the final
+                // empty line, then EOF exactly. A missing final
+                // CRLF, a malformed trailer line, a framing header
+                // smuggled in trailers, or any trailing byte after
+                // the terminator rejects the whole response.
+                var tPos = eol + 2
+                while (true) {
+                    if (tPos + 2 > bytes.size) return null
+                    if (bytes[tPos] == 13.toByte() &&
+                        bytes[tPos + 1] == 10.toByte()) {
+                        return if (tPos + 2 == bytes.size) {
+                            out.toByteArray()
+                        } else {
+                            null
+                        }
+                    }
+                    val tEolRel = indexOfBytes(
+                        bytes.copyOfRange(tPos, bytes.size),
+                        byteArrayOf(13, 10))
+                    if (tEolRel < 0) return null
+                    val tEol = tPos + tEolRel
+                    val trailer = String(
+                        bytes, tPos, tEol - tPos, Charsets.US_ASCII)
+                    val colon = trailer.indexOf(':')
+                    if (colon <= 0 || trailer[0] == ' ' ||
+                        trailer[0] == '\t') return null
+                    val tName = trailer.substring(0, colon)
+                        .lowercase()
+                    if (!Regex("[!#\$%&'*+.^_`|~0-9A-Za-z-]+")
+                            .matches(tName)) return null
+                    if (tName in setOf("content-length",
+                            "transfer-encoding", "content-type",
+                            "trailer")) return null
+                    tPos = tEol + 2
+                }
+            }
             val start = eol + 2
-            val after = start + size
+            val after = start + size.toInt()
             if (after + 2 > bytes.size) return null
-            if (bytes[after] != '\r'.code.toByte() ||
-                bytes[after + 1] != '\n'.code.toByte()) return null
-            out.write(bytes, start, size)
+            if (bytes[after] != 13.toByte() ||
+                bytes[after + 1] != 10.toByte()) return null
+            out.write(bytes, start, size.toInt())
             pos = after + 2
+            if (pos > bytes.size) return null
         }
-        return null
     }
 
     // Round-2 blockers: identity probe wired into both sandboxEnv
@@ -747,13 +855,19 @@ object P3Native {
                 socket.getOutputStream().write(
                     req.toByteArray(Charsets.US_ASCII))
                 socket.getOutputStream().flush()
-                val buf = ByteArray(8192)
+                val buf = ByteArray(IDENTITY_RESPONSE_MAX_BYTES)
                 var total = 0
                 val input = socket.getInputStream()
                 while (total < buf.size) {
                     val n = input.read(buf, total, buf.size - total)
                     if (n < 0) break
                     total += n
+                }
+                // Cap reached: one more byte means the response is
+                // oversize/truncated at the cap and must not be
+                // judged on its prefix; exact-cap EOF is fine.
+                if (total == buf.size && input.read() >= 0) {
+                    return false
                 }
                 isOpencodeIdentityResponse(
                     buf.copyOf(total), instanceId)
