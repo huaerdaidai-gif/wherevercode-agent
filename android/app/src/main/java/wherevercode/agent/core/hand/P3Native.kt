@@ -526,6 +526,8 @@ object P3Native {
      * Whether the real serve echoes the instance id is a device
      * probe item; the health shape is the fallback evidence.
      */
+    // Round-2 blockers: identity probe wired into both sandboxEnv
+    // production paths, streaming capped reads, proxy config file.
     fun probeOpencodeIdentity(
         port: Int,
         instanceId: String,
