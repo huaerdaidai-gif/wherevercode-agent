@@ -3415,8 +3415,13 @@ public final class WebSeatSession {
                 platformAgentId: seat.effectivePlatformAgentId)
         self.scripts = scripts ?? WebSeatScriptLibrary.builtinSet(driverId: seat.effectiveDriverId)
         let config = WKWebViewConfiguration()
-        config.websiteDataStore = WKWebsiteDataStore(
-            forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
+        // WKWebsiteDataStore(forIdentifier:) is macOS 14 / iOS 17+;
+        // SPM package floor is macOS 13 (ea7d77a1 E), guard it and
+        // fall back to the default store on older systems.
+        if #available(macOS 14, iOS 17, *) {
+            config.websiteDataStore = WKWebsiteDataStore(
+                forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
+        }
         self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         // First-load lifecycle entry (GPT round-3 P1): load home
