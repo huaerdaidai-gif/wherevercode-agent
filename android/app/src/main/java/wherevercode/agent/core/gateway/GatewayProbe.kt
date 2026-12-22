@@ -28,6 +28,7 @@ import java.net.URL
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -134,6 +135,96 @@ object GatewayHttpRewrite {
     }
 }
 
+
+/**
+ * 目的地最小 allowlist（返工阻断 1）：loopback 监听不构成调用者
+ * 认证，本机进程可扫描临时端口。探针只许精确 hostname+port：
+ * CONNECT httpbin.org:443 / ws.postman-echo.com:443，明文 HTTP
+ * 只许 httpbin.org:80；其余任意公网域名、IP 字面量、非允许
+ * 端口一律拒绝。DNS 解析后逐个校验，任一地址落入
+ * loopback/private/link-local/reserved 即整单拒绝（防 rebinding），
+ * 且只连已校验的 IP，不二次解析。
+ */
+object GatewayDestinationPolicy {
+    private val allowedConnect = setOf("httpbin.org" to 443, "ws.postman-echo.com" to 443)
+    private val allowedPlainHttp = setOf("httpbin.org" to 80)
+
+    fun normalizeHost(host: String): String =
+        host.trim().lowercase().removeSuffix(".")
+
+    fun isAllowed(host: String, port: Int, plainHttp: Boolean): Boolean {
+        val normalized = normalizeHost(host)
+        if (normalized.isEmpty() || normalized.contains('@') ||
+            normalized.contains('/') || normalized.contains(':')
+        ) return false
+        return (normalized to port) in
+            if (plainHttp) allowedPlainHttp else allowedConnect
+    }
+
+    /** 解析并校验：任一结果非公网即拒绝；返回可直连的已校验地址。 */
+    fun resolvePublic(host: String): InetAddress? {
+        val addresses = runCatching {
+            InetAddress.getAllByName(normalizeHost(host)).toList()
+        }.getOrNull() ?: return null
+        return validatedAddress(addresses)
+    }
+
+    fun validatedAddress(addresses: List<InetAddress>): InetAddress? {
+        if (addresses.isEmpty()) return null
+        if (addresses.any { !isPublicAddress(it) }) return null
+        return addresses.first()
+    }
+
+    fun isPublicAddress(address: InetAddress): Boolean {
+        val bytes = address.address
+        return when (bytes.size) {
+            4 -> isPublicIpv4(bytes)
+            16 -> isPublicIpv6(bytes)
+            else -> false
+        }
+    }
+
+    private fun isPublicIpv4(b: ByteArray): Boolean {
+        val a = b[0].toInt() and 0xFF
+        val c = b[1].toInt() and 0xFF
+        val d = b[2].toInt() and 0xFF
+        return when {
+            a == 0 || a == 10 || a == 127 -> false
+            a == 100 && c in 64..127 -> false // CGNAT 100.64/10
+            a == 169 && c == 254 -> false // link-local
+            a == 172 && c in 16..31 -> false
+            a == 192 && c == 0 && d == 0 -> false
+            a == 192 && c == 0 && d == 2 -> false // TEST-NET-1
+            a == 192 && c == 88 && d == 99 -> false
+            a == 192 && c == 168 -> false
+            a == 198 && c in 18..19 -> false // benchmarking
+            a == 198 && c == 51 && d == 100 -> false // TEST-NET-2
+            a == 203 && c == 0 && d == 113 -> false // TEST-NET-3
+            a >= 224 -> false // multicast / reserved
+            else -> true
+        }
+    }
+
+    private fun isPublicIpv6(b: ByteArray): Boolean {
+        val u = { i: Int -> b[i].toInt() and 0xFF }
+        // IPv4-mapped ::ffff:a.b.c.d 按内嵌 IPv4 判
+        if ((0..9).all { u(it) == 0 } && u(10) == 0xFF && u(11) == 0xFF) {
+            return isPublicIpv4(b.copyOfRange(12, 16))
+        }
+        return when {
+            b.all { it.toInt() == 0 } -> false // ::
+            (0..14).all { u(it) == 0 } && u(15) == 1 -> false // ::1
+            u(0) == 0x64 && u(1) == 0xFF && u(2) == 0x9B -> false // NAT64
+            u(0) == 0x01 && u(1) == 0x00 && (2..7).all { u(it) == 0 } -> false // 100::/64 discard
+            u(0) == 0x20 && u(1) == 0x01 && u(2) == 0x0D && u(3) == 0xB8 -> false // documentation
+            u(0) and 0xFE == 0xFC -> false // fc00::/7 unique local
+            u(0) == 0xFE && u(1) and 0xC0 == 0x80 -> false // fe80::/10 link-local
+            u(0) == 0xFF -> false // multicast
+            else -> true
+        }
+    }
+}
+
 /**
  * 最简 loopback 转发代理：只听 127.0.0.1 临时端口，
  * CONNECT 隧道（HTTPS / WSS / 长连接）与绝对 URI 的
@@ -141,6 +232,13 @@ object GatewayHttpRewrite {
  */
 class GatewayLoopbackProxy(
     private val onEvent: (String) -> Unit = {},
+    // 测试接缝：生产默认走 allowlist 后的 DNS 公网校验解析；
+    // 单测注入 loopback 目标验证 stop 关闭已建立隧道。
+    private val resolveTarget: (String, Int) -> InetSocketAddress? =
+        { host, port ->
+            GatewayDestinationPolicy.resolvePublic(host)
+                ?.let { InetSocketAddress(it, port) }
+        },
 ) {
     data class Snapshot(
         val connectCount: Int = 0,
@@ -166,6 +264,8 @@ class GatewayLoopbackProxy(
         private set
 
     private val running = AtomicBoolean(false)
+    // 活动 client/target 连接登记（返工阻断 3）：stop 统一关闭。
+    private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "gateway-probe").apply { isDaemon = true }
     }
@@ -189,6 +289,7 @@ class GatewayLoopbackProxy(
                 } catch (_: Exception) {
                     break
                 }
+                if (!running.get()) { runCatching { client.close() }; break }
                 pool.execute { handle(client) }
             }
         }
@@ -197,25 +298,78 @@ class GatewayLoopbackProxy(
     }
 
     fun stop() {
+        // 原子禁止新连接并关闭全部活动连接（返工阻断 3）：
+        // 已建立的 CONNECT/HTTP 隧道随 socket 关闭立即中断。
         running.set(false)
         runCatching { server?.close() }
         server = null
         port = null
-        onEvent("loopback 代理已停止")
+        val active = activeSockets.toList()
+        activeSockets.clear()
+        active.forEach { runCatching { it.close() } }
+        onEvent("loopback 代理已停止（活动连接已全部关闭）")
+    }
+
+    private fun reject(client: Socket, status: String, reason: String) {
+        onEvent("代理拒绝 $status：$reason")
+        runCatching {
+            client.getOutputStream().write(
+                ("HTTP/1.1 $status\r\nContent-Length: 0\r\n" +
+                    "Connection: close\r\n\r\n").toByteArray(),
+            )
+            client.getOutputStream().flush()
+        }
+    }
+
+    /** allowlist + DNS 私网校验后只连已校验 IP；拒绝返回 null。 */
+    private fun connectAllowed(
+        client: Socket,
+        host: String,
+        port: Int,
+        plainHttp: Boolean,
+    ): Socket? {
+        if (!GatewayDestinationPolicy.isAllowed(host, port, plainHttp)) {
+            reject(client, "403 Forbidden", "目的地不在探针 allowlist：$host:$port")
+            return null
+        }
+        val address = resolveTarget(host, port)
+        if (address == null) {
+            reject(client, "403 Forbidden", "目的地解析到非公网地址或解析失败：$host")
+            return null
+        }
+        if (!running.get()) return null
+        val target = Socket()
+        activeSockets.add(target)
+        try {
+            target.connect(address, 15_000)
+        } catch (e: Exception) {
+            activeSockets.remove(target)
+            runCatching { target.close() }
+            throw e
+        }
+        if (!running.get()) {
+            activeSockets.remove(target)
+            runCatching { target.close() }
+            return null
+        }
+        return target
     }
 
     private fun handle(client: Socket) {
+        activeSockets.add(client)
+        var target: Socket? = null
         try {
+            if (!running.get()) return
             client.soTimeout = 30_000
             val input = BufferedInputStream(client.getInputStream())
-            val header = readHeader(input) ?: run { client.close(); return }
+            val header = readHeader(input) ?: return
             val connect = GatewayConnectRequest.parse(header.text)
             if (connect != null) {
+                target = connectAllowed(client, connect.host, connect.port, false)
+                    ?: return
                 connectCount.incrementAndGet()
                 lastTarget = "${connect.host}:${connect.port}"
                 onEvent("CONNECT ${connect.host}:${connect.port}")
-                val target = Socket()
-                target.connect(InetSocketAddress(connect.host, connect.port), 15_000)
                 val out = client.getOutputStream()
                 out.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
                 out.flush()
@@ -229,26 +383,32 @@ class GatewayLoopbackProxy(
             }
             val rewritten = GatewayHttpRewrite.rewriteAbsoluteHttp(header.text)
             if (rewritten == null) {
-                onEvent("代理拒绝：只支持 CONNECT 与绝对 URI HTTP：${header.text.take(80)}")
-                client.getOutputStream().write(
-                    ("HTTP/1.1 405 Method Not Allowed\r\n" +
-                        "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+                reject(
+                    client, "405 Method Not Allowed",
+                    "只支持 CONNECT 与绝对 URI HTTP：${header.text.take(80)}",
                 )
-                client.close()
                 return
             }
+            target = connectAllowed(client, rewritten.host, rewritten.port, true)
+                ?: return
             httpCount.incrementAndGet()
             lastTarget = "${rewritten.host}:${rewritten.port}"
             onEvent("HTTP ${rewritten.host}:${rewritten.port} ${rewritten.path}")
-            val target = Socket()
-            target.connect(InetSocketAddress(rewritten.host, rewritten.port), 15_000)
             val payload = rewritten.head.toByteArray() + header.leftover
             bytesFromClient.addAndGet(payload.size.toLong())
             target.getOutputStream().write(payload)
             target.getOutputStream().flush()
             relayBoth(client, input, target)
         } catch (e: Exception) {
-            onEvent("代理连接失败（不改直连）：${e.message}")
+            if (running.get()) {
+                onEvent("代理连接失败（不改直连）：${e.message}")
+            }
+        } finally {
+            target?.let {
+                activeSockets.remove(it)
+                runCatching { it.close() }
+            }
+            activeSockets.remove(client)
             runCatching { client.close() }
         }
     }
@@ -443,7 +603,9 @@ object GatewayProbeClient {
  * WebView 代理接入（反射 androidx.webkit ProxyController，
  * 避免为探针新增编译依赖）。
  *
- * 注意：ProxyController 是进程级覆盖。探针打开时设置、
+ * 注意：ProxyController 是进程级覆盖，故探针 Activity 在
+ * AndroidManifest 声明独立进程 :gatewayprobe，该进程只创建
+ * 探针 WebView，设置/清除不影响主进程四腿 WebView。探针打开时设置、
  * 关闭/离开页面时清除；设置失败或无此依赖时返回失败原因，
  * 调用方必须拒绝加载 WebView（fail-closed），不静默直连。
  * 探针 WebView 必须在设置成功之后才创建并 load。

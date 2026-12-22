@@ -75,4 +75,58 @@ final class GatewayProbeTests: XCTestCase {
         XCTAssertEqual(configuration.proxyConfigurations.count, 1)
         XCTAssertEqual(configuration.proxyConfigurations.first?.allowFailover, false)
     }
+
+    func testDestinationAllowlistRejectsEverythingElse() {
+        XCTAssertTrue(GatewayDestinationPolicy.isAllowed(
+            host: "httpbin.org", port: 443, plainHTTP: false))
+        XCTAssertTrue(GatewayDestinationPolicy.isAllowed(
+            host: "ws.postman-echo.com", port: 443, plainHTTP: false))
+        XCTAssertTrue(GatewayDestinationPolicy.isAllowed(
+            host: "HTTPBIN.ORG.", port: 443, plainHTTP: false))
+        XCTAssertTrue(GatewayDestinationPolicy.isAllowed(
+            host: "httpbin.org", port: 80, plainHTTP: true))
+        for (host, port, plain) in [
+            ("example.com", UInt16(443), false), ("8.8.8.8", 443, false),
+            ("127.0.0.1", 443, false), ("192.168.1.1", 443, false),
+            ("10.0.0.1", 80, true), ("::1", 443, false),
+            ("fe80::1", 443, false), ("httpbin.org", 8443, false),
+            ("httpbin.org", 80, false), ("ws.postman-echo.com", 80, true),
+            ("example.com", 80, true), ("httpbin.org.evil.com", 443, false),
+        ] {
+            XCTAssertFalse(GatewayDestinationPolicy.isAllowed(
+                host: host, port: port, plainHTTP: plain), "\(host):\(port)")
+        }
+    }
+
+    func testResolvedPrivateAddressRejectsWholeDestination() {
+        XCTAssertTrue(GatewayDestinationPolicy.isPublicAddress("93.184.216.34"))
+        for ip in ["127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.0.1",
+                   "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1",
+                   "::1", "fe80::1", "fd00::1", "ff02::1",
+                   "::ffff:127.0.0.1", "not-an-ip"] {
+            XCTAssertFalse(GatewayDestinationPolicy.isPublicAddress(ip), ip)
+            XCTAssertNil(GatewayDestinationPolicy.validatedAddress(
+                ["93.184.216.34", ip]), ip)
+        }
+        XCTAssertEqual(GatewayDestinationPolicy.validatedAddress(
+            ["93.184.216.34"]), "93.184.216.34")
+        XCTAssertNil(GatewayDestinationPolicy.validatedAddress([]))
+    }
+
+    func testIllegalPortsRejectedWithoutTrap() {
+        // 超范围/负值/非法端口与 malformed authority：拒绝而非崩溃
+        XCTAssertNil(GatewayProxyConnection.rewriteAbsoluteHTTP(
+            headerText: "GET http://httpbin.org:70000/ HTTP/1.1\r\nHost: httpbin.org"))
+        XCTAssertNil(GatewayProxyConnection.rewriteAbsoluteHTTP(
+            headerText: "GET http://httpbin.org:-1/ HTTP/1.1\r\nHost: httpbin.org"))
+        XCTAssertNil(GatewayProxyConnection.rewriteAbsoluteHTTP(
+            headerText: "GET http://httpbin.org:0/ HTTP/1.1\r\nHost: httpbin.org"))
+        XCTAssertNil(GatewayProxyConnection.rewriteAbsoluteHTTP(
+            headerText: "GET http://user@httpbin.org/ HTTP/1.1\r\nHost: httpbin.org"))
+        XCTAssertNil(GatewayConnectRequest.parseAuthority("httpbin.org:70000"))
+        XCTAssertNil(GatewayConnectRequest.parseAuthority("httpbin.org:-1"))
+        XCTAssertNil(GatewayConnectRequest.parseAuthority("httpbin.org:abc"))
+        XCTAssertNil(GatewayConnectRequest.parseAuthority("[::1]443"))
+        XCTAssertNil(GatewayConnectRequest.parseAuthority(":443"))
+    }
 }

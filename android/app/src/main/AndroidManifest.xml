@@ -84,6 +84,7 @@
             android:theme="@style/Theme.WhereverCode" />
         <activity
             android:name=".ui.GatewayProbeActivity"
+            android:process=":gatewayprobe"
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.WhereverCode" />

@@ -89,6 +89,120 @@ public struct GatewayConnectRequest: Equatable {
     }
 }
 
+
+/// 目的地最小 allowlist（返工阻断 1）：loopback 监听不构成调用者
+/// 认证，本机进程可扫描临时端口。探针只许精确 hostname+port：
+/// CONNECT httpbin.org:443 / ws.postman-echo.com:443，明文 HTTP
+/// 只许 httpbin.org:80；其余任意公网域名、IP 字面量、非允许
+/// 端口一律拒绝。DNS 解析后逐个校验，任一地址落入
+/// loopback/private/link-local/reserved 即整单拒绝（防 rebinding），
+/// 且只连已校验的 IP，不二次解析。
+public enum GatewayDestinationPolicy {
+    private static let allowedConnect: Set<String> = [
+        "httpbin.org:443", "ws.postman-echo.com:443",
+    ]
+    private static let allowedPlainHTTP: Set<String> = ["httpbin.org:80"]
+
+    public static func normalizeHost(_ host: String) -> String {
+        var normalized = host.trimmingCharacters(in: .whitespaces).lowercased()
+        if normalized.hasSuffix(".") { normalized.removeLast() }
+        return normalized
+    }
+
+    public static func isAllowed(host: String, port: UInt16,
+                                 plainHTTP: Bool) -> Bool {
+        let normalized = normalizeHost(host)
+        guard !normalized.isEmpty, !normalized.contains("@"),
+              !normalized.contains("/"), !normalized.contains(":")
+        else { return false }
+        let key = "\(normalized):\(port)"
+        return plainHTTP ? allowedPlainHTTP.contains(key)
+            : allowedConnect.contains(key)
+    }
+
+    /// 解析并校验：任一结果非公网即拒绝；返回可直连的已校验 IP。
+    public static func resolvePublicAddress(host: String) -> String? {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(normalizeHost(host), nil, &hints, &result) == 0,
+              let first = result else { return nil }
+        defer { freeaddrinfo(first) }
+        var addresses: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let current = cursor {
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let rc = getnameinfo(
+                current.pointee.ai_addr, current.pointee.ai_addrlen,
+                &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
+            if rc == 0 {
+                let text = String(cString: buffer)
+                if !addresses.contains(text) { addresses.append(text) }
+            }
+            cursor = current.pointee.ai_next
+        }
+        return validatedAddress(addresses)
+    }
+
+    public static func validatedAddress(_ addresses: [String]) -> String? {
+        guard !addresses.isEmpty,
+              addresses.allSatisfy(isPublicAddress) else { return nil }
+        return addresses.first
+    }
+
+    public static func isPublicAddress(_ text: String) -> Bool {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, text, &v4) == 1 {
+            return isPublicIPv4(withUnsafeBytes(of: v4.s_addr) { Array($0) })
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, text, &v6) == 1 {
+            return isPublicIPv6(withUnsafeBytes(of: v6) { Array($0) })
+        }
+        return false
+    }
+
+    private static func isPublicIPv4(_ b: [UInt8]) -> Bool {
+        guard b.count == 4 else { return false }
+        let (a, c, d) = (b[0], b[1], b[2])
+        switch true {
+        case a == 0 || a == 10 || a == 127: return false
+        case a == 100 && (64...127).contains(c): return false
+        case a == 169 && c == 254: return false
+        case a == 172 && (16...31).contains(c): return false
+        case a == 192 && c == 0 && (d == 0 || d == 2): return false
+        case a == 192 && c == 88 && d == 99: return false
+        case a == 192 && c == 168: return false
+        case a == 198 && (18...19).contains(c): return false
+        case a == 198 && c == 51 && d == 100: return false
+        case a == 203 && c == 0 && d == 113: return false
+        case a >= 224: return false
+        default: return true
+        }
+    }
+
+    private static func isPublicIPv6(_ b: [UInt8]) -> Bool {
+        guard b.count == 16 else { return false }
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF {
+            return isPublicIPv4(Array(b[12..<16]))
+        }
+        switch true {
+        case b.allSatisfy { $0 == 0 }: return false
+        case b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1: return false
+        case b[0] == 0x64 && b[1] == 0xFF && b[2] == 0x9B: return false
+        case b[0] == 0x01 && b[1] == 0x00 && b[2..<8].allSatisfy({ $0 == 0 }):
+            return false
+        case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8:
+            return false
+        case b[0] & 0xFE == 0xFC: return false
+        case b[0] == 0xFE && b[1] & 0xC0 == 0x80: return false
+        case b[0] == 0xFF: return false
+        default: return true
+        }
+    }
+}
+
 /// 给 URLSession / WKWebsiteDataStore 共用的代理配置。
 /// allowFailover=false 是 fail-closed 的系统侧一半。
 public enum GatewayProbeConfiguration {
@@ -339,6 +453,13 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     private func handle(headerText: String, leftover: Data) {
         if let connect = GatewayConnectRequest.parse(headerText: headerText) {
+            guard GatewayDestinationPolicy.isAllowed(
+                host: connect.host, port: connect.port, plainHTTP: false)
+            else {
+                fail("403 Forbidden",
+                     reason: "目的地不在探针 allowlist：\(connect.host):\(connect.port)")
+                return
+            }
             onEvent(.connect(target: "\(connect.host):\(connect.port)"))
             openTarget(host: connect.host, port: connect.port) { [weak self] target in
                 guard let self else { return }
@@ -368,6 +489,13 @@ final class GatewayProxyConnection: @unchecked Sendable {
             return
         }
         _ = firstLine
+        guard GatewayDestinationPolicy.isAllowed(
+            host: rewritten.host, port: rewritten.port, plainHTTP: true)
+        else {
+            fail("403 Forbidden",
+                 reason: "目的地不在探针 allowlist：\(rewritten.host):\(rewritten.port)")
+            return
+        }
         onEvent(.http(target: "\(rewritten.host):\(rewritten.port) \(rewritten.path)"))
         openTarget(host: rewritten.host, port: rewritten.port) { [weak self] target in
             guard let self else { return }
@@ -393,8 +521,13 @@ final class GatewayProxyConnection: @unchecked Sendable {
         let parts = first.split(separator: " ")
         guard parts.count == 3, parts[2].hasPrefix("HTTP/"),
               let url = URL(string: String(parts[1])),
-              url.scheme == "http", let host = url.host else { return nil }
-        let port = UInt16(url.port ?? 80)
+              url.scheme == "http", url.user == nil, url.password == nil,
+              let host = url.host else { return nil }
+        // 非 failable 转换会对超范围端口 trap（返工阻断 4）：
+        // 显式验证 1...65535 并用 UInt16(exactly:) 拒绝非法端口。
+        let rawPort = url.port ?? 80
+        guard (1...65535).contains(rawPort),
+              let port = UInt16(exactly: rawPort) else { return nil }
         var path = url.path.isEmpty ? "/" : url.path
         if let query = url.query { path += "?\(query)" }
         var out = ["\(parts[0]) \(path) \(parts[2])"]
@@ -414,7 +547,26 @@ final class GatewayProxyConnection: @unchecked Sendable {
             fail("502 Bad Gateway", reason: "端口非法 \(port)")
             return
         }
-        let target = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        // DNS 解析后校验私网并只连已校验 IP（防 rebinding/TOCTOU）。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let address = GatewayDestinationPolicy.resolvePublicAddress(host: host)
+            self?.queue.async { [weak self] in
+                guard let self else { return }
+                guard let address else {
+                    self.fail("403 Forbidden",
+                              reason: "目的地解析到非公网地址或解析失败：\(host)")
+                    return
+                }
+                self.connectTarget(address: address, host: host,
+                                   port: port, nwPort: nwPort, ready: ready)
+            }
+        }
+    }
+
+    private func connectTarget(address: String, host: String, port: UInt16,
+                               nwPort: NWEndpoint.Port,
+                               ready: @escaping (NWConnection) -> Void) {
+        let target = NWConnection(host: NWEndpoint.Host(address), port: nwPort, using: .tcp)
         self.target = target
         var settled = false
         target.stateUpdateHandler = { [weak self] state in
