@@ -116,9 +116,15 @@ jobs:
           PYTHONPATH=server:. python -m unittest discover -s server/awm/tests -p 'test_*.py' >> /tmp/discover.log 2>&1; rc3=$?
           echo "=== discover suite: scripts (-s server/scripts) ===" >> /tmp/discover.log
           PYTHONPATH=server:. python -m unittest discover -s server/scripts -p 'test_*.py' >> /tmp/discover.log 2>&1; rc4=$?
-          # Per-class counts + full failure list, kept as a reviewable
-          # artifact (ea7d77a1 rework: totals alone are not auditable).
-          # FAIL/ERROR lines look like: FAIL: test_x (module.Class)
+          # Per-class counts, ten-category mapping and full failure
+          # list, kept as a reviewable artifact (ea7d77a1 rework:
+          # totals alone are not auditable).
+          # FAIL/ERROR lines look like:
+          #   FAIL: test_method (module.TestClass.test_method)
+          # The parenthesised identifier includes the method name, so
+          # the true Python test class is the identifier minus its
+          # last component (56 failing cases -> 24 classes on the
+          # cd9c586c log; counting whole identifiers is per-case).
           python3 - <<'PYEOF'
           import collections, re
           log = open('/tmp/discover.log', errors='replace').read().splitlines()
@@ -132,14 +138,65 @@ jobs:
                   tagged.append((suite, line))
           fails = [l for _, l in tagged if l.startswith('FAIL: ')]
           errors = [l for _, l in tagged if l.startswith('ERROR: ')]
-          def cls(line):
+          def ident(line):
               m = re.search(r'\(([\w.]+)\)\s*$', line)
               return m.group(1) if m else '(unknown)'
+          def cls(line):
+              i = ident(line)
+              return i.rsplit('.', 1)[0] if '.' in i else i
+          # Ten tracked categories (e1b0e806), first match wins;
+          # anything else is the separately listed remainder. Rules
+          # key on the module/class/method identifier so every case
+          # is traceable back to the same discover.log line. On the
+          # cd9c586c log: ten = 35F+6E=41, remainder = 12F+3E=15,
+          # total 47F+9E=56.
+          CATEGORIES = [
+              ('1-rebind-evidence',
+               lambda i: i.startswith('test_evidence_binding.TestRebind.')),
+              ('2-turn-report',
+               lambda i: i.startswith(('test_device_turn_report.',
+                                       'test_hand_turn_report_route.'))),
+              ('3-reporter-integration',
+               lambda i: i.startswith('test_hand_turn_reporter.')),
+              ('4-composite-github',
+               lambda i: i.startswith('test_mcp_composite_tools.')
+               and not i.startswith(
+                   'test_mcp_composite_tools.TestProjectStatus.')),
+              ('5-project-status',
+               lambda i: i.startswith(
+                   'test_mcp_composite_tools.TestProjectStatus.')),
+              ('6-governance-alias',
+               lambda i: '.test_named_seat_aliases' in i),
+              ('7-outbox',
+               lambda i: i.startswith('test_mcp_outbox_idempotency.')),
+              ('8-tools-trim',
+               lambda i: i.startswith('test_mcp_tools_trim.')),
+              ('9-oauth-cimd',
+               lambda i: i.startswith('test_oauth_cimd.')),
+              ('10-platform',
+               lambda i: i.startswith('test_platform.')),
+          ]
+          def category(line):
+              i = ident(line)
+              for name, match in CATEGORIES:
+                  if match(i):
+                      return name
+              return 'remainder'
           by_class = collections.Counter(cls(l) for _, l in tagged)
           fail_by_class = collections.Counter(cls(l) for l in fails)
           err_by_class = collections.Counter(cls(l) for l in errors)
           suite_fail = collections.Counter(s for s, l in tagged if l.startswith('FAIL: '))
           suite_err = collections.Counter(s for s, l in tagged if l.startswith('ERROR: '))
+          cat_fail = collections.Counter(category(l) for l in fails)
+          cat_err = collections.Counter(category(l) for l in errors)
+          cat_cases = collections.defaultdict(list)
+          for name, l in tagged:
+              cat_cases[category(l)].append((name, l))
+          ten_fail = sum(cat_fail[name] for name, _ in CATEGORIES)
+          ten_err = sum(cat_err[name] for name, _ in CATEGORIES)
+          rem_fail, rem_err = cat_fail['remainder'], cat_err['remainder']
+          reconciled = (ten_fail + rem_fail == len(fails)
+                        and ten_err + rem_err == len(errors))
           ran = [l for l in log if re.match(r'^(=== discover suite:|Ran \d+ tests|FAILED|OK)', l)]
           with open('discover-summary.txt', 'w') as f:
               f.write(f"FAIL total={len(fails)} ERROR total={len(errors)}\n")
@@ -150,23 +207,55 @@ jobs:
               f.write("suites (root/wake/awm/scripts in order):\n")
               for l in ran: f.write(l + "\n")
               f.write(f"\nper-class counts ({len(by_class)} classes):\n")
-              for name, n in by_class.most_common():
+              for name, n in sorted(by_class.items(),
+                                    key=lambda kv: (-kv[1], kv[0])):
                   f.write(f"{n}\tFAIL={fail_by_class[name]} ERROR={err_by_class[name]}\t{name}\n")
+              f.write("\nten-category mapping (e1b0e806):\n")
+              for name, _ in CATEGORIES:
+                  f.write(f"{name}\tFAIL={cat_fail[name]} ERROR={cat_err[name]}"
+                          f" total={cat_fail[name] + cat_err[name]}\n")
+                  for s, l in cat_cases[name]:
+                      f.write(f"  [{s}] {l}\n")
+              f.write(f"\nremainder (outside the ten categories):\n")
+              f.write(f"remainder\tFAIL={rem_fail} ERROR={rem_err}"
+                      f" total={rem_fail + rem_err}\n")
+              for s, l in cat_cases['remainder']:
+                  f.write(f"  [{s}] {l}\n")
+              f.write(f"\nreconciliation: ten FAIL={ten_fail} ERROR={ten_err}"
+                      f" total={ten_fail + ten_err}"
+                      f" + remainder FAIL={rem_fail} ERROR={rem_err}"
+                      f" total={rem_fail + rem_err}"
+                      f" = FAIL {len(fails)} ERROR {len(errors)}"
+                      f" total {len(tagged)}"
+                      f" (matches raw log: {'yes' if reconciled else 'NO'})\n")
               f.write("\nfull failure list:\n")
               for name, l in tagged: f.write(f"[{name}] {l}\n")
           print(f"::notice::discover FAIL total={len(fails)} ERROR total={len(errors)} classes={len(by_class)}")
           for name in ('root', 'wake', 'awm', 'scripts'):
               print(f"::notice::discover suite {name} FAIL={suite_fail[name]} ERROR={suite_err[name]}")
-          for name, n in by_class.most_common():
+          print(f"::notice::discover ten-category FAIL={ten_fail} ERROR={ten_err} total={ten_fail + ten_err} remainder FAIL={rem_fail} ERROR={rem_err} total={rem_fail + rem_err} reconciled={'yes' if reconciled else 'NO'}")
+          for name, n in sorted(by_class.items(),
+                                key=lambda kv: (-kv[1], kv[0])):
               print(f"::warning::discover class {name} FAIL={fail_by_class[name]} ERROR={err_by_class[name]}")
           PYEOF
           # Sanitized copy of the raw log for artifact upload: strip
-          # credential-looking values and runner home paths.
-          sed -E \
-            -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[redacted]/g' \
-            -e 's/((token|password|passwd|secret|api_key|apikey|authorization)[ ]*[:=][ ]*)[^ ,}]+/\1[redacted]/Ig' \
-            -e 's#/home/runner/work/[^/ ]+/[^/ ]+#<workspace>#g' \
-            /tmp/discover.log > discover.log
+          # credential-looking values (Bearer, key=value and JSON
+          # "key": "value" / escaped-JSON forms) and runner paths.
+          redact() {
+            sed -E \
+              -e 's/("(token|password|passwd|secret|api_key|apikey|authorization)"[ ]*:[ ]*")[^"]*(")/\1[redacted]\3/Ig' \
+              -e 's/(\\"(token|password|passwd|secret|api_key|apikey|authorization)\\"[ ]*:[ ]*\\")[^"\\]*(\\")/\1[redacted]\3/Ig' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[redacted]/g' \
+              -e 's/((token|password|passwd|secret|api_key|apikey|authorization)[ ]*[:=][ ]*)[^ ,}]+/\1[redacted]/Ig' \
+              -e 's#/home/runner/work/[^/ ]+/[^/ ]+#<workspace>#g'
+          }
+          # Redaction regression sample: JSON forms must not survive.
+          if printf '%s\n' '{"token": "sample-secret-1", "authorization": "Bearer sample-secret-2"}' | redact | grep -q 'sample-secret'; then
+            echo "::warning::discover redaction regression sample leaked"
+          else
+            echo "::notice::discover redaction regression sample ok"
+          fi
+          redact < /tmp/discover.log > discover.log
           grep -E '^Ran [0-9]+ tests|^FAILED|^OK' /tmp/discover.log | while IFS= read -r l; do echo "::notice::discover $l"; done
           echo "::notice::discover rc root=$rc1 wake=$rc2 awm=$rc3 scripts=$rc4 (non-blocking)"
           exit 0
