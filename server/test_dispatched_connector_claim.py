@@ -73,14 +73,19 @@ class TestDispatchedConnectorClaim(Base):
         self.assertEqual(self.store.get_task(tid)["state"], "claimed")
 
     def test_repeat_claim_is_idempotent_for_owner(self):
+        # Same-seat re-claim inside the nonce silent period is refused
+        # (409 rotation_silent_period) so a stale session cannot keep
+        # itself alive; state and generation stay untouched.
         task = self._start()
         tid = task["task_id"]
         is_err, first = self.call(self.dev, "claim_task", {"task_id": tid})
         self.assertFalse(is_err, self.msg(first))
         is_err, second = self.call(self.dev, "claim_task", {"task_id": tid})
-        self.assertFalse(is_err, self.msg(second))
-        self.assertEqual(second["task"]["state"], "claimed")
-        self.assertEqual(second["execution_generation"],
+        self.assertTrue(is_err, self.msg(second))
+        self.assertIn("rotation_silent_period", self.msg(second))
+        row = self.store.get_task(tid)
+        self.assertEqual(row["state"], "claimed")
+        self.assertEqual(row["execution_generation"],
                          first["execution_generation"])
 
 

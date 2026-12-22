@@ -180,6 +180,7 @@ class CompositeToolsBase(ServerMixin, unittest.TestCase):
         env = mock.patch.dict(os.environ, {
             "V5_GITHUB_TOKEN": FAKE_CREDENTIAL,
             "V5_GITHUB_WRITES_ENABLED": "0",
+            "V5_GITHUB_REPOS": AGENT_REPO + "," + PLATFORM_REPO,
         })
         env.start()
         self.addCleanup(env.stop)

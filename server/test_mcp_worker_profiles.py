@@ -73,11 +73,11 @@ class WorkerProfileCatalogTests(unittest.TestCase):
         code = vp._WORKER_PROFILES["worker_code"]
         full = vp._WORKER_PROFILES["worker_full"]
         self.assertLessEqual(len(core), 25)
-        self.assertEqual(len(core), 24)
+        self.assertEqual(len(core), 25)
         self.assertEqual(len(review), 28)
         self.assertEqual(review, self.EXPECTED_REVIEW)
-        self.assertEqual(len(code), 71)
-        self.assertEqual(len(full), 71)
+        self.assertEqual(len(code), 73)
+        self.assertEqual(len(full), 73)
         # Review is no longer a superset of core (memory/cancel_review
         # and friends are development tools); it stays inside code/full
         # and holds zero GitHub write tools.
@@ -89,10 +89,10 @@ class WorkerProfileCatalogTests(unittest.TestCase):
         # The full profile is exactly the P1-1/P1-2 baseline set.
         self.assertEqual(full, frozenset(vp._DEFAULT_WORKER_TOOL_NAMES))
 
-    def test_catalog_reconciles_total_to_71_worker_full(self):
+    def test_catalog_reconciles_total_to_73_worker_full(self):
         full = vp._WORKER_PROFILES["worker_full"]
         gaps = catalog_gap_report(vp.AGENT_TOOL_DEFS, full)
-        self.assertEqual(len(full), 71)
+        self.assertEqual(len(full), 73)
         self.assertEqual(len(gaps), len(vp.AGENT_TOOL_DEFS) - len(full))
         self.assertEqual([item["name"] for item in gaps],
                          sorted(item["name"] for item in gaps))
@@ -100,7 +100,7 @@ class WorkerProfileCatalogTests(unittest.TestCase):
 
     def test_core_profile_catalog(self):
         names = self.listed(["agent"], "worker_core")
-        self.assertEqual(len(names), 24)
+        self.assertEqual(len(names), 25)
         self.assertIn("claim_task", names)
         self.assertIn("submit_result", names)
         self.assertIn("get_work_context", names)
@@ -159,10 +159,10 @@ class WorkerProfileCatalogTests(unittest.TestCase):
         # No profile (pre-P2 agent dicts, empty column) and a mistyped
         # profile both resolve to the full baseline: slimming is opt-in
         # per seat and a typo must never lock a Worker out.
-        self.assertEqual(len(self.listed(["agent"])), 71)
-        self.assertEqual(len(self.listed(["agent"], "")), 71)
-        self.assertEqual(len(self.listed(["agent"], "worker_full")), 71)
-        self.assertEqual(len(self.listed(["agent"], "bogus")), 71)
+        self.assertEqual(len(self.listed(["agent"] )), 73)
+        self.assertEqual(len(self.listed(["agent"], "" )), 73)
+        self.assertEqual(len(self.listed(["agent"], "worker_full" )), 73)
+        self.assertEqual(len(self.listed(["agent"], "bogus" )), 73)
 
     def test_env_cap_intersects_profile(self):
         # V5_WORKER_TOOLS is a deployment-wide cap: it can only narrow

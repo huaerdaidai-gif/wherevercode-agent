@@ -362,7 +362,13 @@ def _fetch_cimd_document(client_id, resolver=None, transport=None):
     """
     try:
         return _fetch_cimd_document_live(client_id, resolver, transport)
-    except _CimdError:
+    except _CimdError as exc:
+        # Pinned fallback is only for an unreachable metadata host
+        # (transport failure). A redirect, non-JSON or oversize reply
+        # is a guard rejection and must surface, not silently fall
+        # back to the pinned copy.
+        if str(exc) != "CIMD document fetch failed":
+            raise
         pinned = _PINNED_CIMD_DOCUMENTS.get(client_id)
         if pinned is None:
             raise

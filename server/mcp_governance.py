@@ -32,7 +32,8 @@ def annotate_tool_defs(defs):
             "seat_get_active_instance", "agent_channel_list",
             "agent_channel_messages", "heartbeat",
         }
-        destructive = name.startswith(_WRITE_PREFIXES) and not name.startswith(
+        bare = name[len("github_"):] if name.startswith("github_") else name
+        destructive = bare.startswith(_WRITE_PREFIXES) and not bare.startswith(
             ("create_branch", "create_issue", "create_pr"))
         item["title"] = title
         item["annotations"] = {
@@ -80,8 +81,8 @@ def catalog_gap_report(defs, worker_full_names):
             return "channel/seat administration outside worker full profile"
         if name.startswith("seat_"):
             return "seat administration outside worker full profile"
-        if name.startswith(("start_", "cancel_", "rebind_")):
-            return "coordinator or evidence-repair control outside worker full profile"
+        if name.startswith(("start_", "cancel_")):
+            return "coordinator control outside worker full profile"
         return "owner/coordinator control outside worker full profile"
 
     return [{"name": name, "reason": reason(name)} for name in gaps]
@@ -120,7 +121,7 @@ class ToolTelemetry:
 SEAT_PROFILE_ALIASES = {
     "chatgpt": "worker_review", "小豆": "worker_review", "xiaodou": "worker_review",
     "trae": "worker_review", "muse": "worker_code",
-    "agy": "worker_code", "manus": "worker_code",
+    "agy": "worker_core", "manus": "worker_core",
     "管理席": "worker_full", "management": "worker_full", "admin": "worker_full",
 }
 

@@ -89,7 +89,9 @@ class TestNo12(ServerMixin, unittest.TestCase):
         self.assertEqual([m["text"] for m in win], ["a-first"])
 
     def test_history_visible_switch_and_joined_at_stability(self):
-        a_id, a_tok = self.make_agent(name="alice")
+        # Channel administration tools are outside the worker
+        # allowlist; the channel owner acts with owner scope.
+        a_id, a_tok = self.make_agent(scope="owner", name="alice")
         b_id, b_tok = self.make_agent(name="bob")
         # fresh channel: creator alice is owner (joining the seeded default
         # channel only ever grants member role)
