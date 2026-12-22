@@ -338,8 +338,38 @@ def _cimd_cache_seconds(headers):
     return CIMD_CACHE_DEFAULT_SECONDS
 
 
+_PINNED_CIMD_DOCUMENTS = {
+    "https://claude.ai/oauth/mcp-oauth-client-metadata": {
+        "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata",
+        "client_name": "Claude",
+        "client_uri": "https://claude.ai",
+        "redirect_uris": ["https://claude.ai/api/mcp/auth_callback"],
+        "grant_types": ["authorization_code", "refresh_token",
+                        "urn:ietf:params:oauth:grant-type:jwt-bearer"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none",
+    },
+}
+
+
 def _fetch_cimd_document(client_id, resolver=None, transport=None):
-    """Fetch and parse a CIMD document; return (document, cache_seconds)."""
+    """Fetch and parse a CIMD document; return (document, cache_seconds).
+
+    Known public clients whose metadata host may be unreachable from a
+    self-hosted deployment (no overseas egress) fall back to a pinned
+    copy of their published document. The pinned copy still goes through
+    the same validation as a fetched one.
+    """
+    try:
+        return _fetch_cimd_document_live(client_id, resolver, transport)
+    except _CimdError:
+        pinned = _PINNED_CIMD_DOCUMENTS.get(client_id)
+        if pinned is None:
+            raise
+        return dict(pinned), CIMD_CACHE_DEFAULT_SECONDS
+
+
+def _fetch_cimd_document_live(client_id, resolver=None, transport=None):
     host, path = _cimd_url_parts(client_id)
     addresses = (resolver or _resolve_public_addresses)(host)
     deadline = time.monotonic() + CIMD_FETCH_TIMEOUT_SECONDS
