@@ -18,6 +18,13 @@ import org.mozilla.javascript.Context
  * empty receive row / latched clear. Negative: unsent draft
  * with only an old assistant row, never-typed empty
  * composer, typed-but-not-clicked, old generating.
+ * 361 real-transition evidence (360 device sent+replied
+ * yet confirm_unproven): prompt row / path change /
+ * virtualised row swap / identical reply / reply text
+ * replaced / placeholder-text clear confirm with a stale
+ * draft; old identical prompt row, prompt row without a
+ * click, and old-reply streaming extension never do.
+ * Extract keeps duplicate reply candidates.
  */
 class WebSeatDoubaoConfirm359RhinoTest {
 
@@ -25,6 +32,8 @@ class WebSeatDoubaoConfirm359RhinoTest {
         onSendJs: String,
         stopBefore: Boolean = false,
         afterSendJs: String = "",
+        preInsertJs: String = "",
+        doSend: Boolean = true,
     ): JSONObject {
         val set = SiteSeatScripts.scriptSet("doubao")
         val insert = set.insert("359口令测试")
@@ -47,11 +56,15 @@ class WebSeatDoubaoConfirm359RhinoTest {
             fun eval(js: String): String = Context.toString(
                 cx.evaluateString(scope, js, "doubao359", 1, null))
             eval(DOM_STUB + "\n" + body)
+            if (preInsertJs.isNotEmpty()) eval(preInsertJs)
             val ins = JSONObject(eval(insert))
             assertTrue(ins.toString(), ins.getBoolean("ok"))
-            assertEquals("clicked", eval(set.send))
+            if (doSend) assertEquals("clicked", eval(set.send))
             eval("flushObservers();")
-            if (afterSendJs.isNotEmpty()) eval(afterSendJs)
+            if (afterSendJs.isNotEmpty()) {
+                eval(afterSendJs)
+                eval("flushObservers();")
+            }
             return JSONObject(eval(set.confirm))
         } finally {
             Context.exit()
@@ -105,6 +118,195 @@ class WebSeatDoubaoConfirm359RhinoTest {
             cf.getString("evidenceKind"))
         assertTrue(cf.getBoolean("sentEvidence"))
         assertTrue(confirmOk(cf))
+    }
+
+    private val promptRowJs =
+        "document.body.appendChild(el('div', " +
+            "{'data-testid': 'union_message'}, [" +
+            "el('div', {'data-testid': 'message_content'}, [" +
+            "el('div', {'data-testid': 'message_text_content'}," +
+            " ['359口令测试'])])]));"
+
+    @Test
+    fun promptRowConfirmsStaleDraft361() {
+        // Real user row carries the prompt text while
+        // users=0 and the draft still reads present.
+        val cf = sequence(promptRowJs)
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals("prompt-row", cf.getString("evidenceKind"))
+        assertEquals(1, cf.getInt("users"))
+        assertEquals(1, cf.getInt("promptRows"))
+        assertEquals(0, cf.getInt("promptRowsBefore"))
+        assertTrue(cf.getBoolean("sentEvidence"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
+    fun pathChangedConfirmsStaleDraft361() {
+        val cf = sequence("location.pathname = '/chat/new361';")
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals("path-changed", cf.getString("evidenceKind"))
+        assertEquals("/chat/fixture", cf.getString("pathBefore"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
+    fun virtualisedRowSwapConfirms361() {
+        // Row count flat: old row unmounts, new reply
+        // row mounts (virtual list), draft stale.
+        val cf = sequence(
+            "document.querySelector(" +
+                "'[data-testid=\"receive_message\"]').remove();" +
+                "document.body.appendChild(mkRow('新回复'));")
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals("row-added", cf.getString("evidenceKind"))
+        assertEquals(1, cf.getInt("rowsNow"))
+        assertEquals(2, cf.getInt("blocks"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
+    fun identicalReplyRowConfirms361() {
+        // New reply repeats the old text verbatim;
+        // text dedup must not swallow the block.
+        val cf = sequence(
+            "document.body.appendChild(mkRow('旧回复'));")
+        assertEquals("row-added", cf.getString("evidenceKind"))
+        assertEquals(2, cf.getInt("blocks"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
+    fun replyTextReplacedConfirms361() {
+        // Same row element reused for the new reply:
+        // text replaced and grown, draft stale.
+        val cf = sequence(
+            "document.querySelector(" +
+                "'[data-testid=\"message_text_content\"]')" +
+                ".setText('全新回复内容更长一些');")
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals("reply-growth", cf.getString("evidenceKind"))
+        assertEquals(2, cf.getInt("blocks"))
+        assertTrue(cf.getInt("recvLen") >
+            cf.getInt("recvLenBefore"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
+    fun placeholderTextClearConfirms361() {
+        // Cleared editor carries placeholder text that
+        // matches no attribute: composerEmpty stays
+        // false, prompt-gone still confirms.
+        val cf = sequence("ce.setText('有什么可以帮你？');")
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals(
+            "composer-cleared", cf.getString("evidenceKind"))
+        assertEquals(1, cf.getInt("users"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
+    fun oldIdenticalPromptRowRejected361() {
+        // Same prompt already in history at arm time;
+        // click does nothing: never confirm.
+        val cf = sequence("", preInsertJs = promptRowJs)
+        assertFalse(cf.getBoolean("sentEvidence"))
+        assertEquals(1, cf.getInt("promptRowsBefore"))
+        assertFalse(confirmOk(cf))
+    }
+
+    @Test
+    fun promptRowNotClickedRejected361() {
+        val cf = sequence(
+            "", afterSendJs = promptRowJs, doSend = false)
+        assertFalse(cf.getBoolean("sentEvidence"))
+        assertEquals(0, cf.getInt("armClicked"))
+        assertFalse(confirmOk(cf))
+    }
+
+    @Test
+    fun oldStreamingExtensionRejected361() {
+        // Pre-click last reply merely extends (old
+        // streaming) while the draft stays: no proof
+        // this click sent anything.
+        val cf = sequence(
+            "document.querySelector(" +
+                "'[data-testid=\"message_text_content\"]')" +
+                ".setText('旧回复继续生成中');")
+        assertFalse(cf.getBoolean("sentEvidence"))
+        assertFalse(confirmOk(cf))
+    }
+
+    @Test
+    fun baselineNotResetOnRemark361() {
+        // First click truly sends (new receive row),
+        // clicked is then lost (throw path) and SEND
+        // marks again: the arm baseline must not be
+        // reset over the landed transition.
+        val set = SiteSeatScripts.scriptSet("doubao")
+        val cx = Context.enter()
+        try {
+            cx.languageVersion = Context.VERSION_ES6
+            cx.optimizationLevel = -1
+            val scope = cx.initStandardObjects()
+            fun eval(js: String): String = Context.toString(
+                cx.evaluateString(scope, js, "doubao361", 1, null))
+            eval(
+                DOM_STUB + """
+                var ce = el('div',
+                  {'class': 'ProseMirror',
+                   'contenteditable': 'true',
+                   'data-placeholder': '发消息或按住说话'},
+                  ['359口令测试']);
+                var btn = el('button',
+                  {'class': 'bg-dbx-fill-highlight',
+                   'aria-label': '发送'}, []);
+                btn.onClick = function () {
+                  if (!window.__sentOnce) {
+                    window.__sentOnce = 1;
+                    document.body.appendChild(mkRow('新回复'));
+                  }
+                };
+                document.body = el('body', {},
+                  [mkRow('旧回复'), ce, btn]);
+                """.trimIndent())
+            JSONObject(eval(set.insert("359口令测试")))
+            assertEquals("clicked", eval(set.send))
+            eval("window.__wcDbArm.clicked = 0;")
+            assertEquals("clicked", eval(set.send))
+            val cf = JSONObject(eval(set.confirm))
+            assertEquals(
+                "row-added", cf.getString("evidenceKind"))
+            assertTrue(cf.getBoolean("sentEvidence"))
+            assertTrue(confirmOk(cf))
+        } finally {
+            Context.exit()
+        }
+    }
+
+    @Test
+    fun extractKeepsDuplicateReplyCandidates361() {
+        val set = SiteSeatScripts.scriptSet("doubao")
+        val cx = Context.enter()
+        try {
+            cx.languageVersion = Context.VERSION_ES6
+            cx.optimizationLevel = -1
+            val scope = cx.initStandardObjects()
+            fun eval(js: String): String = Context.toString(
+                cx.evaluateString(scope, js, "doubao361", 1, null))
+            eval(
+                DOM_STUB + """
+                document.body = el('body', {},
+                  [mkRow('相同回复'), mkRow('相同回复')]);
+                """.trimIndent())
+            val ex = JSONObject(eval(set.extract))
+            val cands = ex.getJSONArray("candidates")
+            assertEquals(ex.toString(), 2, cands.length())
+            assertEquals("相同回复", cands.getString(0))
+            assertEquals("相同回复", cands.getString(1))
+        } finally {
+            Context.exit()
+        }
     }
 
     @Test

@@ -3854,6 +3854,115 @@ final class WebSeatTests: XCTestCase {
         XCTAssertEqual(cf["sentEvidence"] as? Bool, false, "\(cf)")
     }
 
+    /// 361: provider truly sent/replied but confirm
+    /// saw users=0/generating=0. A new prompt row
+    /// outside composer/receive confirms even with a
+    /// stale draft; an old identical prompt row alone
+    /// never confirms.
+    @MainActor
+    func testDoubao361PromptRowConfirm() async throws {
+        let doubao = SiteSeatScripts.scriptSet(providerId: "doubao")
+        let head = "<html><body>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_text_content'>旧回复</div></div>"
+            + "<div class='ProseMirror' contenteditable='true' "
+            + "data-placeholder='发消息或按住说话'>361口令</div>"
+        var web = try await loadedWebView(
+            head
+            + "<button aria-label='发送' onclick=\""
+            + "var u=document.createElement('div');"
+            + "u.innerHTML=\"<div data-testid='message_text_content'>361口令</div>\";"
+            + "document.body.appendChild(u);"
+            + "var r=document.createElement('div');"
+            + "r.setAttribute('data-testid','receive_message');"
+            + "r.innerHTML=\"<div data-testid='message_text_content'>361回复</div>\";"
+            + "document.body.appendChild(r)\"></button>"
+            + "</body></html>")
+        var ins = try await evalJSON(
+            web, doubao.insert(question: "361口令"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        var sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        var cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, true, "\(cf)")
+        let ex = try await evalJSON(web, doubao.extract)
+        let cands = ex["candidates"] as? [String] ?? []
+        XCTAssertTrue(cands.contains("361回复"), "\(ex)")
+        // Negative: old identical prompt row, click no-op.
+        web = try await loadedWebView(
+            "<html><body>"
+            + "<div><div data-testid='message_text_content'>361口令</div></div>"
+            + "<div data-testid='receive_message'>"
+            + "<div data-testid='message_text_content'>旧回复</div></div>"
+            + "<div class='ProseMirror' contenteditable='true'>361口令</div>"
+            + "<button aria-label='发送'></button>"
+            + "</body></html>")
+        ins = try await evalJSON(
+            web, doubao.insert(question: "361口令"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        sent = try await web.evaluateJavaScript(doubao.send)
+            as? String
+        XCTAssertEqual(sent, "clicked")
+        cf = try await evalJSON(web, doubao.confirm)
+        XCTAssertEqual(cf["sentEvidence"] as? Bool, false, "\(cf)")
+    }
+
+    /// 361: Gemini user row is a plain main line (no
+    /// user-query node at poll time). New prompt line
+    /// confirms (userMatch + users growth) and the
+    /// reply after it extracts; old line alone never
+    /// confirms.
+    @MainActor
+    func testGemini361MainPromptLineConfirm() async throws {
+        let gemini = SiteSeatScripts.scriptSet(providerId: "gemini")
+        func page(extra: String, onclick: String) -> String {
+            "<html><body><main>" + extra + "</main>"
+            + "<rich-textarea>"
+            + "<div class='ql-editor' contenteditable='true'>"
+            + "<p>NEW361Q</p></div></rich-textarea>"
+            + "<button aria-label='Send message' onclick=\""
+            + onclick + "\"></button>"
+            + "<script>"
+            + "const ce=document.querySelector('.ql-editor');"
+            + "ce.__quill={getText:()=>'NEW361Q\\n',"
+            + "setText:()=>{},getLength:()=>8,"
+            + "insertText:()=>{},deleteText:()=>{},"
+            + "setSelection:()=>{},focus:()=>{}};"
+            + "</script></body></html>"
+        }
+        var web = try await loadedWebView(page(
+            extra: "<div>OLD361</div>",
+            onclick: "var m=document.querySelector('main');"
+            + "var u=document.createElement('div');"
+            + "u.textContent='NEW361Q';m.appendChild(u);"
+            + "var r=document.createElement('div');"
+            + "r.textContent='REPLY361';m.appendChild(r)"))
+        var ins = try await evalJSON(
+            web, gemini.insert(question: "NEW361Q"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        _ = try await evalJSON(web, gemini.send)
+        var cf = try await evalJSON(
+            web, gemini.confirmFor(question: "NEW361Q", beforeUsers: 0))
+        XCTAssertEqual(cf["userMatch"] as? Bool, true, "\(cf)")
+        XCTAssertGreaterThan(
+            (cf["users"] as? NSNumber)?.intValue ?? 0, 0, "\(cf)")
+        let ex = try await evalJSON(web, gemini.extract)
+        let cands = ex["candidates"] as? [String] ?? []
+        XCTAssertTrue(
+            cands.contains { $0.contains("REPLY361") }, "\(ex)")
+        // Negative: old identical prompt line, click no-op.
+        web = try await loadedWebView(page(
+            extra: "<div>NEW361Q</div>", onclick: ""))
+        ins = try await evalJSON(
+            web, gemini.insert(question: "NEW361Q"))
+        XCTAssertEqual(ins["ok"] as? Bool, true, "\(ins)")
+        _ = try await evalJSON(web, gemini.send)
+        cf = try await evalJSON(
+            web, gemini.confirmFor(question: "NEW361Q", beforeUsers: 0))
+        XCTAssertEqual(cf["userMatch"] as? Bool, false, "\(cf)")
+    }
+
     /// 359: mic-only page (357 rAF-frozen shape, no
     /// send button in DOM) submits via editor Enter,
     /// escalates to host Enter with no evidence, and

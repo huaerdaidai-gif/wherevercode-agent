@@ -543,6 +543,321 @@ class WebSeatGemini359SubmitRhinoTest {
         assertEquals(9, out.getInt("latchStage"))
     }
 
+
+    // 361 transfer latch: insert arms a baseline,
+    // send fires once (button click, draft residual
+    // unless a mutation says otherwise), then the
+    // mutation + confirm/extract steps judge real
+    // transfer transitions. Composer is prefilled so
+    // insert takes the exact path in this stub.
+    private fun run361(
+        prompt: String,
+        defs: String,
+        mainChildren: String,
+        afterSend: List<Pair<String, String>>,
+    ): JSONObject {
+        val set = SiteSeatScripts.scriptSet("gemini")
+        val children = if (mainChildren.isEmpty()) {
+            "host"
+        } else {
+            "$mainChildren, host"
+        }
+        val body = geminiBody(
+            prompt,
+            """
+            $defs
+            var main = el('main', {}, [$children]);
+            var btn = el('button',
+              {'aria-label': 'Send message'}, []);
+            document.body = el('body', {}, [main, btn]);
+            function addChild(p, c) {
+              c.parentElement = p; p.children.push(c);
+            }
+            function removeChild(p, c) {
+              p.children = p.children.filter(
+                function (x) { return x !== c; });
+              c.parentElement = null;
+            }
+            var __moCb = null;
+            function MutationObserver(cb) { __moCb = cb; }
+            MutationObserver.prototype.observe =
+              function () {};
+            MutationObserver.prototype.disconnect =
+              function () {};
+            """.trimIndent(),
+        )
+        val steps = listOf(
+            "" to set.insert(prompt),
+            "" to set.send,
+        ) + afterSend
+        return runSteps(
+            body, steps,
+            "JSON.stringify({outs: __outs, " +
+                "clicks: btn.clicked || 0})",
+        )
+    }
+
+    private fun confirmStep(
+        prompt: String,
+        beforeUsers: Int,
+        mutation: String = "",
+    ): Pair<String, String> = mutation to
+        SiteSeatScripts.scriptSet("gemini")
+            .confirmFor(prompt, beforeUsers)
+
+    @Test
+    fun mainPromptLineNewConfirmsAndExtracts() {
+        // 360 shape: no user-query ever, prompt lands
+        // as a plain main line (whitespace-folded),
+        // reply as model-response; composer residual.
+        val out = run361(
+            "NEW361Q",
+            """
+            var oldLine = el('div', {}, ['OLD361']);
+            var promptLine = el('div', {}, ['NEW 361 Q']);
+            var reply = el('model-response', {},
+              ['REPLY361']);
+            """.trimIndent(),
+            "oldLine",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0,
+                    "addChild(main, promptLine);" +
+                        "addChild(main, reply);",
+                ),
+                "" to SiteSeatScripts
+                    .scriptSet("gemini").extract,
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(confirm.getBoolean("userMatch"))
+        assertEquals(1, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawMain"))
+        assertEquals(1, confirm.getInt("transferStrong"))
+        assertEquals(1, out.getInt("clicks"))
+        val extract = outs(out).getJSONObject(3)
+        assertTrue(
+            extract.getJSONArray("candidates").toString()
+                .contains("REPLY361"),
+        )
+    }
+
+    @Test
+    fun oldPromptLineAloneNeverConfirms() {
+        // Same prompt already in main at arm time and
+        // nothing transfers: no confirm, users stay 0.
+        val out = run361(
+            "NEW361Q",
+            "var promptLine = el('div', {}, ['NEW361Q']);",
+            "promptLine",
+            listOf(confirmStep("NEW361Q", 0)),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(!confirm.getBoolean("userMatch"))
+        assertEquals(0, confirm.getInt("users"))
+        assertEquals(0, confirm.getInt("sawMain"))
+    }
+
+    @Test
+    fun modelGrowthAloneNeverConfirms() {
+        // New model-response quoting the prompt, draft
+        // residual, prompt nowhere outside composer /
+        // model: model growth alone is not evidence.
+        val out = run361(
+            "NEW361Q",
+            """
+            var reply = el('model-response', {},
+              ['NEW361Q quoted']);
+            """.trimIndent(),
+            "",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0,
+                    "addChild(main, reply);",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(!confirm.getBoolean("userMatch"))
+        assertEquals(0, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawModel"))
+    }
+
+    @Test
+    fun composerEmptyAloneNeverConfirms() {
+        val out = run361(
+            "NEW361Q", "", "",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0, "ce.children = [];",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(!confirm.getBoolean("userMatch"))
+        assertEquals(0, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawEmpty"))
+    }
+
+    @Test
+    fun modelPlusEmptyWithoutPromptNeverConfirms() {
+        // Model growth + composer emptied but the
+        // prompt is positively nowhere outside the
+        // composer: old-reply shape, never confirm.
+        val out = run361(
+            "NEW361Q",
+            """
+            var reply = el('model-response', {},
+              ['REPLY361']);
+            """.trimIndent(),
+            "",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0,
+                    "addChild(main, reply);" +
+                        "ce.children = [];",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(!confirm.getBoolean("userMatch"))
+        assertEquals(0, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawModel"))
+        assertEquals(1, confirm.getInt("sawEmpty"))
+    }
+
+    @Test
+    fun modelPlusEmptyPlusOldPromptConfirms() {
+        // Prompt positively present in main (baseline
+        // line), new model-response, composer emptied
+        // after holding the draft: strong combo.
+        val out = run361(
+            "NEW361Q",
+            """
+            var promptLine = el('div', {}, ['NEW361Q']);
+            var reply = el('model-response', {},
+              ['REPLY361']);
+            """.trimIndent(),
+            "promptLine",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0,
+                    "addChild(main, reply);" +
+                        "ce.children = [];",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(confirm.getBoolean("userMatch"))
+        assertEquals(1, confirm.getInt("users"))
+        assertEquals(0, confirm.getInt("sawMain"))
+        assertEquals(1, confirm.getInt("sawModel"))
+        assertEquals(1, confirm.getInt("sawEmpty"))
+    }
+
+    @Test
+    fun transientDetachedPromptCapturedByObserver() {
+        // Prompt line added and removed before the
+        // observer callback runs (virtualised): the
+        // added-node record still latches it, and
+        // confirm passes with users=0 in current DOM.
+        val out = run361(
+            "NEW361Q",
+            "var promptLine = el('div', {}, ['NEW361Q']);",
+            "",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0,
+                    "addChild(main, promptLine);" +
+                        "removeChild(main, promptLine);" +
+                        "__moCb([{addedNodes: " +
+                        "[promptLine]}]);",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(confirm.getBoolean("userMatch"))
+        assertEquals(1, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawMain"))
+        assertEquals(
+            0,
+            confirm.getJSONObject("diag").getInt("users"),
+        )
+    }
+
+    @Test
+    fun virtualisedUserQueryIdentityConfirms() {
+        // Count stays 1 (old row recycled out, new row
+        // in): slice(beforeUsers) is empty, element
+        // identity against the arm baseline confirms
+        // and users maps to beforeUsers+1.
+        val out = run361(
+            "NEW361Q",
+            """
+            var oldUser = el('user-query', {},
+              ['NEW361Q']);
+            var newUser = el('user-query', {},
+              ['NEW361Q']);
+            """.trimIndent(),
+            "oldUser",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 1,
+                    "removeChild(main, oldUser);" +
+                        "addChild(main, newUser);",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(confirm.getBoolean("userMatch"))
+        assertEquals(2, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawUser"))
+    }
+
+    @Test
+    fun pathChangeAloneNeverConfirms() {
+        val out = run361(
+            "NEW361Q", "", "",
+            listOf(
+                confirmStep(
+                    "NEW361Q", 0,
+                    "location.pathname = '/app/new361';",
+                ),
+            ),
+        )
+        val confirm = outs(out).getJSONObject(2)
+        assertTrue(!confirm.getBoolean("userMatch"))
+        assertEquals(0, confirm.getInt("users"))
+        assertEquals(1, confirm.getInt("sawPath"))
+    }
+
+    @Test
+    fun transferStrongStopsEscalationNoDoubleSend() {
+        // After the click, the prompt line lands in
+        // main while the composer keeps its residual:
+        // the next send poll sees transfer evidence,
+        // returns clicked/stage 9, and never re-fires.
+        val send = SiteSeatScripts.scriptSet("gemini").send
+        val out = run361(
+            "NEW361Q",
+            "var promptLine = el('div', {}, ['NEW361Q']);",
+            "",
+            listOf(
+                "addChild(main, promptLine);" to send,
+                confirmStep("NEW361Q", 0),
+            ),
+        )
+        val second = outs(out).getJSONObject(2)
+        assertEquals("clicked", second.getString("r"))
+        assertEquals(9, second.getInt("submit_stage"))
+        assertEquals(1, second.getInt("submit_evidence"))
+        assertEquals(1, out.getInt("clicks"))
+        assertTrue(
+            outs(out).getJSONObject(3)
+                .getBoolean("userMatch"),
+        )
+    }
+
     private companion object {
         // Minimal DOM stub adapted from
         // WebSeatFourSeats346RhinoTest (selector
