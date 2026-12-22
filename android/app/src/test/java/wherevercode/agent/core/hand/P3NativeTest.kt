@@ -1084,6 +1084,14 @@ class P3NativeTest {
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
                 "Transfer-Encoding: chunked\r\n" +
                 "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", id))
+        // Duplicate identity key over chunked framing rejects too.
+        val dupBody = "{\"healthy\":true,\"instance_id\":\"other\"," +
+            "\"instance_id\":\"$id\"}"
+        assertFalse(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${dupBody.length.toString(16)}\r\n$dupBody\r\n" +
+                "0\r\n\r\n", id))
     }
 
     @Test
