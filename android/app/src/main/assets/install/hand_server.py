@@ -3092,13 +3092,8 @@ class HandServer:
                 if revoked_before_start:
                     self.task_meta[task_id]["control_stopped"] = True
                     self._kill_process(task_id)
-            if self.turn_reporter is not None and not revoked_before_start:
-                self.turn_reporter.on_state_transition(
-                    run_agent_id,
-                    "running",
-                    task_id=task_id,
-                    stage="executing",
-                )
+            # accepted/running are emitted once by the common _do_run
+            # path before dispatching here; do not re-emit running.
 
             next_seq = seq + 1
             turn_ok = False
@@ -5495,12 +5490,21 @@ class HandServer:
             if finished_sent:
                 return
             finished_sent = True
+            if self.turn_reporter is not None:
+                state = {"ok": "completed", "stopped": "cancelled"}.get(
+                    status, "failed")
+                self.turn_reporter.on_state_transition(
+                    run_agent_id, state, task_id=task_id,
+                    attempt_id=attempt_id or None, stage=status,
+                    message=detail)
             self.publish_event(client_id, "agent.run.finished",
                                {"task_id": task_id, "agent_id": run_agent_id,
                                 "status": status, "detail": detail})
 
         def _on_line(line: str) -> None:
             nonlocal next_seq
+            if self.turn_reporter is not None:
+                self.turn_reporter.on_agent_output_line(run_agent_id, line)
             message = line.rstrip("\n")[-1000:]
             # 先发 WS 事件再回密封 progress：密封连接断了 WS 侧也不丢行。
             self.publish_event(client_id, "agent.run.progress",
@@ -5509,6 +5513,14 @@ class HandServer:
             self._send(conn, session_key, envelope, "cross_device_progress",
                        {"message": message}, next_seq)
             next_seq += 1
+
+        if self.turn_reporter is not None:
+            self.turn_reporter.on_turn_accepted(
+                agent_id=run_agent_id, task_id=task_id,
+                attempt_id=attempt_id or None)
+            self.turn_reporter.on_state_transition(
+                run_agent_id, "running", task_id=task_id,
+                attempt_id=attempt_id or None, stage="executing")
 
         owned_proc = []
 
@@ -5919,6 +5931,9 @@ class HandServer:
             if confirmed and action in ("pause", "resume"):
                 meta = self.task_meta.setdefault(task_id, {})
                 meta["paused"] = action == "pause"
+                if self.turn_reporter is not None:
+                    self.turn_reporter.on_paused_changed(
+                        task_id, action == "pause", message=message)
                 if action == "pause":
                     meta["paused_attempt"] = self.process_attempts.get(task_id, "")
                 else:
