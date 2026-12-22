@@ -3529,6 +3529,14 @@ class Store:
             if parent is None or parent["kind"] != "work":
                 raise PlatformError("被审的父任务不存在或不是开发任务",
                                     404, "review_parent_not_found")
+            if parent["state"] != REVIEWING:
+                # Fail closed at dispatch too: a review child of a
+                # queued/claimed/approved/cancelled parent could only
+                # ever 409 at verdict time (review 2026-12-23 r2).
+                raise PlatformError(
+                    "被审的父任务不在审查中，不能派审查单"
+                    f"（state={parent['state']}）",
+                    409, "parent_not_reviewing")
             if assignee_id is not None and assignee_id in (
                     parent["assignee_id"], parent["claimed_by_id"]):
                 raise PlatformError(
@@ -5625,32 +5633,14 @@ class Store:
                     "正式派单领取的审查席位才能提交结论",
                     403, "review_not_authorized")
             self._require_review_binding(row)
-            # Stale-review guard (task 3a688455): a review is bound to
-            # the submission commit it was opened against. If the work
-            # task's recorded commit has moved since (evidence rebind),
-            # a verdict arriving now is late and must not take effect.
-            _work = self._row(row["parent_id"]) if row["parent_id"] else None
-            if _work is not None and _work["state"] == REVIEWING \
-                    and _work["commit_sha"] \
-                    and row["commit_sha"] != _work["commit_sha"]:
-                raise PlatformError(
-                    "本审查单绑定的提交已变更（审查单绑定 "
-                    f"{(row['commit_sha'] or '')[:12]}，任务当前 "
-                    f"{_work['commit_sha'][:12]}）：旧审查结论已失效，"
-                    "拒绝迟到结论", 409, "stale_review")
-            if _work is not None and _work["state"] != REVIEWING:
-                # A verdict that cannot land on the parent must say so
-                # instead of recording DONE on the child while the
-                # parent verdict/state silently stay stale
-                # (verdict-landing fix 2026-12-23).
-                self._event(task_id, agent_name, "verdict_refused",
-                            f"{agent_name} 提交审查结论被拒：父任务不在审查中"
-                            f"（state={_work['state']}），结论未落账",
-                            actor_id=agent_id)
-                self._commit()
-                raise PlatformError(
-                    "父任务不在审查中，审查结论无法落账（未记录）",
-                    409, "parent_not_reviewing")
+            # The stale-binding and parent-state checks run INSIDE the
+            # write transaction below (review 2026-12-23 r2): checking
+            # the parent here, before BEGIN IMMEDIATE, left a race in
+            # which the parent could leave REVIEWING between the check
+            # and the transaction, and the child still committed DONE
+            # with only a verdict_ignored event on the parent.
+            refusal_committed = False
+            wake_target = None
             self._begin_atomic()
             try:
                 row = self._row(task_id)
@@ -5663,6 +5653,31 @@ class Store:
                 if stored is not None:
                     self._end_atomic(ok=True)
                     return stored
+                # Re-read the parent inside the same write transaction
+                # and refuse BEFORE any child update, so a parent that
+                # left REVIEWING after the pre-checks can never strand
+                # a DONE child with an unlanded verdict.
+                work = self._row(row["parent_id"]) if row["parent_id"] else None
+                if work is not None and work["state"] == REVIEWING \
+                        and work["commit_sha"] \
+                        and row["commit_sha"] != work["commit_sha"]:
+                    raise PlatformError(
+                        "本审查单绑定的提交已变更（审查单绑定 "
+                        f"{(row['commit_sha'] or '')[:12]}，任务当前 "
+                        f"{work['commit_sha'][:12]}）：旧审查结论已失效，"
+                        "拒绝迟到结论", 409, "stale_review")
+                if work is not None and work["state"] != REVIEWING:
+                    # Only the refusal audit commits; the child stays
+                    # CLAIMED and no verdict event is written.
+                    self._event(task_id, agent_name, "verdict_refused",
+                                f"{agent_name} 提交审查结论被拒：父任务不在审查中"
+                                f"（state={work['state']}），结论未落账",
+                                actor_id=agent_id)
+                    refusal_committed = True
+                    self._end_atomic(ok=True)
+                    raise PlatformError(
+                        "父任务不在审查中，审查结论无法落账（未记录）",
+                        409, "parent_not_reviewing")
                 reviewed_at = _now()
                 self._update(task_id, expected_version=row["version"],
                              state=DONE, verdict=verdict, feedback=summary,
@@ -5681,8 +5696,13 @@ class Store:
                 if work is None:
                     pass
                 elif work["state"] != REVIEWING:
-                    self._event(work["task_id"], agent_name, "verdict_ignored", "任务已不在审查中，结论未生效",
-                                actor_id=agent_id, generation=row.get("bound_generation"))
+                    # Unreachable after the in-transaction parent check
+                    # above; if it ever fires, roll the whole verdict
+                    # back instead of committing a DONE child whose
+                    # verdict never landed on the parent.
+                    raise PlatformError(
+                        "父任务不在审查中，审查结论无法落账（未记录）",
+                        409, "parent_not_reviewing")
                 elif verdict == "approve":
                     self._update(work["task_id"], state=APPROVED, verdict=verdict, feedback=summary,
                                  reviewer_id=agent_id, reviewer_name=agent_name,
@@ -5711,9 +5731,14 @@ class Store:
                     # outbox rework row below is the delivery path.
                     self._event(work["task_id"], agent_name, "rework_requeued",
                                 f"verdict=changes_requested 已落账：清租约回 queued，"
-                                f"待原席位 {work['assignee_name']} 返工"
+                                f"待原席位 {work['claimed_by_name'] or work['assignee_name']} 返工"
                                 f"（第 {work['round'] + 1} 轮）",
                                 actor_id=agent_id, generation=row.get("bound_generation"))
+                    # Public-pool parents may have no assignee: the
+                    # rework wake must target the original claimer
+                    # saved in reserved_for_id, not assignee_id
+                    # (review 2026-12-23 r2).
+                    wake_target = reserved or work.get("assignee_id")
                     # Wake fix (75153627): a rework re-queues the work
                     # task, so the executor needs a rework wake. Record
                     # it in the SAME transaction as the re-queue (the
@@ -5745,7 +5770,8 @@ class Store:
                 self._record_attempt(task_id, "submit_result", attempt_id, result)
                 self._commit()
             except BaseException:
-                self._end_atomic(ok=False)
+                if not refusal_committed:
+                    self._end_atomic(ok=False)
                 raise
             self._end_atomic(ok=True)
             if self.wake_outbox is not None and wake_recorded:
@@ -5754,7 +5780,8 @@ class Store:
                 # already-committed verdict back.
                 try:
                     self.wake_outbox.deliver_pending(
-                        kind="rework", target=work["assignee_id"],
+                        kind="rework",
+                        target=wake_target or work["assignee_id"],
                         ref_id=work["task_id"], limit=1)
                 except Exception:
                     pass
