@@ -15613,11 +15613,11 @@ class ChannelHub:
 # these tools to Worker seats, and tools/call enforces the same list, so an
 # unlisted agent-scope tool is rejected as unknown (ChatGPT P1-1 r1).
 # 规格（Funk 2026-12-08 签批，P1-1 规格修订）：白名单 = 显示 + 调用的唯一
-# 事实来源；默认全量 69 项为最小可用基线，数量不作硬指标。
+# 事实来源；默认全量 73 项为最小可用基线，数量不作硬指标。
 # P2（E1 静态席位 Profile）：按工种分固定清单，席位经 agents.tool_profile
 # 指派；未指派（空）= worker_full，行为与 P1-1 基线完全一致。不做按任务
-# 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 24 项达成
-# 25 项以下；worker_review 为 28 项最小纯审查集（2026-12-13 阶段2由 60
+# 类型动态放行（MCP 客户端缓存 + 同席并发踩踏）。worker_core 25 项达成
+# 25 项上限；worker_review 为 28 项最小纯审查集（2026-12-13 阶段2由 60
 # 收敛：只留领单/进度/提交、只读 GitHub 核查、频道与席位运行时，删
 # memory/cancel_review/onboard/start_rework 等开发面工具，生产核查审查
 # 席近期零调用被删工具）；worker_code 含全部 GitHub 工具，进一步瘦身
@@ -15631,7 +15631,7 @@ _WORKER_CORE_TOOLS = (
     "memory_invalidate", "cancel_review",
     "agent_channel_list", "agent_channel_post", "agent_channel_messages",
     "rotate_my_token",
-    "project_status",
+    "project_status", "rebind_submission",
 )
 _WORKER_GITHUB_READ_TOOLS = (
     "github_check_pr", "github_read_file", "github_get_workflow_logs",
@@ -15661,7 +15661,7 @@ _WORKER_SEAT_TOOLS = (
     "agent_channel_seat_heartbeat", "agent_channel_seat_unregister",
     "agent_channel_seat_instances",
     "session_live_publish", "session_live_poll_inputs",
-    "session_live_ack_input",
+    "session_live_ack_input", "submit_device_turn_report",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
