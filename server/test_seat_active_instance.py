@@ -152,7 +152,7 @@ class TestSeatActiveInstance(ServerMixin, unittest.TestCase):
         self.assertIn("delete_pool_member", seen)
         self.assertNotIn("agent_channel_create", seen)
         self.assertNotIn("seat_set_active_instance", seen)
-        self.assertEqual(len(seen), 71)
+        self.assertEqual(len(seen), 73)
         _, body = self.client.rpc("tools/list", token=self.coord_tok)
         seen = {t["name"] for t in body["result"]["tools"]}
         self.assertIn("seat_get_active_instance", seen)
