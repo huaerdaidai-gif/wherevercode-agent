@@ -1,7 +1,7 @@
 // WhereverCode Agent — iOS tests
 //
 // 网关阶段 A 探针纯逻辑：默认关、fail-closed 决策、
-// CONNECT 解析、绝对 URI 改写、URLSession 代理配置。
+// CONNECT 解析、绝对 URI 改写、URLSession 代理配置、allowlist 负例。
 // 不起真代理、不发真请求；真机覆盖结论待 Funk 验（NOT_RUN）。
 // 返工轮新增 allowlist/私网解析/非法端口负例。
 

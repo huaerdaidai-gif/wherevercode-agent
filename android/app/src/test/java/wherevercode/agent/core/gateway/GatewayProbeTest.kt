@@ -1,7 +1,7 @@
 // WhereverCode Agent — Android tests
 //
 // 网关阶段 A 探针纯逻辑：默认关、fail-closed 决策、
-// CONNECT 解析、绝对 URI 改写、随机串 echo URL。
+// CONNECT 解析、绝对 URI 改写、随机串 echo URL、allowlist 负例。
 // 不起真代理、不发真请求；真机覆盖结论待 Funk 验（NOT_RUN）。
 
 package wherevercode.agent.core.gateway
