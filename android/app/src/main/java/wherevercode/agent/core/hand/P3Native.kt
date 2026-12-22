@@ -597,6 +597,9 @@ object P3Native {
      * field present must equal [instanceId] exactly: healthy=true
      * alone never proves ownership, because any local service can
      * answer that. `healthy` when present must be boolean true.
+     * Duplicate JSON object keys at any depth reject before
+     * parsing, so last-value-wins cannot smuggle a foreign id
+     * past the check behind a second, matching member.
      * Responses over the 8192-byte probe cap are rejected whole,
      * never judged on a truncated prefix.
      */
@@ -724,6 +727,7 @@ object P3Native {
         } catch (_: Exception) {
             return false
         }
+        if (!DuplicateKeyScanner(body).scan()) return false
         val obj = try {
             val tokener = org.json.JSONTokener(body.trim())
             val value = tokener.nextValue()
@@ -746,6 +750,176 @@ object P3Native {
             .filter { obj.has(it) }
         if (idFields.isEmpty()) return false
         return idFields.all { obj.opt(it) == instanceId }
+    }
+
+    /**
+     * Strict JSON shape scan run before org.json parsing: true
+     * only for exactly one well-formed JSON value whose objects
+     * carry no duplicate member name at any depth. Keys are
+     * compared after string unescaping, so an escaped spelling
+     * of instance_id still collides with the plain one. Without
+     * this, org.json last-value-wins semantics would let
+     * {"instance_id":"foreign","instance_id":"<ours>"} pass the
+     * identity check as our own instance.
+     */
+    private class DuplicateKeyScanner(private val text: String) {
+        private var pos = 0
+
+        fun scan(): Boolean {
+            if (!value(0)) return false
+            skipWhitespace()
+            return pos == text.length
+        }
+
+        private fun skipWhitespace() {
+            while (pos < text.length &&
+                text[pos] in " \t\n\r") pos++
+        }
+
+        private fun value(depth: Int): Boolean {
+            if (depth > 64) return false
+            skipWhitespace()
+            if (pos >= text.length) return false
+            return when (text[pos]) {
+                '{' -> objectValue(depth)
+                '[' -> arrayValue(depth)
+                '"' -> stringValue() != null
+                't' -> literal("true")
+                'f' -> literal("false")
+                'n' -> literal("null")
+                else -> numberValue()
+            }
+        }
+
+        private fun objectValue(depth: Int): Boolean {
+            pos++ // '{'
+            skipWhitespace()
+            if (pos < text.length && text[pos] == '}') {
+                pos++
+                return true
+            }
+            val keys = mutableSetOf<String>()
+            while (true) {
+                skipWhitespace()
+                val key = stringValue() ?: return false
+                if (!keys.add(key)) return false
+                skipWhitespace()
+                if (pos >= text.length || text[pos] != ':') {
+                    return false
+                }
+                pos++
+                if (!value(depth + 1)) return false
+                skipWhitespace()
+                if (pos >= text.length) return false
+                when (text[pos]) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return true
+                    }
+                    else -> return false
+                }
+            }
+        }
+
+        private fun arrayValue(depth: Int): Boolean {
+            pos++ // '['
+            skipWhitespace()
+            if (pos < text.length && text[pos] == ']') {
+                pos++
+                return true
+            }
+            while (true) {
+                if (!value(depth + 1)) return false
+                skipWhitespace()
+                if (pos >= text.length) return false
+                when (text[pos]) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return true
+                    }
+                    else -> return false
+                }
+            }
+        }
+
+        private fun stringValue(): String? {
+            if (pos >= text.length || text[pos] != '"') return null
+            pos++
+            val out = StringBuilder()
+            while (pos < text.length) {
+                val c = text[pos++]
+                when {
+                    c == '"' -> return out.toString()
+                    c == '\\' -> {
+                        if (pos >= text.length) return null
+                        when (val e = text[pos++]) {
+                            '"', '\\', '/' -> out.append(e)
+                            'b' -> out.append('\b')
+                            'f' -> out.append('\u000C')
+                            'n' -> out.append('\n')
+                            'r' -> out.append('\r')
+                            't' -> out.append('\t')
+                            'u' -> {
+                                if (pos + 4 > text.length) return null
+                                val hex = text.substring(pos, pos + 4)
+                                if (hex.any {
+                                        it !in '0'..'9' &&
+                                            it !in 'a'..'f' &&
+                                            it !in 'A'..'F' }) {
+                                    return null
+                                }
+                                out.append(hex.toInt(16).toChar())
+                                pos += 4
+                            }
+                            else -> return null
+                        }
+                    }
+                    c < ' ' -> return null
+                    else -> out.append(c)
+                }
+            }
+            return null
+        }
+
+        private fun literal(word: String): Boolean {
+            if (!text.startsWith(word, pos)) return false
+            pos += word.length
+            return true
+        }
+
+        private fun numberValue(): Boolean {
+            val start = pos
+            if (pos < text.length && text[pos] == '-') pos++
+            if (pos >= text.length) return false
+            if (text[pos] == '0') {
+                pos++
+            } else if (text[pos] in '1'..'9') {
+                while (pos < text.length &&
+                    text[pos] in '0'..'9') pos++
+            } else {
+                return false
+            }
+            if (pos < text.length && text[pos] == '.') {
+                pos++
+                if (pos >= text.length ||
+                    text[pos] !in '0'..'9') return false
+                while (pos < text.length &&
+                    text[pos] in '0'..'9') pos++
+            }
+            if (pos < text.length &&
+                (text[pos] == 'e' || text[pos] == 'E')) {
+                pos++
+                if (pos < text.length &&
+                    (text[pos] == '+' || text[pos] == '-')) pos++
+                if (pos >= text.length ||
+                    text[pos] !in '0'..'9') return false
+                while (pos < text.length &&
+                    text[pos] in '0'..'9') pos++
+            }
+            return pos > start
+        }
     }
 
     private fun indexOfBytes(
