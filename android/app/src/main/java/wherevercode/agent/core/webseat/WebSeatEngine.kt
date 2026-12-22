@@ -1345,6 +1345,7 @@ class WebSeatSession(
         val convBytes: Int = 0,
         val convHeaders: Int = 0,
         val streamGenerate: Int = 0,
+        val anchorCounts: Map<String, Int> = emptyMap(),
     )
 
     /** 354r N3: sorted-key JSON (policy, unit-tested). */
@@ -1397,6 +1398,9 @@ class WebSeatSession(
                 ?.optInt("convHeaders", 0) ?: 0,
             streamGenerate = obj.optJSONObject("net")
                 ?.optInt("streamGenerate", 0) ?: 0,
+            anchorCounts = obj.optJSONObject("anchors")?.let { a ->
+                listOf("turns","dataTurn","mainMd","srOnly","srAsst","srUser","mainKids","articles","msgRows","recvRows","sendRows","modelRows","userRows","bodyKids").associateWith { k -> a.optInt(k, -1) }
+            } ?: emptyMap(),
         )
     }
 
@@ -1924,7 +1928,7 @@ class WebSeatSession(
                                 "empty_streak" to emptyStreak,
                                 "stop_visible" to
                                     if (lastStopVisible) 1 else 0,
-                            ),
+                            ) + (snap?.anchorCounts ?: emptyMap()),
                             errorCode = "structure_changed",
                         )
                         throw WebSeatException(

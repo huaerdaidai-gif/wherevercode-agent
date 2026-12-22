@@ -197,15 +197,9 @@ object DoubaoSeatScripts {
             if (turn.querySelector(wcAsstMark)) return 'assistant'; const sr = turn.querySelector('.sr-only, .visually-hidden'); if (sr && /(assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i.test(sr.textContent || '')) return 'assistant';
           }
         } catch (e) {} return ''; };
-        const wcSrAsst = /(assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; if ((p.style && (p.style.display === 'none' || p.style.visibility === 'hidden' || p.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(p); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) continue; let t = (n.nodeValue || '').trim(); if (/^(AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length)}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seenEls = new Set();
-          /* 361: dedup by element, not by text. A new
-             reply repeating an old one verbatim is a
-             real candidate (the picker counts
-             duplicates); text dedup swallowed it in
-             both confirm blocks and extract. Nested
-             matches of one row still count once. */
-          const push = t => { t = (t || '').trim(); if (t) out.push(t); };
-          const grab = (sel, needAsst) => { try { const els = Array.from(document.querySelectorAll(sel)); els.forEach(el => { if (seenEls.has(el)) return; if (els.some(o => o !== el && o.contains && o.contains(el))) return; seenEls.add(el); const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
+        const wcSrAsst = /(assistant|\bAI\b|助手|模型).{0,24}(说|said|says|antwortet|répond|dice|diz|言|답)/i; const wcSrUser = /^\s*(You|你|您|あなた|Du|Vous|Tú|Tu)[^\n]{0,12}(said|说|says|sagte|dit|dijiste|disse|言|말)/i; const wcSrAnchors = () => Array.from(document.querySelectorAll('.sr-only, .visually-hidden')).map(el => { const t = (el.textContent || '').trim(); if (!t || t.length > 60) return null; const r = wcSrAsst.test(t) ? 'assistant' : wcSrUser.test(t) ? 'user' : ''; return r ? {el: el, role: r, text: ''} : null; }).filter(Boolean); const wcSrSegments = () => { const anchors = wcSrAnchors(); if (!anchors.length) return []; const mainEl = document.querySelector('main'); const root = (mainEl && anchors.every(x => mainEl.contains(x.el))) ? mainEl : document.body; const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT); let cur = null, n; while (n = w.nextNode()) { let p = n.parentElement; if (!p) continue; let a = anchors.find(x => x.el === p || x.el.contains(p)); if (a) { cur = a; continue; } if (!cur) continue; if (p.closest('form, nav, aside, header, footer, button, [role="button"], [role="toolbar"], [contenteditable], textarea, script, style, [hidden], [aria-hidden="true"], .sr-only, .visually-hidden')) continue; if ((p.style && (p.style.display === 'none' || p.style.visibility === 'hidden' || p.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(p); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse'); } catch (err) { return false; } })())) continue; let t = (n.nodeValue || '').trim(); if (/^(AI).*(犯错|出错|make mistakes|can make mistakes)/i.test(t)) continue; if (t) cur.text += (cur.text ? '\n' : '') + t; } return anchors; }; let wcLevel = 'none'; const wcAnchors = () => { const q = sel => { try { return document.querySelectorAll(sel).length; } catch (e) { return -1; } }; const segs = wcSrSegments(); return {turns: q('[data-testid^="conversation-turn"]'), dataTurn: q('[data-turn]'), mainMd: q('main .markdown'), srOnly: q('.sr-only, .visually-hidden'), srAsst: segs.filter(x => x.role === 'assistant').length, srUser: segs.filter(x => x.role === 'user').length, segLens: segs.map(x => x.text.length), mainKids: (()=>{try{return document.querySelector('main')?document.querySelector('main').children.length:-1}catch(e){return -2}})(), articles: q('article'), msgRows: q('[class*=message],[data-testid*=message]'), recvRows: q('[data-testid=receive_message]'), sendRows: q('[data-testid=send_message]'), modelRows: q('model-response,[class*=model-response]'), userRows: q('user-query,[class*=user-query]'), bodyKids: document.body?document.body.children.length:-1}; }; const wcCands = () => { wcLevel = 'none'; const out = []; const seen = new Set();
+          const push = t => { t = (t || '').trim(); if (t && !seen.has(t)) { seen.add(t); out.push(t); } };
+          const grab = (sel, needAsst) => { try { document.querySelectorAll(sel).forEach(el => { const r = wcRole(el); if (r === 'user') return; if (needAsst && r !== 'assistant') return; push(wcRowText(el)); }); } catch (e) {} };
           if (wcRowsSel) { grab(wcRowsSel, true); if (out.length) { wcLevel = 'rows'; return out; } }
           grab(wcRepliesSel, !!wcRowsSel);
           if (out.length) { wcLevel = 'replies'; return out; }
@@ -215,7 +209,6 @@ object DoubaoSeatScripts {
             try { document.querySelectorAll(sel).forEach(turn => {
               if (wcRole(turn) !== 'assistant') return;
               if (sel.indexOf('conversation-turn') >= 0 && !turn.querySelector('.markdown')) return;
-              if (seenEls.has(turn)) return; seenEls.add(turn);
               push(wcRowText(turn));
             }); } catch (e) {}
             if (out.length) { wcLevel = 'turn'; return out; }
@@ -258,67 +251,30 @@ object DoubaoSeatScripts {
         val netProbe = netProbeOverride ?: false
         val pre = prelude(spec, netProbe)
 
-        // 359 confirm latch + 361 real-transition
-        // evidence (mirror iOS). 360 device: provider
-        // truly sent and replied, yet CONFIRM 12x500ms
-        // stayed confirm_unproven (users=0,
-        // generating=0) bright-screen too. Why the
-        // 359 latch missed it: users has no Doubao
-        // selector (always 0), the stop selector did
-        // not match, row/block counts are defeated by
-        // a virtualised list (new row mounts, old row
-        // unmounts, count flat) and by text dedup
-        // (identical reply swallowed), composer-empty
-        // reads false when the cleared editor carries
-        // placeholder text that matches no attribute,
-        // and markClicked reset the baseline at click
-        // time, swallowing any transition that had
-        // already landed. 361: TYPE exact arms the
-        // baseline once (folded prompt, path, receive
-        // row identities/texts/length, prompt-row
-        // identities, rows/blocks/users/stop) and
-        // installs the MutationObserver immediately
-        // (attributes too); SEND only marks clicked
-        // (plus a click-time snapshot for the
-        // transient generating / reply-growth guards)
-        // and never resets the arm baseline. CONFIRM
-        // accepts, only after typed+clicked, any one
-        // real transition: new receive row (count or
-        // new element with new text), new user turn,
-        // prompt text appearing in a user row outside
-        // the composer/receive rows (identity or
-        // count vs baseline, so an old identical
-        // prompt never confirms), path change, reply
-        // text replaced/grown (a pure extension of
-        // the pre-click last reply is old streaming,
-        // not evidence), generating newly present,
-        // or the prompt gone from every composer
-        // (placeholder-proof clear). Never a stale
-        // draft, an old row, or an originally-empty
-        // composer. No arm (raw confirm probe) keeps
-        // the pre-359 normalized-empty reading. The
-        // folded prompt lives only on window until
-        // evidence latches, then is cleared; it is
-        // never returned in confirm output.
+        // 359 confirm latch (mirror iOS): TYPE exact
+        // arms a baseline (rows/blocks/users/stop) on
+        // window; SEND marks clicked and installs a
+        // MutationObserver latch; CONFIRM accepts only
+        // transition evidence after the click (composer
+        // cleared / generating newly present / new
+        // receive row / latched transition), never a
+        // stale draft, an old assistant row, or an
+        // originally-empty composer. Screen-off DOM
+        // lag (355/357 confirm_unproven, users=0 while
+        // the bright page already held the reply) means
+        // any one transition may be the only signal
+        // inside the shared 12-poll window; the latch
+        // also survives composer element replacement
+        // between polls. No arm (raw confirm probe)
+        // keeps the pre-359 normalized-empty reading.
         val armJs = """
-        const wcDbFold = t => wcNorm(t || '').replace(/\s+/g, '');
-        const wcDbComposerSel = ${jsList(spec.composer)}.join(',');
         const wcDbStopNow = () => ${jsList(spec.stop)}.some(sel => Array.from(document.querySelectorAll(sel)).some(wcStopAny));
         const wcDbRowsNow = () => { try { return wcRowsSel ? document.querySelectorAll(wcRowsSel).length : 0; } catch (e) { return 0; } };
-        const wcDbLast = arr => arr.length > 80 ? arr.slice(arr.length - 80) : arr;
-        const wcDbRecvEls = () => { try { return wcDbLast(Array.from(document.querySelectorAll(wcRowsSel))); } catch (e) { return []; } };
-        const wcDbRecvText = row => wcDbFold(wcRowText(row));
-        const wcDbRecvSnap = () => { const rows = wcDbRecvEls(); let total = 0; const texts = rows.map(r => { const t = wcDbRecvText(r); total += t.length; return t; }); return {rows: rows, texts: texts, total: total, lastText: texts.length ? texts[texts.length - 1] : ''}; };
         const wcDbEmptyNow = () => { const ce = wcComposer() || wcAnyComposer(); if (!ce) return false; const strip = t => (t || '').replace(/[\u200b\u200c\u200d\ufeff\u00a0]/g, '').trim(); const cur = strip(wcText(ce)); if (!cur) return true; const ph = strip(ce.getAttribute('data-placeholder') || ce.getAttribute('aria-placeholder') || ce.getAttribute('placeholder') || ''); return !!ph && cur === ph; };
-        const wcDbPromptMatch = (t, qFold) => { if (!t || !qFold) return false; if (t === qFold) return true; if (qFold.length >= 4 && t.indexOf(qFold) >= 0) return true; if (t.length >= 20) { const p = t.replace(/…+$/, '').replace(/\.\.\.$/, ''); if (p.length >= 20 && qFold.indexOf(p) === 0) return true; } return false; };
-        const wcDbPromptEls = qFold => { if (!qFold) return []; const out = []; const seen = new Set(); const consider = el => { if (!el || seen.has(el)) return; seen.add(el); try { if (el.closest && wcRowsSel && el.closest(wcRowsSel)) return; if (el.closest && el.closest(wcDbComposerSel)) return; } catch (e) {} if (wcDbPromptMatch(wcDbFold(el.textContent || el.innerText || ''), qFold)) out.push(el); }; try { wcDbLast(Array.from(document.querySelectorAll('[data-testid="message_text_content"]'))).forEach(consider); } catch (e) {} try { wcDbLast(Array.from(document.querySelectorAll('[data-turn="user"], [data-role="user"]'))).forEach(consider); } catch (e) {} return out; };
-        const wcDbPromptInComposer = qFold => { if (!qFold) return false; try { const els = document.querySelectorAll(wcDbComposerSel); for (var i = 0; i < els.length; i++) { const t = wcDbFold(wcText(els[i])); if (t === qFold || (qFold.length >= 8 && t.indexOf(qFold) >= 0)) return true; } } catch (e) {} return false; };
         const wcDbArm = () => { try { return window.__wcDbArm || null; } catch (e) { return null; } };
-        const wcDbEvidenceNow = () => { const a = wcDbArm(); if (!a || !a.typed || !a.clicked) return ''; if (a.latch) return a.latch; try { const qFold = a.qFold || ''; if (wcDbRowsNow() > (a.rows0 || 0)) return 'row-added'; if (wcUsers() > (a.users0 || 0)) return 'user-added'; if (qFold) { const prompts = wcDbPromptEls(qFold); const base = a.promptEls0 || []; if (prompts.length > (a.promptCount0 || 0) || prompts.some(el => base.indexOf(el) < 0)) return 'prompt-row'; } if (a.path0 && location.pathname && location.pathname !== a.path0) return 'path-changed'; const recv = wcDbRecvSnap(); const baseRecv = a.recvEls0 || []; const baseTexts = a.recvTexts0 || []; if (recv.rows.some((r, i) => baseRecv.indexOf(r) < 0 && !!recv.texts[i] && baseTexts.indexOf(recv.texts[i]) < 0)) return 'row-added'; if (wcCands().length > (a.blocks0 || 0)) return 'block-added'; const preLen = a.preRecvLen !== undefined ? a.preRecvLen : (a.recvLen0 || 0); const preLast = a.preLastRecvText !== undefined ? a.preLastRecvText : (a.lastRecvText0 || ''); if (recv.lastText && recv.lastText !== preLast && !(preLast && recv.lastText.indexOf(preLast) === 0) && (recv.total > preLen || recv.lastText.length !== preLast.length)) return 'reply-growth'; const preStop = a.preStop !== undefined ? a.preStop : a.stop0; if (!preStop && wcDbStopNow()) return 'generating'; if (qFold && !wcDbPromptInComposer(qFold)) return 'composer-cleared'; if (wcDbEmptyNow()) return 'composer-cleared'; } catch (e) {} return ''; };
-        const wcDbLatchCheck = () => { const a = wcDbArm(); if (!a || !a.typed || !a.clicked || a.latch) return; const now = Date.now(); if (a.lastCheck && now - a.lastCheck < 250) return; a.lastCheck = now; try { const k = wcDbEvidenceNow(); if (k) { a.latch = k; if (a.obs) { try { a.obs.disconnect(); } catch (e) {} a.obs = null; } } } catch (e) {} };
-        const wcDbObserve = () => { const a = wcDbArm(); if (!a || a.obs) return; try { if (typeof MutationObserver === 'undefined' || !document.body) return; const obs = new MutationObserver(() => wcDbLatchCheck()); obs.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true}); a.obs = obs; } catch (e) {} };
-        const wcDbArmNow = qFold => { const old = wcDbArm(); if (old && old.obs) { try { old.obs.disconnect(); } catch (e) {} } const recv = wcDbRecvSnap(); const prompts = wcDbPromptEls(qFold); const stop0 = wcDbStopNow() ? 1 : 0; const a = {typed: 1, qFold: qFold, qLen: qFold.length, path0: location.pathname || '', rows0: wcDbRowsNow(), recvEls0: recv.rows, recvTexts0: recv.texts, recvLen0: recv.total, lastRecvText0: recv.lastText, promptEls0: prompts, promptCount0: prompts.length, blocks0: wcCands().length, users0: wcUsers(), stop0: stop0, clicked: 0, latch: '', obs: null, at: Date.now(), lastCheck: 0, preRecvLen: recv.total, preLastRecvText: recv.lastText, preStop: stop0}; window.__wcDbArm = a; wcDbObserve(); return a; };
-        const wcDbMarkClicked = () => { const a = wcDbArm(); if (!a || !a.typed) return; if (!a.clicked) { try { const recv = wcDbRecvSnap(); a.preRecvLen = recv.total; a.preLastRecvText = recv.lastText; a.preStop = wcDbStopNow() ? 1 : 0; } catch (e) {} } a.clicked = 1; wcDbObserve(); };
+        const wcDbLatchCheck = () => { const a = wcDbArm(); if (!a || !a.typed || !a.clicked || a.latch) return; try { if (wcDbRowsNow() > a.rows0) a.latch = 'row-added'; else if (wcUsers() > (a.users0 || 0)) a.latch = 'user-added'; else if (wcCands().length > (a.blocks0 || 0)) a.latch = 'block-added'; else if (!a.stop0 && wcDbStopNow()) a.latch = 'generating'; else if (wcDbEmptyNow()) a.latch = 'composer-cleared'; if (a.latch && a.obs) { try { a.obs.disconnect(); } catch (e) {} a.obs = null; } } catch (e) {} };
+        const wcDbObserve = () => { const a = wcDbArm(); if (!a || a.obs) return; try { if (typeof MutationObserver === 'undefined' || !document.body) return; const obs = new MutationObserver(() => wcDbLatchCheck()); obs.observe(document.body, {childList: true, subtree: true, characterData: true}); a.obs = obs; } catch (e) {} };
+        const wcDbMarkClicked = () => { const a = wcDbArm(); if (!a || !a.typed) return; try { if (!a.clicked) { a.rows0 = wcDbRowsNow(); a.blocks0 = wcCands().length; a.users0 = wcUsers(); a.stop0 = wcDbStopNow() ? 1 : 0; } } catch (e) {} a.clicked = 1; wcDbObserve(); };
         """.trimIndent().replace("\n", " ")
         val probe = "(() => { $pre const ce = wcAnyComposer(); const sendPresent = ${jsList(spec.send)}.some(sel => !!document.querySelector(sel)); return JSON.stringify({href: location.href, path: location.pathname, composer: !!ce, visComposer: wcVis(ce), sendPresent: sendPresent, msgs: wcCands().length, msgsKnown: ${spec.countReliable}, tok: window.__wcNavTok || '', iw: window.innerWidth, ih: window.innerHeight}); })()"
         val focus = "(() => { $pre const ce = wcComposer(); if (!ce) return JSON.stringify({ok: false, err: 'no-composer'}); ce.focus(); return JSON.stringify({ok: document.activeElement === ce || ce.contains(document.activeElement)}); })()"
@@ -353,7 +309,7 @@ object DoubaoSeatScripts {
                 ce.innerHTML = esc;
                 ce.dispatchEvent(new InputEvent('input', {inputType: 'insertText', data: q, bubbles: true})); }
             }
-            try { if (exact() && wcFoldWs(q).length > 0) wcDbArmNow(wcDbFold(q)); } catch (e) {}
+            try { if (exact() && wcFoldWs(q).length > 0) { const wcDbOld = wcDbArm(); if (wcDbOld && wcDbOld.obs) { try { wcDbOld.obs.disconnect(); } catch (e) {} } window.__wcDbArm = {typed: 1, qLen: wcFoldWs(q).length, rows0: wcDbRowsNow(), blocks0: wcCands().length, users0: wcUsers(), stop0: wcDbStopNow() ? 1 : 0, clicked: 0, latch: '', obs: null, at: Date.now()}; } } catch (e) {}
             $editorStateJs
             const btn = wcSendBtn();
             const sendReady = !!btn && !btn.disabled && btn.getAttribute('aria-disabled') !== 'true';
@@ -384,12 +340,11 @@ object DoubaoSeatScripts {
         } else {
             ""
         }
-        // 359/361: confirm reads the arm latch.
-        // Evidence kinds map onto the shared
-        // confirmOk fields only when the composer
-        // still reads non-empty (stale draft): a new
-        // receive row / reply growth counts as the
-        // new block; prompt-row / path-changed /
+        // 359: confirm reads the arm latch. Evidence
+        // kinds map onto the shared confirmOk fields
+        // only when the composer still reads non-empty
+        // (stale draft): a new receive row counts as
+        // the new block whose text lags; newly-present
         // generating / a latched clear counts as the
         // accepted user message whose row lags
         // (users=0 on device). composerEmpty itself
@@ -405,19 +360,22 @@ object DoubaoSeatScripts {
                 "const wcDbBlocks = wcCands().length; " +
                 "const wcDbUsers = wcUsers(); " +
                 "let wcDbKind = ''; " +
-                "if (wcDbFresh && wcDbA.typed && wcDbA.clicked) wcDbKind = wcDbEvidenceNow(); " +
+                "if (wcDbFresh && wcDbA.typed && wcDbA.clicked) { " +
+                "if (wcDbA.latch) wcDbKind = wcDbA.latch; " +
+                "else if (wcDbRows > wcDbA.rows0) wcDbKind = 'row-added'; " +
+                "else if (wcDbUsers > (wcDbA.users0 || 0)) wcDbKind = 'user-added'; " +
+                "else if (wcDbBlocks > (wcDbA.blocks0 || 0)) wcDbKind = 'block-added'; " +
+                "else if (!wcDbA.stop0 && wcGeneratingNow) wcDbKind = 'generating'; " +
+                "else if (wcEmptyNorm) wcDbKind = 'composer-cleared'; } " +
                 "const wcDbEvidence = !!wcDbKind; " +
-                "const wcDbPromptRows = wcDbFresh && wcDbA.qFold ? wcDbPromptEls(wcDbA.qFold).length : -1; " +
-                "const wcDbRecvLen = wcDbFresh ? wcDbRecvSnap().total : -1; " +
-                "if (wcDbEvidence && wcDbA) { wcDbA.latch = wcDbKind; wcDbA.qFold = ''; if (wcDbA.obs) { try { wcDbA.obs.disconnect(); } catch (e) {} wcDbA.obs = null; } } " +
                 "const wcDbComposerEmpty = wcEmptyNorm && !(wcDbFresh && (!wcDbA.typed || !wcDbA.clicked)); " +
                 "let wcDbBlocksOut = wcDbBlocks; " +
                 "let wcDbUsersOut = wcDbUsers; " +
                 "if (wcDbEvidence && !wcDbComposerEmpty) { " +
-                "if (wcDbKind === 'row-added' || wcDbKind === 'reply-growth') wcDbBlocksOut = Math.max(wcDbBlocks, (wcDbA.blocks0 || 0) + 1); " +
-                "else wcDbUsersOut = Math.max(wcDbUsers, (wcDbA.users0 || 0) + 1); } "
+                "if (wcDbKind === 'row-added') wcDbBlocksOut = Math.max(wcDbBlocks, wcDbA.blocks0 + 1); " +
+                "else wcDbUsersOut = Math.max(wcDbUsers, wcDbA.users0 + 1); } "
         val confirm =
-            "(() => { $pre $armJs const ce = $confirmCe; $doubaoConfirmJs $confirmEvidenceJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcDbBlocksOut, users: wcDbUsersOut, rows: wcRows(), composerPresent: !!ce, composerEmpty: wcDbComposerEmpty, diag: wcDiag()}, wcDoubaoConfirm, {composerEmpty: wcDbComposerEmpty, sentEvidence: wcDbEvidence, evidenceKind: wcDbKind, armClicked: wcDbFresh && wcDbA.clicked ? 1 : 0, rowsBefore: wcDbFresh ? wcDbA.rows0 : -1, rowsNow: wcDbRows, blocksBefore: wcDbFresh ? wcDbA.blocks0 : -1, generatingBefore: wcDbFresh ? wcDbA.stop0 : -1, promptRows: wcDbPromptRows, promptRowsBefore: wcDbFresh ? (wcDbA.promptCount0 || 0) : -1, recvLen: wcDbRecvLen, recvLenBefore: wcDbFresh ? (wcDbA.recvLen0 || 0) : -1, pathBefore: wcDbFresh ? (wcDbA.path0 || '') : ''})); })()"
+            "(() => { $pre $armJs const ce = $confirmCe; $doubaoConfirmJs $confirmEvidenceJs return JSON.stringify(Object.assign({path: location.pathname, blocks: wcDbBlocksOut, users: wcDbUsersOut, rows: wcRows(), composerPresent: !!ce, composerEmpty: wcDbComposerEmpty, diag: wcDiag()}, wcDoubaoConfirm, {composerEmpty: wcDbComposerEmpty, sentEvidence: wcDbEvidence, evidenceKind: wcDbKind, armClicked: wcDbFresh && wcDbA.clicked ? 1 : 0, rowsBefore: wcDbFresh ? wcDbA.rows0 : -1, rowsNow: wcDbRows, blocksBefore: wcDbFresh ? wcDbA.blocks0 : -1, generatingBefore: wcDbFresh ? wcDbA.stop0 : -1})); })()"
         val extractNetJs = if (netProbe) {
             "net: wcNetDiag(), sample: wcSample(wcCs), "
         } else {
