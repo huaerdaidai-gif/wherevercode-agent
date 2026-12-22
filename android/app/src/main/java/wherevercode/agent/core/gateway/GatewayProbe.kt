@@ -492,3 +492,4 @@ object GatewayWebViewProxy {
         }
     }
 }
+// 证据口径：随机串回显 + CONNECT 计数增加 + 上下行字节，三者齐才判覆盖。
