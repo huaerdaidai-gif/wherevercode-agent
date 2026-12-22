@@ -1,13 +1,13 @@
-# iOS — WhereverCode Agent CI (speed phase 4: DerivedData incremental cache + file/dir mtime restore + actool/simctl deconfliction + UnitTests-only scheme + 28 pure-logic SPM tests)
+# iOS — WhereverCode Agent CI (speed phase 4: DerivedData incremental cache + file/dir mtime restore + actool/simctl deconfliction + UnitTests-only scheme + 35 pure-logic SPM tests)
 #
 # Line 1 (Daily Gate — push/PR):
 #   - Always triggers without top-level `paths:` so required checks never stall pending.
 #   - `changes`: detects iOS-relevant diffs on ubuntu-latest.
 #   - `contract-checks`: runs Python 70-screen & E2E wiring verification on ubuntu-latest (no macOS minutes).
-#   - `spm-tests`: runs 28 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
+#   - `spm-tests`: runs 35 pure-logic Swift test files via `swift test` on macOS without booting a simulator.
 #   - `gate-run`: DerivedData incremental cache (with sha256 file+dir mtime restore), UnitTests-only scheme (skips UITests),
 #     slimmed Xcode build-for-testing (dwarf, no index store, no asset symbols/loc strings/app intents metadata)
-#     with strict actool-safe background simulator boot, then runs only the 9 UIKit/Keychain/AppState test files (18 suites).
+#     with strict actool-safe background simulator boot, then runs only the 20 UIKit/Keychain/AppState test files.
 #   - `gate` ("iOS Gate (Build & Unit Tests)"): summary job for branch protection.
 #   - Target runtime: 4-6 min (20-min hard cap preserved; macOS runner queue excluded; phase-4 verified).
 #
@@ -23,6 +23,8 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "17 18 * * *" # simulator-capture nightly (UTC); other jobs skip schedule
 
 concurrency:
   group: ios-${{ github.ref }}
@@ -31,7 +33,7 @@ concurrency:
 jobs:
   changes:
     name: Detect iOS Changes
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    if: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -388,7 +390,7 @@ jobs:
           build_rc=${PIPESTATUS[0]}
           set -e
           build_elapsed=$(( $(date +%s) - t_build ))
-          echo "::notice::xcodebuild build-for-testing finished (rc=$build_rc, jobs=$NCPU) in ${build_elapsed}s"
+          echo "::notice::DerivedData cache hit=${{ steps.derived-cache.outputs.cache-hit }} assets_cached=$ASSETS_CACHED build-for-testing finished (rc=$build_rc, jobs=$NCPU) in ${build_elapsed}s"
           python3 - << 'PYEOF'
           import re
           text = open("/tmp/xcode-build.log", errors="replace").read()
@@ -498,7 +500,7 @@ jobs:
           echo "Using simulator $UDID"
 
       - name: Join pre-booted simulator & run simulator-only unit tests
-        timeout-minutes: 25
+        timeout-minutes: 15 # < gate-run job 20m hard cap; 420s total cap + boot/reset headroom
         run: |
           set -euo pipefail
           UDID='${{ steps.build.outputs.udid }}'
@@ -584,11 +586,11 @@ jobs:
           fi
           echo "::notice::Simulator ready in $(( $(date +%s) - t_boot ))s"
           xcrun simctl list devices available | grep "$UDID" || true
-          # Only run the 9 simulator-dependent test files (18 XCTestCase classes);
-          # the other 28 pure-logic test files run in parallel via `swift test` in `spm-tests`.
+          # Only run the 20 simulator-dependent test files;
+          # the other 35 pure-logic test files run in parallel via `swift test` in `spm-tests`.
           run_unit_tests() {
             rm -rf .build/TestResults.xcresult
-            run_with_idle_cap 180 240 xcodebuild test-without-building \
+            run_with_idle_cap 180 420 xcodebuild test-without-building \
               -project ios/WhereverCodeAgent.xcodeproj \
               -scheme WhereverCodeAgentUnitTests \
               -configuration Debug \
@@ -707,7 +709,7 @@ jobs:
   gate:
     name: iOS Gate (Build & Unit Tests)
     needs: [changes, contract-checks, spm-tests, gate-run]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -734,8 +736,8 @@ jobs:
           echo "iOS Gate passed (contract-checks + spm-tests + xcode simulator tests)."
 
   package-ipa:
-    name: iOS Package Unsigned IPA
-    needs: [gate]
+    name: iOS Package Unsigned IPA (build)
+    needs: [changes] # B1: build in parallel with gate; upload-ipa waits for gate
     # 354 B1: never package/upload an IPA from an unmerged
     # branch, workflow_dispatch included; main/tags only.
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
@@ -827,6 +829,24 @@ jobs:
           print('VERSION GATE PASSED')
           PYEOF
 
+      - name: Stash unsigned IPA for gated upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: internal-unsigned-ipa-${{ github.sha }}
+          path: WhereverCodeAgent-unsigned.ipa
+          retention-days: 1
+          if-no-files-found: error
+
+  upload-ipa:
+    name: iOS Upload Unsigned IPA (after gate)
+    needs: [gate, package-ipa]
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: internal-unsigned-ipa-${{ github.sha }}
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -838,7 +858,7 @@ jobs:
   simulator-capture:
     name: iOS Simulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
-    if: ${{ (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))) || github.event_name == 'workflow_dispatch' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }} # B2: no longer on main/tag push
     runs-on: macos-15
     timeout-minutes: 20
     steps:

@@ -59,7 +59,14 @@ jobs:
         run: |
           set -euo pipefail
           python -m pip install --only-binary=:all: 'cryptography>=41,<47' 'coverage>=7,<8'
-          python -m coverage run --include='server/hand_server.py,scripts/check_coverage.py' -m unittest server.test_hand_server server.test_hand_server_copies server.test_hand_device_control server.test_hand_nat server.test_coverage_gate server.test_acp_client server.test_relay_tcp server.test_hand_relay_autoconfig -v
+          # C1: discover every server test module (root + wake + awm/tests + scripts),
+          # not just the old 8-module list. Coverage include widened to server/*.py;
+          # the >=50 gate still evaluates hand_server.py + check_coverage.py via
+          # --include below so widening discovery cannot silently tank the gate.
+          python -m coverage run --include='server/*.py,scripts/check_coverage.py' -m unittest discover -s server -p 'test_*.py' -t . -v
+          python -m unittest discover -s server/wake -p 'test_*.py' -v
+          python -m unittest discover -s server/awm/tests -p 'test_*.py' -v
+          python -m unittest discover -s server/scripts -p 'test_*.py' -v
           python3 scripts/package_hand.py --check
           python -m coverage report -m --include='server/hand_server.py,scripts/check_coverage.py'
           python -m coverage json --include='server/hand_server.py,scripts/check_coverage.py' -o server-coverage.json

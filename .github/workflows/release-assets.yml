@@ -12,14 +12,15 @@ jobs:
   upload:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: {run-id: "${{ inputs.android_run }}", pattern: "wherevercode-agent-maintainer-candidate-*", path: android, github-token: "${{ secrets.GITHUB_TOKEN }}"}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with: {run-id: "${{ inputs.ios_run }}", name: WhereverCodeAgent-unsigned-ipa, path: ios, github-token: "${{ secrets.GITHUB_TOKEN }}"}
       - run: |
           set -euo pipefail
-          APK=$(find android -name '*.apk' | head -1); cp "$APK" WhereverCodeAgent-334.apk
-          IPA=$(find ios -name '*.ipa' | head -1); cp "$IPA" WhereverCodeAgent-334-unsigned.ipa
-          sha256sum WhereverCodeAgent-334.apk WhereverCodeAgent-334-unsigned.ipa
-          gh release upload "${{ inputs.tag }}" WhereverCodeAgent-334.apk WhereverCodeAgent-334-unsigned.ipa --clobber --repo "$GITHUB_REPOSITORY"
+          VER="${{ inputs.tag }}"; VER="${VER#v}"
+          APK=$(find android -name '*.apk' | head -1); cp "$APK" "WhereverCodeAgent-${VER}.apk"
+          IPA=$(find ios -name '*.ipa' | head -1); cp "$IPA" "WhereverCodeAgent-${VER}-unsigned.ipa"
+          sha256sum "WhereverCodeAgent-${VER}.apk" "WhereverCodeAgent-${VER}-unsigned.ipa"
+          gh release upload "${{ inputs.tag }}" "WhereverCodeAgent-${VER}.apk" "WhereverCodeAgent-${VER}-unsigned.ipa" --clobber --repo "$GITHUB_REPOSITORY"
         env: {GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}"}
