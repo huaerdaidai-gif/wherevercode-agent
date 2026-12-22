@@ -14472,6 +14472,18 @@ class MainActivity : AppCompatActivity() {
                 },
             )
         }
+        // 网关阶段 A 探针入口（开发者诊断）：默认关，页面内开关
+        // 打开才启动 loopback 代理，失败拒绝直连（fail-closed）。
+        box.addView(
+            Button(this).apply {
+                text = "网关阶段 A 探针（默认关）"
+                setOnClickListener {
+                    startActivity(
+                        Intent(this@MainActivity, wherevercode.agent.ui.GatewayProbeActivity::class.java),
+                    )
+                }
+            },
+        )
         // 本机当主机开关（P0）：默认关；开则前台服务托管 Hand，
         // 中继配置自动取已配对设备记录里已有的，不让用户手填。
         val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
