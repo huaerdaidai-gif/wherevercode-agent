@@ -902,6 +902,12 @@ class P3NativeTest {
                 chunk(utf8Bytes.copyOfRange(splitAt, utf8Bytes.size)) +
                 "0\r\n\r\n".toByteArray(Charsets.US_ASCII)
         assertTrue(P3Native.isOpencodeIdentityResponse(chunkedRaw, id))
+        // Nested objects/arrays without duplicate keys pass.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"meta\":{\"a\":[1,{\"b\":\"x\\\"y\"}]}}"),
+            id))
         // Negative: every loose shape the old substring probe passed.
         for (bad in listOf(
             raw("500 Internal Server Error",
@@ -937,6 +943,32 @@ class P3NativeTest {
                     "\"instanceId\":\"other\"}"),
             raw("200 OK",
                 "{\"healthy\":true,\"instance_id\":123}"),
+            // Duplicate JSON keys reject in either order: org.json
+            // last-value-wins must not let a foreign id hide behind
+            // a second matching member (or vice versa).
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"other\"," +
+                    "\"instance_id\":\"$id\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"instance_id\":\"other\"}"),
+            raw("200 OK",
+                "{\"healthy\":false,\"healthy\":true," +
+                    "\"instance_id\":\"$id\"}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"healthy\":false," +
+                    "\"instance_id\":\"$id\"}"),
+            // Escaped spelling of the same key still collides.
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"other\"," +
+                    "\"instance\\u005fid\":\"$id\"}"),
+            // Duplicates nested in objects/arrays reject too.
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"meta\":{\"a\":1,\"a\":2}}"),
+            raw("200 OK",
+                "{\"healthy\":true,\"instance_id\":\"$id\"," +
+                    "\"meta\":[{\"a\":1,\"a\":1}]}"),
             // Framing must be complete and unambiguous.
             "HTTP/1.1 200 OK\r\n" +
                 "Content-Type: application/json\r\n\r\n" +
