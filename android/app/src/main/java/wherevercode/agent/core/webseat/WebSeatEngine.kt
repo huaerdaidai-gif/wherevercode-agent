@@ -1272,7 +1272,7 @@ class WebSeatSession(
         } catch (e: Exception) {
             diagAskFailure(phase, diagTerminalEmitted, phaseStarted,
                 "fail", e, diagRef)
-            if (phase != "CONFIRM" && phase != "EXTRACT") {
+            if (phase != "EXTRACT") {
                 clearAnyResidualDraft()
             }
             val health = healthSummary()
@@ -1975,7 +1975,7 @@ class WebSeatSession(
         } catch (e: Exception) {
             diagAskFailure(phase, diagTerminalEmitted, phaseStarted,
                 "fail", e, diagRef)
-            if (phase != "CONFIRM" && phase != "EXTRACT") {
+            if (phase != "EXTRACT") {
                 clearAnyResidualDraft()
             }
             val health = healthSummary()
