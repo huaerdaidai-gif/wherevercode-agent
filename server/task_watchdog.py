@@ -41,6 +41,7 @@ class TaskSnapshot:
     assignee: Optional[str] = None
     claimed_by: Optional[str] = None
     version: int = 0
+    round: int = 1                         # task round; reassign-once scope
     queued_at: Optional[float] = None      # when it entered queued
     last_progress_at: Optional[float] = None  # last report_progress / claim
     channel_id: Optional[str] = None
@@ -64,6 +65,10 @@ class WatchdogAction:
 class Store(Protocol):
     def claim_notice(self, key: str, now: float, interval: float) -> bool:
         """Atomically record a notice; True iff caller may send it now."""
+    def claim_once(self, key: str, now: float) -> bool:
+        """Atomically claim a permanent once-key; True iff first caller."""
+    def release_once(self, key: str) -> None:
+        """Release a once-key (CAS lost; a later scan may retry)."""
     def audit(self, event: dict) -> None: ...
 
 
@@ -71,6 +76,7 @@ class MemoryStore:
     def __init__(self):
         self._lock = threading.Lock()
         self._notices: dict[str, float] = {}
+        self._once: set[str] = set()
         self.events: list[dict] = []
 
     def claim_notice(self, key, now, interval):
@@ -80,6 +86,17 @@ class MemoryStore:
                 return False
             self._notices[key] = now
             return True
+
+    def claim_once(self, key, now):
+        with self._lock:
+            if key in self._once:
+                return False
+            self._once.add(key)
+            return True
+
+    def release_once(self, key):
+        with self._lock:
+            self._once.discard(key)
 
     def audit(self, event):
         with self._lock:
@@ -100,6 +117,9 @@ class SqliteStore:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS watchdog_audit "
                 "(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, event TEXT)")
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS watchdog_once "
+                "(key TEXT PRIMARY KEY, claimed_at REAL NOT NULL)")
 
     def claim_notice(self, key, now, interval):
         with self._lock, self._db:
@@ -109,6 +129,18 @@ class SqliteStore:
                 "WHERE watchdog_notices.sent_at <= ?",
                 (key, now, now - interval))
             return cur.rowcount == 1
+
+    def claim_once(self, key, now):
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO watchdog_once(key, claimed_at) "
+                "VALUES(?,?)", (key, now))
+            return cur.rowcount == 1
+
+    def release_once(self, key):
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM watchdog_once WHERE key=?", (key,))
 
     def audit(self, event):
         with self._lock, self._db:
@@ -195,12 +227,38 @@ class TaskWatchdog:
         return None
 
     def _reassign_or_escalate(self, task, now, waited):
+        # Cross-scan idempotency (review blocker): at most one reassign /
+        # escalate per task per round, ever. The once-key is claimed in
+        # the persistent store before acting, so later scans (even after
+        # a restart, even though reassign bumped the version) cannot
+        # churn the seat again; they fall back to nudging the assignee.
+        once_key = f"watchdog:reassign_once:{task.task_id}:r{task.round}"
+        if not self.store.claim_once(once_key, now):
+            self.store.audit({
+                "kind": "queued_reassign", "task_id": task.task_id,
+                "at": now, "result": "reassign_once_deduped",
+                "idempotency_key": once_key})
+            if task.assignee:
+                return self._emit(WatchdogAction(
+                    kind="queued_nudge", task_id=task.task_id,
+                    mentions=[task.assignee],
+                    text=(f"@{task.assignee} 催领：任务 {task.task_id}「{task.title}」"
+                          f"已 queued {int(waited // 60)} 分钟未领取（本轮已改派/升级过，"
+                          f"不再重复改派），请立刻 claim 并 report_progress；"
+                          f"有阻塞立刻上报主席位，不许静默。"),
+                    idempotency_key=f"watchdog:queued_nudge:{task.task_id}:v{task.version}",
+                    old_seat=task.assignee, reason="queued_over_15m_after_reassign",
+                    at=now))
+            return None
         replacement = self._idle_replacement(task.assignee)
         if replacement and self.reassigner is not None:
             # Fencing: host CAS on expected_version. Concurrent claim/reassign
             # bumps version, so exactly one of them can succeed.
             won = bool(self.reassigner(task.task_id, task.version, replacement))
             if not won:
+                # CAS lost to a concurrent claim/reassign: release the
+                # once-key so a later scan can retry if still queued.
+                self.store.release_once(once_key)
                 action = WatchdogAction(
                     kind="queued_reassign", task_id=task.task_id, mentions=[],
                     text="", old_seat=task.assignee, new_seat=replacement,
