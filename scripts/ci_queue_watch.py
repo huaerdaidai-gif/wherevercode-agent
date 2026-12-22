@@ -1,0 +1,475 @@
+#!/usr/bin/env python3
+"""CI queue watchdog for wherevercode-agent (queue 5 min / run 20 min rules).
+
+Rules enforced (owner rulings, see AGENTS.md):
+  1. iOS substantive job queued >= 5 minutes  -> trigger a Mac local build
+     verification for that exact head SHA and report it. The cloud run is
+     NOT cancelled by this rule; the Mac build is the verification path
+     while the macOS runner queue is stuck.
+  2. iOS substantive job running >= 20 minutes -> cancel the run and record
+     it. (Other workflows legitimately run longer -- signed candidate
+     45 min, emulator acceptance 60 min -- so they are report-only here.)
+  3. Superseded run: same workflow + same branch, an older queued/running
+     run whose head SHA is no longer the branch head and a newer run for
+     that branch+workflow exists -> cancel candidate. Runs on `main` or
+     tags are NEVER auto-cancelled (the workflows deliberately set
+     cancel-in-progress=false there); they are reported only, because a
+     human may be waiting on that exact main head's artifacts.
+
+Safety defaults:
+  * Dry-run is the default. Nothing is cancelled and no Mac command is
+    executed unless --apply is given (and, for the Mac build, also
+    --execute-mac-build with an explicit --mac-build-cmd template).
+  * A cancel is only attempted when the evidence above is complete:
+    branch head re-read live, newer run present, SHA mismatch confirmed.
+    Any lookup failure downgrades that run to report-only.
+  * Skipped/cancelled jobs are never counted as substantive passes; they
+    are simply not substantive jobs in flight.
+  * Auth: reads work unauthenticated on this public repo (rate-limited).
+    Cancelling needs a token with Actions write permission in GH_TOKEN or
+    GITHUB_TOKEN. If the API rejects the cancel (e.g. 403), the failure is
+    reported verbatim -- this script never pretends a cancel happened.
+
+Usage:
+  python3 scripts/ci_queue_watch.py                 # read-only report
+  python3 scripts/ci_queue_watch.py --json          # machine-readable
+  python3 scripts/ci_queue_watch.py --watch 120     # re-check every 120 s
+  python3 scripts/ci_queue_watch.py --apply         # really cancel rule 2/3
+  python3 scripts/ci_queue_watch.py --record watch.jsonl
+
+Exit codes: 0 = nothing needs action, 2 = action needed/taken,
+            1 = the check itself failed (API unreachable etc.).
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+
+REPO = "huaerdaidai-gif/wherevercode-agent"
+API = "https://api.github.com"
+IOS_WORKFLOW_PATH = ".github/workflows/ios.yml"
+QUEUE_LIMIT_S = 5 * 60
+RUN_LIMIT_S = 20 * 60
+
+# Job-name fragments that are not substantive verification work: change
+# detection, summary gates, artifact upload, and explicitly non-blocking
+# capture/discovery jobs. Everything else counts as substantive.
+NON_SUBSTANTIVE_MARKERS = (
+    "detect ",
+    " gate",
+    "gate (",
+    "upload ",
+    "(non-blocking)",
+)
+
+
+def is_substantive(job_name):
+    name = (job_name or "").strip().lower()
+    if not name:
+        return False
+    return not any(marker in name for marker in NON_SUBSTANTIVE_MARKERS)
+
+
+def parse_ts(value):
+    if not value:
+        return None
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=timezone.utc
+    )
+
+
+def age_s(now, value):
+    ts = parse_ts(value)
+    if ts is None:
+        return None
+    return max(0.0, (now - ts).total_seconds())
+
+
+def mac_build_instruction(run):
+    """Explicit, copy-pasteable Mac local-build verification instruction.
+
+    The watchdog does not invent a remote-exec path: whoever operates the
+    Mac (human or the agent session that owns the Mac route) runs this for
+    the exact SHA and reports the result. DEVELOPER_DIR matches the
+    documented Mac toolchain location (Xcode 15.2 in /Applications).
+    """
+    sha = run["head_sha"]
+    return {
+        "action": "mac_local_build",
+        "run_id": run["id"],
+        "branch": run.get("head_branch"),
+        "head_sha": sha,
+        "instruction": (
+            "iOS cloud job queued >=5 min: verify this head on the Mac "
+            "locally and report the result; do not wait for the cloud "
+            "queue and do not claim the cloud run passed."
+        ),
+        "commands": [
+            "git fetch origin && git checkout %s" % sha,
+            "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer "
+            "xcodebuild -project ios/WhereverCodeAgent.xcodeproj "
+            "-scheme WhereverCodeAgent -destination "
+            "'generic/platform=iOS Simulator' build",
+        ],
+        "note": (
+            "Scheme name is the one documented in ios/README.md; if the Mac "
+            "route is blocked by a safety gate "
+            "or the machine is unavailable, report that verbatim instead "
+            "of claiming a local build ran."
+        ),
+    }
+
+
+def evaluate(runs_with_jobs, branch_heads, now):
+    """Pure decision logic. Returns a list of finding dicts.
+
+    runs_with_jobs: [{run: {...}, jobs: [{...}, ...]}, ...] for runs in
+    queued/waiting/pending/in_progress.
+    branch_heads: {branch_name: head_sha or None if lookup failed}.
+    """
+    findings = []
+
+    # Newest run per (workflow path, branch) for superseded detection.
+    newest = {}
+    for item in runs_with_jobs:
+        run = item["run"]
+        key = (run.get("path"), run.get("head_branch"))
+        created = run.get("created_at") or ""
+        if key not in newest or created > (newest[key].get("created_at") or ""):
+            newest[key] = run
+
+    for item in runs_with_jobs:
+        run = item["run"]
+        jobs = item.get("jobs") or []
+        substantive = [j for j in jobs if is_substantive(j.get("name"))]
+        is_ios = run.get("path") == IOS_WORKFLOW_PATH
+        base = {
+            "run_id": run["id"],
+            "workflow": run.get("name"),
+            "path": run.get("path"),
+            "branch": run.get("head_branch"),
+            "head_sha": run.get("head_sha"),
+            "run_status": run.get("status"),
+            "run_age_s": age_s(now, run.get("created_at")),
+        }
+
+        if is_ios:
+            queued = [j for j in substantive if j.get("status") == "queued"]
+            running = [
+                j for j in substantive if j.get("status") == "in_progress"
+            ]
+            done_ok = [
+                j
+                for j in substantive
+                if j.get("status") == "completed"
+                and j.get("conclusion") == "success"
+            ]
+            # Rule 1a: a substantive job itself has been queued >= 5 min.
+            # For a queued job, started_at is when it entered the queue.
+            for job in queued:
+                q_age = age_s(now, job.get("started_at"))
+                if q_age is not None and q_age >= QUEUE_LIMIT_S:
+                    findings.append(
+                        dict(
+                            base,
+                            rule="ios_queued_5m",
+                            job=job.get("name"),
+                            queued_age_s=q_age,
+                            **{"mac": mac_build_instruction(run)},
+                        )
+                    )
+            # Rule 1b: the whole run is still queued/waiting (concurrency
+            # pending: substantive jobs may not exist yet) for >= 5 min
+            # and no substantive job has run yet.
+            if (
+                run.get("status") in ("queued", "waiting", "pending")
+                and not queued
+                and not running
+                and not done_ok
+                and base["run_age_s"] is not None
+                and base["run_age_s"] >= QUEUE_LIMIT_S
+            ):
+                findings.append(
+                    dict(
+                        base,
+                        rule="ios_run_queued_5m",
+                        job=None,
+                        queued_age_s=base["run_age_s"],
+                        **{"mac": mac_build_instruction(run)},
+                    )
+                )
+            # Rule 2: substantive job running >= 20 min -> cancel run.
+            for job in running:
+                r_age = age_s(now, job.get("started_at"))
+                if r_age is not None and r_age >= RUN_LIMIT_S:
+                    findings.append(
+                        dict(
+                            base,
+                            rule="ios_running_20m_cancel",
+                            job=job.get("name"),
+                            running_age_s=r_age,
+                            cancel=True,
+                        )
+                    )
+
+        # Rule 3: superseded older run on the same branch+workflow.
+        key = (run.get("path"), run.get("head_branch"))
+        newer = newest.get(key)
+        branch = run.get("head_branch") or ""
+        head = branch_heads.get(branch)
+        if (
+            newer is not None
+            and newer["id"] != run["id"]
+            and (newer.get("created_at") or "") > (run.get("created_at") or "")
+            and newer.get("head_sha") != run.get("head_sha")
+        ):
+            if branch == "main" or bool(re.match(r"^v\d", branch)):
+                findings.append(
+                    dict(
+                        base,
+                        rule="superseded_main_report_only",
+                        newer_run_id=newer["id"],
+                        newer_head_sha=newer.get("head_sha"),
+                        cancel=False,
+                        reason=(
+                            "main/tag runs are never auto-cancelled; a "
+                            "human decides whether anyone still needs "
+                            "this head's artifacts"
+                        ),
+                    )
+                )
+            elif head is None:
+                findings.append(
+                    dict(
+                        base,
+                        rule="superseded_unconfirmed_report_only",
+                        newer_run_id=newer["id"],
+                        newer_head_sha=newer.get("head_sha"),
+                        cancel=False,
+                        reason="branch head lookup failed; not cancelling "
+                        "on unconfirmed evidence",
+                    )
+                )
+            elif head != run.get("head_sha"):
+                findings.append(
+                    dict(
+                        base,
+                        rule="superseded_cancel",
+                        newer_run_id=newer["id"],
+                        newer_head_sha=newer.get("head_sha"),
+                        branch_head_sha=head,
+                        cancel=True,
+                    )
+                )
+            # head == run sha: this run is for the current head even
+            # though a newer-created run exists (e.g. re-run); leave it.
+    return findings
+
+
+class GitHub:
+    def __init__(self, repo=REPO, token=None):
+        self.repo = repo
+        self.token = token or os.environ.get("GH_TOKEN") or os.environ.get(
+            "GITHUB_TOKEN"
+        )
+
+    def call(self, method, path):
+        req = urllib.request.Request(
+            API + path,
+            method=method,
+            headers={
+                "Accept": "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+                "User-Agent": "ci-queue-watch/1.0",
+            },
+        )
+        if self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read()
+                return resp.status, (json.loads(body) if body else {})
+        except urllib.error.HTTPError as err:
+            detail = err.read().decode(errors="replace")[:300]
+            raise RuntimeError(
+                "GitHub HTTP %s on %s %s: %s" % (err.code, method, path, detail)
+            ) from None
+
+    def active_runs_with_jobs(self):
+        items = []
+        seen = set()
+        for status in ("queued", "waiting", "pending", "in_progress"):
+            _, data = self.call(
+                "GET",
+                "/repos/%s/actions/runs?status=%s&per_page=50"
+                % (self.repo, status),
+            )
+            for run in data.get("workflow_runs", []):
+                if run["id"] in seen:
+                    continue
+                seen.add(run["id"])
+                _, jobs = self.call(
+                    "GET",
+                    "/repos/%s/actions/runs/%s/jobs?per_page=50"
+                    % (self.repo, run["id"]),
+                )
+                items.append({"run": run, "jobs": jobs.get("jobs", [])})
+        return items
+
+    def branch_head(self, branch):
+        try:
+            _, data = self.call(
+                "GET",
+                "/repos/%s/git/ref/heads/%s"
+                % (self.repo, urllib.parse.quote(branch, safe="")),
+            )
+            return data["object"]["sha"]
+        except Exception:
+            return None
+
+    def cancel_run(self, run_id):
+        status, _ = self.call(
+            "POST", "/repos/%s/actions/runs/%s/cancel" % (self.repo, run_id)
+        )
+        return status
+
+
+def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
+             now=None):
+    now = now or datetime.now(timezone.utc)
+    items = gh.active_runs_with_jobs()
+    branches = {
+        (i["run"].get("head_branch") or "") for i in items
+    }
+    heads = {b: gh.branch_head(b) for b in branches if b}
+    findings = evaluate(items, heads, now)
+
+    for finding in findings:
+        finding["mode"] = "apply" if apply else "dry-run"
+        if finding.get("cancel"):
+            if apply:
+                try:
+                    status = gh.cancel_run(finding["run_id"])
+                    finding["cancel_result"] = "cancel requested, HTTP %s" % status
+                except Exception as err:  # report verbatim, never fake it
+                    finding["cancel_result"] = "CANCEL FAILED: %s" % err
+            else:
+                finding["cancel_result"] = "dry-run: would cancel"
+        if finding["rule"].startswith("ios_") and "queued" in finding["rule"]:
+            if execute_mac_build and mac_build_cmd:
+                cmd = mac_build_cmd.format(
+                    sha=finding["head_sha"], branch=finding["branch"] or ""
+                )
+                proc = subprocess.run(
+                    cmd, shell=True, capture_output=True, text=True,
+                    timeout=3600,
+                )
+                finding["mac_build_result"] = {
+                    "command": cmd,
+                    "exit_code": proc.returncode,
+                    "stdout_tail": proc.stdout[-2000:],
+                    "stderr_tail": proc.stderr[-2000:],
+                }
+            else:
+                finding["mac_build_result"] = (
+                    "NOT_RUN: instruction emitted only "
+                    "(pass --execute-mac-build --mac-build-cmd to run it "
+                    "on a machine that owns the Mac route)"
+                )
+    return {
+        "checked_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "repo": gh.repo,
+        "active_runs": len(items),
+        "findings": findings,
+    }
+
+
+def print_human(report):
+    print(
+        "ci-queue-watch %s repo=%s active_runs=%d findings=%d"
+        % (
+            report["checked_at"],
+            report["repo"],
+            report["active_runs"],
+            len(report["findings"]),
+        )
+    )
+    for f in report["findings"]:
+        line = "[%s] run %s %s branch=%s sha=%s status=%s" % (
+            f["rule"],
+            f["run_id"],
+            f["workflow"],
+            f["branch"],
+            (f["head_sha"] or "")[:8],
+            f["run_status"],
+        )
+        if f.get("job"):
+            line += " job=%r" % f["job"]
+        if f.get("queued_age_s") is not None:
+            line += " queued=%.0fs" % f["queued_age_s"]
+        if f.get("running_age_s") is not None:
+            line += " running=%.0fs" % f["running_age_s"]
+        print(line)
+        if f.get("reason"):
+            print("  reason: %s" % f["reason"])
+        if f.get("cancel_result"):
+            print("  cancel: %s" % f["cancel_result"])
+        if f.get("mac"):
+            print("  mac: %s" % f["mac"]["instruction"])
+            for cmd in f["mac"]["commands"]:
+                print("    $ %s" % cmd)
+            print("  mac_build_result: %s" % f.get("mac_build_result"))
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--repo", default=REPO)
+    parser.add_argument("--apply", action="store_true",
+                        help="really cancel rule-2/3 runs (default dry-run)")
+    parser.add_argument("--execute-mac-build", action="store_true")
+    parser.add_argument("--mac-build-cmd", default=None,
+                        help="template with {sha}/{branch}; only run with "
+                        "--execute-mac-build")
+    parser.add_argument("--watch", type=int, default=0,
+                        help="re-check every N seconds until no findings")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--record", default=None,
+                        help="append each report as one JSON line here")
+    args = parser.parse_args(argv)
+    if args.execute_mac_build and not args.mac_build_cmd:
+        parser.error("--execute-mac-build requires --mac-build-cmd")
+
+    gh = GitHub(repo=args.repo)
+    while True:
+        try:
+            report = run_once(
+                gh,
+                apply=args.apply,
+                execute_mac_build=args.execute_mac_build,
+                mac_build_cmd=args.mac_build_cmd,
+            )
+        except Exception as err:
+            print("ci-queue-watch FAILED: %s" % err, file=sys.stderr)
+            return 1
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=1))
+        else:
+            print_human(report)
+        if args.record:
+            with open(args.record, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(report, ensure_ascii=False) + "\n")
+        if not args.watch or not report["findings"]:
+            return 2 if report["findings"] else 0
+        time.sleep(args.watch)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
