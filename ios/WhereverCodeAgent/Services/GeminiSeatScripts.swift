@@ -196,8 +196,8 @@ public enum GeminiSeatScripts {
            render as block elements whose textContent has
            no newline between blocks (357), so the old
            newline-sensitive match could miss them too.
-   Loop-body bindings are var: Rhino const in a
-   for body does not rebind per iteration. */
+           Loop-body bindings are var: Rhino const in a
+           for body does not rebind per iteration. */
         const wcGeminiFold = s => (s || '').split('').filter(ch => [8203, 8204, 8205, 65279, 160].indexOf(ch.charCodeAt(0)) < 0).join('').replace(/\\s+/g, '');
         const wcGeminiKeyOf = s => wcGeminiFold(s).slice(0, 120);
         const wcGeminiExcluded = el => { try { return !!(el.closest && el.closest('rich-textarea, .ql-editor, [contenteditable], textarea, input, nav, aside, header, footer, button, [role="button"], [role="toolbar"], script, style, model-thoughts, .sr-only, .visually-hidden, [hidden], [aria-hidden="true"]')); } catch (e) { return true; } };
