@@ -63,6 +63,7 @@ final class GatewayProbeTests: XCTestCase {
     func testTokenEchoURL() {
         let token = GatewayProbeToken.make()
         XCTAssertEqual(token.count, 16)
+        XCTAssertEqual(token, token.lowercased())
         let url = GatewayProbeToken.echoURL(token: token)
         XCTAssertEqual(url.scheme, "https")
         XCTAssertEqual(url.host, "httpbin.org")

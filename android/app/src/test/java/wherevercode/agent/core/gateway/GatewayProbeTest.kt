@@ -76,6 +76,7 @@ class GatewayProbeTest {
     fun tokenEchoUrl() {
         val token = GatewayProbeToken.make()
         assertEquals(16, token.length)
+        assertEquals(token, token.lowercase())
         assertTrue(GatewayProbeToken.echoUrl(token).contains("gwprobe=$token"))
         assertTrue(GatewayProbeToken.delayUrl(token).contains("gwprobe=$token"))
     }
