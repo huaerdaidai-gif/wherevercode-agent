@@ -1254,9 +1254,7 @@ object P3Native {
                 "command timed out after ${timeoutSeconds}s: $label" +
                     " (${describeExit(code)}, killed descendants " +
                     "${killed.size}: ${killed.joinToString(",")})" +
-                    "
-stdout: ${out.text()}
-stderr: ${err.text()}")
+                    "\nstdout: ${out.text()}\nstderr: ${err.text()}")
         }
         tOut.join(2000); tErr.join(2000)
         val code = proc.exitValue()
