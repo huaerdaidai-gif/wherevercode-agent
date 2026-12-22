@@ -119,7 +119,8 @@ def _schema_statements():
 
 _TASK_PAYLOAD_KEYS = (
     "task_id", "project_id", "kind", "parent_id", "assignee_id",
-    "assignee_name", "reviewer_id", "reviewer_name", "title", "goal",
+    "assignee_name", "reserved_for_id", "claimed_by_id",
+    "claimed_by_name", "reviewer_id", "reviewer_name", "title", "goal",
     "state", "round", "max_rounds", "created_by", "channel_id",
     "source_message_id", "dispatch_route", "grant_id", "created_at",
 )
@@ -152,6 +153,24 @@ def _task_wake_kind(task):
                 and round_no > 1:
             return REWORK_KIND
     return DISPATCH_KIND
+
+
+def _task_wake_target(task):
+    """Seat a task wake must reach.
+
+    A rework wake (round > 1) goes to the original executor saved in
+    ``reserved_for_id`` (falling back to ``claimed_by_id``): a
+    public-pool parent may have no assignee at all, and targeting
+    ``assignee_id`` there classified as unregistered and recorded no
+    wake row (review 2026-12-23 r2). Dispatch wakes keep targeting
+    the assignee.
+    """
+    if not isinstance(task, dict):
+        return None
+    if _task_wake_kind(task) == REWORK_KIND:
+        return (task.get("reserved_for_id") or task.get("claimed_by_id")
+                or task.get("assignee_id"))
+    return task.get("assignee_id")
 
 
 def _task_round_no(task):
@@ -402,7 +421,7 @@ class WebhookWakeOutbox:
         not a second dispatch: the engine keys it separately, so the
         rework is never judged a duplicate of the round-1 dispatch.
         """
-        target = task.get("assignee_id") if isinstance(task, dict) else None
+        target = _task_wake_target(task)
         ref_id = task.get("task_id") if isinstance(task, dict) else None
         return self._submit(
             _task_wake_kind(task), target, ref_id,
@@ -422,7 +441,7 @@ class WebhookWakeOutbox:
         with the same round number, so consecutive rounds each get
         their own wake.
         """
-        target = task.get("assignee_id") if isinstance(task, dict) else None
+        target = _task_wake_target(task)
         ref_id = task.get("task_id") if isinstance(task, dict) else None
         return self.record_pending(
             _task_wake_kind(task), target, ref_id,
