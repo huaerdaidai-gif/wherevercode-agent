@@ -94,6 +94,20 @@ class WebSeatDoubaoConfirm359RhinoTest {
     }
 
     @Test
+    fun staleDraftPlusNewUserTurnConfirms360() {
+        // 360: a new user turn with rows lagging is
+        // transition evidence (users0 -> users).
+        val cf = sequence(
+            "document.body.appendChild(el('div', " +
+                "{'data-turn': 'user'}, ['359口令测试']));")
+        assertFalse(cf.getBoolean("composerEmpty"))
+        assertEquals("user-added",
+            cf.getString("evidenceKind"))
+        assertTrue(cf.getBoolean("sentEvidence"))
+        assertTrue(confirmOk(cf))
+    }
+
+    @Test
     fun latchedClearSurvivesComposerRevert() {
         val cf = sequence(
             "ce.setText('');",

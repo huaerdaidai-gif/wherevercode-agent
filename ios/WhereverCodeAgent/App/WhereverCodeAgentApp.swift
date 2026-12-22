@@ -266,6 +266,7 @@ public final class AppState: ObservableObject {
     }
 
     public func startWebSeats() {
+        if let engine = webSeatEngine, engine.running { return }
         makeWebSeatEngine()?.start()
     }
 

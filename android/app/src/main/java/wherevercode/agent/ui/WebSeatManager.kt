@@ -54,7 +54,7 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
     private val pendingGlobalLayout: MutableSet<android.view.View> =
         java.util.Collections.newSetFromMap(
             java.util.WeakHashMap())
-    private val container: FrameLayout by lazy {
+    private val containerDelegate = lazy {
         FrameLayout(activity).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -66,6 +66,7 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
             (activity.window.decorView as? ViewGroup)?.addView(host, 0)
         }
     }
+    private val container: FrameLayout by containerDelegate
 
     override fun createWebView(): WebView = WebView(activity).apply {
         // Born hidden-hosted: never focusable until the visible
@@ -97,6 +98,18 @@ class WebSeatHost(private val activity: Activity) : WebSeatWebViewHost {
         // recover geometry now and again on the next frame.
         ensureGeometry(webView)
         webView.post { ensureGeometry(webView) }
+    }
+
+    override fun dispose() {
+        val root = if (containerDelegate.isInitialized()) container else null
+        try {
+            while (root != null && root.childCount > 0) {
+                val child = root.getChildAt(0)
+                root.removeViewAt(0)
+                (child as? WebView)?.let { try { it.destroy() } catch (_: Throwable) {} }
+            }
+        } catch (_: Throwable) {}
+        try { (root?.parent as? ViewGroup)?.removeView(root) } catch (_: Throwable) {}
     }
 
     override fun detach(webView: WebView) {

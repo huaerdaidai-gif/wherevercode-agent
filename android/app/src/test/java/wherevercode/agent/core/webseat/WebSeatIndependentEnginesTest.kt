@@ -368,21 +368,7 @@ class WebSeatIndependentEnginesTest {
                 "structureEmptyPolls" to "20",
                 "sendAnySize" to "true",
                 "confirmAnyComposer" to "true",
-                "sendBtnJs" to "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute" +
-                    "('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; i" +
-                    "f (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closes" +
-                    "t('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { if ((n.has" +
-                    "Attribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && " +
-                    "n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n." +
-                    "style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !==" +
-                    " 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getCompute" +
-                    "dStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visib" +
-                    "ility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentEl" +
-                    "ement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_S" +
-                    "ELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.que" +
-                    "rySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGem" +
-                    "iniSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } re" +
-                    "turn fallback; };",
+                "sendBtnJs" to "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; var sized = !!(el.offsetWidth > 0 || el.offsetHeight > 0); while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || (sized && (cs.visibility === 'hidden' || cs.visibility === 'collapse'))); } catch (err) { return false; } })())) return false; n = n.parentElement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };",
                 "confirmNormalizedEmpty" to "false",
                 "rowVisibleFallback" to "false",
                 "netProbe" to "true",

@@ -2795,7 +2795,7 @@ final class WebSeatTests: XCTestCase {
             web, "JSON.stringify(window.__clicks)")
         XCTAssertEqual(clicks["only"] as? Int, 0)
         // Non-leak: picker stays Gemini-only.
-        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady"))
+        XCTAssertTrue(gemini.send.contains("wcGeminiSendReady")) // 360 dual-engine
         for provider in ["gpt", "doubao", "grok"] {
             XCTAssertFalse(
                 SiteSeatScripts.scriptSet(providerId: provider)
@@ -3679,7 +3679,8 @@ final class WebSeatTests: XCTestCase {
     @MainActor
     func testGpt359DomHealthAndExtract() async throws {
         let gpt = SiteSeatScripts.scriptSet(providerId: "gpt")
-        let style = "<style>.css-gone{display:none}</style>"
+        let style = "<style>.css-gone{display:none}"
+            + ".vis-gone{visibility:hidden}</style>"
         func page(_ inner: String) -> String {
             "<html><head>" + style + "</head><body>"
                 + inner + "</body></html>"
@@ -3688,7 +3689,7 @@ final class WebSeatTests: XCTestCase {
             + " contenteditable='true'></div>"
         // Computed-hidden ancestor, DOM present.
         let web = try await loadedWebView(page(
-            "<div class='css-gone'>"
+            "<div class='vis-gone'>"
             + "<div data-message-author-role='user'>"
             + "<p>短口令问题</p></div>"
             + "<div data-message-author-role='assistant'>"
@@ -3747,6 +3748,29 @@ final class WebSeatTests: XCTestCase {
         XCTAssertTrue(cands.isEmpty, "\(extract)")
         XCTAssertEqual(extract["users"] as? Int, 1,
                        "\(extract)")
+        // 360r B2: stylesheet display:none !important on
+        // the composer or an ancestor is never picked by
+        // the explicit fallback.
+        for inner in [
+            "<div id='prompt-textarea' contenteditable='true'"
+                + " class='css-gone'></div>",
+            "<div class='css-gone'>" + composer + "</div>",
+        ] {
+            try await load(page(inner), into: web)
+            probe = try await evalJSON(web, gpt.probe)
+            XCTAssertEqual(probe["composer"] as? Bool, false,
+                           "\(probe)")
+            XCTAssertEqual(
+                probe["composerEnabled"] as? Bool, false,
+                "\(probe)")
+            XCTAssertEqual(probe["anyComposer"] as? Bool, true,
+                           "\(probe)")
+            XCTAssertEqual(probe["gptCeDom"] as? Int, 0,
+                           "\(probe)")
+            XCTAssertTrue(
+                (probe["gptRejCssHidden"] as? Int ?? 0) >= 1,
+                "\(probe)")
+        }
     }
 
     /// 359 Doubao confirm latch in a real DOM: TYPE exact
@@ -3908,7 +3932,7 @@ final class WebSeatTests: XCTestCase {
             XCTAssertEqual(diag["r"] as? String, "no-send-btn", "\(diag)")
         }
         let enterDiag = try await evalJSON(web, gemini.sendEnter)
-        XCTAssertEqual(enterDiag["r"] as? String, "enter", "\(enterDiag)")
+        XCTAssertEqual(enterDiag["r"] as? String, "no-send-btn", "\(enterDiag)")
         let clicks = try await web
             .evaluateJavaScript("window.__clicks") as? Int
         let hostKeys = try await web
@@ -6026,21 +6050,7 @@ final class WebSeat326Tests: XCTestCase {
                 "structureEmptyPolls": "20",
                 "sendAnySize": "true",
                 "confirmAnyComposer": "true",
-                "sendBtnJs": "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute" +
-                    "('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; i" +
-                    "f (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closes" +
-                    "t('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; while (n) { if ((n.has" +
-                    "Attribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && " +
-                    "n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n." +
-                    "style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !==" +
-                    " 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getCompute" +
-                    "dStyle(n); return !!cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visib" +
-                    "ility === 'collapse'); } catch (err) { return false; } })())) return false; n = n.parentEl" +
-                    "ement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_S" +
-                    "ELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.que" +
-                    "rySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGem" +
-                    "iniSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } re" +
-                    "turn fallback; };",
+                "sendBtnJs": "const wcGeminiSendReady = el => { if (!el || el.disabled || el.readOnly || el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true') return false; if (el.hasAttribute && el.hasAttribute('hidden')) return false; if (el.closest && el.closest('[hidden],[aria-hidden=\"true\"]')) return false; try { var n = el; var sized = !!(el.offsetWidth > 0 || el.offsetHeight > 0); while (n) { if ((n.hasAttribute && (n.hasAttribute('hidden') || n.hasAttribute('inert'))) || (n.getAttribute && n.getAttribute('aria-hidden') === 'true') || (n.style && (n.style.display === 'none' || n.style.visibility === 'hidden' || n.style.visibility === 'collapse')) || (typeof window !== 'undefined' && window.getComputedStyle && (function () { try { var cs = window.getComputedStyle(n); return !!cs && (cs.display === 'none' || (sized && (cs.visibility === 'hidden' || cs.visibility === 'collapse'))); } catch (err) { return false; } })())) return false; n = n.parentElement; } } catch (e) {} return true; }; const wcSendBtn = () => { const sels = __WC_SEND_SELS__; var fallback = null; for (var i = 0; i < sels.length; i++) { var els = document.querySelectorAll(sels[i]); for (var j = 0; j < els.length; j++) { var el = els[j]; if (!wcGeminiSendReady(el)) continue; if (wcVis(el)) return el; if (!fallback) fallback = el; } } return fallback; };",
                 "confirmNormalizedEmpty": "false",
                 "rowVisibleFallback": "false",
                 "netProbe": "true",

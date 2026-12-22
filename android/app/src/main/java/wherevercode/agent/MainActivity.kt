@@ -1156,7 +1156,7 @@ class MainActivity : AppCompatActivity() {
         )
     }
     private val webSeatHost: WebSeatHost by lazy { WebSeatHost(this) }
-    private val webSeatEngine: WebSeatEngine by lazy {
+    private val webSeatEngineDelegate = lazy {
         WebSeatEngine(
             store = webSeatStore,
             host = webSeatHost,
@@ -1167,6 +1167,8 @@ class MainActivity : AppCompatActivity() {
             agentStore = agentStore,
         )
     }
+    private val webSeatEngine: WebSeatEngine
+        by webSeatEngineDelegate
     private val webSeatManager: WebSeatManager by lazy {
         WebSeatManager(
             activity = this,
@@ -19822,6 +19824,9 @@ class MainActivity : AppCompatActivity() {
         // P2 自动执行：停流水线泵（只停取新任务，不中断已在跑的一次调用）。
         brainComponents?.pipelineRunner?.stop()
         toolApprovalGate.detach(this)
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.shutdownForHostDestroy() }
+        }
         super.onDestroy()
     }
 
