@@ -875,6 +875,35 @@ class P3NativeTest {
                 "Transfer-Encoding: chunked\r\n\r\n" +
                 "${chunkBody.length.toString(16)}\r\n$chunkBody\r\n" +
                 "0\r\n\r\n", id))
+        // Media-type parameters are fine; the type itself is exact.
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            raw("200 OK", "{\"healthy\":true,\"instance_id\":\"$id\"}",
+                headers =
+                    "Content-Type: application/json; charset=utf-8"),
+            id))
+        // Non-ASCII chunked body: chunk sizes count bytes, and a
+        // chunk boundary may split a multi-byte UTF-8 sequence.
+        val utf8Body = "{\"healthy\":true,\"instance_id\":\"$id\"," +
+            "\"note\":\"中文健康\"}"
+        val utf8Bytes = utf8Body.toByteArray(Charsets.UTF_8)
+        assertTrue(P3Native.isOpencodeIdentityResponse(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n" +
+                "${utf8Bytes.size.toString(16)}\r\n$utf8Body\r\n" +
+                "0\r\n\r\n", id))
+        fun chunk(bytes: ByteArray): ByteArray =
+            "${bytes.size.toString(16)}\r\n"
+                .toByteArray(Charsets.US_ASCII) + bytes +
+                "\r\n".toByteArray(Charsets.US_ASCII)
+        val splitAt = utf8Bytes.size - 4 // inside the last character
+        val chunkedRaw =
+            ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                "Transfer-Encoding: chunked\r\n\r\n")
+                .toByteArray(Charsets.US_ASCII) +
+                chunk(utf8Bytes.copyOfRange(0, splitAt)) +
+                chunk(utf8Bytes.copyOfRange(splitAt, utf8Bytes.size)) +
+                "0\r\n\r\n".toByteArray(Charsets.US_ASCII)
+        assertTrue(P3Native.isOpencodeIdentityResponse(chunkedRaw, id))
         // Negative: every loose shape the old substring probe passed.
         for (bad in listOf(
             raw("500 Internal Server Error",
@@ -891,6 +920,14 @@ class P3NativeTest {
             raw("200 OK", "{\"healthy\":true} trailing"),
             raw("200 OK", "{\"healthy\":true}",
                 headers = "Content-Type: text/html"),
+            // Missing or disguised Content-Type never passes.
+            "HTTP/1.1 200 OK\r\nContent-Length: 16\r\n\r\n" +
+                "{\"healthy\":true}",
+            raw("200 OK", "{\"healthy\":true}",
+                headers =
+                    "Content-Type: text/plain; note=application/json"),
+            raw("200 OK", "{\"healthy\":true}",
+                headers = "Content-Type: application/jsonx"),
             "{\"healthy\":true,\"instance_id\":\"$id\"}",
         )) {
             assertFalse("must reject: $bad",
