@@ -26,8 +26,12 @@ main merge push run（head 425b81f3，event=push，2026-12-22T22:40:10Z）：
 
 - Android CI run `51188815786`：`Android Emulator Smoke Capture (Non-blocking)`
   job `158108188771` 状态 `completed / skipped` —— push 不再跑 emulator-capture ✅
-- iOS run `51188815809`：核查时 `pending`（macOS 排队，jobs 尚未生成），
-  simulator-capture skipped 待该 run 出 jobs 后回填。
+- iOS run `51188815809`：`iOS Simulator Smoke Capture (Non-blocking)`
+  job `158111388688` 状态 `completed / skipped` —— push 不再跑 simulator-capture ✅
+  （该 run 其余 job 与 B2 无关：SPM failure / Xcode queued 为 main 既有状态，不计入本单。）
+- 本交付分支 push（a15d356a）复核：iOS run `51191546150` capture job
+  `158111612553` skipped、Android run `51191545932` capture job `158111611290`
+  skipped，两 run 均 completed/success。
 
 ## 3. 手动 dispatch 实跑
 
@@ -45,6 +49,6 @@ capture 步骤本身 `continue-on-error: true`（ios.yml:943、android.yml:363�
 ## 4. 结论
 
 - ◐ 定时配置：cron 与 job 条件核验完成；schedule 首跑 2026-12-23 18:17/18:47 UTC 后回填。
-- ✅ push 不再跑 capture：Android main push run 已实证 skipped；iOS 待排队 run 出结果回填。
+- ✅ push 不再跑 capture：main push 双端 capture job 均实证 skipped，分支 push 复核一致。
 - ◐ 手动 dispatch：待主席位代触发后回填实跑证据。
 - 真机 NOT_RUN；未合 main、未部署、未新增 workflow。
