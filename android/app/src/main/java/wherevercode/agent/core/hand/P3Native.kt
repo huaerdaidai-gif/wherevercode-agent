@@ -2,6 +2,7 @@ package wherevercode.agent.core.hand
 
 import java.io.BufferedReader
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -143,6 +144,8 @@ object P3Native {
     const val PROC_OUTPUT_MAX_CHARS = 256_000
     const val PROXY_PROBE_ENV = "P3_PROXY_PROBE"
     const val PROXY_URL_ENV = "P3_PROXY_URL"
+    /** App-reachable proxy-probe switch: <state>/p3/proxy-probe.json. */
+    const val PROXY_PROBE_FILE = "p3/proxy-probe.json"
 
     fun diagPath(stateDir: File): File = File(stateDir, "p3/diag.log")
 
@@ -323,6 +326,26 @@ object P3Native {
             }
         }
 
+        /**
+         * Append one streamed chunk, keeping at most [maxChars] total.
+         * The chunk is a fixed-size read buffer, so a single line with
+         * no newline can never be materialised whole in memory: the
+         * cap is enforced as bytes arrive, not after a line is read.
+         */
+        @Synchronized
+        fun appendChunk(chunk: CharArray, count: Int) {
+            if (count <= 0) return
+            val room = maxChars - buf.length
+            if (room <= 0) {
+                droppedChars += count
+            } else if (count <= room) {
+                buf.append(chunk, 0, count)
+            } else {
+                buf.append(chunk, 0, room)
+                droppedChars += count - room
+            }
+        }
+
         @Synchronized
         fun text(): String = if (droppedChars > 0) {
             buf.toString() +
@@ -333,11 +356,62 @@ object P3Native {
         }
     }
 
+    /**
+     * Drain [input] into [out] in fixed 8K-char chunks. Never reads a
+     * whole line: a newline-free multi-MB line is capped chunk by
+     * chunk instead of being loaded into memory first (OOM guard).
+     */
+    fun drainCapped(input: InputStream, out: CappedText) {
+        val reader = InputStreamReader(input, Charsets.UTF_8)
+        val chunk = CharArray(8192)
+        while (true) {
+            val n = reader.read(chunk)
+            if (n < 0) break
+            out.appendChunk(chunk, n)
+        }
+    }
+
     data class ProxyProbeDecision(
         val enabled: Boolean,
         val proxyUrl: String?,
         val reason: String,
+        val source: String = "env",
     )
+
+    fun proxyProbeFile(stateDir: File): File =
+        File(stateDir, PROXY_PROBE_FILE)
+
+    /**
+     * Proxy-probe settings from the App-reachable config file
+     * <state>/p3/proxy-probe.json, e.g.
+     * {"enabled": true, "proxy_url": "http://127.0.0.1:18080"}
+     * (the P3_PROXY_PROBE / P3_PROXY_URL key spellings are also
+     * accepted). This is the on-device switch: sandboxEnv runs before
+     * any Shell command, so variables set inside a Shell command can
+     * never reach the probe decision; writing this file from the
+     * Shell (HOME is the state dir) and re-running can. Missing or
+     * corrupt file means no file settings (probe stays default-off).
+     */
+    fun proxyProbeFileEnv(stateDir: File): Map<String, String> {
+        val file = proxyProbeFile(stateDir)
+        if (!file.isFile) return emptyMap()
+        return try {
+            val obj = JSONObject(file.readText())
+            val out = mutableMapOf<String, String>()
+            val enabled = when {
+                obj.has("enabled") -> obj.optBoolean("enabled", false)
+                obj.optString(PROXY_PROBE_ENV) == "1" -> true
+                else -> false
+            }
+            if (enabled) out[PROXY_PROBE_ENV] = "1"
+            val url = obj.optString("proxy_url")
+                .ifBlank { obj.optString(PROXY_URL_ENV) }
+            if (url.isNotBlank()) out[PROXY_URL_ENV] = url
+            out
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
 
     /**
      * B-route proxy probe decision (default OFF). Enabled only when
@@ -380,8 +454,21 @@ object P3Native {
      */
     fun applyProxyProbe(
         env: MutableMap<String, String>,
+        stateDir: File? = null,
     ): ProxyProbeDecision {
-        val decision = proxyProbeDecision(env)
+        // Explicit env wins; the config file only fills gaps, so the
+        // on-device file switch works when no env was injected.
+        val fileEnv = stateDir?.let { proxyProbeFileEnv(it) }
+            ?: emptyMap()
+        val effective = fileEnv + env
+        val fromFile = env[PROXY_PROBE_ENV] != "1" &&
+            fileEnv[PROXY_PROBE_ENV] == "1"
+        val raw = proxyProbeDecision(effective)
+        val decision = if (fromFile) {
+            raw.copy(source = "file")
+        } else {
+            raw
+        }
         val proxyKeys = listOf(
             "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy",
             "NO_PROXY", "no_proxy")
@@ -429,6 +516,50 @@ object P3Native {
      * Note the free-check is inherently racy (TOCTOU): the caller
      * must still handle bind failure on the real device.
      */
+    /**
+     * Real identity probe for an occupied persisted port: bounded
+     * HTTP GET /global/health on loopback, capped read. True only
+     * when the listener answers like our sandbox opencode instance
+     * (carries our instance id, or an opencode health payload).
+     * Anything else (refused, timeout, foreign service) is false, so
+     * allocation moves on instead of pointing env at a stranger.
+     * Whether the real serve echoes the instance id is a device
+     * probe item; the health shape is the fallback evidence.
+     */
+    fun probeOpencodeIdentity(
+        port: Int,
+        instanceId: String,
+        timeoutMs: Int = 400,
+    ): Boolean {
+        return try {
+            java.net.Socket().use { socket ->
+                socket.connect(
+                    java.net.InetSocketAddress("127.0.0.1", port),
+                    timeoutMs)
+                socket.soTimeout = timeoutMs
+                val req = "GET /global/health HTTP/1.1\r\n" +
+                    "Host: 127.0.0.1\r\nConnection: close\r\n\r\n"
+                socket.getOutputStream().write(
+                    req.toByteArray(Charsets.US_ASCII))
+                socket.getOutputStream().flush()
+                val buf = ByteArray(8192)
+                var total = 0
+                val input = socket.getInputStream()
+                while (total < buf.size) {
+                    val n = input.read(buf, total, buf.size - total)
+                    if (n < 0) break
+                    total += n
+                }
+                val body = String(buf, 0, total, Charsets.UTF_8)
+                (instanceId.isNotBlank() && body.contains(instanceId)) ||
+                    body.contains("\"healthy\"") ||
+                    body.contains("opencode", ignoreCase = true)
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun allocateOpencodePort(
         stateDir: File,
         isFree: (Int) -> Boolean = ::isLoopbackPortFree,
@@ -609,10 +740,12 @@ object P3Native {
         // stripped); on only via P3_PROXY_PROBE=1 + loopback
         // P3_PROXY_URL. Unverified on device: do not claim the
         // sandbox opencode/pair channel honours proxy env yet.
-        val proxy = applyProxyProbe(env)
-        if (proxy.enabled || base[PROXY_PROBE_ENV] == "1") {
+        val proxy = applyProxyProbe(env, stateDir)
+        if (proxy.enabled || base[PROXY_PROBE_ENV] == "1" ||
+            proxyProbeFile(stateDir).isFile) {
             appendDiag(stateDir, "proxy_probe", mapOf(
                 "enabled" to proxy.enabled, "reason" to proxy.reason,
+                "source" to proxy.source,
                 "proxy" to (proxy.proxyUrl ?: "")))
         }
         // App-allocated sandbox port (persisted, never the container
@@ -621,7 +754,8 @@ object P3Native {
         // --hostname 127.0.0.1`); whether opencode reads the env
         // itself is a real-device probe item, not claimed here.
         try {
-            val alloc = allocateOpencodePort(stateDir)
+            val alloc = allocateOpencodePort(
+                stateDir, identityProbe = ::probeOpencodeIdentity)
             env["P3_OPENCODE_PORT"] = alloc.port.toString()
             env["P3_OPENCODE_INSTANCE_ID"] = alloc.instanceId
             env["OPENCODE_PORT"] = alloc.port.toString()
@@ -1224,14 +1358,12 @@ object P3Native {
         val err = CappedText(maxOutputChars)
         val tOut = Thread {
             try {
-                proc.inputStream.bufferedReader()
-                    .forEachLine { out.appendLine(it) }
+                drainCapped(proc.inputStream, out)
             } catch (_: Exception) { }
         }
         val tErr = Thread {
             try {
-                proc.errorStream.bufferedReader()
-                    .forEachLine { err.appendLine(it) }
+                drainCapped(proc.errorStream, err)
             } catch (_: Exception) { }
         }
         tOut.isDaemon = true; tErr.isDaemon = true
@@ -1567,9 +1699,14 @@ class AcpSession(
         lineReader = TimedLineReader(proc.inputStream)
         Thread {
             try {
-                proc.errorStream.bufferedReader().forEachLine {
+                val reader = InputStreamReader(
+                    proc.errorStream, Charsets.UTF_8)
+                val chunk = CharArray(8192)
+                while (true) {
+                    val n = reader.read(chunk)
+                    if (n < 0) break
                     synchronized(stderrBuf) {
-                        stderrBuf.append(it).append('\n')
+                        stderrBuf.append(chunk, 0, n)
                         if (stderrBuf.length > 64_000) {
                             val drop = stderrBuf.length - 64_000
                             stderrDroppedChars += drop
