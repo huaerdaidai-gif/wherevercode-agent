@@ -358,7 +358,7 @@ class WebSeatManager(
         renderPlatformSites(root, seats)
         root.addView(sectionTitle("添加席位"))
         for (preset in WebSeatPresets.ALL) {
-            val existing = seats.firstOrNull { it.platformAgentId == preset.seatId }
+            val existing = seats.firstOrNull { it.effectivePlatformAgentId == preset.seatId }
             val row = UiKit.horizontal(activity).apply {
                 setBackgroundResource(R.drawable.bg_card)
                 setPadding(dp(14), dp(12), dp(14), dp(12))

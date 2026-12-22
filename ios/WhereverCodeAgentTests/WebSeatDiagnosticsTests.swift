@@ -323,11 +323,11 @@ final class WebSeatDiagnosticsTests: XCTestCase {
             dataStoreId: UUID().uuidString)
         seat.providerId = "custom"
         seat.driverId = "claude-web"
-        XCTAssertEqual(seat.effectivePlatformAgentId, "claude-web")
-        XCTAssertEqual(seat.diagnosticSeatId, "claude-web")
+        XCTAssertEqual(seat.effectivePlatformAgentId, "claude")
+        XCTAssertEqual(seat.diagnosticSeatId, "claude")
         XCTAssertEqual(
             seat.logicalRequestID(channelId: "chan1",
                                   messageId: "msg1"),
-            "chan1:msg1:claude-web")
+            "chan1:msg1:claude")
     }
 }
