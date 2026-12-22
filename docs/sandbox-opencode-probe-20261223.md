@@ -25,14 +25,22 @@
    destroy/close 超时都先快照 /proc 后代树、 deepest-first SIGKILL
    后代再杀根进程。正常退出时 daemon 化的 service 不会被杀
    （只在超时/销毁路径杀树）。
-3. **输出上限**：Shell 与 runCapture 输出各封顶 256000 字符，
-   超出计数并在尾部写 `[output truncated: N chars dropped...]`；
-   ACP stderr 保留最后 64000 字符并写截断标记。防 OOM 闪退无痕。
+3. **输出上限（流式分块限长读）**：Shell 与 runCapture 输出各封顶
+   256000 字符，读取按 8K 字符分块、读入时即封顶，单行无换行的
+   巨量输出也不会整行驻留内存；超出计数并在尾部写
+   `[output truncated: N chars dropped...]`；ACP stderr 同样分块
+   读取、保留最后 64000 字符并写截断标记。防 OOM 闪退无痕。
 4. **并发不静默**：Shell 已有命令在跑时第二次运行返回显式
    `[busy] 上一条命令仍在运行，本次未执行`（含 doctor 期间点运行）；
    `P3Shell.busyMessage(phase)` 给 UI 同口径文案。
-5. **B 路代理探针（默认关）**：沙盒 env 只有在
-   `P3_PROXY_PROBE=1` 且 `P3_PROXY_URL=http://127.0.0.1:<port>`
+5. **B 路代理探针（默认关，App 可达开关）**：开启路径是状态目录
+   配置文件 `<state>/p3/proxy-probe.json`（Shell 内 HOME 即 state，
+   可直接写 `$HOME/p3/proxy-probe.json`），内容如
+   `{"enabled":true,"proxy_url":"http://127.0.0.1:<port>"}`；
+   sandboxEnv 在每次 Shell/ACP 启动前读取它（显式 env
+   `P3_PROXY_PROBE=1` + `P3_PROXY_URL` 仍可注入且优先于文件）。
+   注意：在 Shell 命令里临时 `export P3_PROXY_PROBE=1` 无效——
+   sandboxEnv 在命令启动前已做完判定。探针开启且 URL 合法
    （仅 loopback、仅 http、无凭据）时才注入
    `HTTPS_PROXY/HTTP_PROXY/https_proxy/http_proxy` +
    `NO_PROXY=127.0.0.1,localhost`；默认关时剥掉继承的代理变量，
@@ -41,8 +49,13 @@
    必须真机验证，不许宣称已通。App 本地代理服务本身不在本单范围。
 6. **端口 App 分配**：`<state>/p3/opencode-port.json` 持久化
    `{port, instance_id}`；分配范围 49375–49474，**永不使用容器版
-   49374**；持久端口空闲则复用，被占且身份探针证明是自家实例
-   （响应含 instance_id）才复用，否则顺延重试并持久化；
+   49374**；持久端口空闲则复用，被占时生产路径
+   （P3Shell/P3Native 两个 sandboxEnv）都接真实身份探针
+   `probeOpencodeIdentity`（loopback 有界 HTTP GET
+   `/global/health`、限长读，响应含 instance_id 或 opencode
+   health 形状才算自家实例）证明是自家实例才复用、不漂移，
+   否则顺延重试并持久化；真机 serve 是否回 instance_id 未证实，
+   health 形状是兜底证据，仍属真机探针项；
    范围耗尽抛完整错误，不静默回落 49374。env 暴露
    `P3_OPENCODE_PORT` / `P3_OPENCODE_INSTANCE_ID` / `OPENCODE_PORT`，
    p3-status ready 带 `opencode_port`。注意 free-check 有 TOCTOU
@@ -78,10 +91,13 @@ diag.log 新增行、p3-status.json。先亮屏，后熄屏。
    diag.log 记录；再起第二个 serve 应换端口或明确报错，不抢 49374。
 5. **pair（B 路代理探针）**：先不开探针跑 pair 记录
    `getaddrinfo EAI_AGAIN opentunnel.xyz` 基线；再由 App 本地代理
-   （下一单实现/提供）给出 loopback 地址，设
-   `P3_PROXY_PROBE=1 P3_PROXY_URL=http://127.0.0.1:<代理端口>`
-   后重跑 pair 与 `opencode run <随机串>`；只改这一个变量，
-   对照 diag.log 的 proxy_probe 行。认不认代理以真实回复为准，
+   （下一单实现/提供）给出 loopback 地址，在沙盒 Shell 里写
+   配置文件开启探针（命令里临时设变量无效，见上）：
+   `printf '%s' '{"enabled":true,"proxy_url":"http://127.0.0.1:<代理端口>"}' > $HOME/p3/proxy-probe.json`
+   然后新开一次 Shell/ACP 重跑 pair 与 `opencode run <随机串>`；
+   只改这一个变量，对照 diag.log 的 proxy_probe 行
+   （应为 enabled=true、source=file）。关探针：删该文件或写
+   `{"enabled":false}` 后重跑。认不认代理以真实回复为准，
    models exit 0 / ready 不算联网通。
 6. **三连不闪退**：hostname（仅 127.0.0.1）/restart/pair 三连跑，
    每步记录 App PID 与 exit-info；任一闪退停下保留日志，不连环改。
