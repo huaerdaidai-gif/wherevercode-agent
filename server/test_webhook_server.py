@@ -726,6 +726,79 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         # Refusal deleted nothing and wrote no deletion audit event.
         self.assertEqual(self.store.list_agent_audit_events(target_id), [])
 
+    def test_soft_delete_claim_race_blocked_by_write_transaction(self):
+        # d927be70 round2: the claimed re-check and the deletion must
+        # share one SQLite write transaction (BEGIN IMMEDIATE). Park
+        # soft_delete_agent right after its claimed enumeration, then
+        # try to claim a task for the seat from an independent SQLite
+        # connection (another process): the write must be blocked by
+        # the database lock, not slip through the check window. With
+        # only the in-process lock this external UPDATE succeeded and
+        # the seat was deleted with a claimed task.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task = self.store.create_task(
+            project_id="project-test", goal="race task",
+            title="race task", assignee_id=target_id,
+            assignee_name="Worker", created_by=self.owner_id)
+        task_id = task["task_id"]
+        entered = threading.Event()
+        release = threading.Event()
+        outcome = {}
+        original = self.store._claimed_task_ids_locked
+
+        def gated(agent_id):
+            claimed = original(agent_id)
+            entered.set()
+            release.wait(10)
+            return claimed
+
+        def run_delete():
+            try:
+                outcome["result"] = self.store.soft_delete_agent(
+                    target_id, actor_id="coord-x")
+            except BaseException as exc:  # surfaced by assertions below
+                outcome["error"] = exc
+
+        self.store._claimed_task_ids_locked = gated
+        worker = threading.Thread(target=run_delete, daemon=True)
+        worker.start()
+        locked_error = None
+        try:
+            self.assertTrue(entered.wait(10),
+                            "soft_delete_agent never reached claimed check")
+            external = sqlite3.connect(self.store.db_path, timeout=0.3)
+            try:
+                external.execute(
+                    "UPDATE tasks SET state='claimed', claimed_by_id=?"
+                    " WHERE task_id=?", (target_id, task_id))
+                external.commit()
+            except sqlite3.OperationalError as exc:
+                locked_error = str(exc)
+            finally:
+                external.close()
+        finally:
+            release.set()
+            worker.join(10)
+            del self.store._claimed_task_ids_locked
+        self.assertFalse(worker.is_alive())
+        self.assertIsNotNone(
+            locked_error,
+            "external claim write slipped through the delete check window")
+        self.assertIn("locked", locked_error)
+        self.assertNotIn("error", outcome)
+        self.assertTrue(outcome["result"]["deleted"])
+        with self.store._lock:
+            state = self.store._conn.execute(
+                "SELECT state FROM tasks WHERE task_id=?",
+                (task_id,)).fetchone()[0]
+        self.assertNotEqual(state, "claimed")
+        audit = self.store.list_agent_audit_events(target_id)
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["kind"], "agent_deleted")
+        self.assertEqual(audit[0]["actor_id"], "coord-x")
+
 
 class TestMergeWebhookUrlPort(unittest.TestCase):
     def test_merge_variants(self):
