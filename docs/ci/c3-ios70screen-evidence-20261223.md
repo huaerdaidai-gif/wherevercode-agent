@@ -64,3 +64,23 @@ workflow_dispatch 操作，须有 dispatch 权限侧（主席位）代触发，r
 - ❌ 实跑证据：run 51243005203 completed/failure，job 158283736452 cancelled、
   steps 空，未真跑、不计通过；阻塞根因见第 3 节，待主席位裁定再触发与恢复 disabled。
 - 真机 NOT_RUN；未合 main、未部署、未新增 workflow、未改 workflow 文件。
+
+## 5. 第二次实跑（round2 返工，2026-12-23）
+
+主席位 14:01 CST 启用 `ios-70screen-build.yml` 并 workflow_dispatch 绑定本分支
+`docs/c3-ios70screen-evidence-20261223` @ `506e0dff2217b4ff788212b2d0a69ea047170dbf`
+（muse1 job 级回读，2026-12-23 14:25 CST）：
+
+- run `51261585731`（iOS 70-Screen Assembly Build & Test，workflow_dispatch，
+  head `506e0dff2217b4ff788212b2d0a69ea047170dbf`）：2026-12-23T06:01:05Z 创建，
+  06:16:08Z 终态，`status=completed`、`conclusion=failure`。
+  链接 https://github.com/huaerdaidai-gif/wherevercode-agent/actions/runs/51261585731
+- 唯一 job `158344727511`（build-and-test-ios）：`conclusion=cancelled`、
+  `steps=[]`、`failed_steps=[]`，artifacts=[]——排队约 15 分钟无 runner 接单，
+  任何 step 执行前被取消；版本门/Contract/E2E/Xcode Simulator Tests/Release
+  build/IPA 打包上传均未执行，无 artifact、无 IPA sha256 产出记录。
+- 定性：与第一次 run 51243005203 同型的基础设施阻塞，非代码/版本门失败，
+  本分支无可修项；cancelled 不计通过，C3 实跑验收仍未取得。
+- workflow 已恢复 disabled_manually（主席位频道帖 7db216ae/8195d7b5 登记）。
+  不重复 dispatch；是否再触发等主席位/Funk 在 runner 可用时裁定。
+- 真机 NOT_RUN；未合 main、未部署、未出包。
