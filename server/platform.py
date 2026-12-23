@@ -19343,6 +19343,12 @@ def main():
         driver = start_resident_pump(outbox)
     except Exception:
         _log.exception("wake pump driver failed to start; serving without it")
+    watchdog_runner = None
+    try:
+        from task_watchdog_host import start_task_watchdog
+        watchdog_runner = start_task_watchdog(store, args.db)
+    except Exception:
+        _log.exception("task watchdog failed to start; serving without it")
     # r4 (ChatGPT review): drain leftover claim-resolution intents once
     # at startup, so intents orphaned by a previous crash are delivered
     # without waiting for the next claim or pump round.
@@ -19402,6 +19408,11 @@ def main():
                 driver.stop()
             except Exception:
                 _log.exception("wake pump driver stop failed")
+        if watchdog_runner is not None:
+            try:
+                watchdog_runner.stop()
+            except Exception:
+                _log.exception("task watchdog stop failed")
         if discovery is not None:
             discovery.stop()
         adapter.close()
