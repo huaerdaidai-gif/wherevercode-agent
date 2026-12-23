@@ -66,3 +66,13 @@ OK
 === discover suite: scripts (-s server/scripts) ===
 Ran 0 tests in 0s
 OK
+# --- provenance / round2 rework note (appended after L68; L1-L68 unchanged) ---
+# Extract list only (FAIL/ERROR identifiers + suite Ran summaries), NOT the full traceback log.
+# Original: Hand Server Tests run 51176407882, head cd9c586c14e2842c893f08f2e0e2de5ac4eb71d5,
+# discover job 158059373454 (Hand Server Full Discovery (Non-blocking)).
+# Artifact: hand-server-discover-cd9c586c14e2842c893f08f2e0e2de5ac4eb71d5 ID 17596448797,
+# zip 166983 bytes, sha256 e908fb61270b384469c3a18517042d723aab644b466aac6edfb46e3cdca4b986.
+# Job log notice: discover rc root=1 wake=1 awm=0 scripts=5 (non-blocking).
+# scripts suite command: PYTHONPATH=server:. python -m unittest discover -s server/scripts -p 'test_*.py'
+# L67-L68 'Ran 0 tests / OK' is the unittest text only; true exit code rc5 = NO TESTS RAN.
+# 0 tests is NOT a pass, in this original run and in the c3fdf545 rerun alike.
