@@ -88,6 +88,10 @@ release-assets 的两处 download 与全仓口径一致。
 
 ## 5. 残余风险（本单只登记，不改 workflow）
 
+定级：第 1、2 项（溯源未强制绑定、find/head-1 任取）为后续生产
+使用阻断，修掉前不得把本 workflow 用于正式发版；第 3–5 项为
+披露风险，生产使用前应一并处置或由机主明确接受。
+
 1. 输入无校验、无溯源绑定：`tag`/`android_run`/`ios_run` 只要求非空
    string；workflow 不核对两个 run 的 head_sha 是否等于 tag 指向的提交、
    Android candidate 名称后缀是否等于期望 commit、iOS run 是否来自
@@ -106,23 +110,78 @@ release-assets 的两处 download 与全仓口径一致。
 预检脚本或 workflow 内断言 run head_sha 与 tag 提交一致、candidate
 恰好一个、上传 sha256 校验文件。
 
-## 6. 实跑状态：NOT_RUN（如实登记）
+## 6. 实跑闭环证据（round2 回填，取代 round1 的 NOT_RUN 登记）
 
-- 近 100 条 completed workflow runs（2026-12-23 实查，total 2500 取
-  最新 100）中无 `Release assets` 运行记录：参数化版本合入 main 后
-  尚未真实 dispatch 过，release 资产真实上传闭环未实跑。
-- 本席 V5 工具面无 workflow dispatch 操作（只有 rerun），且真实上传
-  release 资产属发版动作，未经机主批准不执行。故本单证据为静态契约
-  核验 + 本地 shell 语义模拟，真实 dispatch 记 NOT_RUN，不冒充已闭环。
+round1 文档写真实 dispatch 为 NOT_RUN；其后已真实执行一次测试
+闭环，本节回填，NOT_RUN 说法作废。执行边界：专用测试
+tag/release，未覆盖正式 release；本席未真发、未建 tag/release、
+未上传资产，真发由主席位代触发。
 
-操作者真跑 runbook（批准后执行）：
+### 6.1 dispatch 输入与 run（muse4 独立核实）
 
-1. 确认 tag 已建且对应 release 已创建（否则 `gh release upload` 失败）。
-2. `android_run` 取 `Android maintainer-signed candidate` 或
-   verify-only 的成功 run，核对 candidate 名称后缀 = tag 提交 SHA，
-   且在 30 天保留期内。
-3. `ios_run` 取 main/tag 上 `iOS` 的成功 run（含 `upload-ipa` job
-   success），head_sha 与 tag 提交一致，在 30 天保留期内。
-4. dispatch `Release assets`，填 `tag`/`android_run`/`ios_run`；
-   跑完核对日志 sha256 与 release 页面两资产名
-   `WhereverCodeAgent-<VER>.apk`、`WhereverCodeAgent-<VER>-unsigned.ipa`。
+以下经 V5 GitHub 工具独立回读核实（2026-12-23 round2 实查）：
+
+- dispatch 输入（job 日志回显）：`tag=v0.0.0-c2-test-20261223`、
+  `android_run=50977030561`、`ios_run=50975768223`，
+  ref=分支 `docs/c2-release-evidence-cec6a1c3-20261223`。
+- run `51229002646`「Release assets」completed/success，
+  event=workflow_dispatch，head_branch=同分支，
+  head_sha=`dc8f32800bd9b459b6c3a8d06fa82451d2ff189c`，
+  2026-12-23T02:32:18Z 创建、02:32:39Z 更新。
+  https://github.com/huaerdaidai-gif/wherevercode-agent/actions/runs/51229002646
+- job `158237411571` upload completed/success
+  （02:32:27Z–02:32:38Z）；两步
+  `download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093`
+  与组装/upload 步均 success。
+- Android 源 run `50977030561`「Android maintainer-signed
+  candidate」completed/success，main，
+  head `b37fb6360f20ce28db651df0bf6c0efe36d669ae`；日志下载
+  artifact `17513427310`
+  `wherevercode-agent-maintainer-candidate-b37fb6360f20ce28db651df0bf6c0efe36d669ae`，
+  size 20158230，zip digest
+  `sha256:02f872f0c6249c72e4cf979a67f54988637da89f2d19c1fe4488d9541ad1342f`，
+  日志实测 digest 一致。
+- iOS 源 run `50975768223`「iOS」completed/success，main，
+  head 同为 `b37fb6360f20ce28db651df0bf6c0efe36d669ae`；日志下载
+  artifact `17514566834` `WhereverCodeAgent-unsigned-ipa`，
+  size 6386576，zip digest
+  `sha256:3528b7c1d1791e64292b66d0c009a887a9153eef3d3e06b811cb26901528b216`，
+  日志实测 digest 一致。双端源 run 同 head 配对成立（本次人工
+  选 run 的结果，非 workflow 强制校验，见 §5 第 1 项）。
+- 组装日志 sha256sum（独立回读日志核实）：
+  - `c0512bae9b7fde27012564d107dc066dd99163340285aa0f4c5356e450227ece`
+    `WhereverCodeAgent-0.0.0-c2-test-20261223.apk`
+  - `d8f9d99ecd4fe3ec82b5fa44637d74da8458c6f4427c8dcc568cdc4967822e6f`
+    `WhereverCodeAgent-0.0.0-c2-test-20261223-unsigned.ipa`
+  - 随后执行 `gh release upload v0.0.0-c2-test-20261223 ... --clobber`，
+    job success。
+
+### 6.2 Release 页面资产（来源标注，未独立复核部分如实写）
+
+- 测试 release：id `493912241`，tag `v0.0.0-c2-test-20261223`，
+  prerelease=true、draft=false，tag 指向
+  `b37fb6360f20ce28db651df0bf6c0efe36d669ae`（与双端源 run head
+  一致）。https://github.com/huaerdaidai-gif/wherevercode-agent/releases/tag/v0.0.0-c2-test-20261223
+- 资产（主席位频道帖 `a11b72cd98b243a086bc08cc531b6fb1` 的
+  Release API 回读转录）：APK asset `925285944`、size 20952277、
+  state=uploaded、digest 与 §6.1 日志 sha256 一致；IPA asset
+  `925285941`、size 6432136、state=uploaded、digest 与日志一致。
+- 复核边界：muse4 的 V5 工具面无 Release 读取操作，资产
+  id/size/state 与页面存在性未能由本席独立复核，只转录主席位
+  API 回读并标注来源；资产 sha256 本身已由本席独立回读 job
+  日志核实，与转录 digest 逐一吻合。不得把页面资产复核写成
+  本席已独立验证。
+- 正式 release 未覆盖：主席位帖称正式 `v0.5.8-350` 资产 digest
+  复核未变，同属转录、本席未独立核。
+
+### 6.3 结论与未验项
+
+- 闭环成立范围：一次真实 dispatch 完成了跨 run 下载双端
+  artifact、组装命名、sha256、上传到专用测试 prerelease；
+  证据锚点为 run `51229002646` / job `158237411571` / 测试
+  tag `v0.0.0-c2-test-20261223`。
+- 未验：真机安装/启动 NOT_RUN，不宣称装机验证；正式发版路径
+  未实跑，§5 第 1、2 项修掉前为生产使用阻断。
+- 操作者 runbook（正式使用前）：确认 tag 与 release 已建；
+  android_run/ios_run 须人工核对 head_sha 与 tag 提交一致且在
+  保留期内；dispatch 后核对日志 sha256 与 release 页面资产。
