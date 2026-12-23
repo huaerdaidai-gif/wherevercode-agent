@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -93,6 +94,28 @@ class StaleAliasCleanupTest(unittest.TestCase):
             "SELECT enabled FROM agents WHERE id='gpt-web'").fetchone()[0], 1)
         self.assertEqual(self.store.resolve_seat_id("gpt-web", now=101.0), "gpt-web")
         self.assertTrue(rollback_alias_convergence(self.store, result["run_id"])["idempotent"])
+
+    def test_repeat_rollback_releases_write_lock(self):
+        # Idempotent early return must end its BEGIN IMMEDIATE txn:
+        # a second connection must be able to write immediately after.
+        self.add_task("queued", "work", "queued", 10, "gpt-web")
+        result = apply_alias_convergence(self.store, {"gpt-web": "chatgpt"},
+                                         apply=True, actor="test", now=100.0)
+        self.assertTrue(rollback_alias_convergence(
+            self.store, result["run_id"])["rolled_back"])
+        again = rollback_alias_convergence(self.store, result["run_id"])
+        self.assertFalse(again["rolled_back"])
+        self.assertTrue(again["idempotent"])
+        self.assertFalse(self.store._conn.in_transaction)
+        other = sqlite3.connect(
+            os.path.join(self.tmp.name, "platform.db"), timeout=0)
+        try:
+            other.execute("BEGIN IMMEDIATE")
+            other.execute(
+                "UPDATE agents SET enabled=enabled WHERE id='gpt-web'")
+            other.commit()
+        finally:
+            other.close()
 
     def test_second_apply_is_idempotent_plan(self):
         self.add_task("queued", "work", "queued", 10, "gpt-web")
