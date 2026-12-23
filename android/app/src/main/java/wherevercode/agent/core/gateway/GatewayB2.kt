@@ -1,7 +1,8 @@
 // WhereverCode Agent — Android
 //
 // 网关阶段 B2 安卓最小交付（2026-12-24）：正式版进四腿主进程。
-// 开关默认关；手填一个 VLESS+REALITY 节点（不内置节点/订阅/密钥，
+// 开关默认关；手填一个节点（VLESS+REALITY 或 AnyTLS，Funk
+// 2026-12-24 批准加 AnyTLS 用其现有机场节点；不内置节点/订阅/密钥，
 // 节点参数 Keystore 加密存、不进日志）；豆包直连、其余（Gemini 等）
 // 走节点，绝不直连兜底。本地 loopback CONNECT 代理做路由：
 // bypass/doubao-direct 直连，node 经本地内核 SOCKS5 上游
@@ -49,13 +50,16 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
 
+/** 节点协议类型：旧存量 JSON 无 type 字段时按 VLESS+REALITY 兼容。 */
+enum class GatewayNodeType { VLESS_REALITY, ANYTLS }
+
 /** 手填节点参数（无默认值、无内置节点；密钥字段不进日志/toString）。 */
 data class GatewayNodeConfig(
     val server: String,
     val port: Int,
-    val uuid: String,
-    val realityPublicKey: String,
-    val shortId: String,
+    val uuid: String = "",
+    val realityPublicKey: String = "",
+    val shortId: String = "",
     val sni: String,
     val flow: String = "xtls-rprx-vision",
     /**
@@ -63,32 +67,59 @@ data class GatewayNodeConfig(
      * 内核就绪依据，内核由 [GatewayB2CoreLifecycle] 主进程托管启动。
      */
     val coreSocksPort: Int = 0,
+    val type: GatewayNodeType = GatewayNodeType.VLESS_REALITY,
+    /** AnyTLS 密码认证（仅 type=ANYTLS 用；不进日志/toString）。 */
+    val password: String = "",
+    /**
+     * AnyTLS 外层 TLS 证书校验（shoes tls verify，默认 true）。
+     * 机场自签证书节点须由用户显式关（skip-cert-verify），不默认放行。
+     */
+    val tlsVerify: Boolean = true,
 ) {
     override fun toString(): String =
-        "GatewayNodeConfig(server=$server, port=$port, sni=$sni, flow=$flow, " +
-            "coreSocksPort=$coreSocksPort, uuid=<redacted>, " +
-            "realityPublicKey=<redacted>, shortId=<redacted>)"
+        "GatewayNodeConfig(type=$type, server=$server, port=$port, sni=$sni, " +
+            "flow=$flow, tlsVerify=$tlsVerify, coreSocksPort=$coreSocksPort, " +
+            "uuid=<redacted>, realityPublicKey=<redacted>, shortId=<redacted>, " +
+            "password=<redacted>)"
 
     fun validate(): String? {
         if (server.isBlank() || server.contains(' ') || server.contains('/')) {
             return "节点 server 无效"
         }
         if (port !in 1..65535) return "节点 port 无效"
-        if (runCatching { UUID.fromString(uuid) }.isFailure) return "节点 UUID 无效"
-        if (realityPublicKey.isBlank()) return "REALITY public key 为空"
-        if (shortId.isBlank() || shortId.length % 2 != 0 ||
-            !shortId.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
-        ) return "REALITY short id 无效（须偶数位 hex）"
-        if (sni.isBlank() || sni.contains(' ')) return "REALITY SNI 无效"
-        if (flow.isNotBlank() && flow != "xtls-rprx-vision") return "flow 只支持 xtls-rprx-vision 或空"
+        if (sni.isBlank() || sni.contains(' ') || sni.contains('/')) {
+            return if (type == GatewayNodeType.ANYTLS) "AnyTLS SNI 无效"
+            else "REALITY SNI 无效"
+        }
         if (coreSocksPort !in 0..65535) return "本地内核 SOCKS 端口无效"
-        return null
+        return when (type) {
+            GatewayNodeType.VLESS_REALITY -> {
+                if (runCatching { UUID.fromString(uuid) }.isFailure) {
+                    return "节点 UUID 无效"
+                }
+                if (realityPublicKey.isBlank()) return "REALITY public key 为空"
+                if (shortId.isBlank() || shortId.length % 2 != 0 ||
+                    !shortId.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+                ) return "REALITY short id 无效（须偶数位 hex）"
+                if (flow.isNotBlank() && flow != "xtls-rprx-vision") {
+                    return "flow 只支持 xtls-rprx-vision 或空"
+                }
+                null
+            }
+            GatewayNodeType.ANYTLS -> {
+                if (password.isBlank()) return "AnyTLS 密码为空"
+                if (password.any { it.isISOControl() }) return "AnyTLS 密码含控制字符"
+                null
+            }
+        }
     }
 
     fun toJson(): String = JSONObject()
         .put("server", server).put("port", port).put("uuid", uuid)
         .put("realityPublicKey", realityPublicKey).put("shortId", shortId)
         .put("sni", sni).put("flow", flow).put("coreSocksPort", coreSocksPort)
+        .put("type", type.name).put("password", password)
+        .put("tlsVerify", tlsVerify)
         .toString()
 
     companion object {
@@ -97,12 +128,19 @@ data class GatewayNodeConfig(
             GatewayNodeConfig(
                 server = o.getString("server"),
                 port = o.getInt("port"),
-                uuid = o.getString("uuid"),
-                realityPublicKey = o.getString("realityPublicKey"),
-                shortId = o.getString("shortId"),
+                uuid = o.optString("uuid", ""),
+                realityPublicKey = o.optString("realityPublicKey", ""),
+                shortId = o.optString("shortId", ""),
                 sni = o.getString("sni"),
                 flow = o.optString("flow", "xtls-rprx-vision"),
                 coreSocksPort = o.optInt("coreSocksPort", 0),
+                // 旧存量 JSON 无 type：按 VLESS+REALITY 兼容；
+                // 未知 type 抛错被 runCatching 吞为 null（fail-closed）。
+                type = GatewayNodeType.valueOf(
+                    o.optString("type", GatewayNodeType.VLESS_REALITY.name),
+                ),
+                password = o.optString("password", ""),
+                tlsVerify = o.optBoolean("tlsVerify", true),
             )
         }.getOrNull()
     }
@@ -176,15 +214,24 @@ object GatewayB2LoadGate {
     fun allows(decision: Decision): Boolean = decision !is Decision.FailClosed
 }
 
-/** shoes 客户端配置渲染（SOCKS5 入站 -> VLESS+REALITY+Vision 出站）。 */
+/**
+ * shoes 客户端配置渲染（SOCKS5 入站 -> 节点出站）。
+ * VLESS+REALITY：reality(public_key/short_id/sni_hostname/vision)
+ * 套 vless(user_id)，与上游 examples/reality_vision_client.yaml 同形。
+ * AnyTLS：tls(sni_hostname/verify) 套 anytls(password/udp_enabled)，
+ * 与钉版 v0.3.8 上游 examples/anytls.yaml 客户端段同形；字段出处
+ * src/config/types/client.rs ClientProxyConfig::Anytls（password 必填、
+ * udp_enabled 默认 true）与 TlsClientRecord（verify 默认 true）。
+ */
 object GatewayB2CoreConfig {
     private fun q(v: String): String =
-        "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+        "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"")
+            .replace("\n", "\\n").replace("\r", "\\r")
+            .replace("\t", "\\t") + "\""
 
     fun render(node: GatewayNodeConfig, socksPort: Int): String {
         require(socksPort in 1..65535) { "内核 SOCKS 端口无效" }
-        val vision = node.flow == "xtls-rprx-vision"
-        return listOf(
+        val head = listOf(
             "- address: " + q("127.0.0.1:$socksPort"),
             "  protocol:",
             "    type: socks",
@@ -194,16 +241,29 @@ object GatewayB2CoreConfig {
             "      client_chain:",
             "        address: " + q("${node.server}:${node.port}"),
             "        protocol:",
-            "          type: reality",
-            "          public_key: " + q(node.realityPublicKey),
-            "          short_id: " + q(node.shortId),
-            "          sni_hostname: " + q(node.sni),
-            "          vision: $vision",
-            "          protocol:",
-            "            type: vless",
-            "            user_id: " + q(node.uuid),
-            "",
-        ).joinToString("\n")
+        )
+        val outbound = when (node.type) {
+            GatewayNodeType.VLESS_REALITY -> listOf(
+                "          type: reality",
+                "          public_key: " + q(node.realityPublicKey),
+                "          short_id: " + q(node.shortId),
+                "          sni_hostname: " + q(node.sni),
+                "          vision: ${node.flow == "xtls-rprx-vision"}",
+                "          protocol:",
+                "            type: vless",
+                "            user_id: " + q(node.uuid),
+            )
+            GatewayNodeType.ANYTLS -> listOf(
+                "          type: tls",
+                "          verify: ${node.tlsVerify}",
+                "          sni_hostname: " + q(node.sni),
+                "          protocol:",
+                "            type: anytls",
+                "            password:" + " " + q(node.password),
+                "            udp_enabled: true",
+            )
+        }
+        return (head + outbound + "").joinToString("\n")
     }
 }
 
@@ -346,6 +406,7 @@ data class GatewayB2Diagnostics(
     val proxyPort: Int? = null,
     val proxyApplied: Boolean = false,
     val nodeConfigured: Boolean = false,
+    val nodeType: String? = null,
     val coreReady: Boolean = false,
     val coreState: String = "未启动",
     val lastHost: String? = null,
@@ -359,7 +420,7 @@ data class GatewayB2Diagnostics(
     fun lines(): List<String> = listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
-            "节点：${if (nodeConfigured) "已手填（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
+            "节点：${if (nodeConfigured) "已手填 ${nodeType ?: ""}（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
         "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
         "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
@@ -770,6 +831,7 @@ object GatewayB2Runtime {
             proxyPort = p?.port,
             proxyApplied = proxyApplied,
             nodeConfigured = node != null && node.validate() == null,
+            nodeType = node?.type?.name,
             coreReady = core.readyPort != null,
             coreState = when (val st = core.state) {
                 is GatewayB2CoreLifecycle.State.Ready ->

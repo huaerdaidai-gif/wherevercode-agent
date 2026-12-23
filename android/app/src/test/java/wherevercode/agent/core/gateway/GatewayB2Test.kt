@@ -1,7 +1,8 @@
 // WhereverCode Agent — Android tests
 //
 // 网关 B2 纯逻辑 + loopback 代理负例：路由豆包直连/其余 node、
-// 加载门 fail-closed、节点校验/脱敏、node 无内核 502 不直连、
+// 加载门 fail-closed、节点校验/脱敏（VLESS+REALITY 与 AnyTLS）、
+// node 无内核 502 不直连、
 // SOCKS5 域名透传、407 认证、切网断上游保端口。
 // 不连真实节点；真机/出口 NOT_RUN。
 
@@ -27,6 +28,13 @@ class GatewayB2Test {
         uuid = "123e4567-e89b-12d3-a456-426614174000",
         realityPublicKey = "test-public-key", shortId = "abcd1234",
         sni = "www.example.com", coreSocksPort = corePort,
+    )
+
+    private fun anyTlsNode(corePort: Int = 0) = GatewayNodeConfig(
+        server = "jp.example.com", port = 443,
+        sni = "jp.example.com", coreSocksPort = corePort,
+        type = GatewayNodeType.ANYTLS,
+        password = "test-" + "anytls-pass", tlsVerify = false,
     )
 
     @Test
@@ -69,6 +77,84 @@ class GatewayB2Test {
         val roundTrip = GatewayNodeConfig.fromJson(node(11080).toJson())
         assertEquals(11080, roundTrip?.coreSocksPort)
         assertEquals("node.example.com", roundTrip?.server)
+    }
+
+    @Test
+    fun anyTlsNodeValidateAndRedact() {
+        // AnyTLS 不需要 UUID/REALITY 参数。
+        assertNull(anyTlsNode().validate())
+        assertTrue(anyTlsNode().copy(password = "").validate() != null)
+        assertTrue(anyTlsNode().copy(password = "  ").validate() != null)
+        assertTrue(anyTlsNode().copy(password = "a\nb").validate() != null)
+        assertTrue(anyTlsNode().copy(sni = "").validate() != null)
+        assertTrue(anyTlsNode().copy(server = "").validate() != null)
+        assertTrue(anyTlsNode().copy(port = 0).validate() != null)
+        val text = anyTlsNode().toString()
+        assertFalse(text.contains("test-anytls-pass"))
+        assertTrue(text.contains("ANYTLS"))
+        // JSON 往返保类型/密码/校验开关。
+        val roundTrip = GatewayNodeConfig.fromJson(anyTlsNode(11081).toJson())
+        assertEquals(GatewayNodeType.ANYTLS, roundTrip?.type)
+        assertEquals("test-anytls-pass", roundTrip?.password)
+        assertEquals(false, roundTrip?.tlsVerify)
+        assertEquals(11081, roundTrip?.coreSocksPort)
+        assertNull(roundTrip?.validate())
+    }
+
+    @Test
+    fun legacyJsonWithoutTypeStaysVlessReality() {
+        // 旧存量 JSON（无 type/password/tlsVerify）兼容读回。
+        val legacy = "{\"server\":\"node.example.com\",\"port\":443," +
+            "\"uuid\":\"123e4567-e89b-12d3-a456-426614174000\"," +
+            "\"realityPublicKey\":\"test-public-key\",\"shortId\":\"abcd1234\"," +
+            "\"sni\":\"www.example.com\",\"flow\":\"xtls-rprx-vision\"," +
+            "\"coreSocksPort\":0}"
+        val parsed = GatewayNodeConfig.fromJson(legacy)
+        assertEquals(GatewayNodeType.VLESS_REALITY, parsed?.type)
+        assertEquals(true, parsed?.tlsVerify)
+        assertNull(parsed?.validate())
+        // 未知类型 fail-closed 读为 null，不猜协议。
+        assertNull(GatewayNodeConfig.fromJson(
+            legacy.replace("\"coreSocksPort\":0", "\"coreSocksPort\":0,\"type\":\"TROJAN\""),
+        ))
+    }
+
+    @Test
+    fun anyTlsCoreConfigRenderShoesClient() {
+        // 与钉版 shoes v0.3.8 examples/anytls.yaml 客户端段同形：
+        // tls(sni_hostname/verify) 套 anytls(password/udp_enabled)。
+        val yaml = GatewayB2CoreConfig.render(anyTlsNode(), 11082)
+        assertTrue(yaml.contains("127.0.0.1:11082"))
+        assertTrue(yaml.contains("type: socks"))
+        assertTrue(yaml.contains("jp.example.com:443"))
+        assertTrue(yaml.contains("type: tls"))
+        assertTrue(yaml.contains("verify: false"))
+        assertTrue(yaml.contains("sni_hostname: \"jp.example.com\""))
+        assertTrue(yaml.contains("type: anytls"))
+        assertTrue(yaml.contains("udp_enabled: true"))
+        assertFalse(yaml.contains("type: reality"))
+        assertFalse(yaml.contains("type: vless"))
+        // 默认校验证书时 verify: true，不默认放行自签。
+        val strict = GatewayB2CoreConfig.render(
+            anyTlsNode().copy(tlsVerify = true), 11082,
+        )
+        assertTrue(strict.contains("verify: true"))
+        // 密码中的引号/反斜杠转义，不破 YAML 结构。
+        val escaped = GatewayB2CoreConfig.render(
+            anyTlsNode().copy(password = "a\"b\\c"), 11082,
+        )
+        assertTrue(escaped.contains("a\\\"b\\\\c"))
+    }
+
+    @Test
+    fun anyTlsNodeWithoutCoreFailsClosed502() {
+        val proxy = GatewayB2Proxy(nodeProvider = { anyTlsNode(corePort = 0) })
+        try {
+            val port = proxy.start()
+            val resp = connectViaProxy(port, proxy.credential, "gemini.google.com:443")
+            assertTrue(resp.contains("502"))
+            assertEquals(0, proxy.nodeCount.get())
+        } finally { proxy.stop() }
     }
 
     @Test
@@ -297,6 +383,55 @@ class GatewayB2Test {
         core.stop()
         assertNull(core.readyPort)
         assertTrue(core.state is GatewayB2CoreLifecycle.State.Stopped)
+        assertFalse(File(dir, "gateway-b2-core.yaml").exists())
+    }
+
+    @Test
+    fun coreLifecycleAnyTlsStartReadyStop() {
+        // AnyTLS 节点同样经主进程托管生命周期起内核：假 launcher
+        // 断言配置为 anytls 出站并按 SOCKS 端口真开监听，探针就绪。
+        val dir = Files.createTempDirectory("b2core-anytls").toFile()
+        val binary = File(dir, "libshoes.so").apply {
+            writeText("fake"); setExecutable(true)
+        }
+        val core = GatewayB2CoreLifecycle(
+            binaryProvider = { binary },
+            configDirProvider = { dir },
+            launcher = { _, cfg ->
+                val text = cfg.readText()
+                assertTrue(text.contains("type: anytls"))
+                assertTrue(text.contains("type: tls"))
+                assertFalse(text.contains("type: reality"))
+                val port = Regex("127\\.0\\.0\\.1:(\\d+)").find(text)!!
+                    .groupValues[1].toInt()
+                val server = ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"))
+                object : Process() {
+                    @Volatile private var alive = true
+                    override fun destroy() {
+                        alive = false
+                        runCatching { server.close() }
+                    }
+                    override fun isAlive(): Boolean = alive
+                    override fun exitValue(): Int {
+                        if (alive) throw IllegalThreadStateException()
+                        return 0
+                    }
+                    override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getOutputStream() = java.io.ByteArrayOutputStream()
+                    override fun waitFor(): Int { destroy(); return 0 }
+                }
+            },
+            hostPid = { 4242 },
+            childPidProvider = { 4244L },
+        )
+        val started = core.start(anyTlsNode())
+        assertTrue("anytls core start failed: $started",
+            started is GatewayB2CoreLifecycle.State.Ready)
+        assertEquals(4244L,
+            (started as GatewayB2CoreLifecycle.State.Ready).childPid)
+        core.stop()
+        assertNull(core.readyPort)
         assertFalse(File(dir, "gateway-b2-core.yaml").exists())
     }
 }

@@ -1,6 +1,7 @@
 // WhereverCode Agent — Android
 //
-// 网关阶段 B2 设置页（主进程）：开关默认关、手填一个节点、
+// 网关阶段 B2 设置页（主进程）：开关默认关、手填一个节点
+// （VLESS+REALITY 或 AnyTLS 二选一）、
 // 诊断出口/走向/错误。节点参数保存即 Keystore 加密落盘，
 // 页面不回显密钥字段原文（只显示已配置）。开关打开后代理
 // 覆盖设置成功才允许四腿 load；失败 fail-closed 明说。
@@ -19,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.dp
 import wherevercode.agent.core.gateway.GatewayB2Runtime
 import wherevercode.agent.core.gateway.GatewayB2Store
 import wherevercode.agent.core.gateway.GatewayNodeConfig
+import wherevercode.agent.core.gateway.GatewayNodeType
 
 class GatewayB2Activity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -60,6 +63,13 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
     var pubKey by remember { mutableStateOf("") }
     var shortId by remember { mutableStateOf("") }
     var sni by remember { mutableStateOf(existing?.sni ?: "") }
+    var nodeType by remember {
+        mutableStateOf(existing?.type ?: GatewayNodeType.ANYTLS)
+    }
+    var nodePassword by remember { mutableStateOf("") }
+    var skipCertVerify by remember {
+        mutableStateOf(existing?.let { !it.tlsVerify } ?: false)
+    }
 
     fun refreshDiag() { diag = GatewayB2Runtime.diagnostics().lines() }
 
@@ -92,17 +102,45 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth())
         OutlinedTextField(port, { port = it.filter { c -> c.isDigit() } },
             label = { Text("port") }, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(uuid, { uuid = it }, label = { Text("UUID") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(pubKey, { pubKey = it },
-            label = { Text("REALITY public key") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(shortId, { shortId = it },
-            label = { Text("REALITY short id (hex)") },
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth())
+        Text("节点类型")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(
+                selected = nodeType == GatewayNodeType.ANYTLS,
+                onClick = { nodeType = GatewayNodeType.ANYTLS },
+            )
+            Text("AnyTLS（机场节点：server/port/密码/SNI）")
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(
+                selected = nodeType == GatewayNodeType.VLESS_REALITY,
+                onClick = { nodeType = GatewayNodeType.VLESS_REALITY },
+            )
+            Text("VLESS+REALITY（UUID/public key/short id/SNI）")
+        }
+        if (nodeType == GatewayNodeType.ANYTLS) {
+            OutlinedTextField(nodePassword, { nodePassword = it },
+                label = { Text("AnyTLS 密码") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("跳过 TLS 证书校验（机场自签证书才开）",
+                    modifier = Modifier.weight(1f))
+                Switch(checked = skipCertVerify,
+                    onCheckedChange = { skipCertVerify = it })
+            }
+        } else {
+            OutlinedTextField(uuid, { uuid = it }, label = { Text("UUID") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(pubKey, { pubKey = it },
+                label = { Text("REALITY public key") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(shortId, { shortId = it },
+                label = { Text("REALITY short id (hex)") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth())
+        }
         OutlinedTextField(sni, { sni = it }, label = { Text("SNI") },
             modifier = Modifier.fillMaxWidth())
         Text("本地内核由主进程托管启动（libshoes.so），不手填外部 SOCKS 端口；二进制缺失时诊断明说 fail-closed。")
@@ -114,13 +152,16 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
                 realityPublicKey = pubKey.trim(),
                 shortId = shortId.trim(),
                 sni = sni.trim(),
+                type = nodeType,
+                password = nodePassword,
+                tlsVerify = !skipCertVerify,
             )
             val error = node.validate()
             if (error != null) {
                 status = "保存拒绝：$error"
             } else {
                 GatewayB2Store.saveNode(context, node)
-                uuid = ""; pubKey = ""; shortId = ""
+                uuid = ""; pubKey = ""; shortId = ""; nodePassword = ""
                 status = "节点已保存（Keystore 加密，不进日志）"
             }
             refreshDiag()
