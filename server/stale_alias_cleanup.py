@@ -328,6 +328,10 @@ def rollback_alias_convergence(store: Any, run_id: str) -> dict[str, Any]:
         if run is None:
             raise ValueError("unknown alias convergence run")
         if not run["applied"] or run["rolled_back_at"] is not None:
+            # End the BEGIN IMMEDIATE write transaction before the
+            # idempotent early return; otherwise the connection keeps
+            # the write lock and blocks every other writer.
+            store._conn.rollback()
             return {"run_id": run_id, "rolled_back": False, "idempotent": True}
         rows = store._conn.execute(
             "SELECT table_name,row_key,column_name,old_value FROM alias_convergence_backup WHERE run_id=?",
