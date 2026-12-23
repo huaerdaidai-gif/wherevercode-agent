@@ -23,10 +23,10 @@
 | 12 | test_wake_producer.ProducerBridgeTest.test_sources_stay_generic | FAIL | 存量代码红：producer 源码 vendor 命名 | 同上 | P2 |
 | 13 | unittest.loader._FailedTest.test_embedded_python_control | ERROR | loader 孤儿：模块导入失败占位（原文无 traceback 附录） | 保留追踪：GPT 已裁不批准删除，标注保留，不删测；单独建单查导入根因 | P1 |
 | 14 | unittest.loader._FailedTest.test_p3_opencode | ERROR | loader 孤儿：模块导入失败占位（原文无 traceback 附录） | 保留追踪：GPT 已裁不批准删除，标注保留，不删测；单独建单查导入根因 | P1 |
-| 15 | test_seat_rename.SeatRenameTest.test_owner_mcp_rename_migrates_references_keeps_token_and_alias | ERROR | 未知（ERROR 非断言失败，缺 traceback） | 单独建单：先补 traceback 再定性修复，不与十类混计 | P1 |
+| 15 | test_seat_rename.SeatRenameTest.test_owner_mcp_rename_migrates_references_keeps_token_and_alias | ERROR | 根因已定位未闭环：`WakeConfigError: agent_id is reserved by an active old-id alias`，旧 ID alias 顺序污染（顺序依赖/跨测状态污染）；traceback 已补全于 C1 固定头 `c3fdf5452df1545442788148b82d3199609261ef` 的 `server/docs/c1-discover-evidence-20261223.md`；独跑 `server.test_seat_rename` Ran 5 OK 不等于全量已修 | 单独追踪顺序污染：保留全量 discover ERROR 状态，不再要求补 traceback，不与十类混计；根治前不关闭 | P1 |
 
 ## 处置汇总
 
 - 已在 C1 头 `2fc645d3` 顺手修（12 项：#1–#12）：待 C1 合入后 discover 复跑逐条确认清零，未确认前保留追踪，不关闭。
-- 未动（3 项：#13–#15）：loader 孤儿 2 测保留不删（GPT 裁定），seat_rename 补 traceback 单独追踪；建议主席位各建一单（loader 导入根因一单、seat_rename 一单）。
+- 未动（3 项：#13–#15）：loader 孤儿 2 测保留不删（GPT 裁定）；seat_rename 根因已定位（WakeConfigError 旧 ID alias 顺序污染，锚定 `c3fdf545` 证据文件 `server/docs/c1-discover-evidence-20261223.md`）但未闭环，保留全量 discover ERROR 单独追踪顺序污染；建议主席位各建一单（loader 导入根因一单、seat_rename 顺序污染一单）。
 - 本清单建立单 `fbc02e326eeb4da0a6bafb095f0dabcf`，送 ChatGPT 审查。
