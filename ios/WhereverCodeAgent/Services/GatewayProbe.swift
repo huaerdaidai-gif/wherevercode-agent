@@ -147,9 +147,31 @@ public enum GatewayDestinationPolicy {
     }
 
     public static func validatedAddress(_ addresses: [String]) -> String? {
+        // 任一真私网/保留地址仍整单拒绝（防 rebinding）；VPN
+        // fake-ip（Clash/sing-box 把域名映射到 198.18/15 或
+        // fc00::/18，连接由系统 VPN 接管）不算私网，与安卓
+        // 同口径。仅 allowlist 主机能走到这里（调用方先查
+        // isAllowed），fake-ip 不扩大目的地范围。
         guard !addresses.isEmpty,
-              addresses.allSatisfy(isPublicAddress) else { return nil }
+              addresses.allSatisfy({
+                  isPublicAddress($0) || isVpnFakeIP($0)
+              }) else { return nil }
         return addresses.first
+    }
+
+    /// VPN fake-ip 段：198.18.0.0/15 与 fc00::/18。
+    public static func isVpnFakeIP(_ text: String) -> Bool {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, text, &v4) == 1 {
+            let b = withUnsafeBytes(of: v4.s_addr) { Array($0) }
+            return b.count == 4 && b[0] == 198 && (18...19).contains(b[1])
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, text, &v6) == 1 {
+            let b = withUnsafeBytes(of: v6) { Array($0) }
+            return b.count == 16 && b[0] == 0xFC && b[1] & 0xC0 == 0
+        }
+        return false
     }
 
     public static func isPublicAddress(_ text: String) -> Bool {

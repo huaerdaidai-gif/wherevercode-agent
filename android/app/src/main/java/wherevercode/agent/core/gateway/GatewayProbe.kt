@@ -8,8 +8,8 @@
 // 启动失败 = fail-closed，拒绝直连加载并明说原因。
 // WebView 代理走 androidx.webkit ProxyController（已加 webkit 依赖，
 // 设备 WebView 不支持 PROXY_OVERRIDE 时明说并拒绝加载，绝不静默直连）；
-// 网络库探针（HttpURLConnection / 原生 WebSocket 握手）
-// 显式指定 Proxy(127.0.0.1:port)，无直连回退路径。
+// 网络库探针（手写 CONNECT 隧道 + TLS / 原生 WebSocket 握手）
+// 显式经 127.0.0.1:port 代理，无直连回退路径。
 
 package wherevercode.agent.core.gateway
 
@@ -33,6 +33,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /** 探针开关与加载决策（纯逻辑，可单测）。 */
@@ -542,8 +544,9 @@ class GatewayLoopbackProxy(
 
 /**
  * 网络库探针：全部显式经 127.0.0.1:port，无直连回退。
- * HTTPS / 长连接走 HttpURLConnection + Proxy；WebSocket 走
- * CONNECT 隧道 + TLS + 最小 RFC6455 握手/文本帧。
+ * HTTPS / 长连接与 WebSocket 都走手写 CONNECT 隧道（显式带
+ * Proxy-Authorization）+ TLS；WebSocket 再加最小 RFC6455
+ * 握手/文本帧。
  */
 object GatewayProbeClient {
     fun javaProxy(port: Int): Proxy =
@@ -559,25 +562,47 @@ object GatewayProbeClient {
         host: String, port: Int, credential: GatewayCallerCredential,
     ): Socket {
         val raw = Socket()
-        raw.connect(InetSocketAddress("127.0.0.1", port), 15_000)
-        raw.soTimeout = 30_000
-        val out = BufferedOutputStream(raw.getOutputStream())
-        val input = BufferedInputStream(raw.getInputStream())
-        out.write(
-            ("CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n" +
-                "Proxy-Authorization: ${credential.headerValue}\r\n" +
-                "Proxy-Connection: keep-alive\r\n\r\n").toByteArray(),
-        )
-        out.flush()
-        val statusLine = readLine(input)
-        check(statusLine.contains(" 200")) { "CONNECT 被代理拒绝：$statusLine" }
-        while (true) {
-            val line = readLine(input)
-            if (line.isEmpty()) break
+        try {
+            raw.connect(InetSocketAddress("127.0.0.1", port), 15_000)
+            raw.soTimeout = 30_000
+            val out = raw.getOutputStream()
+            // 逐字节读响应头（不缓冲）：缓冲读可能把隧道首字节
+            // 吞进 BufferedInputStream，返回裸 socket 后即丢失。
+            val input = raw.getInputStream()
+            out.write(
+                ("CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n" +
+                    "Proxy-Authorization: ${credential.headerValue}\r\n" +
+                    "Proxy-Connection: keep-alive\r\n\r\n").toByteArray(),
+            )
+            out.flush()
+            val statusLine = readLine(input)
+            val status = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
+            check(status == 200) { "CONNECT 被代理拒绝：$statusLine" }
+            while (true) {
+                val line = readLine(input)
+                if (line.isEmpty()) break
+            }
+            return raw
+        } catch (e: Exception) {
+            runCatching { raw.close() }
+            throw e
         }
-        // 注意：input 可能已缓冲隧道字节，调用方须经同一缓冲读；
-        // 本探针目标在收到客户端首字节前不发数据，缓冲为空。
-        return raw
+    }
+
+    /**
+     * 隧道上起 TLS：显式 SNI + HTTPS 主机名校验。手写 CONNECT
+     * 替代 HttpURLConnection 后若只 createSocket，证书链虽验、
+     * 主机名不验，等于降级；两条探针（HTTPS/WebSocket）共用。
+     */
+    fun tlsSocket(raw: Socket, host: String): SSLSocket {
+        val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+            .createSocket(raw, host, 443, true) as SSLSocket
+        tls.soTimeout = 30_000
+        val params = tls.sslParameters
+        params.serverNames = listOf(SNIHostName(host))
+        params.endpointIdentificationAlgorithm = "HTTPS"
+        tls.sslParameters = params
+        return tls
     }
 
     /** 返回 (status, body)。失败抛错，调用方明说，不改直连。 */
@@ -590,9 +615,7 @@ object GatewayProbeClient {
         val path = (parsed.path.ifEmpty { "/" }) +
             if (parsed.query.isNullOrEmpty()) "" else "?${parsed.query}"
         connectTunnel(host, port, credential).use { raw ->
-            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                .createSocket(raw, host, 443, true)
-            tls.soTimeout = 30_000
+            val tls = tlsSocket(raw, host)
             val out = BufferedOutputStream(tls.getOutputStream())
             val input = BufferedInputStream(tls.getInputStream())
             out.write(
@@ -663,9 +686,7 @@ object GatewayProbeClient {
         credential: GatewayCallerCredential,
     ): String {
         connectTunnel(host, port, credential).use { raw ->
-            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                .createSocket(raw, host, 443, true)
-            tls.soTimeout = 30_000
+            val tls = tlsSocket(raw, host)
             val out = BufferedOutputStream(tls.getOutputStream())
             val input = BufferedInputStream(tls.getInputStream())
             val key = Base64.getEncoder()

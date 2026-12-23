@@ -116,6 +116,21 @@ final class GatewayProbeTests: XCTestCase {
         XCTAssertNil(GatewayDestinationPolicy.validatedAddress([]))
     }
 
+    func testVpnFakeIPAcceptedButRealPrivateStillRejects() {
+        // Clash/sing-box fake-ip：allowlist 主机解析到此段不误判 403
+        for ip in ["198.18.0.1", "198.19.255.254", "fc00::1", "fc3f::1"] {
+            XCTAssertTrue(GatewayDestinationPolicy.isVpnFakeIP(ip), ip)
+            XCTAssertEqual(
+                GatewayDestinationPolicy.validatedAddress([ip]), ip)
+        }
+        // 真私网混入仍整单拒绝
+        XCTAssertNil(GatewayDestinationPolicy.validatedAddress(
+            ["198.18.0.1", "192.168.1.1"]))
+        XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("fd00::1"))
+        XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("198.20.0.1"))
+        XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("not-an-ip"))
+    }
+
     func testIllegalPortsRejectedWithoutTrap() {
         // 超范围/负值/非法端口与 malformed authority：拒绝而非崩溃
         XCTAssertNil(GatewayProxyConnection.rewriteAbsoluteHTTP(
