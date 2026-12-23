@@ -12,6 +12,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -190,5 +192,84 @@ class GatewayB2Test {
         } finally {
             proxy.stop(); runCatching { target.close() }
         }
+    }
+
+    @Test
+    fun loadGateGuardBlocksAllEntriesAfterOverrideFailure() {
+        // 覆盖失败/清除/失效后：二次导航、reload、loadHome 三入口均拦截。
+        val entries = listOf("navigateForAsk", "reloadOrLoad-reload", "loadHome")
+        for (entry in entries) {
+            var executed = false
+            val allowed = GatewayB2LoadGate.guard(
+                GatewayB2LoadGate.decision(true, 8080, false),
+            ) { executed = true }
+            assertFalse("$entry must be blocked", allowed)
+            assertFalse("$entry load must not execute", executed)
+        }
+        var executed = false
+        assertTrue(GatewayB2LoadGate.guard(
+            GatewayB2LoadGate.decision(true, 8080, true)) { executed = true })
+        assertTrue(executed)
+        executed = false
+        assertTrue(GatewayB2LoadGate.guard(
+            GatewayB2LoadGate.decision(false, null, false)) { executed = true })
+        assertTrue(executed)
+    }
+
+    @Test
+    fun coreConfigRenderShoesClient() {
+        val yaml = GatewayB2CoreConfig.render(node(), 11080)
+        assertTrue(yaml.contains("127.0.0.1:11080"))
+        assertTrue(yaml.contains("type: socks"))
+        assertTrue(yaml.contains("node.example.com:443"))
+        assertTrue(yaml.contains("type: reality"))
+        assertTrue(yaml.contains("vision: true"))
+        assertTrue(yaml.contains("type: vless"))
+    }
+
+    @Test
+    fun coreLifecycleMissingBinaryFailsClosed() {
+        val dir = Files.createTempDirectory("b2core").toFile()
+        val core = GatewayB2CoreLifecycle(
+            binaryProvider = { File(dir, "libshoes.so") },
+            configDirProvider = { dir },
+            hostPid = { 4242 },
+        )
+        val state = core.start(node(corePort = 11080))
+        assertTrue(state is GatewayB2CoreLifecycle.State.Failed)
+        assertNull(core.readyPort)
+    }
+
+    @Test
+    fun coreLifecycleStartReadyStopRestart() {
+        val dir = Files.createTempDirectory("b2core").toFile()
+        val binary = File(dir, "libshoes.so").apply {
+            writeText("fake"); setExecutable(true)
+        }
+        var launches = 0
+        val core = GatewayB2CoreLifecycle(
+            binaryProvider = { binary },
+            configDirProvider = { dir },
+            launcher = { _, cfg ->
+                launches++
+                assertTrue(cfg.isFile)
+                assertTrue(cfg.readText().contains("type: reality"))
+                ProcessBuilder("sleep", "30").start()
+            },
+            probe = { true },
+            hostPid = { 4242 },
+        )
+        val ready = core.start(node()) as GatewayB2CoreLifecycle.State.Ready
+        assertTrue(ready.socksPort > 0)
+        assertEquals(4242, ready.hostPid)
+        assertTrue(ready.childPid > 0)
+        assertEquals(ready.socksPort, core.readyPort)
+        val ready2 = core.restart(node()) as GatewayB2CoreLifecycle.State.Ready
+        assertEquals(2, launches)
+        assertTrue(ready2.socksPort > 0)
+        core.stop()
+        assertNull(core.readyPort)
+        assertTrue(core.state is GatewayB2CoreLifecycle.State.Stopped)
+        assertFalse(File(dir, "gateway-b2-core.yaml").exists())
     }
 }

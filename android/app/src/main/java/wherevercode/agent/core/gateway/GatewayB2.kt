@@ -23,10 +23,12 @@ import android.net.Network
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.PowerManager
+import android.os.Process
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.BufferedInputStream
+import java.io.File
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
@@ -56,7 +58,10 @@ data class GatewayNodeConfig(
     val shortId: String,
     val sni: String,
     val flow: String = "xtls-rprx-vision",
-    /** 本地内核 SOCKS5 入站端口（shoes/leaf 本地入站）；0=内核未就绪。 */
+    /**
+     * 旧版手填本地 SOCKS 端口，仅保留 JSON 兼容；round2 起不再作为
+     * 内核就绪依据，内核由 [GatewayB2CoreLifecycle] 主进程托管启动。
+     */
     val coreSocksPort: Int = 0,
 ) {
     override fun toString(): String =
@@ -160,7 +165,159 @@ object GatewayB2LoadGate {
         }
         return Decision.ViaProxy(proxyPort)
     }
+
+    /** 所有 loadUrl/reload 入口统一经此门：FailClosed 时绝不执行加载动作。 */
+    fun guard(decision: Decision, load: () -> Unit): Boolean {
+        if (decision is Decision.FailClosed) return false
+        load()
+        return true
+    }
+
+    fun allows(decision: Decision): Boolean = decision !is Decision.FailClosed
 }
+
+/** shoes 客户端配置渲染（SOCKS5 入站 -> VLESS+REALITY+Vision 出站）。 */
+object GatewayB2CoreConfig {
+    private fun q(v: String): String =
+        "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    fun render(node: GatewayNodeConfig, socksPort: Int): String {
+        require(socksPort in 1..65535) { "内核 SOCKS 端口无效" }
+        val vision = node.flow == "xtls-rprx-vision"
+        return listOf(
+            "- address: " + q("127.0.0.1:$socksPort"),
+            "  protocol:",
+            "    type: socks",
+            "  rules:",
+            "    - masks: " + q("0.0.0.0/0"),
+            "      action: allow",
+            "      client_chain:",
+            "        address: " + q("${node.server}:${node.port}"),
+            "        protocol:",
+            "          type: reality",
+            "          public_key: " + q(node.realityPublicKey),
+            "          short_id: " + q(node.shortId),
+            "          sni_hostname: " + q(node.sni),
+            "          vision: $vision",
+            "          protocol:",
+            "            type: vless",
+            "            user_id: " + q(node.uuid),
+            "",
+        ).joinToString("\n")
+    }
+}
+
+/**
+ * 内核生命周期（round2）：由 AgentService 所在主进程托管启动
+ * nativeLibraryDir/libshoes.so（jniLibs 打包，exec 模式同 libnode.so），
+ * 配置落私有目录 0600，就绪以 SOCKS 端口探针为准；二进制缺失/
+ * 启动失败/探针超时一律 Failed，node 路由 502 fail-closed，
+ * 绝不以手填外部端口冒充已集成。切网 restart，关开关 stop 并删配置。
+ * 同进程验证：记录宿主 pid（Process.myPid）与子进程 pid。
+ */
+class GatewayB2CoreLifecycle(
+    private val binaryProvider: () -> File?,
+    private val configDirProvider: () -> File,
+    private val launcher: (File, File) -> Process = { bin, cfg ->
+        ProcessBuilder(bin.absolutePath, cfg.absolutePath)
+            .redirectErrorStream(true)
+            .start()
+    },
+    private val probe: (Int) -> Boolean = { port ->
+        runCatching {
+            Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 500) }
+            true
+        }.getOrDefault(false)
+    },
+    private val hostPid: () -> Int = { Process.myPid() },
+    private val onEvent: (String) -> Unit = {},
+) {
+    sealed interface State {
+        data object Stopped : State
+        data class Ready(val socksPort: Int, val childPid: Long, val hostPid: Int) : State
+        data class Failed(val reason: String) : State
+    }
+
+    @Volatile var state: State = State.Stopped
+        private set
+    private var process: Process? = null
+    private var configFile: File? = null
+
+    val readyPort: Int? get() = (state as? State.Ready)?.socksPort
+
+    @Synchronized
+    fun start(node: GatewayNodeConfig?): State {
+        (state as? State.Ready)?.let { return it }
+        val invalid = node?.validate() ?: "节点未配置"
+        if (node == null || invalid != null) {
+            return fail("内核未启动：$invalid（fail-closed）")
+        }
+        val binary = binaryProvider()
+        if (binary == null || !binary.isFile || !binary.canExecute()) {
+            return fail("内核二进制未打包（jniLibs libshoes.so 缺失），" +
+                "node 路由 fail-closed，不以外部端口冒充集成")
+        }
+        return try {
+            val socksPort = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+                .use { it.localPort }
+            val dir = configDirProvider().apply { mkdirs() }
+            val cfg = File(dir, "gateway-b2-core.yaml")
+            cfg.writeText(GatewayB2CoreConfig.render(node, socksPort))
+            cfg.setReadable(false, false); cfg.setReadable(true, true)
+            cfg.setWritable(false, false); cfg.setWritable(true, true)
+            configFile = cfg
+            val proc = launcher(binary, cfg)
+            process = proc
+            val deadline = System.currentTimeMillis() + 10_000
+            var ready = false
+            while (System.currentTimeMillis() < deadline) {
+                if (!proc.isAlive) break
+                if (probe(socksPort)) { ready = true; break }
+                Thread.sleep(100)
+            }
+            if (!ready) {
+                stopLocked()
+                return fail("内核启动后 SOCKS 入站未就绪（fail-closed）")
+            }
+            val childPid = runCatching { proc.pid() }.getOrDefault(-1L)
+            state = State.Ready(socksPort, childPid, hostPid())
+            onEvent("内核已启动（主进程托管 hostPid=${hostPid()} childPid=$childPid socks=127.0.0.1:$socksPort）")
+            state
+        } catch (e: Exception) {
+            stopLocked()
+            fail("内核启动失败：${e.message}（fail-closed）")
+        }
+    }
+
+    @Synchronized
+    fun restart(node: GatewayNodeConfig?): State {
+        val wasActive = state !is State.Stopped
+        stopLocked()
+        if (state is State.Failed) state = State.Stopped
+        return if (wasActive) start(node) else state
+    }
+
+    @Synchronized
+    fun stop() {
+        stopLocked()
+        state = State.Stopped
+    }
+
+    private fun stopLocked() {
+        runCatching { process?.destroy() }
+        process = null
+        runCatching { configFile?.delete() }
+        configFile = null
+        if (state !is State.Failed) state = State.Stopped
+    }
+
+    private fun fail(reason: String): State {
+        state = State.Failed(reason)
+        onEvent(reason)
+        return state
+    }
+}
+
 
 /** 诊断快照：出口 IP 未实测时明说，不编造。 */
 data class GatewayB2Diagnostics(
@@ -169,6 +326,7 @@ data class GatewayB2Diagnostics(
     val proxyApplied: Boolean = false,
     val nodeConfigured: Boolean = false,
     val coreReady: Boolean = false,
+    val coreState: String = "未启动",
     val lastHost: String? = null,
     val lastRoute: GatewayRoute? = null,
     val lastError: String? = null,
@@ -180,7 +338,7 @@ data class GatewayB2Diagnostics(
     fun lines(): List<String> = listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
-        "节点：${if (nodeConfigured) "已手填（Keystore 加密存）" else "未配置"}；本地内核：${if (coreReady) "SOCKS 上游就绪" else "未就绪（node 路由 fail-closed）"}",
+            "节点：${if (nodeConfigured) "已手填（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
         "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
         "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
@@ -196,6 +354,7 @@ data class GatewayB2Diagnostics(
  */
 class GatewayB2Proxy(
     private val nodeProvider: () -> GatewayNodeConfig?,
+    private val corePortProvider: () -> Int? = { nodeProvider()?.coreSocksPort?.takeIf { it > 0 } },
     private val onEvent: (String) -> Unit = {},
     private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
         { host, port -> GatewayDestinationPolicy.resolve(host, port) },
@@ -373,15 +532,16 @@ class GatewayB2Proxy(
                 "node 路由但节点未配置/无效，拒绝直连兜底（fail-closed）")
             return null
         }
-        if (node.coreSocksPort <= 0) {
+        val corePort = corePortProvider()
+        if (corePort == null || corePort <= 0) {
             reject(client, "502 Bad Gateway",
-                "node 路由但本地内核 SOCKS 上游未就绪，拒绝直连兜底（fail-closed）")
+                "node 路由但主进程内核未就绪，拒绝直连兜底（fail-closed）")
             return null
         }
         val socket = Socket()
         if (!register(socket)) { runCatching { socket.close() }; return null }
         try {
-            socket.connect(InetSocketAddress("127.0.0.1", node.coreSocksPort), 10_000)
+            socket.connect(InetSocketAddress("127.0.0.1", corePort), 10_000)
             socks5Connect(socket, host, destPort)
         } catch (e: Exception) {
             unregister(socket); runCatching { socket.close() }
@@ -546,6 +706,19 @@ object GatewayB2Runtime {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val core = GatewayB2CoreLifecycle(
+        binaryProvider = {
+            appContext?.applicationInfo?.nativeLibraryDir
+                ?.let { File(it, "libshoes.so") }
+        },
+        configDirProvider = {
+            File(appContext?.filesDir ?: File("/nonexistent"), "gateway-b2")
+        },
+        onEvent = { log(it) },
+    )
+    private val coreExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "gateway-b2-core").apply { isDaemon = true }
+    }
     /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
     @Volatile var onRebuildWebViews: (() -> Unit)? = null
     private val events = mutableListOf<String>()
@@ -576,7 +749,13 @@ object GatewayB2Runtime {
             proxyPort = p?.port,
             proxyApplied = proxyApplied,
             nodeConfigured = node != null && node.validate() == null,
-            coreReady = node != null && node.coreSocksPort > 0,
+            coreReady = core.readyPort != null,
+            coreState = when (val st = core.state) {
+                is GatewayB2CoreLifecycle.State.Ready ->
+                    "主进程托管就绪 socks=127.0.0.1:${st.socksPort} hostPid=${st.hostPid} childPid=${st.childPid}"
+                is GatewayB2CoreLifecycle.State.Failed -> st.reason
+                GatewayB2CoreLifecycle.State.Stopped -> "未启动（node 路由 fail-closed）"
+            },
             lastHost = p?.lastHost,
             lastRoute = p?.lastRoute,
             lastError = lastError ?: p?.lastError,
@@ -648,10 +827,12 @@ object GatewayB2Runtime {
         return try {
             val started = GatewayB2Proxy(
                 nodeProvider = { GatewayB2Store.loadNode(ctx) },
+                corePortProvider = { core.readyPort },
                 onEvent = { log(it) },
             )
             started.start()
             proxy = started
+            coreExecutor.execute { core.start(GatewayB2Store.loadNode(ctx)) }
             acquireLocks(ctx)
             registerNetworkCallback(ctx)
             log("B2 已启动（主进程/specialUse FGS 宿主）")
@@ -668,6 +849,7 @@ object GatewayB2Runtime {
     private fun stopLocked() {
         GatewayWebViewProxy.clear()
         proxyApplied = false
+        core.stop()
         proxy?.stop()
         proxy = null
         unregisterNetworkCallback()
@@ -706,12 +888,18 @@ object GatewayB2Runtime {
                 override fun onAvailable(network: Network) {
                     // 切网：断旧上游、保留本地端口、按需重连，绝不直连兜底。
                     proxy?.dropUpstreams()
-                    log("切网 onAvailable：旧上游已断，本地端口保留")
+                    coreExecutor.execute {
+                        appContext?.let { core.restart(GatewayB2Store.loadNode(it)) }
+                    }
+                    log("切网 onAvailable：旧上游已断，本地端口保留，内核重启")
                 }
 
                 override fun onLost(network: Network) {
                     proxy?.dropUpstreams()
-                    log("切网 onLost：旧上游已断，本地端口保留")
+                    coreExecutor.execute {
+                        appContext?.let { core.restart(GatewayB2Store.loadNode(it)) }
+                    }
+                    log("切网 onLost：旧上游已断，本地端口保留，内核重启")
                 }
             }
             cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)

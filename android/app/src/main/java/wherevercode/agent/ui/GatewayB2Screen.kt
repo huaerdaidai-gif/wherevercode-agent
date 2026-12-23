@@ -60,9 +60,6 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
     var pubKey by remember { mutableStateOf("") }
     var shortId by remember { mutableStateOf("") }
     var sni by remember { mutableStateOf(existing?.sni ?: "") }
-    var corePort by remember {
-        mutableStateOf(existing?.coreSocksPort?.takeIf { it > 0 }?.toString() ?: "")
-    }
 
     fun refreshDiag() { diag = GatewayB2Runtime.diagnostics().lines() }
 
@@ -108,9 +105,7 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth())
         OutlinedTextField(sni, { sni = it }, label = { Text("SNI") },
             modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(corePort, { corePort = it.filter { c -> c.isDigit() } },
-            label = { Text("本地内核 SOCKS 端口（0/空=未就绪）") },
-            modifier = Modifier.fillMaxWidth())
+        Text("本地内核由主进程托管启动（libshoes.so），不手填外部 SOCKS 端口；二进制未打包时诊断明说 fail-closed。")
         Button(onClick = {
             val node = GatewayNodeConfig(
                 server = server.trim(),
@@ -119,7 +114,6 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
                 realityPublicKey = pubKey.trim(),
                 shortId = shortId.trim(),
                 sni = sni.trim(),
-                coreSocksPort = corePort.toIntOrNull() ?: 0,
             )
             val error = node.validate()
             if (error != null) {

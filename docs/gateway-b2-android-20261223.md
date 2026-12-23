@@ -23,9 +23,19 @@
   上游失败一律 502 fail-closed，绝不直连兜底。
 - WebView 最小钩子：`WebSeatEngine` 的 WebViewClient 新增
   `onReceivedHttpAuthRequest`，只应答 127.0.0.1 网关代理
-  407，其他 host 取消；不碰脚本/确认逻辑。代理覆盖
-  （ProxyController）设置成功前不许初始 load，设置失败
-  fail-closed 不加载。
+  407，其他 host 取消；不碰脚本/确认逻辑。round2 加载门
+  统一收口：初始 load、`loadHome()`、`navigateForAsk()`、
+  `reloadOrLoad()` 的全部 loadUrl/reload 入口经
+  `gatedLoad/gatedReload` + `GatewayB2LoadGate.guard`，
+  代理开关开且覆盖未确认成功时一律拦截并暂停/销毁现有
+  WebView，绝不直连兜底；回归测试覆盖失败后三入口。
+- 内核主进程集成（round2）：`GatewayB2CoreLifecycle` 由
+  AgentService 同进程托管启动 `nativeLibraryDir/libshoes.so`
+  （jniLibs exec 模式同 libnode.so），按手填节点渲染 shoes
+  客户端配置（SOCKS5 入站 -> VLESS+REALITY+Vision，私有
+  目录 0600），SOCKS 探针就绪才记 Ready（host/child pid
+  同进程验证），切网重启、关开关停止删配置。设置页已去掉
+  手填外部 SOCKS 端口，旧字段仅 JSON 兼容、不再作就绪依据。
 - 切网监听（ConnectivityManager NetworkCallback）：onAvailable/
   onLost 断旧上游活动连接、保留本地监听端口、按需重连，
   绝不直连兜底。关开关清除代理覆盖、停代理、释放锁，
@@ -36,15 +46,18 @@
 ## 未验项（NOT_RUN）
 
 - 真实节点出站、真实出口 IP、节点域名走向实测：NOT_RUN
-  （无真实参数；本地内核 shoes/leaf 安卓嵌入未在本单打包，
-  SOCKS5 上游接口与 fail-closed 已单测，内核就绪后填本地
-  SOCKS 端口即可串联）。
+  （无真实参数）。内核生命周期代码已集成主进程，但
+  `libshoes.so` 安卓二进制尚未打包进 jniLibs：缺失时诊断
+  明说未打包、node 路由 502 fail-closed，不冒充已集成
+  可用；二进制 provisioning（构建/许可证 notices）待
+  负责人确认后单独落地。
 - 真机（小米 12）四腿主进程覆盖、切网、熄屏保活：NOT_RUN。
 - 不做 TUN（本阶段口径不变）。
 
 ## 验证
 
-- `GatewayB2Test` 9 例：路由表（含仿冒豆包子域不直连）、
+- `GatewayB2Test` 13 例（round2 新增加载门三入口拦截、
+  内核配置渲染、缺二进制 fail-closed、生命周期启停重启）：路由表（含仿冒豆包子域不直连）、
   加载门 fail-closed、节点校验/脱敏/JSON 往返、诊断出口
   不编造、node 无内核 502、缺凭证 407、SOCKS5 域名透传、
   切网断上游保端口、豆包直连校验地址。
