@@ -246,6 +246,61 @@ class GatewayProbeTest {
     }
 
     @Test
+    fun vpnFakeIpAcceptedButRealPrivateStillRejects() {
+        // Clash/sing-box fake-ip：allowlist 主机解析到此段不误判 403
+        for (ip in listOf("198.18.0.1", "198.19.255.254", "fc00::1", "fc3f::1")) {
+            assertTrue(ip, GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName(ip)))
+            assertEquals(
+                InetAddress.getByName(ip),
+                GatewayDestinationPolicy.validatedAddress(listOf(InetAddress.getByName(ip))),
+            )
+        }
+        // 真私网混入仍整单拒绝
+        assertNull(GatewayDestinationPolicy.validatedAddress(listOf(
+            InetAddress.getByName("198.18.0.1"),
+            InetAddress.getByName("192.168.1.1"),
+        )))
+        assertFalse(GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName("fd00::1")))
+        assertFalse(GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName("198.20.0.1")))
+    }
+
+    @Test
+    fun connectTunnelSendsProxyAuthorizationHeader() {
+        // 365 真机 407 根因回归：CONNECT 必须显式带凭证头
+        val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val credential = GatewayCallerCredential.make()
+        var seenHeader = ""
+        val thread = Thread {
+            server.accept().use { client ->
+                val reader = client.getInputStream().bufferedReader()
+                val lines = mutableListOf<String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    lines.add(line)
+                }
+                seenHeader = lines.joinToString("\r\n")
+                client.getOutputStream().write(
+                    "HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+                client.getOutputStream().flush()
+                Thread.sleep(200)
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            GatewayProbeClient.connectTunnel(
+                "httpbin.org", server.localPort, credential).use { }
+            thread.join(5_000)
+            assertTrue(seenHeader, seenHeader.startsWith("CONNECT httpbin.org:443"))
+            assertTrue(
+                seenHeader,
+                seenHeader.contains("Proxy-Authorization: ${credential.headerValue}"),
+            )
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
     fun callerCredentialGeneratedUnpredictablePerStart() {
         val first = GatewayCallerCredential.make()
         val second = GatewayCallerCredential.make()

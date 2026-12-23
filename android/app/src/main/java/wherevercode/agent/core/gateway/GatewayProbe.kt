@@ -6,10 +6,10 @@
 //
 // 口径：默认关；开关打开且本地代理启动成功才允许探针加载；
 // 启动失败 = fail-closed，拒绝直连加载并明说原因。
-// WebView 代理走 androidx.webkit ProxyController（反射调用，
-// 无此依赖时明说不支持并拒绝加载 WebView，绝不静默直连）；
-// 网络库探针（HttpURLConnection / 原生 WebSocket 握手）
-// 显式指定 Proxy(127.0.0.1:port)，无直连回退路径。
+// WebView 代理走 androidx.webkit ProxyController（已加 webkit 依赖，
+// 设备 WebView 不支持 PROXY_OVERRIDE 时明说并拒绝加载，绝不静默直连）；
+// 网络库探针（手写 CONNECT 隧道 + TLS / 原生 WebSocket 握手）
+// 显式经 127.0.0.1:port 代理，无直连回退路径。
 
 package wherevercode.agent.core.gateway
 
@@ -18,7 +18,6 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -34,6 +33,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 /** 探针开关与加载决策（纯逻辑，可单测）。 */
@@ -172,8 +173,24 @@ object GatewayDestinationPolicy {
 
     fun validatedAddress(addresses: List<InetAddress>): InetAddress? {
         if (addresses.isEmpty()) return null
-        if (addresses.any { !isPublicAddress(it) }) return null
+        // 任一真私网/保留地址仍整单拒绝（防 rebinding）；VPN
+        // fake-ip（Clash/sing-box 把域名映射到 198.18/15 或
+        // fc00::/18，连接由系统 VPN 接管）不算私网——365 真机
+        // ws.postman-echo.com 正因此被误判 403。仅 allowlist
+        // 主机能走到这里，fake-ip 不扩大目的地范围。
+        if (addresses.any { !isPublicAddress(it) && !isVpnFakeIp(it) }) return null
         return addresses.first()
+    }
+
+    /** VPN fake-ip 段：198.18.0.0/15 与 fc00::/18。 */
+    fun isVpnFakeIp(address: InetAddress): Boolean {
+        val b = address.address
+        val u = { i: Int -> b[i].toInt() and 0xFF }
+        return when (b.size) {
+            4 -> u(0) == 198 && u(1) in 18..19
+            16 -> u(0) == 0xFC && u(1) and 0xC0 == 0
+            else -> false
+        }
     }
 
     fun isPublicAddress(address: InetAddress): Boolean {
@@ -527,31 +544,136 @@ class GatewayLoopbackProxy(
 
 /**
  * 网络库探针：全部显式经 127.0.0.1:port，无直连回退。
- * HTTPS / 长连接走 HttpURLConnection + Proxy；WebSocket 走
- * CONNECT 隧道 + TLS + 最小 RFC6455 握手/文本帧。
+ * HTTPS / 长连接与 WebSocket 都走手写 CONNECT 隧道（显式带
+ * Proxy-Authorization）+ TLS；WebSocket 再加最小 RFC6455
+ * 握手/文本帧。
  */
 object GatewayProbeClient {
     fun javaProxy(port: Int): Proxy =
         Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", port))
 
+    /**
+     * 对 loopback 代理发带调用方凭证的 CONNECT 并返回已建立
+     * 隧道。365 真机教训：HttpURLConnection.setRequestProperty
+     * ("Proxy-Authorization") 不会带进 CONNECT 请求，代理恒
+     * 407；必须手动 CONNECT 显式带头（与 WebSocket 探针同路）。
+     */
+    fun connectTunnel(
+        host: String, port: Int, credential: GatewayCallerCredential,
+    ): Socket {
+        val raw = Socket()
+        try {
+            raw.connect(InetSocketAddress("127.0.0.1", port), 15_000)
+            raw.soTimeout = 30_000
+            val out = raw.getOutputStream()
+            // 逐字节读响应头（不缓冲）：缓冲读可能把隧道首字节
+            // 吞进 BufferedInputStream，返回裸 socket 后即丢失。
+            val input = raw.getInputStream()
+            out.write(
+                ("CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n" +
+                    "Proxy-Authorization: ${credential.headerValue}\r\n" +
+                    "Proxy-Connection: keep-alive\r\n\r\n").toByteArray(),
+            )
+            out.flush()
+            val statusLine = readLine(input)
+            val status = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
+            check(status == 200) { "CONNECT 被代理拒绝：$statusLine" }
+            while (true) {
+                val line = readLine(input)
+                if (line.isEmpty()) break
+            }
+            return raw
+        } catch (e: Exception) {
+            runCatching { raw.close() }
+            throw e
+        }
+    }
+
+    /**
+     * 隧道上起 TLS：显式 SNI + HTTPS 主机名校验。手写 CONNECT
+     * 替代 HttpURLConnection 后若只 createSocket，证书链虽验、
+     * 主机名不验，等于降级；两条探针（HTTPS/WebSocket）共用。
+     */
+    fun tlsSocket(raw: Socket, host: String): SSLSocket {
+        val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+            .createSocket(raw, host, 443, true) as SSLSocket
+        tls.soTimeout = 30_000
+        val params = tls.sslParameters
+        params.serverNames = listOf(SNIHostName(host))
+        params.endpointIdentificationAlgorithm = "HTTPS"
+        tls.sslParameters = params
+        return tls
+    }
+
     /** 返回 (status, body)。失败抛错，调用方明说，不改直连。 */
     fun httpsGetViaProxy(
         url: String, port: Int, credential: GatewayCallerCredential,
     ): Pair<Int, String> {
-        val connection = URL(url).openConnection(javaProxy(port)) as HttpURLConnection
-        connection.setRequestProperty("Proxy-Authorization", credential.headerValue)
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 30_000
-        connection.instanceFollowRedirects = false
-        try {
-            val status = connection.responseCode
-            val stream = if (status in 200..399) connection.inputStream
-            else connection.errorStream
-            val body = stream?.bufferedReader()?.readText() ?: ""
-            return status to body
-        } finally {
-            connection.disconnect()
+        val parsed = URL(url)
+        require(parsed.protocol == "https") { "探针只支持 https：$url" }
+        val host = parsed.host
+        val path = (parsed.path.ifEmpty { "/" }) +
+            if (parsed.query.isNullOrEmpty()) "" else "?${parsed.query}"
+        connectTunnel(host, port, credential).use { raw ->
+            val tls = tlsSocket(raw, host)
+            val out = BufferedOutputStream(tls.getOutputStream())
+            val input = BufferedInputStream(tls.getInputStream())
+            out.write(
+                ("GET $path HTTP/1.1\r\nHost: $host\r\n" +
+                    "Accept: */*\r\nConnection: close\r\n\r\n").toByteArray(),
+            )
+            out.flush()
+            val statusLine = readLine(input)
+            val status = statusLine.split(" ").getOrNull(1)?.toIntOrNull()
+                ?: error("探针响应状态行异常：$statusLine")
+            var chunked = false
+            var contentLength = -1L
+            while (true) {
+                val line = readLine(input)
+                if (line.isEmpty()) break
+                val lower = line.lowercase()
+                if (lower.startsWith("transfer-encoding:") &&
+                    lower.contains("chunked")) chunked = true
+                if (lower.startsWith("content-length:")) {
+                    contentLength = line.substringAfter(':').trim()
+                        .toLongOrNull() ?: -1L
+                }
+            }
+            val body = when {
+                chunked -> readChunked(input)
+                contentLength >= 0 -> readExactly(input, contentLength)
+                else -> input.readBytes()
+            }
+            return status to String(body, Charsets.UTF_8)
         }
+    }
+
+    private fun readExactly(input: InputStream, length: Long): ByteArray {
+        check(length in 0..10_000_000) { "探针响应过大：$length" }
+        val payload = ByteArray(length.toInt())
+        var offset = 0
+        while (offset < payload.size) {
+            val n = input.read(payload, offset, payload.size - offset)
+            check(n > 0) { "探针响应截断" }
+            offset += n
+        }
+        return payload
+    }
+
+    private fun readChunked(input: InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val size = readLine(input).trim().substringBefore(';')
+                .toIntOrNull(16) ?: error("探针 chunk 大小异常")
+            if (size == 0) {
+                while (readLine(input).isNotEmpty()) { /* trailers */ }
+                break
+            }
+            out.write(readExactly(input, size.toLong()))
+            check(readLine(input).isEmpty()) { "探针 chunk 尾异常" }
+            check(out.size() <= 10_000_000) { "探针响应过大" }
+        }
+        return out.toByteArray()
     }
 
     /**
@@ -563,26 +685,8 @@ object GatewayProbeClient {
         host: String, path: String, token: String, port: Int,
         credential: GatewayCallerCredential,
     ): String {
-        Socket().use { raw ->
-            raw.connect(InetSocketAddress("127.0.0.1", port), 15_000)
-            raw.soTimeout = 30_000
-            val rawOut = BufferedOutputStream(raw.getOutputStream())
-            val rawIn = BufferedInputStream(raw.getInputStream())
-            rawOut.write(
-                ("CONNECT $host:443 HTTP/1.1\r\nHost: $host:443\r\n" +
-                    "Proxy-Authorization: ${credential.headerValue}\r\n" +
-                    "Proxy-Connection: keep-alive\r\n\r\n").toByteArray(),
-            )
-            rawOut.flush()
-            val statusLine = readLine(rawIn)
-            check(statusLine.contains(" 200")) { "CONNECT 被代理拒绝：$statusLine" }
-            while (true) {
-                val line = readLine(rawIn)
-                if (line.isEmpty()) break
-            }
-            val tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
-                .createSocket(raw, host, 443, true)
-            tls.soTimeout = 30_000
+        connectTunnel(host, port, credential).use { raw ->
+            val tls = tlsSocket(raw, host)
             val out = BufferedOutputStream(tls.getOutputStream())
             val input = BufferedInputStream(tls.getInputStream())
             val key = Base64.getEncoder()
@@ -670,8 +774,7 @@ object GatewayProbeClient {
 }
 
 /**
- * WebView 代理接入（反射 androidx.webkit ProxyController，
- * 避免为探针新增编译依赖）。
+ * WebView 代理接入（androidx.webkit ProxyController）。
  *
  * 注意：ProxyController 是进程级覆盖，故探针 Activity 在
  * AndroidManifest 声明独立进程 :gatewayprobe，该进程只创建
@@ -686,22 +789,22 @@ object GatewayWebViewProxy {
      * 凭证经 WebViewClient.onReceivedHttpAuthRequest 应答
      * （只应答 127.0.0.1 代理的 407），见探针页；规则本身
      * 不嵌凭证，避免凭证进 ProxyConfig 字符串/日志。
+     * 365 真机教训：此前反射调用但 APK 没带 androidx.webkit
+     * 依赖，恒 ClassNotFound；现已加 webkit 依赖并直调，
+     * 先查设备 WebView 是否支持 PROXY_OVERRIDE。
      */
     fun apply(port: Int): String? = runCatching {
-        val controllerClass = Class.forName("androidx.webkit.ProxyController")
-        val configBuilderClass = Class.forName("androidx.webkit.ProxyConfig\$Builder")
-        val builder = configBuilderClass.getDeclaredConstructor().newInstance()
-        configBuilderClass
-            .getMethod("addProxyRule", String::class.java)
-            .invoke(builder, "127.0.0.1:$port")
-        val config = configBuilderClass.getMethod("build").invoke(builder)
-        val controller = controllerClass.getMethod("getInstance").invoke(null)
-        val setMethod = controllerClass.methods.first {
-            it.name == "setProxyOverride" && it.parameterCount == 3
-        }
+        check(
+            androidx.webkit.WebViewFeature.isFeatureSupported(
+                androidx.webkit.WebViewFeature.PROXY_OVERRIDE,
+            ),
+        ) { "设备 WebView 不支持 PROXY_OVERRIDE" }
+        val config = androidx.webkit.ProxyConfig.Builder()
+            .addProxyRule("127.0.0.1:$port")
+            .build()
         val done = java.util.concurrent.CountDownLatch(1)
-        setMethod.invoke(
-            controller, config,
+        androidx.webkit.ProxyController.getInstance().setProxyOverride(
+            config,
             java.util.concurrent.Executor { it.run() },
             Runnable { done.countDown() },
         )
@@ -710,19 +813,13 @@ object GatewayWebViewProxy {
         }
         null
     }.getOrElse { e ->
-        "WebView 代理设置失败（${e.cause?.message ?: e.message}），" +
+        "WebView 代理设置失败（${e.message}），" +
             "拒绝直连加载 WebView（fail-closed）"
     }
 
     fun clear() {
         runCatching {
-            val controllerClass = Class.forName("androidx.webkit.ProxyController")
-            val controller = controllerClass.getMethod("getInstance").invoke(null)
-            val clearMethod = controllerClass.methods.first {
-                it.name == "clearProxyOverride" && it.parameterCount == 2
-            }
-            clearMethod.invoke(
-                controller,
+            androidx.webkit.ProxyController.getInstance().clearProxyOverride(
                 java.util.concurrent.Executor { it.run() },
                 Runnable {},
             )
