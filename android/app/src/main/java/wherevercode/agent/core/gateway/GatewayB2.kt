@@ -259,7 +259,8 @@ class GatewayB2CoreLifecycle(
         (state as? State.Ready)?.let { return it }
         // 注意：validate() 合法时返回 null，不能用 ?: 兜底未配置，
         // 否则合法节点也被判未配置、内核永远起不来（Ready 测试实证）。
-        val invalid = if (node == null) "节点未配置" else node.validate()
+        val validNode = node ?: return fail("内核未启动：节点未配置（fail-closed）")
+        val invalid = validNode.validate()
         if (invalid != null) {
             return fail("内核未启动：$invalid（fail-closed）")
         }
@@ -273,7 +274,7 @@ class GatewayB2CoreLifecycle(
                 .use { it.localPort }
             val dir = configDirProvider().apply { mkdirs() }
             val cfg = File(dir, "gateway-b2-core.yaml")
-            cfg.writeText(GatewayB2CoreConfig.render(node, socksPort))
+            cfg.writeText(GatewayB2CoreConfig.render(validNode, socksPort))
             runCatching {
                 java.nio.file.Files.setPosixFilePermissions(
                     cfg.toPath(),
