@@ -11,13 +11,13 @@
 |---|---|---|---|---|---|
 | 1 | test_discovery.DiscoveryContractTests.test_announcement_shape | FAIL | 断言过期：announcement name 已改 `WhereverCode`，断言仍 `WhereverCode-Platform` | 修（C1 头已改断言）；保留追踪至 discover 复跑确认 | P3 |
 | 2 | test_discovery.DiscoveryResponderTests.test_answers_probe_with_announcement | FAIL | 断言过期：同上 name 口径 | 修（C1 头已改断言）；保留追踪至 discover 复跑确认 | P3 |
-| 3 | test_dispatched_connector_claim.TestDispatchedConnectorClaim.test_repeat_claim_is_idempotent_for_owner | FAIL | 平台行为变更：同席静默期内重领改拒 `rotation_silent_period`（409），旧断言期望幂等成功 | 修（C1 头已按新行为改断言，状态/代次不变）；保留追踪至 discover 复跑确认 | P2 |
+| 3 | test_dispatched_connector_claim.TestDispatchedConnectorClaim.test_repeat_claim_is_idempotent_for_owner | FAIL（仍未清零） | `c3fdf545` 全量 discover 复跑仍报 `KeyError: 'execution_generation'`，此前「已修待复跑」不成立 | 继续追踪：单独查 execution_generation 缺失根因，复跑清零前不关闭 | P2 |
 | 4 | test_mcp_governance.GovernanceCatalogTests.test_annotations_are_additive_and_safe | FAIL | 存量代码红：github_ 前缀工具 destructive 判定漏剥前缀 | 修（C1 头 mcp_governance 已修）；保留追踪至 discover 复跑确认。不与⑥governance alias 混计 | P2 |
 | 5 | test_no12.TestNo12.test_history_visible_switch_and_joined_at_stability | FAIL | fixture/scope：频道管理工具不在 worker allowlist，建频道者须 owner scope | 修（C1 头 fixture 改 owner scope）；保留追踪至 discover 复跑确认 | P3 |
 | 6 | test_agent_wake.WakeEngineTest.test_no_vendor_branch_and_hooks_exclude_mcp_and_inbound_webhook | FAIL | 存量代码红：wake core 含 vendor 专有分支/命名 | 修（C1 附录称 wake7 已顺手修，agent_wake scheme 保留通用化）；保留追踪至 discover 复跑逐条确认 | P2 |
 | 7 | test_agent_wake.WakeEngineTest.test_webhook_config_document_has_no_secret_and_no_vendor_branch | FAIL | 存量代码红：webhook 配置文档 vendor 分支 | 同上 | P2 |
 | 8 | test_wake_adapters.TwoMockAdaptersTest.test_core_has_no_vendor_fields_and_capabilities_start_closed | FAIL | 存量代码红：core vendor 字段/能力默认开 | 同上 | P2 |
-| 9 | test_wake_call_contract.CallContractTest.test_manus_is_the_first_target_and_mock_stops_before_a_live_trigger | FAIL | 存量代码红：vendor 目标硬编码次序 | 同上 | P2 |
+| 9 | test_wake_call_contract.CallContractTest.test_manus_is_the_first_target_and_mock_stops_before_a_live_trigger | FAIL（仍未清零） | `c3fdf545` wake discover 仍 FAIL：payload 多出 `assignee_id` 与契约断言不符 | 待契约裁定/单独追踪：裁定 payload 是否应含 assignee_id 后再修，复跑清零前不关闭 | P2 |
 | 10 | test_wake_call_contract.CallContractTest.test_self_report_bearer_mock_budget_and_no_blind_retry | FAIL | 存量代码红：Bearer scheme 硬编码（agent_wake 已改保留 prior scheme 通用化） | 同上 | P2 |
 | 11 | test_wake_outbound_auth.OutboundAuthAndCapsTest.test_docs_name_the_knobs_and_core_stays_generic | FAIL | 存量代码红：docs/core generic 口径不一致 | 同上 | P2 |
 | 12 | test_wake_producer.ProducerBridgeTest.test_sources_stay_generic | FAIL | 存量代码红：producer 源码 vendor 命名 | 同上 | P2 |
@@ -27,6 +27,6 @@
 
 ## 处置汇总
 
-- 已在 C1 头 `2fc645d3` 顺手修（12 项：#1–#12）：待 C1 合入后 discover 复跑逐条确认清零，未确认前保留追踪，不关闭。
+- 已在 C1 头 `2fc645d3` 顺手修待复跑确认（10 项：#1、#2、#4–#8、#10–#12）：未确认前保留追踪，不关闭。#3/#9 经 `c3fdf545` 证据复跑仍未清零（#3 `KeyError: 'execution_generation'`；#9 payload 多 `assignee_id` 与契约不符），改列继续追踪/待契约裁定，不再计入已修。`c3fdf545` 全量运行另有 7 个本地沙盒 UDP PermissionError 环境错误，与真实余项区分，不把新 FAIL/ERROR 数等同原始 15 项减少量。
 - 未动（3 项：#13–#15）：loader 孤儿 2 测保留不删（GPT 裁定）；seat_rename 根因已定位（WakeConfigError 旧 ID alias 顺序污染，锚定 `c3fdf545` 证据文件 `server/docs/c1-discover-evidence-20261223.md`）但未闭环，保留全量 discover ERROR 单独追踪顺序污染；建议主席位各建一单（loader 导入根因一单、seat_rename 顺序污染一单）。
 - 本清单建立单 `fbc02e326eeb4da0a6bafb095f0dabcf`，送 ChatGPT 审查。
