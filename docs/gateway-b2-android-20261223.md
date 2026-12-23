@@ -1,0 +1,52 @@
+# 网关阶段 B2 安卓最小交付
+
+任务 `62ca9ce35a1e438a8fafdfd0ed6b06bd`，分支
+`feat/gateway-b2-android-20261223`，基线 main
+`31c3a3085e7f10f71974bf4a4e2b9e87b59d76cf`（B1 已合 main）。
+不合 main、不部署、不发版。真机 NOT_RUN。
+
+## 交付
+
+- 开关默认关（`GatewayB2Store`，SharedPreferences 默认 false）；
+  手填一个 VLESS+REALITY 节点（server/port/UUID/REALITY
+  public key/short id/SNI/flow），不内置节点/订阅/密钥；
+  节点 JSON 经 AndroidKeyStore AES-GCM 加密落盘，密钥字段
+  不进日志/toString，设置页不回显。
+- 正式版进四腿主进程：`GatewayB2Runtime` 由现有 specialUse
+  前台服务 `AgentService` 同进程托管，开关开时持有 partial
+  WakeLock + WifiLock；探针独立进程未验主进程，本单主进程
+  接线如实测（CI 编译/单测，真机 NOT_RUN）。
+- 本地 loopback CONNECT 代理（407 调用方认证在转发前）路由：
+  bypass（回环/私网/`*.ts.net`/平台域名）与豆包域名直连，
+  其余（Gemini 等）走节点：经本地内核 SOCKS5 上游、
+  ATYP=domain 域名透传远端解析；节点未配置/内核未就绪/
+  上游失败一律 502 fail-closed，绝不直连兜底。
+- WebView 最小钩子：`WebSeatEngine` 的 WebViewClient 新增
+  `onReceivedHttpAuthRequest`，只应答 127.0.0.1 网关代理
+  407，其他 host 取消；不碰脚本/确认逻辑。代理覆盖
+  （ProxyController）设置成功前不许初始 load，设置失败
+  fail-closed 不加载。
+- 切网监听（ConnectivityManager NetworkCallback）：onAvailable/
+  onLost 断旧上游活动连接、保留本地监听端口、按需重连，
+  绝不直连兜底。关开关清除代理覆盖、停代理、释放锁，
+  并经重建回调销毁席位 WebView，不自动降级。
+- 诊断页：开关/本地端口/覆盖状态/节点与内核就绪/最近域名
+  走向/计数/最近错误；出口 IP 未实测明说 NOT_RUN，不编造。
+
+## 未验项（NOT_RUN）
+
+- 真实节点出站、真实出口 IP、节点域名走向实测：NOT_RUN
+  （无真实参数；本地内核 shoes/leaf 安卓嵌入未在本单打包，
+  SOCKS5 上游接口与 fail-closed 已单测，内核就绪后填本地
+  SOCKS 端口即可串联）。
+- 真机（小米 12）四腿主进程覆盖、切网、熄屏保活：NOT_RUN。
+- 不做 TUN（本阶段口径不变）。
+
+## 验证
+
+- `GatewayB2Test` 9 例：路由表（含仿冒豆包子域不直连）、
+  加载门 fail-closed、节点校验/脱敏/JSON 往返、诊断出口
+  不编造、node 无内核 502、缺凭证 407、SOCKS5 域名透传、
+  切网断上游保端口、豆包直连校验地址。
+- CI 实质 job 以提交头实读为准（skipped/cancelled 不计通过），
+  见交付帖。
