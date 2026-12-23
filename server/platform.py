@@ -3639,15 +3639,17 @@ class Store:
             "UPDATE tasks SET assignee_id=?, assignee_name=?,"
             " seat_pool_id=?, seat_pool_member_id=?, seat_pool_task_type=?,"
             " claimed_by_id=NULL, claimed_by_name=NULL, lease_until=NULL,"
-            " reserved_for_id=CASE WHEN reserved_for_id IS NULL THEN NULL"
+            " reserved_for_id=CASE WHEN reserved_for_id IS NULL"
+            " OR reserved_until IS NULL OR reserved_until<=? THEN NULL"
             " ELSE ? END,"
-            " reserved_until=CASE WHEN reserved_for_id IS NULL THEN NULL"
+            " reserved_until=CASE WHEN reserved_for_id IS NULL"
+            " OR reserved_until IS NULL OR reserved_until<=? THEN NULL"
             " ELSE ? END,"
             " state=?, decision_reason=?, updated_at=? WHERE task_id=?",
             (member["agent_id"], member["alias"] or member["agent_id"],
              group["pool_id"], member["member_id"],
              task.get("seat_pool_task_type"),
-             member["agent_id"], now + self.lease_seconds,
+             now, member["agent_id"], now, now + self.lease_seconds,
              QUEUED, None, now,
              task["task_id"]))
         self._event(task["task_id"], member["alias"] or member["agent_id"],
@@ -6426,20 +6428,27 @@ class Store:
                     self._update(row["parent_id"],
                                  assigned_reviewer_id=new_agent_id,
                                  assigned_reviewer_name=target["name"])
-            # Reassign transfers the rework reservation with the
-            # assignee (Funk ruling 2026-12-24): a changes_requested
-            # round is reserved_for_id=previous executor, and claim
-            # refuses anyone else with task_reserved. Reassigning
-            # only assignee_id stranded the new executor - they did
-            # the work but could never claim/submit, and the old
-            # executor had to close out. The reservation (and a
-            # fresh lease window for the new seat) follows the
-            # reassignment; watchdog reassigns go through this same
-            # path, so they inherit the transfer.
+            # Manual (coordinator) reassign transfers an ACTIVE
+            # rework reservation with the assignee: a
+            # changes_requested round is reserved_for_id=previous
+            # executor, and claim refuses anyone else with
+            # task_reserved while the reservation is live.
+            # Reassigning only assignee_id stranded the new executor
+            # - they did the work but could never claim/submit.
+            # Watchdog auto-reassign does NOT use this transfer: it
+            # must not reassign at all during the reservation window
+            # (enforced in task_watchdog before reassign_once), so
+            # the 15m timeout cannot strip the ~2h rework right.
+            # An expired reservation is cleared, never renewed.
             if row.get("reserved_for_id"):
-                _extra.update(
-                    reserved_for_id=new_agent_id,
-                    reserved_until=_now() + self.lease_seconds)
+                if row.get("reserved_until") and \
+                        row["reserved_until"] > _now():
+                    _extra.update(
+                        reserved_for_id=new_agent_id,
+                        reserved_until=_now() + self.lease_seconds)
+                else:
+                    _extra.update(reserved_for_id=None,
+                                  reserved_until=None)
             self._update(task_id, assignee_id=new_agent_id,
                          assignee_name=target["name"], **_extra)
             if row["state"] == DISPATCHED:

@@ -101,6 +101,7 @@ class WatchdogHost:
         self._channels: dict[str, str] = {}
         self._member_channels: dict[str, str] = {}
         self._has_kind = None  # probed lazily (older test DBs lack kind)
+        self._has_reserved = None  # probed lazily (older test DBs)
         self.watchdog = TaskWatchdog(
             notifier=self._notify,
             reassigner=self._reassign,
@@ -114,13 +115,15 @@ class WatchdogHost:
         conn = self.store._conn
         if self._has_kind is None:
             with self.store._lock:
-                self._has_kind = any(r[1] == "kind" for r in conn.execute(
-                    "PRAGMA table_info(tasks)"))
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+            self._has_kind = "kind" in cols
+            self._has_reserved = {"reserved_for_id", "reserved_until"} <= cols
         with self.store._lock:
             rows = conn.execute(
                 "SELECT task_id, title, state, assignee_id, claimed_by_id,"
                 " version, round, updated_at, created_at, channel_id,"
                 " project_id," + (" kind," if self._has_kind else "")
+                + (" reserved_for_id, reserved_until," if self._has_reserved else "")
                 + " verdict, reviewed_at FROM tasks"
                 " WHERE state IN ('queued','claimed')").fetchall()
             snaps, verdicts = [], {}
@@ -146,7 +149,9 @@ class WatchdogHost:
                     queued_at=anchor or r.get("created_at") or r["updated_at"],
                     last_progress_at=last or r["updated_at"],
                     channel_id=channel,
-                    kind=(r.get("kind") or "work") if self._has_kind else "work"))
+                    kind=(r.get("kind") or "work") if self._has_kind else "work",
+                    reserved_for_id=r.get("reserved_for_id") if self._has_reserved else None,
+                    reserved_until=r.get("reserved_until") if self._has_reserved else None))
                 if r["state"] == "queued" and r.get("verdict") == "changes_requested":
                     verdicts[r["task_id"]] = r.get("reviewed_at")
             return snaps, verdicts

@@ -5,9 +5,9 @@ is queued with reserved_for_id=previous executor and claim_task refuses
 anyone else with task_reserved. coordinator_reassign_task changed only
 assignee_id, so the new executor did the rework but could never claim
 or submit; the previous executor had to close out. Reassigning must
-move reserved_for_id (with a fresh window) to the new seat. The
-watchdog reassign path goes through coordinator_reassign_task, and
-the seat-pool switch has the same obligation.
+move reserved_for_id (with a fresh window) to the new seat. Only manual coordinator reassign (and the seat-pool switch)
+transfers it; watchdog must not reassign at all during the
+reservation window.
 """
 import os
 import sys
@@ -148,3 +148,74 @@ class ReassignReservedTransfer(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WatchdogReservedGuard(unittest.TestCase):
+    """Watchdog must not reassign during an active rework reservation,
+    must not consume reassign_once doing so, and may reassign after
+    expiry. Expired reservations are never renewed by reassign."""
+
+    def _wd(self, calls):
+        from task_watchdog import MemoryStore, TaskWatchdog
+        sent = []
+        wd = TaskWatchdog(
+            notifier=sent.append, idle_seats=lambda: ["dev2"],
+            reassigner=lambda t, v, s: calls.append((t, v, s)) or True,
+            store=MemoryStore(), clock=lambda: 1_000_000.0)
+        return wd, sent
+
+    def _snap(self, reserved_until):
+        from task_watchdog import TaskSnapshot
+        return TaskSnapshot(
+            "t1", "demo", "queued", assignee="dev1", version=1, round=2,
+            queued_at=1_000_000.0 - 20 * 60,
+            reserved_for_id="dev1", reserved_until=reserved_until)
+
+    def test_watchdog_no_reassign_during_reservation_once_intact(self):
+        calls = []
+        wd, sent = self._wd(calls)
+        acts = wd.scan([self._snap(1_000_000.0 + 7200)], 1_000_000.0)
+        self.assertEqual(calls, [])  # no auto-reassign in reservation
+        self.assertEqual([a.kind for a in acts], ["queued_escalate"])
+        self.assertIn("muse", sent[0].mentions)   # chair told once
+        self.assertIn("dev1", sent[0].mentions)   # holder nudged
+        self.assertFalse(wd.store.once_claimed(
+            "watchdog:reassign_once:t1:r2"))  # once-key not consumed
+        # second scan: still no reassign, no repeat chair escalate
+        acts = wd.scan([self._snap(1_000_000.0 + 7200)],
+                       1_000_000.0 + 60)
+        self.assertEqual(calls, [])
+        self.assertNotIn("queued_escalate", [a.kind for a in acts])
+
+    def test_watchdog_reassigns_after_reservation_expires(self):
+        calls = []
+        wd, sent = self._wd(calls)
+        wd.scan([self._snap(1_000_000.0 + 600)], 1_000_000.0)
+        self.assertEqual(calls, [])
+        # reservation expired: later scan auto-reassigns (once intact)
+        acts = wd.scan([self._snap(1_000_000.0 + 600)],
+                       1_000_000.0 + 601)
+        self.assertEqual(calls, [("t1", 1, "dev2")])
+        self.assertEqual(acts[0].kind, "queued_reassign")
+
+    def test_expired_reservation_not_renewed_by_reassign(self):
+        store_case = ReassignReservedTransfer(methodName="run")
+        store_case.setUp()
+        try:
+            tid = store_case._rework_task(
+                reserved_until=time.time() - 10)  # expired, uncleared
+            row = store_case.store._row(tid)
+            store_case.store.coordinator_reassign_task(
+                "coord", tid, "dev2", "换人返工",
+                expected_version=row["version"])
+            row = store_case.store._row(tid)
+            self.assertEqual(row["assignee_id"], "dev2")
+            self.assertIsNone(row["reserved_for_id"])   # not renewed
+            self.assertIsNone(row["reserved_until"])
+            store_case.store.claim_task(
+                tid, "dev2", "dev2", expected_version=row["version"],
+                attempt_id="claim-dev2-expired")
+            self.assertEqual(
+                store_case.store._row(tid)["claimed_by_id"], "dev2")
+        finally:
+            store_case.tearDown()
