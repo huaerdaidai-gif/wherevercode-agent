@@ -71,6 +71,7 @@ final class GatewayProbeTests: XCTestCase {
         XCTAssertTrue(url.absoluteString.contains("gwprobe=\(token)"))
     }
 
+    @available(macOS 14.0, iOS 17.0, *)
     func testURLSessionConfigurationCarriesLoopbackProxyNoFailover() {
         let configuration = GatewayProbeConfiguration.urlSessionConfiguration(
             port: 18080,
@@ -108,8 +109,10 @@ final class GatewayProbeTests: XCTestCase {
                    "::1", "fe80::1", "fd00::1", "ff02::1",
                    "::ffff:127.0.0.1", "not-an-ip"] {
             XCTAssertFalse(GatewayDestinationPolicy.isPublicAddress(ip), ip)
-            XCTAssertNil(GatewayDestinationPolicy.validatedAddress(
-                ["93.184.216.34", ip]), ip)
+            // 私网条目永不选中；只有私网时拒绝
+            XCTAssertEqual(GatewayDestinationPolicy.validatedAddress(
+                [ip, "93.184.216.34"]), "93.184.216.34", ip)
+            XCTAssertNil(GatewayDestinationPolicy.validatedAddress([ip]), ip)
         }
         XCTAssertEqual(GatewayDestinationPolicy.validatedAddress(
             ["93.184.216.34"]), "93.184.216.34")
@@ -118,15 +121,21 @@ final class GatewayProbeTests: XCTestCase {
 
     func testVpnFakeIPAcceptedButRealPrivateStillRejects() {
         // Clash/sing-box fake-ip：allowlist 主机解析到此段不误判 403
-        for ip in ["198.18.0.1", "198.19.255.254", "fc00::1", "fc3f::1"] {
+        for ip in ["198.18.0.1", "198.19.255.254", "fc00::1", "fc3f::1",
+                   "fdfe:dcba:9876::1", "fdfe:dcba:9876:1234::5"] {
             XCTAssertTrue(GatewayDestinationPolicy.isVpnFakeIP(ip), ip)
             XCTAssertEqual(
                 GatewayDestinationPolicy.validatedAddress([ip]), ip)
         }
-        // 真私网混入仍整单拒绝
+        // A/AAAA fake-ip 并存优先 IPv4 fake-ip；私网混入永不选中
+        XCTAssertEqual(GatewayDestinationPolicy.validatedAddress(
+            ["fdfe:dcba:9876::7", "198.18.0.7"]), "198.18.0.7")
+        XCTAssertEqual(GatewayDestinationPolicy.validatedAddress(
+            ["192.168.1.1", "198.18.0.1"]), "198.18.0.1")
         XCTAssertNil(GatewayDestinationPolicy.validatedAddress(
-            ["198.18.0.1", "192.168.1.1"]))
+            ["192.168.1.1", "fd00::1"]))
         XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("fd00::1"))
+        XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("fdfe:dcba:9877::1"))
         XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("198.20.0.1"))
         XCTAssertFalse(GatewayDestinationPolicy.isVpnFakeIP("not-an-ip"))
     }

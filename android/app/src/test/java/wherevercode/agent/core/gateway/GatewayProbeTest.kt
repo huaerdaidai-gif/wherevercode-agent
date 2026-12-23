@@ -116,9 +116,12 @@ class GatewayProbeTest {
             "::1", "fe80::1", "fd00::1", "ff02::1", "::ffff:127.0.0.1",
         )) {
             assertFalse(ip, GatewayDestinationPolicy.isPublicAddress(InetAddress.getByName(ip)))
-            // DNS 任一结果落私网（rebinding）整单拒绝
+            // 私网条目永不被选中；混入时只选已校验公网并钉死直连
+            assertEquals(public, GatewayDestinationPolicy.validatedAddress(
+                listOf(InetAddress.getByName(ip), public)))
+            // 只有私网结果时拒绝
             assertNull(GatewayDestinationPolicy.validatedAddress(
-                listOf(public, InetAddress.getByName(ip))))
+                listOf(InetAddress.getByName(ip))))
         }
         assertEquals(public, GatewayDestinationPolicy.validatedAddress(listOf(public)))
         assertNull(GatewayDestinationPolicy.validatedAddress(emptyList()))
@@ -158,7 +161,10 @@ class GatewayProbeTest {
         val targetServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val proxy = GatewayLoopbackProxy(
             resolveTarget = { _, _ ->
-                InetSocketAddress("127.0.0.1", targetServer.localPort)
+                GatewayDestinationPolicy.Resolution(
+                    InetSocketAddress("127.0.0.1", targetServer.localPort),
+                    listOf(InetAddress.getByName("127.0.0.1")),
+                )
             },
         )
         val port = proxy.start()
@@ -199,7 +205,10 @@ class GatewayProbeTest {
         val targetServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val proxy = GatewayLoopbackProxy(
             resolveTarget = { _, _ ->
-                InetSocketAddress("127.0.0.1", targetServer.localPort)
+                GatewayDestinationPolicy.Resolution(
+                    InetSocketAddress("127.0.0.1", targetServer.localPort),
+                    listOf(InetAddress.getByName("127.0.0.1")),
+                )
             },
         )
         val port = proxy.start()
@@ -247,20 +256,41 @@ class GatewayProbeTest {
 
     @Test
     fun vpnFakeIpAcceptedButRealPrivateStillRejects() {
-        // Clash/sing-box fake-ip：allowlist 主机解析到此段不误判 403
-        for (ip in listOf("198.18.0.1", "198.19.255.254", "fc00::1", "fc3f::1")) {
+        // Clash/sing-box/mihomo fake-ip：allowlist 主机解析到此段不误判 403
+        for (ip in listOf(
+            "198.18.0.1", "198.19.255.254", "fc00::1", "fc3f::1",
+            "fdfe:dcba:9876::1", "fdfe:dcba:9876:1234::5",
+        )) {
             assertTrue(ip, GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName(ip)))
             assertEquals(
                 InetAddress.getByName(ip),
                 GatewayDestinationPolicy.validatedAddress(listOf(InetAddress.getByName(ip))),
             )
         }
-        // 真私网混入仍整单拒绝
-        assertNull(GatewayDestinationPolicy.validatedAddress(listOf(
+        // 366 真机形态：A fake-ip + AAAA mihomo fake-ip 并存，
+        // 优先选 IPv4 fake-ip（TUN 未必有 IPv6 路由）
+        assertEquals(
+            InetAddress.getByName("198.18.0.7"),
+            GatewayDestinationPolicy.validatedAddress(listOf(
+                InetAddress.getByName("fdfe:dcba:9876::7"),
+                InetAddress.getByName("198.18.0.7"),
+            )),
+        )
+        // 真私网混入永不选中，只选 fake-ip/公网
+        assertEquals(
             InetAddress.getByName("198.18.0.1"),
+            GatewayDestinationPolicy.validatedAddress(listOf(
+                InetAddress.getByName("192.168.1.1"),
+                InetAddress.getByName("198.18.0.1"),
+            )),
+        )
+        // 只有真私网/ULA 时拒绝
+        assertNull(GatewayDestinationPolicy.validatedAddress(listOf(
             InetAddress.getByName("192.168.1.1"),
+            InetAddress.getByName("fd00::1"),
         )))
         assertFalse(GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName("fd00::1")))
+        assertFalse(GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName("fdfe:dcba:9877::1")))
         assertFalse(GatewayDestinationPolicy.isVpnFakeIp(InetAddress.getByName("198.20.0.1")))
     }
 
@@ -316,5 +346,59 @@ class GatewayProbeTest {
         assertTrue(first.isAuthorized(
             "CONNECT httpbin.org:443 HTTP/1.1\r\n" +
                 "Proxy-Authorization: ${first.headerValue}"))
+    }
+
+    @Test
+    fun webViewApplyGateSettlesOnceAsync() {
+        // 真机死锁回归：设置全异步结算，成功只交付一次。
+        val gate = GatewayWebViewApplyGate()
+        val first = gate.begin()
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.DELIVER_SUCCESS,
+            gate.onCallback(first),
+        )
+        assertEquals(
+            GatewayWebViewApplyGate.TimeoutAction.IGNORE,
+            gate.onTimeout(first),
+        )
+        // 超时先到交付失败，迟到回调必须清覆盖、不许变成功。
+        val second = gate.begin()
+        assertEquals(
+            GatewayWebViewApplyGate.TimeoutAction.DELIVER_TIMEOUT,
+            gate.onTimeout(second),
+        )
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.CLEAR_LATE,
+            gate.onCallback(second),
+        )
+        // 设置中 clear：迟到回调只清不交付；超时到先清已取消的。
+        val third = gate.begin()
+        gate.cancelLatestPending()
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.CLEAR_LATE,
+            gate.onCallback(third),
+        )
+        val fourth = gate.begin()
+        gate.cancelLatestPending()
+        assertEquals(
+            GatewayWebViewApplyGate.TimeoutAction.CLEAR_CANCELLED,
+            gate.onTimeout(fourth),
+        )
+        // 已被新设置取代的迟到回调不许清新覆盖。
+        val fifth = gate.begin()
+        gate.cancelLatestPending()
+        val sixth = gate.begin()
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.IGNORE,
+            gate.onCallback(fifth),
+        )
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.DELIVER_SUCCESS,
+            gate.onCallback(sixth),
+        )
+        // 同步失败只结算一次。
+        val seventh = gate.begin()
+        assertTrue(gate.onSyncFailure(seventh))
+        assertFalse(gate.onSyncFailure(seventh))
     }
 }

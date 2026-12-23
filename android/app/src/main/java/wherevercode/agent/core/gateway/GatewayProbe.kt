@@ -143,9 +143,8 @@ object GatewayHttpRewrite {
  * 认证，本机进程可扫描临时端口。探针只许精确 hostname+port：
  * CONNECT httpbin.org:443 / ws.postman-echo.com:443，明文 HTTP
  * 只许 httpbin.org:80；其余任意公网域名、IP 字面量、非允许
- * 端口一律拒绝。DNS 解析后逐个校验，任一地址落入
- * loopback/private/link-local/reserved 即整单拒绝（防 rebinding），
- * 且只连已校验的 IP，不二次解析。
+ * 端口一律拒绝。DNS 解析后逐个校验，只从公网/VPN fake-ip 里选一个
+ * 钉死直连，私网条目永不连接（防 rebinding），不二次解析。
  */
 object GatewayDestinationPolicy {
     private val allowedConnect = setOf("httpbin.org" to 443, "ws.postman-echo.com" to 443)
@@ -163,32 +162,72 @@ object GatewayDestinationPolicy {
             if (plainHttp) allowedPlainHttp else allowedConnect
     }
 
-    /** 解析并校验：任一结果非公网即拒绝；返回可直连的已校验地址。 */
-    fun resolvePublic(host: String): InetAddress? {
+    /** 一次解析的全部结果与选中地址（日志证据用）。 */
+    data class Resolution(
+        val selected: InetSocketAddress?,
+        val all: List<InetAddress>,
+    )
+
+    fun resolve(host: String, port: Int): Resolution {
         val addresses = runCatching {
             InetAddress.getAllByName(normalizeHost(host)).toList()
-        }.getOrNull() ?: return null
-        return validatedAddress(addresses)
+        }.getOrDefault(emptyList())
+        return Resolution(
+            validatedAddress(addresses)?.let { InetSocketAddress(it, port) },
+            addresses,
+        )
     }
+
+    /** 解析并校验；返回可直连的已校验地址。 */
+    fun resolvePublic(host: String): InetAddress? =
+        resolve(host, 443).selected?.address
 
     fun validatedAddress(addresses: List<InetAddress>): InetAddress? {
-        if (addresses.isEmpty()) return null
-        // 任一真私网/保留地址仍整单拒绝（防 rebinding）；VPN
-        // fake-ip（Clash/sing-box 把域名映射到 198.18/15 或
-        // fc00::/18，连接由系统 VPN 接管）不算私网——365 真机
-        // ws.postman-echo.com 正因此被误判 403。仅 allowlist
-        // 主机能走到这里，fake-ip 不扩大目的地范围。
-        if (addresses.any { !isPublicAddress(it) && !isVpnFakeIp(it) }) return null
-        return addresses.first()
+        // 只从可用地址（公网或 VPN fake-ip）里选一个并钉死直连，
+        // 其余结果永不连接——DNS 混入私网/ULA/0.0.0.0 等条目
+        // 不构成 rebinding 通道（连接目标是选中 IP、TLS 仍按
+        // 原 hostname 验名），整单拒绝只会误杀：366 真机 VPN
+        // fake-ip 下 A=198.18/15 与 AAAA=fdfe:dcba:9876::/48
+        // 并存，旧「任一非公网整单拒绝」恒 403。无可用地址才拒。
+        // 选中顺序：IPv4 fake-ip（VPN 域名映射的 intended 路径）
+        // > IPv4 公网 > IPv6 fake-ip > IPv6 公网，避免 TUN 无
+        // IPv6 路由时先撞 ULA fake-ip。
+        fun rank(a: InetAddress): Int {
+            val v4 = a.address.size == 4 ||
+                (a.address.size == 16 && (0..9).all { a.address[it].toInt() == 0 } &&
+                    (a.address[10].toInt() and 0xFF) == 0xFF &&
+                    (a.address[11].toInt() and 0xFF) == 0xFF)
+            return when {
+                isVpnFakeIp(a) && v4 -> 0
+                isPublicAddress(a) && v4 -> 1
+                isVpnFakeIp(a) -> 2
+                isPublicAddress(a) -> 3
+                else -> 4
+            }
+        }
+        return addresses.filter { rank(it) < 4 }.minByOrNull { rank(it) }
     }
 
-    /** VPN fake-ip 段：198.18.0.0/15 与 fc00::/18。 */
+    /**
+     * VPN fake-ip 段：198.18.0.0/15（Clash/sing-box/mihomo）、
+     * fc00::/18（sing-box 默认 inet6）、fdfe:dcba:9876::/48
+     * （mihomo/Clash.Meta 默认 fake-ip-range6），含 IPv4-mapped
+     * 形式。仅 allowlist 主机能走到校验，fake-ip 不扩大目的地。
+     */
     fun isVpnFakeIp(address: InetAddress): Boolean {
         val b = address.address
         val u = { i: Int -> b[i].toInt() and 0xFF }
         return when (b.size) {
             4 -> u(0) == 198 && u(1) in 18..19
-            16 -> u(0) == 0xFC && u(1) and 0xC0 == 0
+            16 -> when {
+                // ::ffff:198.18/19.x.x
+                (0..9).all { u(it) == 0 } && u(10) == 0xFF && u(11) == 0xFF ->
+                    u(12) == 198 && u(13) in 18..19
+                u(0) == 0xFC && u(1) and 0xC0 == 0 -> true
+                u(0) == 0xFD && u(1) == 0xFE && u(2) == 0xDC &&
+                    u(3) == 0xBA && u(4) == 0x98 && u(5) == 0x76 -> true
+                else -> false
+            }
             else -> false
         }
     }
@@ -292,11 +331,8 @@ class GatewayLoopbackProxy(
     private val onEvent: (String) -> Unit = {},
     // 测试接缝：生产默认走 allowlist 后的 DNS 公网校验解析；
     // 单测注入 loopback 目标验证 stop 关闭已建立隧道。
-    private val resolveTarget: (String, Int) -> InetSocketAddress? =
-        { host, port ->
-            GatewayDestinationPolicy.resolvePublic(host)
-                ?.let { InetSocketAddress(it, port) }
-        },
+    private val resolveTarget: (String, Int) -> GatewayDestinationPolicy.Resolution =
+        { host, port -> GatewayDestinationPolicy.resolve(host, port) },
 ) {
     data class Snapshot(
         val connectCount: Int = 0,
@@ -328,7 +364,25 @@ class GatewayLoopbackProxy(
 
     private val running = AtomicBoolean(false)
     // 活动 client/target 连接登记（返工阻断 3）：stop 统一关闭。
+    // 登记/注销/快照同锁：ConcurrentHashMap keySet 弱一致迭代器
+    // 并发删除时 toList() 会抛 NoSuchElementException（CI 实证），
+    // 且 stop 后迟到登记的连接必须拒绝并关闭，不许漏关。
     private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    private val activeLock = Any()
+
+    private fun registerActive(socket: Socket): Boolean =
+        synchronized(activeLock) {
+            if (!running.get()) {
+                false
+            } else {
+                activeSockets.add(socket)
+                true
+            }
+        }
+
+    private fun unregisterActive(socket: Socket) {
+        synchronized(activeLock) { activeSockets.remove(socket) }
+    }
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "gateway-probe").apply { isDaemon = true }
     }
@@ -369,8 +423,11 @@ class GatewayLoopbackProxy(
         server = null
         port = null
         credential = null
-        val active = activeSockets.toList()
-        activeSockets.clear()
+        val active = synchronized(activeLock) {
+            val copy = activeSockets.toList()
+            activeSockets.clear()
+            copy
+        }
         active.forEach { runCatching { it.close() } }
         onEvent("loopback 代理已停止（活动连接已全部关闭）")
     }
@@ -401,23 +458,33 @@ class GatewayLoopbackProxy(
             reject(client, "403 Forbidden", "目的地不在探针 allowlist：$host:$port")
             return null
         }
-        val address = resolveTarget(host, port)
-        if (address == null) {
-            reject(client, "403 Forbidden", "目的地解析到非公网地址或解析失败：$host")
+        val resolution = resolveTarget(host, port)
+        val selected = resolution.selected
+        val allText = resolution.all.joinToString(",") { it.hostAddress ?: "?" }
+        if (selected == null) {
+            reject(
+                client, "403 Forbidden",
+                "目的地无可用公网/fake-ip 地址：$host 解析=[$allText]",
+            )
             return null
         }
+        onEvent("目的地解析 $host=[$allText] 选用 ${selected.address?.hostAddress}")
+        val address = selected
         if (!running.get()) return null
         val target = Socket()
-        activeSockets.add(target)
+        if (!registerActive(target)) {
+            runCatching { target.close() }
+            return null
+        }
         try {
             target.connect(address, 15_000)
         } catch (e: Exception) {
-            activeSockets.remove(target)
+            unregisterActive(target)
             runCatching { target.close() }
             throw e
         }
         if (!running.get()) {
-            activeSockets.remove(target)
+            unregisterActive(target)
             runCatching { target.close() }
             return null
         }
@@ -425,7 +492,10 @@ class GatewayLoopbackProxy(
     }
 
     private fun handle(client: Socket) {
-        activeSockets.add(client)
+        if (!registerActive(client)) {
+            runCatching { client.close() }
+            return
+        }
         var target: Socket? = null
         try {
             if (!running.get()) return
@@ -485,10 +555,10 @@ class GatewayLoopbackProxy(
             }
         } finally {
             target?.let {
-                activeSockets.remove(it)
+                unregisterActive(it)
                 runCatching { it.close() }
             }
-            activeSockets.remove(client)
+            unregisterActive(client)
             runCatching { client.close() }
         }
     }
@@ -783,44 +853,151 @@ object GatewayProbeClient {
  * 调用方必须拒绝加载 WebView（fail-closed），不静默直连。
  * 探针 WebView 必须在设置成功之后才创建并 load。
  */
-object GatewayWebViewProxy {
-    /** 成功返回 null；失败返回明说的原因。 */
-    /**
-     * 凭证经 WebViewClient.onReceivedHttpAuthRequest 应答
-     * （只应答 127.0.0.1 代理的 407），见探针页；规则本身
-     * 不嵌凭证，避免凭证进 ProxyConfig 字符串/日志。
-     * 365 真机教训：此前反射调用但 APK 没带 androidx.webkit
-     * 依赖，恒 ClassNotFound；现已加 webkit 依赖并直调，
-     * 先查设备 WebView 是否支持 PROXY_OVERRIDE。
-     */
-    fun apply(port: Int): String? = runCatching {
-        check(
-            androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.PROXY_OVERRIDE,
-            ),
-        ) { "设备 WebView 不支持 PROXY_OVERRIDE" }
-        val config = androidx.webkit.ProxyConfig.Builder()
-            .addProxyRule("127.0.0.1:$port")
-            .build()
-        val done = java.util.concurrent.CountDownLatch(1)
-        androidx.webkit.ProxyController.getInstance().setProxyOverride(
-            config,
-            java.util.concurrent.Executor { it.run() },
-            Runnable { done.countDown() },
-        )
-        check(done.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
-            "ProxyController 设置超时"
+/**
+ * WebView 代理设置的一次性结算门（纯逻辑，可单测）。
+ *
+ * 366/分支真机根因：旧 apply() 在按钮 onClick 主线程里
+ * CountDownLatch.await 等 ProxyController 回调，回调投递被
+ * 主线程自己堵死，5 秒超时 + ANR，WebView 根本没创建。
+ * 现改为全异步：主线程只发起、立刻返回，回调/超时都在
+ * 主线程 Looper 结算；本门保证每次设置只结算一次：
+ * - 回调先到：交付成功，调用方这时才可创建 WebView；
+ * - 超时先到：交付失败（fail-closed），迟到回调必须清掉
+ *   可能已生效的覆盖，不许超时后悄悄变成已设置；
+ * - 设置中被 clear（关开关/离开页）：迟到回调只清覆盖、
+ *   不交付成功；已被更新一次设置取代时不许清新覆盖。
+ */
+internal class GatewayWebViewApplyGate {
+    enum class CallbackAction { DELIVER_SUCCESS, CLEAR_LATE, IGNORE }
+    enum class TimeoutAction { DELIVER_TIMEOUT, CLEAR_CANCELLED, IGNORE }
+
+    private var latest = 0
+    private val settled = mutableSetOf<Int>()
+    private val cancelled = mutableSetOf<Int>()
+
+    @Synchronized
+    fun begin(): Int = ++latest
+
+    @Synchronized
+    fun onCallback(generation: Int): CallbackAction {
+        if (generation in settled || generation in cancelled) {
+            settled.add(generation)
+            return if (generation == latest) {
+                CallbackAction.CLEAR_LATE
+            } else {
+                CallbackAction.IGNORE
+            }
         }
-        null
-    }.getOrElse { e ->
-        "WebView 代理设置失败（${e.message}），" +
-            "拒绝直连加载 WebView（fail-closed）"
+        settled.add(generation)
+        return CallbackAction.DELIVER_SUCCESS
+    }
+
+    @Synchronized
+    fun onTimeout(generation: Int): TimeoutAction {
+        if (generation in settled) return TimeoutAction.IGNORE
+        settled.add(generation)
+        return when {
+            generation in cancelled && generation == latest ->
+                TimeoutAction.CLEAR_CANCELLED
+            generation in cancelled -> TimeoutAction.IGNORE
+            else -> TimeoutAction.DELIVER_TIMEOUT
+        }
+    }
+
+    /** 同步失败（不支持/抛错）结算；已结算返回 false 不重复交付。 */
+    @Synchronized
+    fun onSyncFailure(generation: Int): Boolean {
+        if (generation in settled || generation in cancelled) return false
+        settled.add(generation)
+        return true
+    }
+
+    /** clear() 时把最新一次未结算设置标记取消，迟到回调只清不交付。 */
+    @Synchronized
+    fun cancelLatestPending() {
+        if (latest > 0 && latest !in settled) cancelled.add(latest)
+    }
+}
+
+object GatewayWebViewProxy {
+    private val gate = GatewayWebViewApplyGate()
+    private val mainHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private val mainExecutor =
+        java.util.concurrent.Executor { command -> mainHandler.post(command) }
+
+    /**
+     * 异步设置代理覆盖，绝不在主线程等待。
+     * onResult 在主线程回调：null=设置成功（这时才可创建
+     * WebView 并 load）；非 null=失败原因，调用方必须拒绝
+     * 加载（fail-closed）。凭证经探针页
+     * WebViewClient.onReceivedHttpAuthRequest 应答（只应答
+     * 127.0.0.1 代理的 407），规则本身不嵌凭证。
+     */
+    fun applyAsync(port: Int, onResult: (String?) -> Unit) {
+        val generation = gate.begin()
+        val timeout = Runnable {
+            when (gate.onTimeout(generation)) {
+                GatewayWebViewApplyGate.TimeoutAction.DELIVER_TIMEOUT ->
+                    onResult(
+                        "WebView 代理设置失败（ProxyController 设置超时），" +
+                            "拒绝直连加载 WebView（fail-closed）",
+                    )
+                GatewayWebViewApplyGate.TimeoutAction.CLEAR_CANCELLED ->
+                    clearOverride()
+                GatewayWebViewApplyGate.TimeoutAction.IGNORE -> Unit
+            }
+        }
+        try {
+            check(
+                androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.PROXY_OVERRIDE,
+                ),
+            ) { "设备 WebView 不支持 PROXY_OVERRIDE" }
+            val config = androidx.webkit.ProxyConfig.Builder()
+                .addProxyRule("127.0.0.1:$port")
+                .build()
+            mainHandler.postDelayed(timeout, 5_000)
+            androidx.webkit.ProxyController.getInstance().setProxyOverride(
+                config,
+                mainExecutor,
+                Runnable {
+                    mainHandler.removeCallbacks(timeout)
+                    when (gate.onCallback(generation)) {
+                        GatewayWebViewApplyGate.CallbackAction
+                            .DELIVER_SUCCESS -> onResult(null)
+                        GatewayWebViewApplyGate.CallbackAction
+                            .CLEAR_LATE -> clearOverride()
+                        GatewayWebViewApplyGate.CallbackAction
+                            .IGNORE -> Unit
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            mainHandler.removeCallbacks(timeout)
+            if (gate.onSyncFailure(generation)) {
+                // 统一异步交付，避免在点击处理中重入改 UI 状态。
+                mainHandler.post {
+                    onResult(
+                        "WebView 代理设置失败（${e.message}），" +
+                            "拒绝直连加载 WebView（fail-closed）",
+                    )
+                }
+            }
+        }
     }
 
     fun clear() {
+        // 设置在途时先标记取消：迟到回调只清覆盖、不交付成功，
+        // 不许关开关后覆盖又悄悄生效。
+        gate.cancelLatestPending()
+        clearOverride()
+    }
+
+    private fun clearOverride() {
         runCatching {
             androidx.webkit.ProxyController.getInstance().clearProxyOverride(
-                java.util.concurrent.Executor { it.run() },
+                mainExecutor,
                 Runnable {},
             )
         }
