@@ -146,9 +146,6 @@ class ReassignReservedTransfer(unittest.TestCase):
         self.assertEqual(self.store._row(tid)["claimed_by_id"], "dev2")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class WatchdogReservedGuard(unittest.TestCase):
     """Watchdog must not reassign during an active rework reservation,
@@ -219,3 +216,82 @@ class WatchdogReservedGuard(unittest.TestCase):
                 store_case.store._row(tid)["claimed_by_id"], "dev2")
         finally:
             store_case.tearDown()
+
+    def test_reserved_escalate_retried_after_notify_failure(self):
+        # Blocker: once-key claimed before a bare _emit meant a post
+        # failure (or crash) lost the chair escalation forever. It
+        # must ride the reliable outbox: first attempt throws, next
+        # scan resends, exactly one successful escalate total.
+        from task_watchdog import MemoryStore, TaskWatchdog
+        sent, attempts = [], []
+        def notifier(action):
+            attempts.append(action.kind)
+            if len(attempts) == 1:
+                raise RuntimeError("channel down")
+            sent.append(action)
+        wd = TaskWatchdog(
+            notifier=notifier, idle_seats=lambda: ["dev2"],
+            reassigner=lambda t, v, s: True,
+            store=MemoryStore(), clock=lambda: 1_000_000.0)
+        snap = self._snap(1_000_000.0 + 7200)
+        acts = wd.scan([snap], 1_000_000.0)
+        self.assertEqual([a.kind for a in acts], ["queued_escalate"])
+        self.assertFalse(acts[0].delivered)
+        self.assertEqual(sent, [])
+        acts = wd.scan([snap], 1_000_000.0 + 60)
+        escalates = [a for a in sent if a.kind == "queued_escalate"]
+        self.assertEqual(len(escalates), 1)  # resent exactly once
+        self.assertIn("muse", escalates[0].mentions)
+        wd.scan([snap], 1_000_000.0 + 120)
+        self.assertEqual(
+            len([a for a in sent if a.kind == "queued_escalate"]), 1)
+
+    def test_real_host_repeat_nudges_reach_channel(self):
+        # Blocker: nudge idempotency key was stable per task+version
+        # while text embeds waited minutes; real post_message 409s
+        # on same-key-different-text, so repeat nudges never landed.
+        # Drive the real WatchdogHost + Store and count channel rows
+        # at 5 / 11 / 16 / 22 minutes (nudge, nudge, escalate, nudge).
+        from task_watchdog_host import WatchdogHost
+        fd, db = tempfile.mkstemp(suffix=".db"); os.close(fd)
+        wd_fd, wd_db = tempfile.mkstemp(suffix=".db"); os.close(wd_fd)
+        store = Store(db)
+        try:
+            for aid, scopes in (("muse", ["coordinator"]),
+                                ("dev1", ["agent"]), ("dev2", ["agent"])):
+                store.create_agent(aid, aid, "tok-" + aid + "x" * 24,
+                                   scopes, ["dev"])
+            chan = store.create_channel("muse", "muse", "wd-chan")["id"]
+            store.add_channel_member(chan, "dev1")
+            store.add_channel_member(chan, "dev2")
+            task = store.create_task("proj-x", "build it", "dev1",
+                                     "dev1", created_by="muse")
+            tid = task["task_id"]
+            anchor = store._conn.execute(
+                "SELECT MAX(at) FROM task_events WHERE task_id=?",
+                (tid,)).fetchone()[0]
+            store._update(tid, state="queued", round=2,
+                          channel_id=chan, reserved_for_id="dev1",
+                          reserved_until=anchor + 7200)
+            store._conn.commit()
+            host = WatchdogHost(store, wd_db, clock=lambda: anchor)
+            def msg_count():
+                return store._conn.execute(
+                    "SELECT COUNT(*) FROM messages WHERE channel_id=?",
+                    (chan,)).fetchone()[0]
+            counts = []
+            for minutes in (5, 11, 16, 22):
+                host.scan_once(anchor + minutes * 60 + 1)
+                counts.append(msg_count())
+            self.assertEqual(counts, [1, 2, 3, 4])
+        finally:
+            for path in (db, wd_db):
+                for suffix in ("", "-wal", "-shm"):
+                    try:
+                        os.unlink(path + suffix)
+                    except OSError:
+                        pass
+
+
+if __name__ == "__main__":
+    unittest.main()
