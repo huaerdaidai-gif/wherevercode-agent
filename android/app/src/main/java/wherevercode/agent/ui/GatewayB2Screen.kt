@@ -1,0 +1,145 @@
+// WhereverCode Agent — Android
+//
+// 网关阶段 B2 设置页（主进程）：开关默认关、手填一个节点、
+// 诊断出口/走向/错误。节点参数保存即 Keystore 加密落盘，
+// 页面不回显密钥字段原文（只显示已配置）。开关打开后代理
+// 覆盖设置成功才允许四腿 load；失败 fail-closed 明说。
+
+package wherevercode.agent.ui
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import wherevercode.agent.core.gateway.GatewayB2Runtime
+import wherevercode.agent.core.gateway.GatewayB2Store
+import wherevercode.agent.core.gateway.GatewayNodeConfig
+
+class GatewayB2Activity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val composeView = ComposeView(this)
+        composeView.setContent {
+            MaterialTheme { GatewayB2Screen() }
+        }
+        setContentView(composeView)
+    }
+}
+
+@Composable
+fun GatewayB2Screen(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(GatewayB2Store.isEnabled(context)) }
+    var status by remember { mutableStateOf("") }
+    var diag by remember { mutableStateOf(GatewayB2Runtime.diagnostics().lines()) }
+    val existing = remember { GatewayB2Store.loadNode(context) }
+    var server by remember { mutableStateOf(existing?.server ?: "") }
+    var port by remember { mutableStateOf(existing?.port?.toString() ?: "") }
+    var uuid by remember { mutableStateOf("") }
+    var pubKey by remember { mutableStateOf("") }
+    var shortId by remember { mutableStateOf("") }
+    var sni by remember { mutableStateOf(existing?.sni ?: "") }
+    var corePort by remember {
+        mutableStateOf(existing?.coreSocksPort?.takeIf { it > 0 }?.toString() ?: "")
+    }
+
+    fun refreshDiag() { diag = GatewayB2Runtime.diagnostics().lines() }
+
+    Column(
+        modifier = modifier.fillMaxSize().padding(16.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        Text("网关阶段 B2（安卓最小交付）")
+        Text("开关默认关。豆包直连，其余走节点；节点/内核不可用时 fail-closed，绝不直连兜底。真实节点/出口/真机未验（NOT_RUN）。")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("网关开关", modifier = Modifier.weight(1f))
+            Switch(
+                checked = enabled,
+                onCheckedChange = { on ->
+                    enabled = on
+                    GatewayB2Runtime.setEnabled(context, on) { error ->
+                        status = error ?: if (on) {
+                            "已开：代理覆盖设置成功，四腿可经本地代理 load"
+                        } else {
+                            "已关：代理覆盖已清除，WebView 已重建，不自动降级"
+                        }
+                        if (error != null) enabled = GatewayB2Store.isEnabled(context)
+                        refreshDiag()
+                    }
+                },
+            )
+        }
+        Text(if (existing != null) "节点已配置（密钥不回显，重新保存需重填密钥字段）" else "节点未配置")
+        OutlinedTextField(server, { server = it }, label = { Text("server") },
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(port, { port = it.filter { c -> c.isDigit() } },
+            label = { Text("port") }, modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(uuid, { uuid = it }, label = { Text("UUID") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(pubKey, { pubKey = it },
+            label = { Text("REALITY public key") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(shortId, { shortId = it },
+            label = { Text("REALITY short id (hex)") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(sni, { sni = it }, label = { Text("SNI") },
+            modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(corePort, { corePort = it.filter { c -> c.isDigit() } },
+            label = { Text("本地内核 SOCKS 端口（0/空=未就绪）") },
+            modifier = Modifier.fillMaxWidth())
+        Button(onClick = {
+            val node = GatewayNodeConfig(
+                server = server.trim(),
+                port = port.toIntOrNull() ?: 0,
+                uuid = uuid.trim(),
+                realityPublicKey = pubKey.trim(),
+                shortId = shortId.trim(),
+                sni = sni.trim(),
+                coreSocksPort = corePort.toIntOrNull() ?: 0,
+            )
+            val error = node.validate()
+            if (error != null) {
+                status = "保存拒绝：$error"
+            } else {
+                GatewayB2Store.saveNode(context, node)
+                uuid = ""; pubKey = ""; shortId = ""
+                status = "节点已保存（Keystore 加密，不进日志）"
+            }
+            refreshDiag()
+        }) { Text("保存节点") }
+        Button(onClick = {
+            GatewayB2Store.clearNode(context)
+            status = "节点已清除"
+            refreshDiag()
+        }) { Text("清除节点") }
+        Button(onClick = { refreshDiag() }) { Text("刷新诊断") }
+        if (status.isNotEmpty()) Text(status)
+        Text("诊断")
+        diag.forEach { Text(it) }
+        GatewayB2Runtime.events().takeLast(20).forEach { Text(it) }
+    }
+}

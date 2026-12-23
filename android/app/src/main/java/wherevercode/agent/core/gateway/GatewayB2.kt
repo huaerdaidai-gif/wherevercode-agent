@@ -1,0 +1,730 @@
+// WhereverCode Agent — Android
+//
+// 网关阶段 B2 安卓最小交付（2026-12-24）：正式版进四腿主进程。
+// 开关默认关；手填一个 VLESS+REALITY 节点（不内置节点/订阅/密钥，
+// 节点参数 Keystore 加密存、不进日志）；豆包直连、其余（Gemini 等）
+// 走节点，绝不直连兜底。本地 loopback CONNECT 代理做路由：
+// bypass/doubao-direct 直连，node 经本地内核 SOCKS5 上游
+// （域名 ATYP=domain 透传、远端解析）；内核/节点不可用 502
+// fail-closed。WebView 代理经 ProxyController 设置成功前不许 load；
+// onReceivedHttpAuthRequest 只应答 127.0.0.1 代理 407（最小钩子，
+// 不碰脚本/确认逻辑）。内核宿主为现有 specialUse 前台服务进程
+// （AgentService 同进程）+ partial WakeLock/WifiLock（开关开时持有）。
+// 切网回调断旧上游连接、保留本地端口、按需重连；关开关清除
+// 代理覆盖并重建 WebView，不自动降级直连。真实节点/出口/真机
+// NOT_RUN 如实标注，诊断出口 IP 未实测时明说未实测。
+
+package wherevercode.agent.core.gateway
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkRequest
+import android.net.wifi.WifiManager
+import android.os.PowerManager
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.KeyStore
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
+
+/** 手填节点参数（无默认值、无内置节点；密钥字段不进日志/toString）。 */
+data class GatewayNodeConfig(
+    val server: String,
+    val port: Int,
+    val uuid: String,
+    val realityPublicKey: String,
+    val shortId: String,
+    val sni: String,
+    val flow: String = "xtls-rprx-vision",
+    /** 本地内核 SOCKS5 入站端口（shoes/leaf 本地入站）；0=内核未就绪。 */
+    val coreSocksPort: Int = 0,
+) {
+    override fun toString(): String =
+        "GatewayNodeConfig(server=$server, port=$port, sni=$sni, flow=$flow, " +
+            "coreSocksPort=$coreSocksPort, uuid=<redacted>, " +
+            "realityPublicKey=<redacted>, shortId=<redacted>)"
+
+    fun validate(): String? {
+        if (server.isBlank() || server.contains(' ') || server.contains('/')) {
+            return "节点 server 无效"
+        }
+        if (port !in 1..65535) return "节点 port 无效"
+        if (runCatching { UUID.fromString(uuid) }.isFailure) return "节点 UUID 无效"
+        if (realityPublicKey.isBlank()) return "REALITY public key 为空"
+        if (shortId.isBlank() || shortId.length % 2 != 0 ||
+            !shortId.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        ) return "REALITY short id 无效（须偶数位 hex）"
+        if (sni.isBlank() || sni.contains(' ')) return "REALITY SNI 无效"
+        if (flow.isNotBlank() && flow != "xtls-rprx-vision") return "flow 只支持 xtls-rprx-vision 或空"
+        if (coreSocksPort !in 0..65535) return "本地内核 SOCKS 端口无效"
+        return null
+    }
+
+    fun toJson(): String = JSONObject()
+        .put("server", server).put("port", port).put("uuid", uuid)
+        .put("realityPublicKey", realityPublicKey).put("shortId", shortId)
+        .put("sni", sni).put("flow", flow).put("coreSocksPort", coreSocksPort)
+        .toString()
+
+    companion object {
+        fun fromJson(text: String): GatewayNodeConfig? = runCatching {
+            val o = JSONObject(text)
+            GatewayNodeConfig(
+                server = o.getString("server"),
+                port = o.getInt("port"),
+                uuid = o.getString("uuid"),
+                realityPublicKey = o.getString("realityPublicKey"),
+                shortId = o.getString("shortId"),
+                sni = o.getString("sni"),
+                flow = o.optString("flow", "xtls-rprx-vision"),
+                coreSocksPort = o.optInt("coreSocksPort", 0),
+            )
+        }.getOrNull()
+    }
+}
+
+enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, NODE }
+
+/** B2 路由（与 B1 RoutePolicy 同口径，纯逻辑可单测）。 */
+object GatewayB2RoutePolicy {
+    fun decide(host: String): GatewayRoute {
+        val h = GatewayDestinationPolicy.normalizeHost(host)
+        if (h.isEmpty()) return GatewayRoute.NODE
+        if (h == "localhost" || h.endsWith(".local") || h.endsWith(".ts.net") ||
+            h == "cococolo.xyz" || h.endsWith(".cococolo.xyz")
+        ) return GatewayRoute.BYPASS
+        parseIpv4(h)?.let { b ->
+            val a = b[0].toInt() and 0xff
+            val c = b[1].toInt() and 0xff
+            if (a == 127 || a == 10 || (a == 172 && c in 16..31) ||
+                (a == 192 && c == 168) || (a == 100 && c in 64..127) ||
+                a == 0 || (a == 169 && c == 254)
+            ) return GatewayRoute.BYPASS
+            return GatewayRoute.NODE
+        }
+        if (h.contains(':')) return GatewayRoute.NODE // IPv6 字面量走节点，不直连兜底
+        if (h == "doubao.com" || h.endsWith(".doubao.com") ||
+            h == "doubao.cn" || h.endsWith(".doubao.cn")
+        ) return GatewayRoute.DOUBAO_DIRECT
+        return GatewayRoute.NODE
+    }
+
+    private fun parseIpv4(h: String): ByteArray? {
+        val parts = h.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for ((i, p) in parts.withIndex()) {
+            val v = p.toIntOrNull() ?: return null
+            if (v !in 0..255 || (p.length > 1 && p.startsWith("0"))) return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+}
+
+/** 加载门：开关关=正常直连四腿；开关开=代理设置成功前不许 load。 */
+object GatewayB2LoadGate {
+    sealed interface Decision {
+        data object DirectAllowed : Decision
+        data class ViaProxy(val port: Int) : Decision
+        data class FailClosed(val reason: String) : Decision
+    }
+
+    fun decision(enabled: Boolean, proxyPort: Int?, proxyApplied: Boolean): Decision {
+        if (!enabled) return Decision.DirectAllowed
+        if (proxyPort == null || proxyPort <= 0) {
+            return Decision.FailClosed("网关开关开但本地代理未启动，拒绝直连加载（fail-closed）")
+        }
+        if (!proxyApplied) {
+            return Decision.FailClosed("网关代理覆盖未设置成功，拒绝加载（fail-closed）")
+        }
+        return Decision.ViaProxy(proxyPort)
+    }
+}
+
+/** 诊断快照：出口 IP 未实测时明说，不编造。 */
+data class GatewayB2Diagnostics(
+    val enabled: Boolean = false,
+    val proxyPort: Int? = null,
+    val proxyApplied: Boolean = false,
+    val nodeConfigured: Boolean = false,
+    val coreReady: Boolean = false,
+    val lastHost: String? = null,
+    val lastRoute: GatewayRoute? = null,
+    val lastError: String? = null,
+    val connectCount: Int = 0,
+    val nodeCount: Int = 0,
+    val directCount: Int = 0,
+    val exitIp: String? = null,
+) {
+    fun lines(): List<String> = listOf(
+        "网关开关：${if (enabled) "开" else "关（默认）"}",
+        "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
+        "节点：${if (nodeConfigured) "已手填（Keystore 加密存）" else "未配置"}；本地内核：${if (coreReady) "SOCKS 上游就绪" else "未就绪（node 路由 fail-closed）"}",
+        "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
+        "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
+        "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
+        "最近错误：${lastError ?: "-"}",
+    )
+}
+
+/**
+ * B2 loopback CONNECT 代理。调用方 407 认证在转发前；
+ * node 路由经本地内核 SOCKS5（域名透传），内核缺失/失败
+ * 502 fail-closed，永不改直连。切网时 [dropUpstreams]
+ * 断全部活动连接但保留监听端口。
+ */
+class GatewayB2Proxy(
+    private val nodeProvider: () -> GatewayNodeConfig?,
+    private val onEvent: (String) -> Unit = {},
+    private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
+        { host, port -> GatewayDestinationPolicy.resolve(host, port) },
+) {
+    private val running = AtomicBoolean(false)
+    private var server: ServerSocket? = null
+    @Volatile var port: Int? = null
+        private set
+    @Volatile var credential: GatewayCallerCredential? = null
+        private set
+    private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    private val activeLock = Any()
+    private val pool = Executors.newCachedThreadPool { r ->
+        Thread(r, "gateway-b2").apply { isDaemon = true }
+    }
+    val connectCount = AtomicInteger(0)
+    val nodeCount = AtomicInteger(0)
+    val directCount = AtomicInteger(0)
+    @Volatile var lastHost: String? = null
+        private set
+    @Volatile var lastRoute: GatewayRoute? = null
+        private set
+    @Volatile var lastError: String? = null
+        private set
+
+    fun start(preferredPort: Int = 0): Int {
+        port?.let { return it }
+        credential = GatewayCallerCredential.make()
+        val socket = ServerSocket(preferredPort, 50, InetAddress.getByName("127.0.0.1"))
+        server = socket
+        port = socket.localPort
+        running.set(true)
+        pool.execute {
+            while (running.get()) {
+                val client = try { socket.accept() } catch (_: Exception) { break }
+                if (!running.get()) { runCatching { client.close() }; break }
+                pool.execute { handle(client) }
+            }
+        }
+        onEvent("B2 loopback 代理已监听 127.0.0.1:${socket.localPort}")
+        return socket.localPort
+    }
+
+    fun stop() {
+        running.set(false)
+        runCatching { server?.close() }
+        server = null
+        port = null
+        credential = null
+        dropUpstreams()
+        onEvent("B2 loopback 代理已停止")
+    }
+
+    /** 切网：断旧上游/活动隧道，保留本地监听端口，按需重连。 */
+    fun dropUpstreams() {
+        val active = synchronized(activeLock) {
+            val copy = activeSockets.toList(); activeSockets.clear(); copy
+        }
+        active.forEach { runCatching { it.close() } }
+        if (active.isNotEmpty()) onEvent("切网/停止：已断 ${active.size} 条活动连接，本地端口保留=${port ?: "-"}")
+    }
+
+    private fun register(socket: Socket): Boolean = synchronized(activeLock) {
+        if (!running.get()) false else { activeSockets.add(socket); true }
+    }
+
+    private fun unregister(socket: Socket) {
+        synchronized(activeLock) { activeSockets.remove(socket) }
+    }
+
+    private fun reject(client: Socket, status: String, reason: String, extra: String = "") {
+        lastError = reason
+        onEvent("B2 代理拒绝 $status：$reason")
+        runCatching {
+            client.getOutputStream().write(
+                ("HTTP/1.1 $status\r\n$extra" +
+                    "Content-Length: 0\r\nConnection: close\r\n\r\n").toByteArray(),
+            )
+            client.getOutputStream().flush()
+        }
+    }
+
+    private fun handle(client: Socket) {
+        if (!register(client)) { runCatching { client.close() }; return }
+        var target: Socket? = null
+        try {
+            client.soTimeout = 30_000
+            val input = BufferedInputStream(client.getInputStream())
+            val header = readHeader(input) ?: return
+            val caller = credential
+            if (caller == null || !caller.isAuthorized(header)) {
+                reject(client, "407 Proxy Authentication Required",
+                    "调用方凭证缺失或错误，拒绝转发（fail-closed）",
+                    "Proxy-Authenticate: Basic realm=\"gateway-b2\"\r\n")
+                return
+            }
+            val connect = GatewayConnectRequest.parse(header)
+            val rewritten = if (connect == null) GatewayHttpRewrite.rewriteAbsoluteHttp(header) else null
+            val host: String
+            val destPort: Int
+            val plainHead: ByteArray?
+            when {
+                connect != null -> { host = connect.host; destPort = connect.port; plainHead = null }
+                rewritten != null -> {
+                    host = rewritten.host; destPort = rewritten.port
+                    plainHead = rewritten.head.toByteArray()
+                }
+                else -> {
+                    reject(client, "405 Method Not Allowed", "只支持 CONNECT 与绝对 URI HTTP")
+                    return
+                }
+            }
+            val route = GatewayB2RoutePolicy.decide(host)
+            lastHost = host; lastRoute = route
+            target = when (route) {
+                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
+                    dialDirect(client, host, destPort)
+                GatewayRoute.NODE -> dialNode(client, host, destPort)
+            } ?: return
+            connectCount.incrementAndGet()
+            if (route == GatewayRoute.NODE) nodeCount.incrementAndGet() else directCount.incrementAndGet()
+            onEvent("B2 ${route.name} $host:$destPort")
+            val out = client.getOutputStream()
+            if (plainHead == null) {
+                out.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
+                out.flush()
+            } else {
+                target.getOutputStream().write(plainHead)
+                target.getOutputStream().flush()
+            }
+            relayBoth(client, input, target)
+        } catch (e: Exception) {
+            if (running.get()) {
+                lastError = e.message
+                onEvent("B2 代理连接失败（不改直连）：${e.message}")
+            }
+        } finally {
+            target?.let { unregister(it); runCatching { it.close() } }
+            unregister(client)
+            runCatching { client.close() }
+        }
+    }
+
+    private fun dialDirect(client: Socket, host: String, destPort: Int): Socket? {
+        // bypass 私网/回环允许解析私网；豆包直连只连校验后公网/fake-ip。
+        val resolution = resolveDirect(host, destPort)
+        val selected = resolution.selected
+            ?: run {
+                // 回环/私网 bypass：resolve() 只选公网，此处对字面私网 IP 直连。
+                val literal = runCatching { InetAddress.getByName(host) }.getOrNull()
+                if (literal != null && (literal.isLoopbackAddress || literal.isSiteLocalAddress)) {
+                    InetSocketAddress(literal, destPort)
+                } else {
+                    reject(client, "502 Bad Gateway",
+                        "直连目的地无可用地址：$host（不改走节点/不兜底）")
+                    return null
+                }
+            }
+        val socket = Socket()
+        if (!register(socket)) { runCatching { socket.close() }; return null }
+        try {
+            socket.connect(selected, 15_000)
+        } catch (e: Exception) {
+            unregister(socket); runCatching { socket.close() }
+            reject(client, "502 Bad Gateway", "直连失败 $host:$destPort：${e.message}")
+            return null
+        }
+        return socket
+    }
+
+    private fun dialNode(client: Socket, host: String, destPort: Int): Socket? {
+        val node = nodeProvider()
+        if (node == null || node.validate() != null) {
+            reject(client, "502 Bad Gateway",
+                "node 路由但节点未配置/无效，拒绝直连兜底（fail-closed）")
+            return null
+        }
+        if (node.coreSocksPort <= 0) {
+            reject(client, "502 Bad Gateway",
+                "node 路由但本地内核 SOCKS 上游未就绪，拒绝直连兜底（fail-closed）")
+            return null
+        }
+        val socket = Socket()
+        if (!register(socket)) { runCatching { socket.close() }; return null }
+        try {
+            socket.connect(InetSocketAddress("127.0.0.1", node.coreSocksPort), 10_000)
+            socks5Connect(socket, host, destPort)
+        } catch (e: Exception) {
+            unregister(socket); runCatching { socket.close() }
+            reject(client, "502 Bad Gateway",
+                "本地内核上游失败 $host:$destPort：${e.message}（不直连兜底）")
+            return null
+        }
+        return socket
+    }
+
+    /** SOCKS5 无认证 CONNECT，ATYP=domain 透传（远端解析）。 */
+    private fun socks5Connect(socket: Socket, host: String, destPort: Int) {
+        val out = socket.getOutputStream()
+        val input = socket.getInputStream()
+        out.write(byteArrayOf(0x05, 0x01, 0x00)); out.flush()
+        val greet = readExactly(input, 2)
+        check(greet[0] == 0x05.toByte() && greet[1] == 0x00.toByte()) { "SOCKS5 握手被拒" }
+        val hostBytes = host.toByteArray(Charsets.UTF_8)
+        require(hostBytes.size in 1..255) { "域名过长" }
+        out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()))
+        out.write(hostBytes)
+        out.write(byteArrayOf((destPort shr 8).toByte(), destPort.toByte()))
+        out.flush()
+        val head = readExactly(input, 4)
+        check(head[0] == 0x05.toByte() && head[1] == 0x00.toByte()) {
+            "SOCKS5 CONNECT 失败 rep=${head[1].toInt() and 0xff}"
+        }
+        when (head[3].toInt() and 0xff) {
+            0x01 -> readExactly(input, 6)
+            0x03 -> { val len = readExactly(input, 1)[0].toInt() and 0xff; readExactly(input, len + 2) }
+            0x04 -> readExactly(input, 18)
+            else -> error("SOCKS5 响应 ATYP 未知")
+        }
+    }
+
+    private fun readExactly(input: InputStream, n: Int): ByteArray {
+        val buf = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r = input.read(buf, off, n - off)
+            if (r < 0) error("上游提前关闭")
+            off += r
+        }
+        return buf
+    }
+
+    private fun readHeader(input: InputStream): String? {
+        val buffer = ByteArrayOutputStream()
+        while (buffer.size() <= 16_384) {
+            val b = input.read()
+            if (b < 0) return null
+            buffer.write(b)
+            val bytes = buffer.toByteArray()
+            if (bytes.size >= 4 &&
+                bytes.copyOfRange(bytes.size - 4, bytes.size)
+                    .contentEquals("\r\n\r\n".toByteArray())
+            ) return String(bytes.copyOf(bytes.size - 4))
+        }
+        return null
+    }
+
+    private fun relayBoth(client: Socket, clientIn: InputStream, target: Socket) {
+        target.soTimeout = 120_000
+        val up = Thread {
+            pump(clientIn, target.getOutputStream())
+            runCatching { target.shutdownOutput() }
+        }.apply { isDaemon = true }
+        up.start()
+        pump(BufferedInputStream(target.getInputStream()), client.getOutputStream())
+        runCatching { client.close() }
+        runCatching { target.close() }
+    }
+
+    private fun pump(input: InputStream, output: OutputStream) {
+        val buf = ByteArray(65_536)
+        try {
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                output.write(buf, 0, n); output.flush()
+            }
+        } catch (_: Exception) {
+            // 对端关闭即结束；失败已记诊断，不静默直连。
+        }
+    }
+}
+
+/** 节点参数存储：开关默认关；节点 JSON 经 AndroidKeyStore AES-GCM 加密落盘。 */
+object GatewayB2Store {
+    private const val PREFS = "gateway_b2"
+    private const val KEY_ENABLED = "enabled"
+    private const val KEY_NODE = "node_enc"
+    private const val KEY_ALIAS = "wherevercode-gateway-b2"
+
+    fun isEnabled(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ENABLED, enabled).apply()
+    }
+
+    fun saveNode(context: Context, node: GatewayNodeConfig) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(node.toJson().toByteArray(Charsets.UTF_8))
+        val packed = Base64.encodeToString(iv + ct, Base64.NO_WRAP)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_NODE, packed).apply()
+    }
+
+    fun loadNode(context: Context): GatewayNodeConfig? {
+        val packed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_NODE, null) ?: return null
+        return runCatching {
+            val raw = Base64.decode(packed, Base64.NO_WRAP)
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            GatewayNodeConfig.fromJson(String(cipher.doFinal(ct), Charsets.UTF_8))
+        }.getOrNull()
+    }
+
+    fun clearNode(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().remove(KEY_NODE).apply()
+    }
+
+    private fun key(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+}
+
+/**
+ * B2 主进程运行时：由 AgentService（specialUse FGS）同进程托管。
+ * 开关开才启动代理+锁+切网监听并设置 ProxyController 覆盖；
+ * 设置成功前 [loadDecision] fail-closed。关开关清覆盖、停代理、
+ * 释放锁，并通知 WebView 重建（不自动降级）。
+ */
+object GatewayB2Runtime {
+    @Volatile private var appContext: Context? = null
+    @Volatile private var proxy: GatewayB2Proxy? = null
+    @Volatile var proxyApplied: Boolean = false
+        private set
+    @Volatile private var lastError: String? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
+    @Volatile var onRebuildWebViews: (() -> Unit)? = null
+    private val events = mutableListOf<String>()
+
+    fun events(): List<String> = synchronized(events) { events.toList() }
+
+    private fun log(text: String) {
+        synchronized(events) {
+            events.add(text)
+            while (events.size > 200) events.removeAt(0)
+        }
+    }
+
+    fun isEnabled(): Boolean =
+        appContext?.let { GatewayB2Store.isEnabled(it) } ?: false
+
+    fun credential(): GatewayCallerCredential? = proxy?.credential
+
+    fun loadDecision(): GatewayB2LoadGate.Decision =
+        GatewayB2LoadGate.decision(isEnabled(), proxy?.port, proxyApplied)
+
+    fun diagnostics(): GatewayB2Diagnostics {
+        val ctx = appContext
+        val node = ctx?.let { GatewayB2Store.loadNode(it) }
+        val p = proxy
+        return GatewayB2Diagnostics(
+            enabled = isEnabled(),
+            proxyPort = p?.port,
+            proxyApplied = proxyApplied,
+            nodeConfigured = node != null && node.validate() == null,
+            coreReady = node != null && node.coreSocksPort > 0,
+            lastHost = p?.lastHost,
+            lastRoute = p?.lastRoute,
+            lastError = lastError ?: p?.lastError,
+            connectCount = p?.connectCount?.get() ?: 0,
+            nodeCount = p?.nodeCount?.get() ?: 0,
+            directCount = p?.directCount?.get() ?: 0,
+            exitIp = null,
+        )
+    }
+
+    /** AgentService onCreate 调用：恢复开关状态（默认关则什么都不启动）。 */
+    @Synchronized
+    fun init(context: Context) {
+        appContext = context.applicationContext
+        if (isEnabled()) startLocked()
+    }
+
+    @Synchronized
+    fun setEnabled(context: Context, enabled: Boolean, onResult: (String?) -> Unit) {
+        appContext = context.applicationContext
+        GatewayB2Store.setEnabled(context, enabled)
+        if (!enabled) {
+            stopLocked()
+            onRebuildWebViews?.invoke()
+            onResult(null)
+            return
+        }
+        val error = startLocked()
+        if (error != null) {
+            // 启动失败保持开关开但 fail-closed，不降级直连。
+            lastError = error
+            onResult(error)
+            return
+        }
+        applyProxyOverride(onResult)
+    }
+
+    /** 代理覆盖未设置时补设置（WebView 首次 load 前调用）。 */
+    fun ensureApplied(onResult: (String?) -> Unit) {
+        if (!isEnabled()) { onResult(null); return }
+        if (proxyApplied) { onResult(null); return }
+        synchronized(this) {
+            if (proxy == null) {
+                val error = startLocked()
+                if (error != null) { onResult(error); return }
+            }
+        }
+        applyProxyOverride(onResult)
+    }
+
+    private fun applyProxyOverride(onResult: (String?) -> Unit) {
+        val port = proxy?.port
+        if (port == null) {
+            onResult("本地代理未启动，拒绝直连加载（fail-closed）")
+            return
+        }
+        GatewayWebViewProxy.applyAsync(port) { error ->
+            proxyApplied = error == null
+            lastError = error
+            if (error == null) log("WebView 代理覆盖已设置 127.0.0.1:$port")
+            onResult(error)
+        }
+    }
+
+    /** 返回错误原因或 null。调用方须持锁。 */
+    private fun startLocked(): String? {
+        val ctx = appContext ?: return "运行时未初始化"
+        if (proxy?.port != null) return null
+        return try {
+            val started = GatewayB2Proxy(
+                nodeProvider = { GatewayB2Store.loadNode(ctx) },
+                onEvent = { log(it) },
+            )
+            started.start()
+            proxy = started
+            acquireLocks(ctx)
+            registerNetworkCallback(ctx)
+            log("B2 已启动（主进程/specialUse FGS 宿主）")
+            null
+        } catch (e: Exception) {
+            proxy = null
+            "B2 本地代理启动失败：${e.message}（fail-closed，不直连）"
+        }
+    }
+
+    @Synchronized
+    fun stop() = stopLocked()
+
+    private fun stopLocked() {
+        GatewayWebViewProxy.clear()
+        proxyApplied = false
+        proxy?.stop()
+        proxy = null
+        unregisterNetworkCallback()
+        releaseLocks()
+        log("B2 已关：代理覆盖已清除，代理停止，锁已释放")
+    }
+
+    private fun acquireLocks(ctx: Context) {
+        runCatching {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK, "wherevercode:gateway-b2",
+            ).apply { setReferenceCounted(false); acquire() }
+        }
+        runCatching {
+            val wm = ctx.applicationContext
+                .getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "wherevercode:gateway-b2")
+                .apply { setReferenceCounted(false); acquire() }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
+    }
+
+    private fun registerNetworkCallback(ctx: Context) {
+        if (networkCallback != null) return
+        runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    // 切网：断旧上游、保留本地端口、按需重连，绝不直连兜底。
+                    proxy?.dropUpstreams()
+                    log("切网 onAvailable：旧上游已断，本地端口保留")
+                }
+
+                override fun onLost(network: Network) {
+                    proxy?.dropUpstreams()
+                    log("切网 onLost：旧上游已断，本地端口保留")
+                }
+            }
+            cm.registerNetworkCallback(NetworkRequest.Builder().build(), callback)
+            networkCallback = callback
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        runCatching {
+            val ctx = appContext ?: return
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(callback)
+        }
+    }
+}

@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import wherevercode.agent.core.dispatch.McpDispatchRuntime
+import wherevercode.agent.core.gateway.GatewayB2Runtime
 import wherevercode.agent.core.webseat.DutyPowerState
 import wherevercode.agent.core.webseat.KeepAliveGuard
 import wherevercode.agent.core.webseat.WebSeatEngine
@@ -81,6 +82,12 @@ class AgentService : Service() {
         // check acquires/renews it only while a duty seat exists.
         dutyCheckHandler.post(dutyCheck)
         McpDispatchRuntime.restore(applicationContext)
+        // B2 网关宿主：本 specialUse FGS 同进程托管（开关默认关，
+        // 关时不启动代理/锁；开时恢复代理+覆盖，失败 fail-closed）。
+        GatewayB2Runtime.init(applicationContext)
+        if (GatewayB2Runtime.isEnabled()) {
+            GatewayB2Runtime.ensureApplied { }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,6 +127,7 @@ class AgentService : Service() {
         DutyPowerState.dutyWakeLockHeld = false
         DutyPowerState.fgsRunning = false
         stopForeground(STOP_FOREGROUND_REMOVE)
+        GatewayB2Runtime.stop()
         McpDispatchRuntime.stop()
         super.onDestroy()
     }
