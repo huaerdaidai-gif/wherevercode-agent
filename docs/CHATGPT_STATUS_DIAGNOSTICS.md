@@ -63,3 +63,10 @@
 ## 最小验收记录
 
 完成一次排查至少应留下：UTC 时间、服务端版本、canonical seat ID、旧 alias（如有）、实例数量与最近心跳年龄、站点 origin、结构化页面状态、ready 门结果、是否发生任何副作用（应为否）以及下一步责任人。不得附带令牌、Cookie、验证码、账号标识或聊天内容。
+
+## 别名收敛与 watchdog 候选边界（PR #152 返修）
+
+- `server/stale_alias_cleanup.py` 的 mapping 显式拒绝 owner/app、机主席（muse）、local-app 测试席、grok-chat 已删席，以及带 owner/coordinator scope、已删除或 disabled canonical target 的映射；`local-app` 是 app 机主席的 alias，拒绝映射它是为了不误伤 app 本席。
+- 在途任务保护覆盖 `assigned_reviewer_id`：只被在途审查单以 assigned_reviewer 引用的旧席位同样阻断收敛。
+- apply 前 journal 保存 `web_seat_aliases` / `seat_id_aliases` 原有行，rollback 完整恢复原映射；无原行时才删除本轮写入行。
+- watchdog 候选安全边界：本工具提供候选解析层硬过滤 `filter_watchdog_candidates`（排除 owner/app、机主席、测试席、已删/禁用席，work 单排除 review-only 席；无合格候选时调用方须保持 queued 并升级，不得改派被排除席位）。**生产 watchdog 路径尚未接入该过滤**，不得宣称已实现；后续单建议：在 watchdog 改派候选解析处调用该过滤并补生产路径测试（watchdog 候选排除正式单承接），接入前改派仍可能落到被排除席位，须人工核对。

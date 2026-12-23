@@ -30,6 +30,20 @@ ACTIVE_STATES = frozenset({
 })
 TERMINAL_STATES = frozenset({"done", "cancelled"})
 
+# Identities that must never be converged away (or used as a convergence
+# target) by an arbitrary mapping: the owner/app seat, the coordinator
+# (chair) seat, the local-app test seat and the deleted grok-chat seat.
+# ``local-app`` is an alias of the owner/app chair seat; refusing to map it
+# here protects that seat instead of disabling it as a side effect.
+PROTECTED_IDENTITIES = frozenset({
+    "owner", "app", "funk", "muse", "local-app", "grok-chat",
+})
+
+# Watchdog reassignment must never land on these seats either.  This module
+# only provides the candidate filter; the production watchdog path is wired
+# separately (see filter_watchdog_candidates) and is NOT claimed as done here.
+WATCHDOG_EXCLUDED_IDENTITIES = PROTECTED_IDENTITIES
+
 DEFAULT_ALIAS_MAP = {
     "gpt-web": "chatgpt",
     "gemini-web": "gemini",
@@ -126,8 +140,64 @@ CREATE TABLE IF NOT EXISTS alias_convergence_backup (
 def _active_task(store: Any, old_id: str):
     return store._conn.execute(
         "SELECT task_id,state FROM tasks WHERE state NOT IN ('queued','blocked','done','cancelled')"
-        " AND (assignee_id=? OR reviewer_id=? OR claimed_by_id=? OR reserved_for_id=?)"
-        " ORDER BY created_at LIMIT 1", (old_id,) * 4).fetchone()
+        " AND (assignee_id=? OR reviewer_id=? OR assigned_reviewer_id=?"
+        " OR claimed_by_id=? OR reserved_for_id=?)"
+        " ORDER BY created_at LIMIT 1", (old_id,) * 5).fetchone()
+
+
+def _agent_row(store: Any, agent_id: str):
+    return store._conn.execute(
+        "SELECT id,enabled,scopes,roles,deleted_at FROM agents WHERE id=?",
+        (agent_id,)).fetchone()
+
+
+def _is_protected(agent_id: str, row: Any) -> bool:
+    if agent_id in PROTECTED_IDENTITIES:
+        return True
+    if row is not None:
+        scopes = {part.strip() for part in str(row["scopes"] or "").split(",")}
+        if scopes & {"owner", "coordinator"}:
+            return True
+    return False
+
+
+def _is_test_seat(agent_id: str) -> bool:
+    return (agent_id == "local-app" or agent_id.startswith("test-")
+            or agent_id.endswith("-test") or "-test-" in agent_id)
+
+
+def filter_watchdog_candidates(store: Any, candidate_ids, *, kind: str = "work") -> dict[str, Any]:
+    """Hard-filter watchdog reassignment candidates (candidate layer only).
+
+    Excludes owner/app and coordinator seats, test seats, deleted/disabled
+    seats, and review-only seats for ``kind="work"``.  This is the parsing
+    layer the watchdog must call before reassigning; wiring it into the
+    production watchdog path is a separate follow-up task (watchdog
+    candidate exclusion), so this helper alone does not claim the live
+    watchdog already enforces it.  No candidate is silently substituted:
+    when every candidate is excluded the caller must keep the task queued
+    and escalate instead of reassigning to an excluded seat.
+    """
+    eligible, excluded = [], []
+    for candidate_id in candidate_ids:
+        row = _agent_row(store, candidate_id)
+        if candidate_id in WATCHDOG_EXCLUDED_IDENTITIES or _is_protected(candidate_id, row):
+            reason = "protected_identity"
+        elif _is_test_seat(candidate_id):
+            reason = "test_seat"
+        elif row is None:
+            reason = "identity_missing"
+        elif row["deleted_at"] is not None:
+            reason = "identity_deleted"
+        elif not row["enabled"]:
+            reason = "identity_disabled"
+        elif kind == "work" and {r.strip() for r in str(row["roles"] or "").split(",") if r.strip()} == {"review"}:
+            reason = "review_only_for_work"
+        else:
+            eligible.append(candidate_id)
+            continue
+        excluded.append({"id": candidate_id, "reason": reason})
+    return {"eligible": eligible, "excluded": excluded}
 
 
 def plan_alias_convergence(store: Any, mapping: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -135,12 +205,20 @@ def plan_alias_convergence(store: Any, mapping: Mapping[str, str] | None = None)
     mapping = dict(DEFAULT_ALIAS_MAP if mapping is None else mapping)
     items = []
     for old_id, target_id in mapping.items():
-        old = store._conn.execute("SELECT id,enabled FROM agents WHERE id=?", (old_id,)).fetchone()
-        target = store._conn.execute("SELECT id,enabled FROM agents WHERE id=?", (target_id,)).fetchone()
+        old = _agent_row(store, old_id)
+        target = _agent_row(store, target_id)
         resolved = store.resolve_seat_id(old_id)
         active = _active_task(store, old_id) if old else None
         if old_id == target_id:
             status, reason = "blocked", "self_mapping"
+        elif _is_protected(old_id, old) or _is_protected(target_id, target):
+            status, reason = "blocked", "protected_identity"
+        elif old is not None and old["deleted_at"] is not None:
+            status, reason = "blocked", "old_identity_deleted"
+        elif target is not None and target["deleted_at"] is not None:
+            status, reason = "blocked", "target_identity_deleted"
+        elif target is not None and not target["enabled"]:
+            status, reason = "blocked", "disabled_canonical_target"
         elif resolved == target_id:
             status, reason = "noop", "already_resolved"
         elif old is None:
@@ -155,6 +233,26 @@ def plan_alias_convergence(store: Any, mapping: Mapping[str, str] | None = None)
             status, reason = "ready", "safe_to_apply"
         items.append({"old_id": old_id, "target_id": target_id, "status": status, "reason": reason})
     return {"dry_run": True, "mapping": mapping, "items": items}
+
+
+_ALIAS_TABLES = {
+    "web_seat_aliases": ("old_id", "target_id", "created_by", "created_at", "reason"),
+    "seat_id_aliases": ("old_id", "new_id", "created_at", "expires_at"),
+}
+
+
+def _journal_alias_row(store: Any, run_id: str, table: str, old_id: str):
+    """Save the pre-existing alias row (or its absence) for exact rollback."""
+    columns = _ALIAS_TABLES[table]
+    row = store._conn.execute(
+        f'SELECT {",".join(columns)} FROM "{table}" WHERE old_id=?',
+        (old_id,)).fetchone()
+    old_value = None if row is None else {column: row[column] for column in columns}
+    store._conn.execute(
+        "INSERT OR IGNORE INTO alias_convergence_backup"
+        " (run_id,table_name,row_key,column_name,old_value) VALUES (?,?,?,?,?)",
+        (run_id, table, old_id, "__row__",
+         json.dumps(old_value, ensure_ascii=False)))
 
 
 def _backup_and_update(store: Any, run_id: str, table: str, key: str, column: str, old: Any, new: Any):
@@ -200,6 +298,8 @@ def apply_alias_convergence(store: Any, mapping: Mapping[str, str] | None = None
             # precedence over the retained historical agents row.  Keep the
             # old row for token/audit history, but make structured lookups
             # resolve to the canonical seat.
+            _journal_alias_row(store, run_id, "web_seat_aliases", old_id)
+            _journal_alias_row(store, run_id, "seat_id_aliases", old_id)
             store._conn.execute(
                 "INSERT INTO web_seat_aliases(old_id,target_id,created_by,created_at,reason)"
                 " VALUES(?,?,?,?,?) ON CONFLICT(old_id) DO UPDATE SET"
@@ -232,16 +332,34 @@ def rollback_alias_convergence(store: Any, run_id: str) -> dict[str, Any]:
         rows = store._conn.execute(
             "SELECT table_name,row_key,column_name,old_value FROM alias_convergence_backup WHERE run_id=?",
             (run_id,)).fetchall()
+        journaled_alias = False
         for row in rows:
             value = json.loads(row["old_value"])
+            if row["table_name"] in _ALIAS_TABLES and row["column_name"] == "__row__":
+                # Restore the exact pre-apply alias row; only delete when
+                # there was no row before this run overwrote/created it.
+                journaled_alias = True
+                table = row["table_name"]
+                store._conn.execute(
+                    f'DELETE FROM "{table}" WHERE old_id=?', (row["row_key"],))
+                if value is not None:
+                    columns = _ALIAS_TABLES[table]
+                    store._conn.execute(
+                        f'INSERT INTO "{table}" ({",".join(columns)})'
+                        f' VALUES ({",".join("?" * len(columns))})',
+                        tuple(value[column] for column in columns))
+                continue
             store._conn.execute(
                 f'UPDATE "{row["table_name"]}" SET "{row["column_name"]}"=? WHERE rowid=?',
                 (value, row["row_key"]))
-        mapping = json.loads(store._conn.execute(
-            "SELECT mapping_json FROM alias_convergence_runs WHERE run_id=?", (run_id,)).fetchone()[0])
-        for old_id in mapping:
-            store._conn.execute("DELETE FROM seat_id_aliases WHERE old_id=?", (old_id,))
-            store._conn.execute("DELETE FROM web_seat_aliases WHERE old_id=?", (old_id,))
+        if not journaled_alias:
+            # Runs applied before alias journaling existed have no saved
+            # rows; keep the legacy delete so those runs can still roll back.
+            mapping = json.loads(store._conn.execute(
+                "SELECT mapping_json FROM alias_convergence_runs WHERE run_id=?", (run_id,)).fetchone()[0])
+            for old_id in mapping:
+                store._conn.execute("DELETE FROM seat_id_aliases WHERE old_id=?", (old_id,))
+                store._conn.execute("DELETE FROM web_seat_aliases WHERE old_id=?", (old_id,))
         store._conn.execute("UPDATE alias_convergence_runs SET rolled_back_at=? WHERE run_id=?", (time.time(), run_id))
         store._conn.commit()
     except Exception:
