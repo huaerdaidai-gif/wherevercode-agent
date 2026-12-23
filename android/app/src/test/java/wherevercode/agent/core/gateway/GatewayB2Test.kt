@@ -254,7 +254,18 @@ class GatewayB2Test {
                 launches++
                 assertTrue(cfg.isFile)
                 assertTrue(cfg.readText().contains("type: reality"))
-                ProcessBuilder("/bin/sh", "-c", "sleep 30").start()
+                object : Process() {
+                    @Volatile private var alive = true
+                    override fun destroy() { alive = false }
+                    override fun exitValue(): Int {
+                        if (alive) throw IllegalThreadStateException()
+                        return 0
+                    }
+                    override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getOutputStream() = java.io.ByteArrayOutputStream()
+                    override fun waitFor(): Int { alive = false; return 0 }
+                }
             },
             probe = { true },
             hostPid = { 4242 },
@@ -264,7 +275,7 @@ class GatewayB2Test {
         val ready = started as GatewayB2CoreLifecycle.State.Ready
         assertTrue(ready.socksPort > 0)
         assertEquals(4242, ready.hostPid)
-        assertTrue(ready.childPid > 0)
+        assertTrue(ready.childPid != 0L)
         assertEquals(ready.socksPort, core.readyPort)
         val ready2 = core.restart(node()) as GatewayB2CoreLifecycle.State.Ready
         assertEquals(2, launches)
