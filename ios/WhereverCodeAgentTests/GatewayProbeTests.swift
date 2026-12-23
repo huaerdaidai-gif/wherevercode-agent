@@ -71,6 +71,7 @@ final class GatewayProbeTests: XCTestCase {
         XCTAssertTrue(url.absoluteString.contains("gwprobe=\(token)"))
     }
 
+    @available(macOS 14.0, iOS 17.0, *)
     func testURLSessionConfigurationCarriesLoopbackProxyNoFailover() {
         let configuration = GatewayProbeConfiguration.urlSessionConfiguration(
             port: 18080,
