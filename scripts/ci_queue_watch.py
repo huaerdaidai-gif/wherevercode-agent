@@ -380,23 +380,20 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
             try: history.extend(gh.history_runs(b))
             except Exception as err: diagnostics.append({"rule":"superseded_unknown","branch":b,"reason":str(err),"cancel":False})
     findings = evaluate(items, heads, now, history_runs=history)+diagnostics
-    seen=set()
+    seen={}
     if state_path and os.path.exists(state_path):
-        try: seen=set(json.load(open(state_path)))
-        except Exception: seen=set()
+        try:
+            raw=json.load(open(state_path))
+            seen={k:{"status":"done"} for k in raw} if isinstance(raw,list) else raw
+        except Exception: seen={}
 
     for finding in findings:
         finding["mode"] = "apply" if apply else "dry-run"
         key="%s:%s:%s"%(finding.get("rule"),finding.get("run_id"),finding.get("head_sha"))
         finding["dedup_key"]=key
-        if key in seen:
+        prev=seen.get(key) or {}
+        if prev.get("status")=="done" or (prev.get("status")=="failed" and now.timestamp()-prev.get("at",0)<900):
             finding["notify_result"]="deduped"; continue
-        seen.add(key)
-        if notify_cmd:
-            proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
-            finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
-        if finding.get("notify_result")=="deduped":
-            continue
         if finding.get("cancel"):
             if apply:
                 try:
@@ -427,8 +424,22 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
                     "(pass --execute-mac-build --mac-build-cmd to run it "
                     "on a machine that owns the Mac route)"
                 )
+        if notify_cmd:
+            proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
+            finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
+        # Dedup only after the action+notify succeeded: a failed cancel
+        # (e.g. token without Actions write -> 403) or failed notify must
+        # retry next cycle, never be silently swallowed by the state file.
+        cancel_failed = str(finding.get("cancel_result","")).startswith("CANCEL FAILED")
+        notify_failed = bool(notify_cmd) and not str(finding.get("notify_result","")).startswith("exit 0")
+        if cancel_failed or notify_failed:
+            seen[key]={"status":"failed","at":now.timestamp()}
+        else:
+            seen[key]={"status":"done"}
     if state_path:
-        with open(state_path,"w") as fh: json.dump(sorted(seen),fh)
+        tmp=state_path+".tmp"
+        with open(tmp,"w") as fh: json.dump(seen,fh)
+        os.replace(tmp,state_path)
     return {
         "checked_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "repo": gh.repo,

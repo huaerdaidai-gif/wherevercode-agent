@@ -206,5 +206,21 @@ with tempfile.TemporaryDirectory() as d:
     check("notify deduped second cycle", all(f.get("notify_result")=="deduped" for f in r2["findings"]))
     check("notify delivered once per finding", open(notes).read().count("dedup_key")==2)
 
+# 13. Failed cancel must not dedup: retry next cycle (403 token case).
+class FailGH(FakeGH):
+    def history_runs(self,b): return []
+    def active_runs_with_jobs(self): return [{"run":run(60,IOS,"fix/q","a"*40,"in_progress","2026-12-22T21:20:00Z"),"jobs":[job("iOS Xcode Build & Simulator Tests","in_progress","2026-12-22T21:20:00Z",created="2026-12-22T21:20:00Z")]}]
+    def cancel_run(self,i): raise RuntimeError("HTTP 403")
+with tempfile.TemporaryDirectory() as d:
+    state=os.path.join(d,"s.json")
+    r1=run_once(FailGH(),apply=True,now=now,state_path=state)
+    r2=run_once(FailGH(),apply=True,now=now,state_path=state)
+    check("failed cancel recorded verbatim", "CANCEL FAILED" in r1["findings"][0]["cancel_result"])
+    check("failed cancel backoff deduped", r2["findings"][0].get("notify_result")=="deduped")
+    from datetime import timedelta
+    r3=run_once(FailGH(),apply=True,now=now+timedelta(seconds=901),state_path=state)
+    check("failed cancel retries after backoff", "CANCEL FAILED" in r3["findings"][0]["cancel_result"])
+
+
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)
