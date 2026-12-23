@@ -23,7 +23,7 @@ import android.net.Network
 import android.net.NetworkRequest
 import android.net.wifi.WifiManager
 import android.os.PowerManager
-import android.os.Process
+import android.os.Process as AndroidProcess
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -229,7 +229,7 @@ class GatewayB2CoreLifecycle(
             true
         }.getOrDefault(false)
     },
-    private val hostPid: () -> Int = { Process.myPid() },
+    private val hostPid: () -> Int = { AndroidProcess.myPid() },
     private val onEvent: (String) -> Unit = {},
 ) {
     sealed interface State {
