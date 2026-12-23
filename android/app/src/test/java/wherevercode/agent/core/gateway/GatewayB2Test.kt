@@ -242,7 +242,7 @@ class GatewayB2Test {
 
     @Test
     fun coreLifecycleStartReadyStopRestart() {
-        val dir = Files.createTempDirectory("b2core").toFile()
+        val dir = File("build/tmp/b2core-test").apply { mkdirs() }
         val binary = File(dir, "libshoes.so").apply {
             writeText("fake"); setExecutable(true)
         }
