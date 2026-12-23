@@ -257,6 +257,7 @@ class GatewayB2Test {
                 object : Process() {
                     @Volatile private var alive = true
                     override fun destroy() { alive = false }
+                    override fun isAlive(): Boolean = alive
                     override fun exitValue(): Int {
                         if (alive) throw IllegalThreadStateException()
                         return 0
