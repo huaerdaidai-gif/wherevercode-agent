@@ -622,9 +622,27 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
                 (target_id,)).fetchone()
             self.assertEqual(row[0], 0)
             self.assertIsNotNone(row[1])  # audit/history row preserved
+            # d927be70 A: formal queryable audit event, not only
+            # agents.deleted_at: target/actor/result/time recorded.
+            audit = self.store.list_agent_audit_events(target_id)
+            self.assertEqual(len(audit), 1)
+            self.assertEqual(audit[0]["kind"], "agent_deleted")
+            self.assertEqual(audit[0]["target_agent_id"], target_id)
+            self.assertEqual(audit[0]["actor_id"], "coord-x")
+            self.assertEqual(audit[0]["result"], "deleted")
+            self.assertIsNotNone(audit[0]["at"])
+            self.assertEqual(audit[0]["detail"]["cleaned"]["oauth_tokens"], 1)
+            self.assertEqual(deleted["audit_event"]["seq"], audit[0]["seq"])
+            self.assertEqual(deleted["audit_event"]["actor_id"], "coord-x")
         again = self.service._dispatch(coord, "delete_seat", {
             "agent_id": target_id, "confirm_agent_id": target_id})
         self.assertTrue(again["already_deleted"])
+        # Idempotent re-delete writes no second deletion audit event
+        # and returns the original one.
+        self.assertEqual(
+            len(self.store.list_agent_audit_events(target_id)), 1)
+        self.assertEqual(again["audit_event"]["seq"],
+                         deleted["audit_event"]["seq"])
         # old_id direction: deleting a merged old identity resolves to
         # the canonical seat and clears the web alias row itself.
         canonical_id = "seat-" + uuid.uuid4().hex[:12]
@@ -673,6 +691,40 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertEqual(caught.exception.code, "seat_has_active_tasks")
         self.assertIn(task_id, str(caught.exception))
         self.assertIsNotNone(self.store.get_agent(target_id))
+
+    def test_delete_seat_refuses_multiple_claimed_and_lists_all(self):
+        # d927be70 B: two claimed tasks; delete_seat and
+        # assert_agent_deletable must enumerate the complete list
+        # under the same lock, not stop at the first active task.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task_ids = []
+        for index in range(2):
+            task = self.store.create_task(
+                project_id="project-test", goal=f"claimed task {index}",
+                title=f"claimed task {index}", assignee_id=target_id,
+                assignee_name="Worker", created_by=self.owner_id)
+            task_ids.append(task["task_id"])
+        with self.store._lock:
+            for task_id in task_ids:
+                self.store._conn.execute(
+                    "UPDATE tasks SET state='claimed', claimed_by_id=?"
+                    " WHERE task_id=?", (target_id, task_id))
+            self.store._conn.commit()
+        with self.assertRaises(vp.PlatformError) as caught:
+            self.service._dispatch(self.owner, "delete_seat", {
+                "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertEqual(caught.exception.code, "seat_has_active_tasks")
+        for task_id in task_ids:
+            self.assertIn(task_id, str(caught.exception))
+        with self.assertRaises(vp.PlatformError) as caught:
+            self.store.assert_agent_deletable(target_id)
+        for task_id in task_ids:
+            self.assertIn(task_id, str(caught.exception))
+        self.assertIsNotNone(self.store.get_agent(target_id))
+        # Refusal deleted nothing and wrote no deletion audit event.
+        self.assertEqual(self.store.list_agent_audit_events(target_id), [])
 
 
 class TestMergeWebhookUrlPort(unittest.TestCase):
