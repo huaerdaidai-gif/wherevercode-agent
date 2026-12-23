@@ -263,8 +263,12 @@ class GatewayB2CoreLifecycle(
             val dir = configDirProvider().apply { mkdirs() }
             val cfg = File(dir, "gateway-b2-core.yaml")
             cfg.writeText(GatewayB2CoreConfig.render(node, socksPort))
-            cfg.setReadable(false, false); cfg.setReadable(true, true)
-            cfg.setWritable(false, false); cfg.setWritable(true, true)
+            runCatching {
+                java.nio.file.Files.setPosixFilePermissions(
+                    cfg.toPath(),
+                    java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"),
+                )
+            }
             configFile = cfg
             val proc = launcher(binary, cfg)
             process = proc
