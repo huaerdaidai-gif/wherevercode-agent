@@ -257,8 +257,10 @@ class GatewayB2CoreLifecycle(
     @Synchronized
     fun start(node: GatewayNodeConfig?): State {
         (state as? State.Ready)?.let { return it }
-        val invalid = node?.validate() ?: "节点未配置"
-        if (node == null || invalid != null) {
+        // 注意：validate() 合法时返回 null，不能用 ?: 兜底未配置，
+        // 否则合法节点也被判未配置、内核永远起不来（Ready 测试实证）。
+        val invalid = if (node == null) "节点未配置" else node.validate()
+        if (invalid != null) {
             return fail("内核未启动：$invalid（fail-closed）")
         }
         val binary = binaryProvider()
