@@ -543,18 +543,28 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
                 "created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
                 ("hash-" + target_id, "access", target_id, "client-x",
                  "res", time_now(), time_now() + 3600))
-            self.store._conn.execute(
-                "INSERT INTO agent_tokens"
-                "(token_id,agent_id,name,token_hash,token_hint,created_at)"
-                " VALUES (?,?,?,?,?,?)",
-                ("tok-" + target_id, target_id, "t",
-                 "ahash-" + target_id, "hint", time_now()))
+            # agent_tokens row already issued by create_agent above.
             self.store._conn.execute(
                 "INSERT INTO coordinator_grants"
                 "(grant_id,agent_id,project_id,granted_by,created_at)"
                 " VALUES (?,?,?,?,?)",
                 ("grant-" + target_id, target_id, "proj-x", "test",
                  time_now()))
+            # seat_pool_members.pool_id FKs seat_pool_groups (real schema
+            # via seat_pool.ensure_schema); seed the group row first or
+            # the member insert fails FK when actually executed.
+            self.store._conn.execute(
+                "CREATE TABLE IF NOT EXISTS seat_pool_groups ("
+                "pool_id TEXT PRIMARY KEY, label TEXT NOT NULL,"
+                " name TEXT NOT NULL,"
+                " strategy TEXT NOT NULL DEFAULT 'round_robin',"
+                " status TEXT NOT NULL DEFAULT 'active', created_by TEXT,"
+                " created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+            self.store._conn.execute(
+                "INSERT OR IGNORE INTO seat_pool_groups"
+                "(pool_id,label,name,created_at,updated_at)"
+                " VALUES ('pool-x','pool-x','pool-x',?,?)",
+                (time_now(), time_now()))
             self.store._conn.execute(
                 "CREATE TABLE IF NOT EXISTS seat_pool_members ("
                 "member_id TEXT PRIMARY KEY, pool_id TEXT NOT NULL,"
