@@ -916,6 +916,18 @@ CREATE TABLE IF NOT EXISTS seat_tool_events (
   project_id TEXT,
   summary TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_seat_tool_events_agent ON seat_tool_events(agent_id, seq);
+CREATE TABLE IF NOT EXISTS agent_audit_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL,
+  kind TEXT NOT NULL,
+  target_agent_id TEXT NOT NULL,
+  actor_id TEXT,
+  result TEXT NOT NULL,
+  detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_target
+  ON agent_audit_events(target_agent_id, seq);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_actor
+  ON agent_audit_events(actor_id, seq);
 CREATE TABLE IF NOT EXISTS memory_entries (
   memory_id TEXT PRIMARY KEY,
   scope_type TEXT NOT NULL,
@@ -2163,6 +2175,82 @@ class Store:
             self._conn.commit()
         return self.get_agent(agent_id)
 
+    def _claimed_task_ids_locked(self, agent_id):
+        """All in-flight claimed task_ids for a seat (lock held).
+
+        Shared by assert_agent_deletable and soft_delete_agent so the
+        refusal always enumerates the complete claimed list, never
+        just the first active task."""
+        return [r[0] for r in self._conn.execute(
+            "SELECT task_id FROM tasks WHERE state='claimed'"
+            " AND (claimed_by_id=? OR assignee_id=?)"
+            " ORDER BY created_at, task_id",
+            (agent_id, agent_id)).fetchall()]
+
+    def _ensure_agent_audit_table_locked(self):
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_audit_events ("
+            " seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " at REAL NOT NULL, kind TEXT NOT NULL,"
+            " target_agent_id TEXT NOT NULL, actor_id TEXT,"
+            " result TEXT NOT NULL, detail TEXT)")
+
+    def _record_agent_audit_locked(self, kind, target_agent_id,
+                                   actor_id, result, at, detail=None):
+        """Append a formal audit event (lock held, caller commits).
+
+        Records who did what to which seat, with outcome and time;
+        detail carries counts only, never credentials or content."""
+        self._ensure_agent_audit_table_locked()
+        cur = self._conn.execute(
+            "INSERT INTO agent_audit_events"
+            "(at, kind, target_agent_id, actor_id, result, detail)"
+            " VALUES (?,?,?,?,?,?)",
+            (at, kind, target_agent_id, actor_id, result,
+             json.dumps(detail, ensure_ascii=False, sort_keys=True)
+             if detail is not None else None))
+        return {"seq": cur.lastrowid, "at": at, "kind": kind,
+                "target_agent_id": target_agent_id,
+                "actor_id": actor_id, "result": result}
+
+    def _latest_agent_audit_locked(self, target_agent_id, kind):
+        self._ensure_agent_audit_table_locked()
+        row = self._conn.execute(
+            "SELECT seq, at, kind, target_agent_id, actor_id, result"
+            " FROM agent_audit_events"
+            " WHERE target_agent_id=? AND kind=?"
+            " ORDER BY seq DESC LIMIT 1",
+            (target_agent_id, kind)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_agent_audit_events(self, target_agent_id=None, limit=100):
+        """Queryable audit trail, newest first."""
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            self._ensure_agent_audit_table_locked()
+            if target_agent_id is None:
+                rows = self._conn.execute(
+                    "SELECT seq, at, kind, target_agent_id, actor_id,"
+                    " result, detail FROM agent_audit_events"
+                    " ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT seq, at, kind, target_agent_id, actor_id,"
+                    " result, detail FROM agent_audit_events"
+                    " WHERE target_agent_id=?"
+                    " ORDER BY seq DESC LIMIT ?",
+                    (target_agent_id, limit)).fetchall()
+        events = []
+        for row in rows:
+            event = dict(row)
+            if event.get("detail"):
+                try:
+                    event["detail"] = json.loads(event["detail"])
+                except (TypeError, ValueError):
+                    pass
+            events.append(event)
+        return events
+
     def assert_agent_deletable(self, agent_id, allow_deleted=False):
         with self._lock:
             row = self._conn.execute(
@@ -2183,6 +2271,11 @@ class Store:
                 ).fetchone()[0]
                 if not remaining:
                     raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
+            claimed = self._claimed_task_ids_locked(agent_id)
+            if claimed:
+                raise PlatformError(
+                    "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
+                    409, "seat_has_active_tasks")
             active = self._active_task_for_seat_locked(agent_id)
             if active is not None:
                 raise PlatformError(
@@ -2208,7 +2301,9 @@ class Store:
                 raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
             if row["deleted_at"] is not None:
                 return {"deleted": True, "already_deleted": True,
-                        "agent_id": agent_id, "history_preserved": True}
+                        "agent_id": agent_id, "history_preserved": True,
+                        "audit_event": self._latest_agent_audit_locked(
+                            agent_id, "agent_deleted")}
             scopes = set((row["scopes"] or "").split(","))
             if "owner" in scopes and row["enabled"]:
                 remaining = self._conn.execute(
@@ -2217,10 +2312,7 @@ class Store:
                 ).fetchone()[0]
                 if not remaining:
                     raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
-            claimed = [r[0] for r in self._conn.execute(
-                "SELECT task_id FROM tasks WHERE state='claimed'"
-                " AND (claimed_by_id=? OR assignee_id=?)"
-                " ORDER BY created_at", (agent_id, agent_id)).fetchall()]
+            claimed = self._claimed_task_ids_locked(agent_id)
             if claimed:
                 raise PlatformError(
                     "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
@@ -2234,9 +2326,10 @@ class Store:
                 "SELECT name FROM sqlite_master WHERE type='table'")}
             counts = {}
             try:
+                deleted_at = _now()
                 self._conn.execute(
                     "UPDATE agents SET enabled=0, deleted_at=? WHERE id=?",
-                    (_now(), agent_id))
+                    (deleted_at, agent_id))
                 for table in ("oauth_tokens", "agent_tokens"):
                     counts[table] = self._conn.execute(
                         f"DELETE FROM {table} WHERE agent_id=?",
@@ -2267,13 +2360,19 @@ class Store:
                         "UPDATE seat_pool_members SET status='disabled',"
                         " updated_at=? WHERE agent_id=? AND status<>'disabled'",
                         (_now(), agent_id)).rowcount
+                # Formal audit event in the same transaction as the
+                # deletion and cleanup: target, actor, result, time.
+                # Not just the agents.deleted_at row.
+                audit_event = self._record_agent_audit_locked(
+                    "agent_deleted", agent_id, actor_id, "deleted",
+                    deleted_at, detail={"cleaned": counts})
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()
                 raise
         return {"deleted": True, "already_deleted": False,
                 "agent_id": agent_id, "history_preserved": True,
-                "cleaned": counts}
+                "cleaned": counts, "audit_event": audit_event}
 
     def set_agent_enabled(self, agent_id, enabled):
         return self.update_agent(agent_id, enabled=enabled)
