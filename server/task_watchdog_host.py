@@ -87,6 +87,8 @@ def _candidate_eligible(agent, kind="work"):
         return False
     if kind == "review":
         return "review" in roles
+    if (agent.get("tool_profile") or "") in ("worker_review", "worker_chat"):
+        return False
     return roles != {"review"}
 
 
