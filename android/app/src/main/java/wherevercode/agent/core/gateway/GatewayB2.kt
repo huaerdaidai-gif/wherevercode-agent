@@ -279,7 +279,12 @@ class GatewayB2CoreLifecycle(
                 stopLocked()
                 return fail("内核启动后 SOCKS 入站未就绪（fail-closed）")
             }
-            val childPid = runCatching { proc.pid() }.getOrDefault(-1L)
+            // Android stub 无 Process.pid()，反射读 UnixProcess.pid 字段。
+            val childPid = runCatching {
+                val f = proc.javaClass.getDeclaredField("pid")
+                f.isAccessible = true
+                (f.get(proc) as Number).toLong()
+            }.getOrDefault(-1L)
             state = State.Ready(socksPort, childPid, hostPid())
             onEvent("内核已启动（主进程托管 hostPid=${hostPid()} childPid=$childPid socks=127.0.0.1:$socksPort）")
             state
