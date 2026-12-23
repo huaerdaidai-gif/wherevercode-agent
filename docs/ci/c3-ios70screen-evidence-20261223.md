@@ -84,3 +84,33 @@ workflow_dispatch 操作，须有 dispatch 权限侧（主席位）代触发，r
 - workflow 已恢复 disabled_manually（主席位频道帖 7db216ae/8195d7b5 登记）。
   不重复 dispatch；是否再触发等主席位/Funk 在 runner 可用时裁定。
 - 真机 NOT_RUN；未合 main、未部署、未出包。
+
+## 6. Mac 本地实跑（Funk 裁定替代云端排队，2026-12-23）
+
+云端两次 dispatch 均排队取消（第 3、5 节）后，Funk 2026-12-23 14:30 裁定改 Mac
+本地跑、14:32 批准构建测试本分支克隆代码。主席位在 Mac（macOS 13.7.8 x86_64，
+Xcode 15.2 / 15C500b，DEVELOPER_DIR=/Applications/Xcode.app）克隆本分支
+@ `d4e774a7d0b43133b74d1add79cadd6ba5053657`，按 ios-70screen-build.yml 原步骤
+逐项实跑（2026-12-23 14:33–14:41 CST），终态如下：
+
+| 步骤（workflow 原序） | 本地终态 |
+|---|---|
+| 版本门 read actual project version | ✅ exit=0，`project version: 0.5.8 / 293`，各唯一 |
+| verify_ios_assembly.py | ✅ exit=0，契约矩阵 71/71 对齐、166 Swift 文件 0 硬编码密钥等全 PASS |
+| run_e2e_wiring_tests.py | ✅ exit=0，Ran 9 tests OK |
+| xcodebuild test（模拟器 ChannelAlignment238-20261126，iOS 17.2，only-testing WhereverCodeAgentTests） | ❌ exit=65，TEST FAILED，编译错误见下，未进入测试执行 |
+| xcodebuild Release iphoneos 未签名 | ❌ exit=65，BUILD FAILED，同因 |
+| Package Unsigned IPA + sha256 | ❌ 未取得有效 IPA；构建失败残缺 .app 打出的 42488 字节包已删除，不计产物、无有效 sha256 |
+
+失败根因（两步同因，日志原文）：
+`ios/WhereverCodeAgent/Views/GatewayProbeView.swift:43:34: error: reference to
+captured var 'self' in concurrently-executing code`。
+该行在 main 与本分支同内容（blob 6fa3187e3fe8）；云端 macos-15 新版 Xcode
+可编译（网关头 50664870 iOS Xcode/SPM/Contract/Gate success），Mac Xcode 15.2
+（Swift 5.9）拒绝此并发捕获写法，属本地工具链代差，非 C3 分支改动引入
+（本分支只改本文档）。修此行属网关代码变更，不在 C3 证据单范围，未擅自改。
+
+定性：版本门、Contract、E2E 三步本地实质通过；Xcode Simulator Tests、Release
+build、IPA 产物三步本地未通过，根因如上。本地证据不替代云端 run 终态，
+是否接受分阶段验收或要求云端重跑/另单修兼容行，由审查裁定。
+真机 NOT_RUN；未合 main、未部署、workflow 保持 disabled_manually。
