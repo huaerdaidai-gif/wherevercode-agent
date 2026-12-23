@@ -143,9 +143,8 @@ object GatewayHttpRewrite {
  * 认证，本机进程可扫描临时端口。探针只许精确 hostname+port：
  * CONNECT httpbin.org:443 / ws.postman-echo.com:443，明文 HTTP
  * 只许 httpbin.org:80；其余任意公网域名、IP 字面量、非允许
- * 端口一律拒绝。DNS 解析后逐个校验，任一地址落入
- * loopback/private/link-local/reserved 即整单拒绝（防 rebinding），
- * 且只连已校验的 IP，不二次解析。
+ * 端口一律拒绝。DNS 解析后逐个校验，只从公网/VPN fake-ip 里选一个
+ * 钉死直连，私网条目永不连接（防 rebinding），不二次解析。
  */
 object GatewayDestinationPolicy {
     private val allowedConnect = setOf("httpbin.org" to 443, "ws.postman-echo.com" to 443)
@@ -163,32 +162,72 @@ object GatewayDestinationPolicy {
             if (plainHttp) allowedPlainHttp else allowedConnect
     }
 
-    /** 解析并校验：任一结果非公网即拒绝；返回可直连的已校验地址。 */
-    fun resolvePublic(host: String): InetAddress? {
+    /** 一次解析的全部结果与选中地址（日志证据用）。 */
+    data class Resolution(
+        val selected: InetSocketAddress?,
+        val all: List<InetAddress>,
+    )
+
+    fun resolve(host: String, port: Int): Resolution {
         val addresses = runCatching {
             InetAddress.getAllByName(normalizeHost(host)).toList()
-        }.getOrNull() ?: return null
-        return validatedAddress(addresses)
+        }.getOrDefault(emptyList())
+        return Resolution(
+            validatedAddress(addresses)?.let { InetSocketAddress(it, port) },
+            addresses,
+        )
     }
+
+    /** 解析并校验；返回可直连的已校验地址。 */
+    fun resolvePublic(host: String): InetAddress? =
+        resolve(host, 443).selected?.address
 
     fun validatedAddress(addresses: List<InetAddress>): InetAddress? {
-        if (addresses.isEmpty()) return null
-        // 任一真私网/保留地址仍整单拒绝（防 rebinding）；VPN
-        // fake-ip（Clash/sing-box 把域名映射到 198.18/15 或
-        // fc00::/18，连接由系统 VPN 接管）不算私网——365 真机
-        // ws.postman-echo.com 正因此被误判 403。仅 allowlist
-        // 主机能走到这里，fake-ip 不扩大目的地范围。
-        if (addresses.any { !isPublicAddress(it) && !isVpnFakeIp(it) }) return null
-        return addresses.first()
+        // 只从可用地址（公网或 VPN fake-ip）里选一个并钉死直连，
+        // 其余结果永不连接——DNS 混入私网/ULA/0.0.0.0 等条目
+        // 不构成 rebinding 通道（连接目标是选中 IP、TLS 仍按
+        // 原 hostname 验名），整单拒绝只会误杀：366 真机 VPN
+        // fake-ip 下 A=198.18/15 与 AAAA=fdfe:dcba:9876::/48
+        // 并存，旧「任一非公网整单拒绝」恒 403。无可用地址才拒。
+        // 选中顺序：IPv4 fake-ip（VPN 域名映射的 intended 路径）
+        // > IPv4 公网 > IPv6 fake-ip > IPv6 公网，避免 TUN 无
+        // IPv6 路由时先撞 ULA fake-ip。
+        fun rank(a: InetAddress): Int {
+            val v4 = a.address.size == 4 ||
+                (a.address.size == 16 && (0..9).all { a.address[it].toInt() == 0 } &&
+                    (a.address[10].toInt() and 0xFF) == 0xFF &&
+                    (a.address[11].toInt() and 0xFF) == 0xFF)
+            return when {
+                isVpnFakeIp(a) && v4 -> 0
+                isPublicAddress(a) && v4 -> 1
+                isVpnFakeIp(a) -> 2
+                isPublicAddress(a) -> 3
+                else -> 4
+            }
+        }
+        return addresses.filter { rank(it) < 4 }.minByOrNull { rank(it) }
     }
 
-    /** VPN fake-ip 段：198.18.0.0/15 与 fc00::/18。 */
+    /**
+     * VPN fake-ip 段：198.18.0.0/15（Clash/sing-box/mihomo）、
+     * fc00::/18（sing-box 默认 inet6）、fdfe:dcba:9876::/48
+     * （mihomo/Clash.Meta 默认 fake-ip-range6），含 IPv4-mapped
+     * 形式。仅 allowlist 主机能走到校验，fake-ip 不扩大目的地。
+     */
     fun isVpnFakeIp(address: InetAddress): Boolean {
         val b = address.address
         val u = { i: Int -> b[i].toInt() and 0xFF }
         return when (b.size) {
             4 -> u(0) == 198 && u(1) in 18..19
-            16 -> u(0) == 0xFC && u(1) and 0xC0 == 0
+            16 -> when {
+                // ::ffff:198.18/19.x.x
+                (0..9).all { u(it) == 0 } && u(10) == 0xFF && u(11) == 0xFF ->
+                    u(12) == 198 && u(13) in 18..19
+                u(0) == 0xFC && u(1) and 0xC0 == 0 -> true
+                u(0) == 0xFD && u(1) == 0xFE && u(2) == 0xDC &&
+                    u(3) == 0xBA && u(4) == 0x98 && u(5) == 0x76 -> true
+                else -> false
+            }
             else -> false
         }
     }
@@ -292,11 +331,8 @@ class GatewayLoopbackProxy(
     private val onEvent: (String) -> Unit = {},
     // 测试接缝：生产默认走 allowlist 后的 DNS 公网校验解析；
     // 单测注入 loopback 目标验证 stop 关闭已建立隧道。
-    private val resolveTarget: (String, Int) -> InetSocketAddress? =
-        { host, port ->
-            GatewayDestinationPolicy.resolvePublic(host)
-                ?.let { InetSocketAddress(it, port) }
-        },
+    private val resolveTarget: (String, Int) -> GatewayDestinationPolicy.Resolution =
+        { host, port -> GatewayDestinationPolicy.resolve(host, port) },
 ) {
     data class Snapshot(
         val connectCount: Int = 0,
@@ -401,11 +437,18 @@ class GatewayLoopbackProxy(
             reject(client, "403 Forbidden", "目的地不在探针 allowlist：$host:$port")
             return null
         }
-        val address = resolveTarget(host, port)
-        if (address == null) {
-            reject(client, "403 Forbidden", "目的地解析到非公网地址或解析失败：$host")
+        val resolution = resolveTarget(host, port)
+        val selected = resolution.selected
+        val allText = resolution.all.joinToString(",") { it.hostAddress ?: "?" }
+        if (selected == null) {
+            reject(
+                client, "403 Forbidden",
+                "目的地无可用公网/fake-ip 地址：$host 解析=[$allText]",
+            )
             return null
         }
+        onEvent("目的地解析 $host=[$allText] 选用 ${selected.address?.hostAddress}")
+        val address = selected
         if (!running.get()) return null
         val target = Socket()
         activeSockets.add(target)

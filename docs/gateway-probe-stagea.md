@@ -18,9 +18,12 @@
     WebView 走 `ProxyController`，设置失败拒绝 load。
 - 目的地最小 allowlist（双端统一）：CONNECT 只许
   `httpbin.org:443` / `ws.postman-echo.com:443`，明文 HTTP 只许
-  `httpbin.org:80`；其余域名/IP/端口一律 403。DNS 解析后任一
-  地址落入 loopback/private/link-local/reserved 整单拒绝，
-  且只连已校验 IP（防 DNS rebinding）。随机端口与 UI 开关
+  `httpbin.org:80`；其余域名/IP/端口一律 403。DNS 解析后只从
+  公网/VPN fake-ip（198.18/15、fc00::/18、fdfe:dcba:9876::/48）
+  里选一个钉死直连（IPv4 fake-ip 优先），私网条目永不连接
+  （防 DNS rebinding），无可用地址才 403 且日志打印全部解析
+  结果。安卓探针独立进程配 WebView 数据目录后缀
+  `gatewayprobe`，避免与主进程共用 app_webview 锁。随机端口与 UI 开关
   不作为安全边界。
 - 调用方认证（双端统一）：每次启动生成 32 字节不可猜测随机
   凭证，只在进程内存交给本 App 探针客户端（iOS

@@ -95,9 +95,8 @@ public struct GatewayConnectRequest: Equatable {
 /// 认证，本机进程可扫描临时端口。探针只许精确 hostname+port：
 /// CONNECT httpbin.org:443 / ws.postman-echo.com:443，明文 HTTP
 /// 只许 httpbin.org:80；其余任意公网域名、IP 字面量、非允许
-/// 端口一律拒绝。DNS 解析后逐个校验，任一地址落入
-/// loopback/private/link-local/reserved 即整单拒绝（防 rebinding），
-/// 且只连已校验的 IP，不二次解析。
+/// 端口一律拒绝。DNS 解析后逐个校验，只从公网/VPN fake-ip 里选一个
+/// 钉死直连，私网条目永不连接（防 rebinding），不二次解析。
 public enum GatewayDestinationPolicy {
     private static let allowedConnect: Set<String> = [
         "httpbin.org:443", "ws.postman-echo.com:443",
@@ -121,14 +120,15 @@ public enum GatewayDestinationPolicy {
             : allowedConnect.contains(key)
     }
 
-    /// 解析并校验：任一结果非公网即拒绝；返回可直连的已校验 IP。
-    public static func resolvePublicAddress(host: String) -> String? {
+    /// 解析并校验；返回可直连的已校验 IP 与全部结果（日志证据）。
+    public static func resolveAddress(host: String)
+        -> (selected: String?, all: [String]) {
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         hints.ai_socktype = SOCK_STREAM
         var result: UnsafeMutablePointer<addrinfo>?
         guard getaddrinfo(normalizeHost(host), nil, &hints, &result) == 0,
-              let first = result else { return nil }
+              let first = result else { return (nil, []) }
         defer { freeaddrinfo(first) }
         var addresses: [String] = []
         var cursor: UnsafeMutablePointer<addrinfo>? = first
@@ -143,23 +143,35 @@ public enum GatewayDestinationPolicy {
             }
             cursor = current.pointee.ai_next
         }
-        return validatedAddress(addresses)
+        return (validatedAddress(addresses), addresses)
+    }
+
+    public static func resolvePublicAddress(host: String) -> String? {
+        resolveAddress(host: host).selected
     }
 
     public static func validatedAddress(_ addresses: [String]) -> String? {
-        // 任一真私网/保留地址仍整单拒绝（防 rebinding）；VPN
-        // fake-ip（Clash/sing-box 把域名映射到 198.18/15 或
-        // fc00::/18，连接由系统 VPN 接管）不算私网，与安卓
-        // 同口径。仅 allowlist 主机能走到这里（调用方先查
-        // isAllowed），fake-ip 不扩大目的地范围。
-        guard !addresses.isEmpty,
-              addresses.allSatisfy({
-                  isPublicAddress($0) || isVpnFakeIP($0)
-              }) else { return nil }
-        return addresses.first
+        // 只从可用地址（公网或 VPN fake-ip）里选一个并钉死直连，
+        // 其余结果永不连接；整单拒绝会误杀 A/AAAA fake-ip 并存
+        // （366 真机），与安卓同口径。顺序：IPv4 fake-ip >
+        // IPv4 公网 > IPv6 fake-ip > IPv6 公网。
+        func rank(_ text: String) -> Int {
+            let v4 = !text.contains(":") ||
+                text.lowercased().hasPrefix("::ffff:")
+            switch (isVpnFakeIP(text), isPublicAddress(text), v4) {
+            case (true, _, true): return 0
+            case (_, true, true): return 1
+            case (true, _, false): return 2
+            case (_, true, false): return 3
+            default: return 4
+            }
+        }
+        return addresses.filter { rank($0) < 4 }.min { rank($0) < rank($1) }
     }
 
-    /// VPN fake-ip 段：198.18.0.0/15 与 fc00::/18。
+    /// VPN fake-ip 段：198.18.0.0/15、fc00::/18（sing-box）、
+    /// fdfe:dcba:9876::/48（mihomo 默认 fake-ip-range6），
+    /// 含 IPv4-mapped 形式。
     public static func isVpnFakeIP(_ text: String) -> Bool {
         var v4 = in_addr()
         if inet_pton(AF_INET, text, &v4) == 1 {
@@ -169,7 +181,12 @@ public enum GatewayDestinationPolicy {
         var v6 = in6_addr()
         if inet_pton(AF_INET6, text, &v6) == 1 {
             let b = withUnsafeBytes(of: v6) { Array($0) }
-            return b.count == 16 && b[0] == 0xFC && b[1] & 0xC0 == 0
+            guard b.count == 16 else { return false }
+            if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF {
+                return b[12] == 198 && (18...19).contains(b[13])
+            }
+            if b[0] == 0xFC && b[1] & 0xC0 == 0 { return true }
+            return Array(b[0..<6]) == [0xFD, 0xFE, 0xDC, 0xBA, 0x98, 0x76]
         }
         return false
     }
@@ -651,12 +668,12 @@ final class GatewayProxyConnection: @unchecked Sendable {
         }
         // DNS 解析后校验私网并只连已校验 IP（防 rebinding/TOCTOU）。
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let address = GatewayDestinationPolicy.resolvePublicAddress(host: host)
+            let resolution = GatewayDestinationPolicy.resolveAddress(host: host)
             self?.queue.async { [weak self] in
                 guard let self else { return }
-                guard let address else {
+                guard let address = resolution.selected else {
                     self.fail("403 Forbidden",
-                              reason: "目的地解析到非公网地址或解析失败：\(host)")
+                              reason: "目的地无可用公网/fake-ip 地址：\(host) 解析=[\(resolution.all.joined(separator: ","))]")
                     return
                 }
                 self.connectTarget(address: address, host: host,
