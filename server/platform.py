@@ -2289,43 +2289,52 @@ class Store:
         history and historical task attribution. Idempotent: deleting
         an already-deleted seat returns already_deleted instead of an
         error. Owner/app seats and seats with in-flight claimed tasks
-        are refused (claimed list named in the error)."""
+        are refused (claimed list named in the error).
+
+        The claimed/active re-check, refusal, deletion, cleanup and
+        audit write all run inside one SQLite write transaction
+        (_begin_atomic / BEGIN IMMEDIATE), not just the in-process
+        lock: a claim issued from another process/connection cannot
+        slip between the claimed enumeration and the deletion write,
+        because it waits on the database write lock until this
+        transaction commits or rolls back."""
         if agent_id in MACHINE_OWNER_SEAT_IDS or agent_id == "owner":
             raise PlatformError("owner/app 席位不能删除", 409,
                                 "machine_owner_seat")
-        with self._lock:
+        self._begin_atomic()
+        try:
             row = self._conn.execute(
                 "SELECT scopes, enabled, deleted_at FROM agents WHERE id=?",
                 (agent_id,)).fetchone()
             if row is None:
                 raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
             if row["deleted_at"] is not None:
-                return {"deleted": True, "already_deleted": True,
-                        "agent_id": agent_id, "history_preserved": True,
-                        "audit_event": self._latest_agent_audit_locked(
-                            agent_id, "agent_deleted")}
-            scopes = set((row["scopes"] or "").split(","))
-            if "owner" in scopes and row["enabled"]:
-                remaining = self._conn.execute(
-                    "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
-                    " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
-                ).fetchone()[0]
-                if not remaining:
-                    raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
-            claimed = self._claimed_task_ids_locked(agent_id)
-            if claimed:
-                raise PlatformError(
-                    "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
-                    409, "seat_has_active_tasks")
-            active = self._active_task_for_seat_locked(agent_id)
-            if active is not None:
-                raise PlatformError(
-                    f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
-                    409, "seat_has_active_tasks")
-            tables = {r[0] for r in self._conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'")}
-            counts = {}
-            try:
+                result = {"deleted": True, "already_deleted": True,
+                          "agent_id": agent_id, "history_preserved": True,
+                          "audit_event": self._latest_agent_audit_locked(
+                              agent_id, "agent_deleted")}
+            else:
+                scopes = set((row["scopes"] or "").split(","))
+                if "owner" in scopes and row["enabled"]:
+                    remaining = self._conn.execute(
+                        "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
+                        " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
+                    ).fetchone()[0]
+                    if not remaining:
+                        raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
+                claimed = self._claimed_task_ids_locked(agent_id)
+                if claimed:
+                    raise PlatformError(
+                        "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
+                        409, "seat_has_active_tasks")
+                active = self._active_task_for_seat_locked(agent_id)
+                if active is not None:
+                    raise PlatformError(
+                        f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
+                        409, "seat_has_active_tasks")
+                tables = {r[0] for r in self._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                counts = {}
                 deleted_at = _now()
                 self._conn.execute(
                     "UPDATE agents SET enabled=0, deleted_at=? WHERE id=?",
@@ -2360,19 +2369,20 @@ class Store:
                         "UPDATE seat_pool_members SET status='disabled',"
                         " updated_at=? WHERE agent_id=? AND status<>'disabled'",
                         (_now(), agent_id)).rowcount
-                # Formal audit event in the same transaction as the
-                # deletion and cleanup: target, actor, result, time.
-                # Not just the agents.deleted_at row.
+                # Formal audit event in the same write transaction as
+                # the claimed re-check, deletion and cleanup: target,
+                # actor, result, time. Not just agents.deleted_at.
                 audit_event = self._record_agent_audit_locked(
                     "agent_deleted", agent_id, actor_id, "deleted",
                     deleted_at, detail={"cleaned": counts})
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-        return {"deleted": True, "already_deleted": False,
-                "agent_id": agent_id, "history_preserved": True,
-                "cleaned": counts, "audit_event": audit_event}
+                result = {"deleted": True, "already_deleted": False,
+                          "agent_id": agent_id, "history_preserved": True,
+                          "cleaned": counts, "audit_event": audit_event}
+        except BaseException:
+            self._end_atomic(ok=False)
+            raise
+        self._end_atomic(ok=True)
+        return result
 
     def set_agent_enabled(self, agent_id, enabled):
         return self.update_agent(agent_id, enabled=enabled)
