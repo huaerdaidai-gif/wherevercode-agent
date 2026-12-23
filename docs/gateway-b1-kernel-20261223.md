@@ -88,3 +88,55 @@ OK
 - 两最小网页腿钩子（安卓 onReceivedHttpAuthRequest、iOS 数据仓
   设代理）：本单未动，后续单。
 - 真机（小米 12 / iPhone）：NOT_RUN。
+
+## 本地测试夹具（2026-12-23 23:48 主席位续报后补）
+
+主席位 23:48 要求：等 github.com 网页审批期间先做不依赖审批与
+真实节点参数的本地部分，逐项列明真卡项。本轮落地：
+
+- `server/gateway_b1_fixture.py`：运行时生成 test-only 参数
+  （新 UUID、纯标准库 X25519/REALITY 密钥对、随机 short id），
+  渲染 Xray 格式服务端配置（VLESS 入站 + REALITY +
+  `xtls-rprx-vision`）与客户端配置（回环 SOCKS5 入站 →
+  VLESS+REALITY 出站到 127.0.0.1）。服务端可跑 Xray、客户端
+  跑 shoes/leaf，正是 Vision 互通验证形态；shoes/leaf 客户端
+  配置格式未核实前不臆造，拿到二进制与 schema 后再补渲染。
+- 回环硬护栏：夹具配置只监听/只拨 127.0.0.1，非回环主机
+  直接拒绝，生成参数不可能变生产节点。生成文件落调用方
+  目录、模式 0600、带 test-only 标记；私钥不进 params.json、
+  不进 Git/聊天/日志，CLI 只打印路径与端口。
+- `server/test_gateway_b1_fixture.py` 8 例：RFC 7748 Alice
+  向量、参数新鲜性/公私钥匹配、服务端/客户端配置形状、
+  回环护栏拒公网主机、落盘 0600 且 params 无私钥、假
+  SOCKS5 sidecar 全链路（CONNECT → route=node →
+  Socks5Upstream 以 ATYP=domain 透传域名 → 本地 echo 回环，
+  protect(fd) 在 node 拨号时触发）。
+
+实测（本机，2026-12-23）：
+
+```
+$ python3 -m unittest test_gateway_b1 test_gateway_b1_fixture   # in server/
+Ran 18 tests in 0.030s
+OK
+$ python3 gateway_b1_fixture.py --out /tmp/b1-fixture-out
+fixture written (TEST-ONLY local fixture; never a production node)
+  server 127.0.0.1:10443 socks 127.0.0.1:11080 flow=xtls-rprx-vision
+# server.json/client.json/params.json 均 -rw-------，验后已删
+```
+
+### 仍卡项（逐项）
+
+1. **核心二进制获取**：本机无 xray/shoes/leaf/sing-box 二进制，
+   无 cargo/go 工具链自编译；取预编译包依赖 github.com 网页
+   访问审批卡（2026-12-23 23:01 CST 发起，待 feng 本人批准，
+   主席位不能代批）。批准前不绕审批下载。
+2. **真实 Vision 互通**：NOT_RUN。夹具参数与配置已就绪，
+   二进制一到即可起本地服务端 + shoes 客户端连 127.0.0.1
+   实测；假 sidecar 只证明网关侧 node 路由链路，不冒充
+   内核互通。
+3. **REALITY dest 握手**：本地服务端 dest 指向 SNI 站点
+   443，实跑时需要到该站点的出站连通，届时如实记录。
+4. **真实出口落点/出口 IP**：NOT_RUN，后续单独决策，
+   不挡 B1 本地验证 submit。
+5. 真机 protect(fd)/TUN、两最小网页腿钩子：NOT_RUN，
+   本阶段不做 TUN，钩子后续单。
