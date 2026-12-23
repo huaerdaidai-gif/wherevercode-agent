@@ -3639,10 +3639,16 @@ class Store:
             "UPDATE tasks SET assignee_id=?, assignee_name=?,"
             " seat_pool_id=?, seat_pool_member_id=?, seat_pool_task_type=?,"
             " claimed_by_id=NULL, claimed_by_name=NULL, lease_until=NULL,"
+            " reserved_for_id=CASE WHEN reserved_for_id IS NULL THEN NULL"
+            " ELSE ? END,"
+            " reserved_until=CASE WHEN reserved_for_id IS NULL THEN NULL"
+            " ELSE ? END,"
             " state=?, decision_reason=?, updated_at=? WHERE task_id=?",
             (member["agent_id"], member["alias"] or member["agent_id"],
              group["pool_id"], member["member_id"],
-             task.get("seat_pool_task_type"), QUEUED, None, now,
+             task.get("seat_pool_task_type"),
+             member["agent_id"], now + self.lease_seconds,
+             QUEUED, None, now,
              task["task_id"]))
         self._event(task["task_id"], member["alias"] or member["agent_id"],
                     "pool_switched", f"号池切换到席位 {member['agent_id']}",
@@ -5021,6 +5027,7 @@ class Store:
                              assigned_reviewer_name=agent_name)
             self._update(task_id, state=CLAIMED, lease_until=now + self.lease_seconds,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
+                         reserved_for_id=None, reserved_until=None,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
                          generation_nonce=nonce, nonce_epoch=0,
                          last_nonce_rotation_at=None,
@@ -6416,6 +6423,20 @@ class Store:
                     self._update(row["parent_id"],
                                  assigned_reviewer_id=new_agent_id,
                                  assigned_reviewer_name=target["name"])
+            # Reassign transfers the rework reservation with the
+            # assignee (Funk ruling 2026-12-24): a changes_requested
+            # round is reserved_for_id=previous executor, and claim
+            # refuses anyone else with task_reserved. Reassigning
+            # only assignee_id stranded the new executor - they did
+            # the work but could never claim/submit, and the old
+            # executor had to close out. The reservation (and a
+            # fresh lease window for the new seat) follows the
+            # reassignment; watchdog reassigns go through this same
+            # path, so they inherit the transfer.
+            if row.get("reserved_for_id"):
+                _extra.update(
+                    reserved_for_id=new_agent_id,
+                    reserved_until=_now() + self.lease_seconds)
             self._update(task_id, assignee_id=new_agent_id,
                          assignee_name=target["name"], **_extra)
             if row["state"] == DISPATCHED:
