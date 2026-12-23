@@ -13,6 +13,7 @@
 // 切网回调断旧上游连接、保留本地端口、按需重连；关开关清除
 // 代理覆盖并重建 WebView，不自动降级直连。真实节点/出口/真机
 // NOT_RUN 如实标注，诊断出口 IP 未实测时明说未实测。
+// CI 口径：实质 job 须在提交头实跑，skipped 不计通过。
 
 package wherevercode.agent.core.gateway
 
