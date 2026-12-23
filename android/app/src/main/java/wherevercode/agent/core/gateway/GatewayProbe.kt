@@ -364,7 +364,25 @@ class GatewayLoopbackProxy(
 
     private val running = AtomicBoolean(false)
     // 活动 client/target 连接登记（返工阻断 3）：stop 统一关闭。
+    // 登记/注销/快照同锁：ConcurrentHashMap keySet 弱一致迭代器
+    // 并发删除时 toList() 会抛 NoSuchElementException（CI 实证），
+    // 且 stop 后迟到登记的连接必须拒绝并关闭，不许漏关。
     private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    private val activeLock = Any()
+
+    private fun registerActive(socket: Socket): Boolean =
+        synchronized(activeLock) {
+            if (!running.get()) {
+                false
+            } else {
+                activeSockets.add(socket)
+                true
+            }
+        }
+
+    private fun unregisterActive(socket: Socket) {
+        synchronized(activeLock) { activeSockets.remove(socket) }
+    }
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "gateway-probe").apply { isDaemon = true }
     }
@@ -405,8 +423,11 @@ class GatewayLoopbackProxy(
         server = null
         port = null
         credential = null
-        val active = activeSockets.toList()
-        activeSockets.clear()
+        val active = synchronized(activeLock) {
+            val copy = activeSockets.toList()
+            activeSockets.clear()
+            copy
+        }
         active.forEach { runCatching { it.close() } }
         onEvent("loopback 代理已停止（活动连接已全部关闭）")
     }
@@ -451,16 +472,19 @@ class GatewayLoopbackProxy(
         val address = selected
         if (!running.get()) return null
         val target = Socket()
-        activeSockets.add(target)
+        if (!registerActive(target)) {
+            runCatching { target.close() }
+            return null
+        }
         try {
             target.connect(address, 15_000)
         } catch (e: Exception) {
-            activeSockets.remove(target)
+            unregisterActive(target)
             runCatching { target.close() }
             throw e
         }
         if (!running.get()) {
-            activeSockets.remove(target)
+            unregisterActive(target)
             runCatching { target.close() }
             return null
         }
@@ -468,7 +492,10 @@ class GatewayLoopbackProxy(
     }
 
     private fun handle(client: Socket) {
-        activeSockets.add(client)
+        if (!registerActive(client)) {
+            runCatching { client.close() }
+            return
+        }
         var target: Socket? = null
         try {
             if (!running.get()) return
@@ -528,10 +555,10 @@ class GatewayLoopbackProxy(
             }
         } finally {
             target?.let {
-                activeSockets.remove(it)
+                unregisterActive(it)
                 runCatching { it.close() }
             }
-            activeSockets.remove(client)
+            unregisterActive(client)
             runCatching { client.close() }
         }
     }
