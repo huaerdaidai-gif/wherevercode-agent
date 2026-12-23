@@ -1,0 +1,435 @@
+head c3fdf5452df1545442788148b82d3199609261ef date 2026-12-23 10:09:18 CST python Python 3.12.3
+=== root -s server ===
+..........................................<repo>/server/test_acp_client.py:61: ResourceWarning: unclosed file <_io.TextIOWrapper name='/tmp/tmppy9z5afo/tmpgu4r3m8h/x.txt' mode='r' encoding='utf-8'>
+  self.assertEqual(open(path).read(), "written")
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+................................................................................................................................EEE.....EE......................................................................................................................................................................................EEE..............................................sss......................<repo>/server/test_hand_server.py:2636: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/android/app/src/main/assets/install/hand_server.py'>
+  open(os.path.join(self.install_dir, name), "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_hand_server.py:2636: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/android/app/src/main/assets/install/acp_client.py'>
+  open(os.path.join(self.install_dir, name), "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_hand_server.py:2636: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/android/app/src/main/assets/install/install-hand.sh'>
+  open(os.path.join(self.install_dir, name), "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_hand_server.py:2636: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/android/app/src/main/assets/install/install-hand.ps1'>
+  open(os.path.join(self.install_dir, name), "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_hand_server.py:2636: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/android/app/src/main/assets/install/uninstall-hand.sh'>
+  open(os.path.join(self.install_dir, name), "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_hand_server.py:2641: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/android/app/src/main/assets/install/hand_server.py'>
+  "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_hand_server.py:2643: ResourceWarning: unclosed file <_io.BufferedReader name='<repo>/server/hand_server.py'>
+  "rb").read()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.............E.........................................................................................................................../usr/lib/python3.12/unittest/suite.py:84: ResourceWarning: unclosed file <_io.TextIOWrapper name=5 encoding='utf-8'>
+  return self.run(*args, **kwds)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.............................................../usr/lib/python3.12/unittest/suite.py:84: ResourceWarning: unclosed file <_io.TextIOWrapper name=5 encoding='utf-8'>
+  return self.run(*args, **kwds)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.unauthorized tools/call (令牌无效或已失效)
+..unauthorized tools/call (no bearer)
+..unauthorized tools/call (令牌无效或已失效)
+............................V5_WORKER_TOOLS 忽略未知工具名：no_such_tool_xyz
+...............................ss........................未知 tool_profile bogus，回退 worker_full
+.......E.............................................ssE..............unauthorized message/send (no bearer)
+...handler crash on message/send
+Traceback (most recent call last):
+  File "<repo>/server/platform.py", line 18980, in do_POST
+    response = service.handle(payload, agent)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 15851, in handle
+    return self._a2a(req_id, agent, method, params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 16046, in _a2a
+    return self._result(req_id, self._a2a_send(agent, params))
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 16087, in _a2a_send
+    goal = _text("\n".join(texts).strip(), "message", MAX_GOAL_CHARS)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 615, in _text
+    raise PlatformError(f"{field} 不能为空")
+platform.PlatformError: message 不能为空
+..handler crash on message/send
+Traceback (most recent call last):
+  File "<repo>/server/platform.py", line 18980, in do_POST
+    response = service.handle(payload, agent)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 15851, in handle
+    return self._a2a(req_id, agent, method, params)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 16046, in _a2a
+    return self._result(req_id, self._a2a_send(agent, params))
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/platform.py", line 16099, in _a2a_send
+    raise PlatformError(f"assignee 不存在：{assignee_id}")
+platform.PlatformError: assignee 不存在：ghost-agent
+.......unauthorized tools/list (no bearer)
+unauthorized tools/list (令牌无效或已失效)
+.................unauthorized tools/list (令牌无效或已失效)
+.............unauthorized tools/list (令牌无效或已失效)
+..........................................................task-flow recovery failed; service not ready
+Traceback (most recent call last):
+  File "<repo>/server/platform.py", line 15791, in __init__
+    report = store.recover_task_flow()
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/unittest/mock.py", line 1134, in __call__
+    return self._mock_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/unittest/mock.py", line 1138, in _mock_call
+    return self._execute_mock_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/unittest/mock.py", line 1193, in _execute_mock_call
+    raise effect
+RuntimeError: ledger boom
+skipping dispatch sweep: recovery failed
+....[Server] Line coverage: 60.00% (60/100 lines across 1 files), threshold: 55.00%
+  -  60.0% (  60/100 ) server/hand_server.py
+::notice::Coverage gate passed: Server line coverage 60.00% >= threshold 55.00%.
+[Server] Line coverage: 60.00% (60/100 lines across 1 files), threshold: 65.00%
+  -  60.0% (  60/100 ) server/hand_server.py
+::error::Coverage gate failed: Server line coverage 60.00% is below threshold 65.00%.
+[Android] Line coverage: 30.00% (30/100 lines across 2 files), threshold: 25.00%
+  -   0.0% (   0/50  ) wherevercode/agent/Bar.kt
+  -  60.0% (  30/50  ) wherevercode/agent/Foo.kt
+::notice::Coverage gate passed: Android line coverage 30.00% >= threshold 25.00%.
+[Android] Line coverage: 30.00% (30/100 lines across 2 files), threshold: 35.00%
+  -   0.0% (   0/50  ) wherevercode/agent/Bar.kt
+  -  60.0% (  30/50  ) wherevercode/agent/Foo.kt
+::error::Coverage gate failed: Android line coverage 30.00% is below threshold 35.00%.
+[iOS SPM] Line coverage: 70.00% (70/100 lines across 1 files), threshold: 65.00%
+  -  70.0% (  70/100 ) /repo/ios/WhereverCodeAgent/Services/McpClient.swift
+::notice::Coverage gate passed: iOS SPM line coverage 70.00% >= threshold 65.00%.
+[iOS SPM] Line coverage: 70.00% (70/100 lines across 1 files), threshold: 75.00%
+  -  70.0% (  70/100 ) /repo/ios/WhereverCodeAgent/Services/McpClient.swift
+::error::Coverage gate failed: iOS SPM line coverage 70.00% is below threshold 75.00%.
+[iOS App] Line coverage: 40.00% (40/100 lines across 1 files), threshold: 35.00%
+  -  40.0% (  40/100 ) SettingsView.swift
+::notice::Coverage gate passed: iOS App line coverage 40.00% >= threshold 35.00%.
+[iOS App] Line coverage: 40.00% (40/100 lines across 1 files), threshold: 45.00%
+  -  40.0% (  40/100 ) SettingsView.swift
+::error::Coverage gate failed: iOS App line coverage 40.00% is below threshold 45.00%.
+[Empty] Line coverage: 0.00% (0/0 lines across 0 files), threshold: 0.00%
+::error::Coverage gate failed: Empty reported 0 executable lines.
+server_pid=12950 url=https://localhost:33737/api/open/v1/mcp
+client_pid=12954 token_fp=<redacted>
+initialize -> 200
+tools/list (auth) -> 200
+tools/list count=73
+tools/call list_my_tasks -> 200
+CLIENT PHASE OK
+
+token revoked in shared db while server runs
+client_pid=12958 token_fp=<redacted>
+initialize -> 200
+tools/list (auth) -> 401
+revoked credential refused as required
+CLIENT PHASE OK
+
+server_pid=13080 url=https://localhost:51163/api/open/v1/mcp
+client_pid=13084 mode=owner token_fp=<redacted>
+initialize -> 200
+tools/list -> 200
+tools/list count=127
+owner tools/call coordinator_list_grants isError=False
+owner tools/call list_agents isError=False
+CLIENT PHASE OK
+
+client_pid=13089 mode=agent token_fp=<redacted>
+initialize -> 200
+tools/list -> 200
+tools/list count=73
+agent tools/call issue_agent_token isError=True
+CLIENT PHASE OK
+
+client_pid=13093 mode=coord token_fp=<redacted>
+initialize -> 200
+tools/list -> 200
+tools/list count=111
+coord tools/call issue_agent_token isError=True
+CLIENT PHASE OK
+
+owner credential revoked in shared db while server runs
+client_pid=13097 mode=revoked token_fp=<redacted>
+initialize -> 200
+tools/call with revoked credential -> 401
+CLIENT PHASE OK
+
+client_pid=13100 mode=expired token_fp=<redacted>
+initialize -> 200
+tools/call with expired credential -> 401
+CLIENT PHASE OK
+
+[frame-cap] OK
+relay registered role=hand device=dev1 target=-
+relay registered role=control device=ctl1 target=dev1
+relay data control=ctl1 -> hand=dev1 bytes=31
+relay data hand=dev1 -> controls=1 bytes=11
+[passthrough] OK
+relay gone role=control device=ctl1
+.relay registered role=hand device=dev1 target=-
+relay registered role=control device=ctlA target=dev1
+relay registered role=control device=ctlB target=dev1
+relay data control=ctlA -> hand=dev1 bytes=5
+relay data control=ctlB -> hand=dev1 bytes=5
+relay data hand=dev1 -> controls=1 bytes=10
+relay data hand=dev1 -> controls=1 bytes=10
+<repo>/server/test_relay_tcp.py:206: ResourceWarning: unclosed <socket.socket fd=11, family=2, type=1, proto=6, laddr=('127.0.0.1', 56082), raddr=('127.0.0.1', 34373)>
+  test_session_isolation_and_abnormal()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_relay_tcp.py:206: ResourceWarning: unclosed <socket.socket fd=13, family=2, type=1, proto=6, laddr=('127.0.0.1', 56094), raddr=('127.0.0.1', 34373)>
+  test_session_isolation_and_abnormal()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+[isolation+abnormal] OK
+relay gone role=control device=ctlA
+<repo>/server/test_relay_tcp.py:206: ResourceWarning: unclosed <socket.socket fd=20, family=2, type=1, proto=6, laddr=('127.0.0.1', 56098), raddr=('127.0.0.1', 34373)>
+  test_session_isolation_and_abnormal()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+relay gone role=control device=ctlB
+<repo>/server/test_relay_tcp.py:206: ResourceWarning: unclosed <socket.socket fd=21, family=2, type=1, proto=6, laddr=('127.0.0.1', 56114), raddr=('127.0.0.1', 34373)>
+  test_session_isolation_and_abnormal()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.relay registered role=hand device=dev1 target=-
+relay supersede role=hand device=dev1
+relay gone role=hand device=dev1
+relay registered role=hand device=dev1 target=-
+<repo>/server/test_relay_tcp.py:200: ResourceWarning: unclosed <socket.socket fd=11, family=2, type=1, proto=6, laddr=('127.0.0.1', 49768), raddr=('127.0.0.1', 33531)>
+  test_supersede_and_bad_token()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_relay_tcp.py:200: ResourceWarning: unclosed <socket.socket fd=13, family=2, type=1, proto=6, laddr=('127.0.0.1', 49770), raddr=('127.0.0.1', 33531)>
+  test_supersede_and_bad_token()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_relay_tcp.py:200: ResourceWarning: unclosed <socket.socket fd=12, family=2, type=1, proto=6, laddr=('127.0.0.1', 49778), raddr=('127.0.0.1', 33531)>
+  test_supersede_and_bad_token()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+[supersede] OK
+relay gone role=hand device=dev1
+./usr/lib/python3.12/threading.py:1014: ResourceWarning: unclosed <socket.socket fd=9, family=2, type=1, proto=0, laddr=('127.0.0.1', 33531)>
+  del self._target, self._args, self._kwargs
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+relay registered role=control device=ctl1 target=ghost
+<repo>/server/test_relay_tcp.py:203: ResourceWarning: unclosed <socket.socket fd=12, family=2, type=1, proto=6, laddr=('127.0.0.1', 43318), raddr=('127.0.0.1', 46745)>
+  test_target_not_found_and_unregistered()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+<repo>/server/test_relay_tcp.py:203: ResourceWarning: unclosed <socket.socket fd=9, family=2, type=1, proto=6, laddr=('127.0.0.1', 43326), raddr=('127.0.0.1', 46745)>
+  test_target_not_found_and_unregistered()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+[errors] OK
+relay gone role=control device=ctl1
+./usr/lib/python3.12/threading.py:1014: ResourceWarning: unclosed <socket.socket fd=11, family=2, type=1, proto=0, laddr=('127.0.0.1', 46745)>
+  del self._target, self._args, self._kwargs
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.......relay gone role=hand device=dev1
+/usr/lib/python3.12/threading.py:1014: ResourceWarning: unclosed <socket.socket fd=5, family=2, type=1, proto=0, laddr=('127.0.0.1', 42097)>
+  del self._target, self._args, self._kwargs
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+relay gone role=hand device=dev1
+/usr/lib/python3.12/threading.py:1014: ResourceWarning: unclosed <socket.socket fd=6, family=2, type=1, proto=0, laddr=('127.0.0.1', 34373)>
+  del self._target, self._args, self._kwargs
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+.........................................................E...................................................................supervision stream write failed
+...supervision stream write failed
+supervision stream closed
+....supervision stream write failed
+supervision stream closed
+............................deliver claim resolutions failed for e255b50922fc421891d1377709faa1b4
+Traceback (most recent call last):
+  File "<repo>/server/platform.py", line 3092, in _resolve_claimed_wake
+    outbox.deliver_claim_resolutions()
+  File "<repo>/server/test_wake_claim_hook.py", line 77, in deliver_claim_resolutions
+    raise RuntimeError("outbox down")
+RuntimeError: outbox down
+...............wake outbox assembly failed; continuing without it
+Traceback (most recent call last):
+  File "<repo>/server/wake_assembly.py", line 88, in build_wake_outbox
+    from wake.agent_wake import AgentWakeEngine
+ModuleNotFoundError: No module named 'wake'
+.........wake outbox reap failed
+Traceback (most recent call last):
+  File "<repo>/server/wake/pump_driver.py", line 178, in run_round
+    reaped = outbox.reap_wake_outbox()
+             ^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'Box' object has no attribute 'reap_wake_outbox'
+wake claim-resolution drain failed
+Traceback (most recent call last):
+  File "<repo>/server/wake/pump_driver.py", line 189, in run_round
+    drained = outbox.deliver_claim_resolutions()
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AttributeError: 'Box' object has no attribute 'deliver_claim_resolutions'
+..wake pump round failed
+Traceback (most recent call last):
+  File "<repo>/server/wake/pump_driver.py", line 165, in run_round
+    pumped = self.engine.pump(now=stamp)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/test_wake_pump_driver.py", line 311, in flaky
+    raise RuntimeError("boom")
+RuntimeError: boom
+.........................................................................
+======================================================================
+ERROR: test_answers_probe_with_announcement (test_discovery.DiscoveryResponderTests.test_answers_probe_with_announcement)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_discovery.py", line 72, in test_answers_probe_with_announcement
+    raw = _send_recv(DISCOVERY_PROBE, self.port)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/test_discovery.py", line 35, in _send_recv
+    sock.sendto(payload, ("127.0.0.1", port))
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_answers_repeated_probes (test_discovery.DiscoveryResponderTests.test_answers_repeated_probes)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_discovery.py", line 92, in test_answers_repeated_probes
+    raw = _send_recv(DISCOVERY_PROBE, self.port)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/test_discovery.py", line 35, in _send_recv
+    sock.sendto(payload, ("127.0.0.1", port))
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_ignores_non_probe (test_discovery.DiscoveryResponderTests.test_ignores_non_probe)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_discovery.py", line 84, in test_ignores_non_probe
+    sock.sendto(b"hello", ("127.0.0.1", self.port))
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_repeat_claim_is_idempotent_for_owner (test_dispatched_connector_claim.TestDispatchedConnectorClaim.test_repeat_claim_is_idempotent_for_owner)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_dispatched_connector_claim.py", line 88, in test_repeat_claim_is_idempotent_for_owner
+    self.assertEqual(row["execution_generation"],
+                     ~~~^^^^^^^^^^^^^^^^^^^^^^^^
+KeyError: 'execution_generation'
+
+======================================================================
+ERROR: test_embedded_python_control (unittest.loader._FailedTest.test_embedded_python_control)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_embedded_python_control
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/unittest/loader.py", line 394, in _find_test_path
+    module = self._get_module_from_name(name)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/unittest/loader.py", line 337, in _get_module_from_name
+    __import__(name)
+  File "<repo>/server/test_embedded_python_control.py", line 11, in <module>
+    _spec.loader.exec_module(runner)
+  File "<frozen importlib._bootstrap_external>", line 991, in exec_module
+  File "<frozen importlib._bootstrap_external>", line 1128, in get_code
+  File "<frozen importlib._bootstrap_external>", line 1186, in get_data
+FileNotFoundError: [Errno 2] No such file or directory: '<repo>/android/app/src/main/python/agent_runner.py'
+
+
+======================================================================
+ERROR: test_register_punch_and_forward (test_hand_nat.RelayIntegrationTest.test_register_punch_and_forward)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_hand_nat.py", line 160, in test_register_punch_and_forward
+    observed = register("app-test")
+               ^^^^^^^^^^^^^^^^^^^^
+  File "<repo>/server/test_hand_nat.py", line 147, in register
+    app.sendto(json.dumps({"type": "register", "device_id": device_id,
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_relay_rejects_bad_proof_and_unregistered_forward (test_hand_nat.RelayIntegrationTest.test_relay_rejects_bad_proof_and_unregistered_forward)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_hand_nat.py", line 337, in test_relay_rejects_bad_proof_and_unregistered_forward
+    sock.sendto(json.dumps({"type": "register", "device_id": "evil",
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_wrong_length_punch_id_no_accept_then_forward_fallback (test_hand_nat.RelayIntegrationTest.test_wrong_length_punch_id_no_accept_then_forward_fallback)
+真实 Python Hand 服务端参与：8 字节旧 punch_id 被拒（无 accept），
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_hand_nat.py", line 259, in test_wrong_length_punch_id_no_accept_then_forward_fallback
+    app.sendto(json.dumps({"type": "register", "device_id": "app-test",
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_udp_lan_discovery_responder (test_hand_server.HandPairingQrAndDiscoveryTests.test_udp_lan_discovery_responder)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_hand_server.py", line 2274, in test_udp_lan_discovery_responder
+    sock.sendto(hs.HAND_DISCOVERY_PROBE, ("127.0.0.1", responder.port))
+PermissionError: [Errno 1] Operation not permitted
+
+======================================================================
+ERROR: test_cleaned_surfaces (test_no_v5_residue.NoV5Residue.test_cleaned_surfaces)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_no_v5_residue.py", line 27, in test_cleaned_surfaces
+    with open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace") as f:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: '<repo>/OPEN_SOURCE_CONFIGURATION.md'
+
+======================================================================
+ERROR: test_p3_opencode (unittest.loader._FailedTest.test_p3_opencode)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_p3_opencode
+Traceback (most recent call last):
+  File "/usr/lib/python3.12/unittest/loader.py", line 394, in _find_test_path
+    module = self._get_module_from_name(name)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.12/unittest/loader.py", line 337, in _get_module_from_name
+    __import__(name)
+  File "<repo>/server/test_p3_opencode.py", line 14, in <module>
+    import p3_opencode as p3  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^
+ModuleNotFoundError: No module named 'p3_opencode'
+
+
+======================================================================
+ERROR: test_owner_mcp_rename_migrates_references_keeps_token_and_alias (test_seat_rename.SeatRenameTest.test_owner_mcp_rename_migrates_references_keeps_token_and_alias)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/test_seat_rename.py", line 257, in test_owner_mcp_rename_migrates_references_keeps_token_and_alias
+    self.engine.register_agent(
+  File "<repo>/server/wake/agent_wake.py", line 885, in register_agent
+    raise WakeConfigError(
+wake.agent_wake.WakeConfigError: agent_id is reserved by an active old-id alias
+
+----------------------------------------------------------------------
+Ran 1154 tests in 641.569s
+
+FAILED (errors=12, skipped=7)
+sys:1: ResourceWarning: unclosed <socket.socket fd=8, family=2, type=1, proto=0, laddr=('127.0.0.1', 43107)>
+rc_root=1
+=== wake -s server/wake ===
+.......................................F..............................................
+======================================================================
+FAIL: test_manus_is_the_first_target_and_mock_stops_before_a_live_trigger (test_wake_call_contract.CallContractTest.test_manus_is_the_first_target_and_mock_stops_before_a_live_trigger)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "<repo>/server/wake/test_wake_call_contract.py", line 376, in test_manus_is_the_first_target_and_mock_stops_before_a_live_trigger
+    self.assertEqual(set(task_payload), {"task_id", "channel_id", "wake_attempt"})
+AssertionError: Items in the first set but not the second:
+'assignee_id'
+
+----------------------------------------------------------------------
+Ran 86 tests in 0.739s
+
+FAILED (failures=1)
+rc_wake=1
+=== awm -s server/awm/tests ===
+.........................................
+----------------------------------------------------------------------
+Ran 41 tests in 0.180s
+
+OK
+rc_awm=0
+=== scripts -s server/scripts ===
+
+----------------------------------------------------------------------
+Ran 0 tests in 0.000s
+
+NO TESTS RAN
+rc_scripts=5
+ALLDONE

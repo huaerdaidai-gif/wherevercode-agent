@@ -77,3 +77,33 @@ Ran 5 tests OK。定性：顺序依赖/跨测状态污染（先行测试留下�
 
 十类 41 条消除有四路原始日志为据；全量仍非全绿（余项+环境如上）。
 未合 main、未出包、未部署、未装机，真机 NOT_RUN。
+
+## round3 固定头复跑（审查打回整改）
+
+- 固定头：`c3fdf5452df1545442788148b82d3199609261ef`（交付头，非父提交；
+  上轮四路实跑于父提交 `2fc645d3`，本轮在交付头原命令复跑）
+- 原始日志：同目录 `c1-discover-r3-20261223.log`（仅脱敏 token 指纹与本地路径；
+  含四路 Ran/FAILED/rc_* 行）
+- 环境：本地 VM，Python 3.12.3，cryptography 46.0.7；命令同上四路
+  `PYTHONPATH=server:. python -m unittest discover -s <dir> -p 'test_*.py'`
+
+| 路 | Ran | 结果 | rc |
+|---|---|---|---|
+| root `-s server` | 1154 | FAILED (errors=12, skipped=7)，641.569s | 1 |
+| wake `-s server/wake` | 86 | FAILED (failures=1) | 1 |
+| awm `-s server/awm/tests` | 41 | OK | 0 |
+| scripts `-s server/scripts` | 0 | NO TESTS RAN | 5 |
+
+合计：**1F + 12E = 13**（skipped 7 不计通过）。与父提交轮 2F+11E 对账：
+catalog 断言 FAIL（73 != 71）已在交付头同步为 73，本轮消失（-1F）；
+root 新增 1E 为 `test_no_v5_residue.test_cleaned_surfaces` 本地缺根目录
+`OPEN_SOURCE_CONFIGURATION.md` 的 FileNotFound（本地下载子集环境误差，
+仓内该文件存在于固定头，非代码红；补齐后单测验证见交付帖）。
+其余 11E+1F 与上轮逐条一致：本地沙盒 UDP PermissionError 7
+（discovery×3、hand_nat×3、hand_server UDP×1）、loader 孤儿 2
+（保留不删）、seat_rename 1（顺序依赖，单独追踪）、
+dispatched_claim 1（KeyError execution_generation，余项留账）、
+wake 契约 FAIL 1（assignee_id，余项留账）。
+
+十类映射内仍 **0F+0E，41 条全部消除**；全量仍非全绿，不宣称全绿。
+未合 main、未出包、未部署、未装机，真机 NOT_RUN。
