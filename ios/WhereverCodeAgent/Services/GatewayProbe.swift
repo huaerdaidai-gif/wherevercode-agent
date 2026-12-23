@@ -296,6 +296,9 @@ public struct GatewayCallerCredential: Equatable, Sendable {
 
 /// 给 URLSession / WKWebsiteDataStore 共用的代理配置。
 /// allowFailover=false 是 fail-closed 的系统侧一半。
+/// ProxyConfiguration 是 iOS 17 / macOS 14 API；SPM 包 macOS 部署目标 13，
+/// 必须标 availability，否则 macOS SPM swift test 编译失败。
+@available(macOS 14.0, iOS 17.0, *)
 public enum GatewayProbeConfiguration {
     public static func proxyConfiguration(
         port: UInt16, credential: GatewayCallerCredential
