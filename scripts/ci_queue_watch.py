@@ -25,6 +25,13 @@ Safety defaults:
     Any lookup failure downgrades that run to report-only.
   * Skipped/cancelled jobs are never counted as substantive passes; they
     are simply not substantive jobs in flight.
+  * Dedup state (--state): "done" is written only when, in --apply mode,
+    the cancel really happened, the Mac build really ran (when the
+    finding carries that instruction) and the notification was really
+    delivered. A dry-run or no-notifier cycle records "reported" instead,
+    so switching to --apply or adding a notifier later still executes the
+    real cancel/notification; "failed" retries after a 15-minute backoff
+    without repeating steps that already succeeded.
   * Auth: reads work unauthenticated on this public repo (rate-limited).
     Cancelling needs a token with Actions write permission in GH_TOKEN or
     GITHUB_TOKEN. If the API rejects the cancel (e.g. 403), the failure is
@@ -392,19 +399,59 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
         key="%s:%s:%s"%(finding.get("rule"),finding.get("run_id"),finding.get("head_sha"))
         finding["dedup_key"]=key
         prev=seen.get(key) or {}
-        if prev.get("status")=="done" or (prev.get("status")=="failed" and now.timestamp()-prev.get("at",0)<900):
-            finding["notify_result"]="deduped"; continue
-        if finding.get("cancel"):
-            if apply:
+        # State machine: "done" is terminal and is written only when every
+        # required step actually happened in apply mode -- the cancel was
+        # really requested (when the finding asks for one), the Mac build
+        # really ran (when the finding carries that instruction) and the
+        # notification was really delivered. A dry-run observation, or a
+        # cycle with no notify_cmd configured, is only "reported": it
+        # dedupes an identical repeat cycle (no notification spam) but a
+        # later cycle that can do something new -- switching to --apply,
+        # gaining a notifier, gaining the Mac route -- must still run, so
+        # the real cancel/notification is never swallowed by dedupe.
+        # "failed" (cancel/notify error, e.g. read-only Actions token 403)
+        # keeps the 15-minute backoff, then retries; steps that already
+        # succeeded are remembered so a retry never re-cancels.
+        needs_cancel = bool(finding.get("cancel"))
+        needs_mac = bool(finding.get("mac"))
+        cancel_done = bool(prev.get("cancel_done"))
+        mac_done = bool(prev.get("mac_done"))
+        notified = bool(prev.get("notified"))
+        can_cancel_now = needs_cancel and apply and not cancel_done
+        can_mac_now = (needs_mac and execute_mac_build and mac_build_cmd
+                       and not mac_done)
+        can_notify_now = bool(notify_cmd) and not notified
+        # A notification sent for a dry-run observation does not cover the
+        # apply cycle: when a real action runs now, notify again with its
+        # result even if an earlier cycle already notified.
+        if can_cancel_now or can_mac_now:
+            can_notify_now = bool(notify_cmd)
+        if prev.get("status")=="done" or (
+                prev.get("status")=="failed"
+                and now.timestamp()-prev.get("at",0)<900) or (
+                prev.get("status")=="reported"
+                and not (can_cancel_now or can_mac_now or can_notify_now)
+                and not (apply and prev.get("mode")!="apply"
+                         and (needs_cancel or needs_mac) and notify_cmd)):
+            finding["notify_result"]="deduped"
+            finding["state_status"]=prev.get("status")
+            continue
+        if needs_cancel:
+            if cancel_done:
+                finding["cancel_result"]="already cancelled in an earlier cycle"
+            elif apply:
                 try:
                     status = gh.cancel_run(finding["run_id"])
                     finding["cancel_result"] = "cancel requested, HTTP %s" % status
+                    cancel_done = True
                 except Exception as err:  # report verbatim, never fake it
                     finding["cancel_result"] = "CANCEL FAILED: %s" % err
             else:
                 finding["cancel_result"] = "dry-run: would cancel"
         if finding["rule"].startswith("ios_") and "queued" in finding["rule"]:
-            if execute_mac_build and mac_build_cmd:
+            if mac_done:
+                finding["mac_build_result"]="already executed in an earlier cycle"
+            elif execute_mac_build and mac_build_cmd:
                 cmd = mac_build_cmd.format(
                     sha=finding["head_sha"], branch=finding["branch"] or ""
                 )
@@ -418,24 +465,41 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
                     "stdout_tail": proc.stdout[-2000:],
                     "stderr_tail": proc.stderr[-2000:],
                 }
+                mac_done = proc.returncode == 0
             else:
                 finding["mac_build_result"] = (
                     "NOT_RUN: instruction emitted only "
                     "(pass --execute-mac-build --mac-build-cmd to run it "
                     "on a machine that owns the Mac route)"
                 )
-        if notify_cmd:
-            proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
-            finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
-        # Dedup only after the action+notify succeeded: a failed cancel
-        # (e.g. token without Actions write -> 403) or failed notify must
-        # retry next cycle, never be silently swallowed by the state file.
-        cancel_failed = str(finding.get("cancel_result","")).startswith("CANCEL FAILED")
-        notify_failed = bool(notify_cmd) and not str(finding.get("notify_result","")).startswith("exit 0")
-        if cancel_failed or notify_failed:
-            seen[key]={"status":"failed","at":now.timestamp()}
+        if notify_cmd and can_notify_now:
+            try:
+                proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
+                finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
+                notified = proc.returncode == 0
+            except Exception as err:  # undelivered is not done
+                finding["notify_result"]="NOTIFY FAILED: %s" % err
+                notified = False
+        elif notify_cmd:
+            finding["notify_result"]="already notified in an earlier cycle"
         else:
-            seen[key]={"status":"done"}
+            finding["notify_result"]="NOT_SENT: no notify_cmd configured"
+            notified = False
+        cancel_failed = str(finding.get("cancel_result","")).startswith("CANCEL FAILED")
+        notify_failed = bool(notify_cmd) and can_notify_now and not notified
+        complete = (apply and notified
+                    and (not needs_cancel or cancel_done)
+                    and (not needs_mac or mac_done))
+        if cancel_failed or notify_failed:
+            status = "failed"
+        elif complete:
+            status = "done"
+        else:
+            status = "reported"
+        finding["state_status"] = status
+        seen[key]={"status":status,"at":now.timestamp(),
+                   "mode":finding["mode"],"cancel_done":cancel_done,
+                   "mac_done":mac_done,"notified":notified}
     if state_path:
         tmp=state_path+".tmp"
         with open(tmp,"w") as fh: json.dump(seen,fh)

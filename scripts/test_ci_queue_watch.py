@@ -222,5 +222,64 @@ with tempfile.TemporaryDirectory() as d:
     check("failed cancel retries after backoff", "CANCEL FAILED" in r3["findings"][0]["cancel_result"])
 
 
+# 14. dry-run / no-notifier observations are "reported", never "done"
+# (ChatGPT blocker on 3eb95cad): switching to --apply or gaining a
+# notifier afterwards must still execute the real cancel + notification
+# instead of being swallowed by dedupe.
+import json as _json
+class CancelGH(FakeGH):
+    def __init__(self): self.cancels=0
+    def history_runs(self,b): return []
+    def active_runs_with_jobs(self): return [{"run":run(70,IOS,"fix/q","a"*40,"in_progress","2026-12-22T21:20:00Z"),"jobs":[job("iOS Xcode Build & Simulator Tests","in_progress","2026-12-22T21:20:00Z",created="2026-12-22T21:20:00Z")]}]
+    def cancel_run(self,i): self.cancels+=1; return 202
+def state_of(path):
+    return list(_json.load(open(path)).values())[0]
+with tempfile.TemporaryDirectory() as d:
+    state=os.path.join(d,"s.json"); notes=os.path.join(d,"n.jsonl"); gh=CancelGH()
+    r1=run_once(gh,now=now,notify_cmd="cat >> "+notes,state_path=state)
+    check("dry-run cancel finding is reported not done",
+          r1["findings"][0]["state_status"]=="reported"
+          and state_of(state)["status"]=="reported" and gh.cancels==0)
+    r2=run_once(gh,now=now,notify_cmd="cat >> "+notes,state_path=state)
+    check("identical dry-run cycle deduped, no notify spam",
+          r2["findings"][0].get("notify_result")=="deduped"
+          and open(notes).read().count("dedup_key")==1)
+    r3=run_once(gh,apply=True,now=now,notify_cmd="cat >> "+notes,state_path=state)
+    check("dry-run then apply really cancels and re-notifies",
+          gh.cancels==1 and "cancel requested" in r3["findings"][0]["cancel_result"]
+          and open(notes).read().count("dedup_key")==2
+          and state_of(state)["status"]=="done")
+    r4=run_once(gh,apply=True,now=now,notify_cmd="cat >> "+notes,state_path=state)
+    check("done is terminal dedupe",
+          r4["findings"][0].get("notify_result")=="deduped" and gh.cancels==1)
+with tempfile.TemporaryDirectory() as d:
+    state=os.path.join(d,"s.json"); notes=os.path.join(d,"n.jsonl"); gh=CancelGH()
+    r1=run_once(gh,apply=True,now=now,state_path=state)
+    check("apply without notifier is reported not done",
+          gh.cancels==1 and r1["findings"][0]["state_status"]=="reported"
+          and r1["findings"][0]["notify_result"].startswith("NOT_SENT"))
+    r2=run_once(gh,apply=True,now=now,state_path=state)
+    check("no-notifier repeat deduped, no re-cancel",
+          r2["findings"][0].get("notify_result")=="deduped" and gh.cancels==1)
+    r3=run_once(gh,apply=True,now=now,notify_cmd="cat >> "+notes,state_path=state)
+    check("notifier added later delivers without re-cancel",
+          gh.cancels==1
+          and r3["findings"][0]["cancel_result"].startswith("already cancelled")
+          and open(notes).read().count("dedup_key")==1
+          and state_of(state)["status"]=="done")
+with tempfile.TemporaryDirectory() as d:
+    # Notify failure after a real cancel: retry after backoff must
+    # deliver the notification without cancelling a second time.
+    state=os.path.join(d,"s.json"); notes=os.path.join(d,"n.jsonl"); gh=CancelGH()
+    r1=run_once(gh,apply=True,now=now,notify_cmd="exit 3",state_path=state)
+    check("failed notify is failed not done",
+          gh.cancels==1 and state_of(state)["status"]=="failed")
+    r2=run_once(gh,apply=True,now=now+timedelta(seconds=901),
+                notify_cmd="cat >> "+notes,state_path=state)
+    check("notify retry after backoff, still one cancel",
+          gh.cancels==1 and open(notes).read().count("dedup_key")==1
+          and state_of(state)["status"]=="done")
+
+
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)
