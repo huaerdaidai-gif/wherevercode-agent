@@ -303,6 +303,36 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
                          "秘密任务")
         self.assertIn(self.out_id, owner_cards)
 
+    def test_merged_web_seat_alias_rows_are_hidden(self):
+        alias_id, _ = self.make_agent(name="claude-chat")
+        self.store._conn.execute(
+            "UPDATE agents SET enabled=0 WHERE id=?", (alias_id,))
+        self.store._conn.execute(
+            "INSERT INTO web_seat_aliases"
+            " (old_id, target_id, created_by, created_at, reason)"
+            " VALUES (?,?,?,?,?)",
+            (alias_id, self.dev_id, self.owner_id, NOW, "merged"))
+        # A self-alias is not a merge and must not hide the seat.
+        self.store._conn.execute(
+            "INSERT INTO web_seat_aliases"
+            " (old_id, target_id, created_by, created_at, reason)"
+            " VALUES (?,?,?,?,?)",
+            (self.idle_id, self.idle_id, self.owner_id, NOW, "self"))
+        self.store._conn.commit()
+
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        cards = self._by_id(payload)
+        self.assertNotIn(alias_id, cards)
+        self.assertIn(self.dev_id, cards)
+        self.assertIn(self.idle_id, cards)
+        self.assertEqual(payload["seat_count"], len(payload["cards"]))
+        # Hiding the card must not delete the alias mapping.
+        row = self.store._conn.execute(
+            "SELECT target_id FROM web_seat_aliases WHERE old_id=?",
+            (alias_id,)).fetchone()
+        self.assertEqual(row[0], self.dev_id)
+
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
 

@@ -8298,6 +8298,20 @@ class Store:
         """
         now = _now() if now is None else now
         rows = [r for r in agent_rows if r.get("id")]
+        # Merged web-seat identities keep a retained agents row for
+        # history/audit, but resolve_seat_id canonicalizes every
+        # reference to the target seat; the retained old row is not a
+        # live seat and must not get its own supervision card. The
+        # alias mapping itself is retained untouched.
+        try:
+            with self._lock:
+                alias_old = {r[0] for r in self._conn.execute(
+                    "SELECT old_id FROM web_seat_aliases"
+                    " WHERE target_id <> old_id")}
+        except sqlite3.OperationalError:
+            alias_old = set()
+        if alias_old:
+            rows = [r for r in rows if r["id"] not in alias_old]
         ids = [r["id"] for r in rows]
         empty = {"as_of": now, "bound": "visible_seats", "seat_count": 0,
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
