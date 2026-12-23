@@ -512,6 +512,300 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertIsNotNone(self.store.get_agent(target_id))
         self.assertIsNotNone(self.store.get_task(task_id))
 
+    def test_delete_seat_cleanup_idempotent_and_coordinator(self):
+        # 5fb9a596: alias/channel/pool cleanup, idempotency,
+        # owner/coordinator permission, owner/app hard refusal.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        chan = self.store.platform_channel_id()
+        with self.store._lock:
+            self.store._conn.execute(
+                "INSERT OR REPLACE INTO channel_members"
+                " (channel_id, agent_id, agent_name, joined_at, role)"
+                " VALUES (?,?,?,?, 'member')",
+                (chan, target_id, "Worker", time_now()))
+            self.store._conn.execute(
+                "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
+                " VALUES (?,?,?,?)",
+                ("old-" + target_id, target_id, time_now(), time_now() + 3600))
+            # web_seat_aliases pointing TO target (5fb9a596 round2 A);
+            # the old_id direction is covered below via a merged seat.
+            self.store._conn.execute(
+                "INSERT INTO web_seat_aliases"
+                "(old_id,target_id,created_by,created_at,reason)"
+                " VALUES (?,?,?,?,?)",
+                ("web-old-" + target_id, target_id, "test", time_now(), ""))
+            # Tokens / grants / pool rows that delete_seat must clear.
+            self.store._conn.execute(
+                "INSERT INTO oauth_tokens"
+                "(token_hash,token_type,agent_id,client_id,resource,"
+                "created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
+                ("hash-" + target_id, "access", target_id, "client-x",
+                 "res", time_now(), time_now() + 3600))
+            # agent_tokens row already issued by create_agent above.
+            self.store._conn.execute(
+                "INSERT INTO coordinator_grants"
+                "(grant_id,agent_id,project_id,granted_by,created_at)"
+                " VALUES (?,?,?,?,?)",
+                ("grant-" + target_id, target_id, "proj-x", "test",
+                 time_now()))
+            # seat_pool_members.pool_id FKs seat_pool_groups (real schema
+            # via seat_pool.ensure_schema); seed the group row first or
+            # the member insert fails FK when actually executed.
+            self.store._conn.execute(
+                "CREATE TABLE IF NOT EXISTS seat_pool_groups ("
+                "pool_id TEXT PRIMARY KEY, label TEXT NOT NULL,"
+                " name TEXT NOT NULL,"
+                " strategy TEXT NOT NULL DEFAULT 'round_robin',"
+                " status TEXT NOT NULL DEFAULT 'active', created_by TEXT,"
+                " created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+            self.store._conn.execute(
+                "INSERT OR IGNORE INTO seat_pool_groups"
+                "(pool_id,label,name,created_at,updated_at)"
+                " VALUES ('pool-x','pool-x','pool-x',?,?)",
+                (time_now(), time_now()))
+            self.store._conn.execute(
+                "CREATE TABLE IF NOT EXISTS seat_pool_members ("
+                "member_id TEXT PRIMARY KEY, pool_id TEXT NOT NULL,"
+                " agent_id TEXT NOT NULL, alias TEXT NOT NULL DEFAULT '',"
+                " status TEXT NOT NULL DEFAULT 'active',"
+                " created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+            self.store._conn.execute(
+                "INSERT INTO seat_pool_members"
+                "(member_id,pool_id,agent_id,alias,status,created_at,updated_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                ("member-" + target_id, "pool-x", target_id, "",
+                 "active", time_now(), time_now()))
+            self.store._conn.commit()
+        coord = {"id": "coord-x", "name": "Coord",
+                 "scopes": ["agent", "coordinator"]}
+        deleted = self.service._dispatch(coord, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(deleted["deleted"])
+        self.assertFalse(deleted["already_deleted"])
+        self.assertIsNone(self.store.get_agent(target_id))
+        with self.store._lock:
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM channel_members WHERE agent_id=?",
+                (target_id,)).fetchone())
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM seat_id_aliases WHERE new_id=?",
+                (target_id,)).fetchone())
+            # web alias cleared in both directions, counts reported.
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM web_seat_aliases"
+                " WHERE old_id=? OR target_id=?",
+                (target_id, target_id)).fetchone())
+            self.assertEqual(deleted["cleaned"]["web_seat_aliases"], 1)
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM oauth_tokens WHERE agent_id=?",
+                (target_id,)).fetchone())
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM agent_tokens WHERE agent_id=?",
+                (target_id,)).fetchone())
+            self.assertEqual(deleted["cleaned"]["oauth_tokens"], 1)
+            self.assertEqual(deleted["cleaned"]["agent_tokens"], 1)
+            grant = self.store._conn.execute(
+                "SELECT revoked_at FROM coordinator_grants"
+                " WHERE agent_id=?", (target_id,)).fetchone()
+            self.assertIsNotNone(grant[0])
+            self.assertEqual(deleted["cleaned"]["coordinator_grants"], 1)
+            pool = self.store._conn.execute(
+                "SELECT status FROM seat_pool_members WHERE agent_id=?",
+                (target_id,)).fetchone()
+            self.assertEqual(pool[0], "disabled")
+            self.assertEqual(deleted["cleaned"]["seat_pool_members"], 1)
+            self.assertEqual(deleted["cleaned"]["channel_members"], 1)
+            row = self.store._conn.execute(
+                "SELECT enabled, deleted_at FROM agents WHERE id=?",
+                (target_id,)).fetchone()
+            self.assertEqual(row[0], 0)
+            self.assertIsNotNone(row[1])  # audit/history row preserved
+            # d927be70 A: formal queryable audit event, not only
+            # agents.deleted_at: target/actor/result/time recorded.
+            audit = self.store.list_agent_audit_events(target_id)
+            self.assertEqual(len(audit), 1)
+            self.assertEqual(audit[0]["kind"], "agent_deleted")
+            self.assertEqual(audit[0]["target_agent_id"], target_id)
+            self.assertEqual(audit[0]["actor_id"], "coord-x")
+            self.assertEqual(audit[0]["result"], "deleted")
+            self.assertIsNotNone(audit[0]["at"])
+            self.assertEqual(audit[0]["detail"]["cleaned"]["oauth_tokens"], 1)
+            self.assertEqual(deleted["audit_event"]["seq"], audit[0]["seq"])
+            self.assertEqual(deleted["audit_event"]["actor_id"], "coord-x")
+        again = self.service._dispatch(coord, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(again["already_deleted"])
+        # Idempotent re-delete writes no second deletion audit event
+        # and returns the original one.
+        self.assertEqual(
+            len(self.store.list_agent_audit_events(target_id)), 1)
+        self.assertEqual(again["audit_event"]["seq"],
+                         deleted["audit_event"]["seq"])
+        # old_id direction: deleting a merged old identity resolves to
+        # the canonical seat and clears the web alias row itself.
+        canonical_id = "seat-" + uuid.uuid4().hex[:12]
+        merged_old_id = "web-old-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(canonical_id, "Canonical",
+                                "v5_" + uuid.uuid4().hex, ["agent"], ["dev"])
+        with self.store._lock:
+            self.store._conn.execute(
+                "INSERT INTO web_seat_aliases"
+                "(old_id,target_id,created_by,created_at,reason)"
+                " VALUES (?,?,?,?,?)",
+                (merged_old_id, canonical_id, "test", time_now(), ""))
+            self.store._conn.commit()
+        merged = self.service._dispatch(coord, "delete_seat", {
+            "agent_id": merged_old_id, "confirm_agent_id": merged_old_id})
+        self.assertEqual(merged["agent_id"], canonical_id)
+        self.assertEqual(merged["cleaned"]["web_seat_aliases"], 1)
+        with self.store._lock:
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM web_seat_aliases WHERE old_id=?",
+                (merged_old_id,)).fetchone())
+        for protected in ("app", "local-app"):
+            with self.assertRaises(vp.PlatformError):
+                self.service._dispatch(self.owner, "delete_seat", {
+                    "agent_id": protected, "confirm_agent_id": protected})
+
+    def test_delete_seat_refuses_claimed_task_and_names_it(self):
+        # 5fb9a596 round2 B: claimed refusal via delete_seat itself,
+        # error must list the claimed task_id.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task = self.store.create_task(
+            project_id="project-test", goal="claimed task",
+            title="claimed task", assignee_id=target_id,
+            assignee_name="Worker", created_by=self.owner_id)
+        task_id = task["task_id"]
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE tasks SET state='claimed', claimed_by_id=?"
+                " WHERE task_id=?", (target_id, task_id))
+            self.store._conn.commit()
+        with self.assertRaises(vp.PlatformError) as caught:
+            self.service._dispatch(self.owner, "delete_seat", {
+                "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertEqual(caught.exception.code, "seat_has_active_tasks")
+        self.assertIn(task_id, str(caught.exception))
+        self.assertIsNotNone(self.store.get_agent(target_id))
+
+    def test_delete_seat_refuses_multiple_claimed_and_lists_all(self):
+        # d927be70 B: two claimed tasks; delete_seat and
+        # assert_agent_deletable must enumerate the complete list
+        # under the same lock, not stop at the first active task.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task_ids = []
+        for index in range(2):
+            task = self.store.create_task(
+                project_id="project-test", goal=f"claimed task {index}",
+                title=f"claimed task {index}", assignee_id=target_id,
+                assignee_name="Worker", created_by=self.owner_id)
+            task_ids.append(task["task_id"])
+        with self.store._lock:
+            for task_id in task_ids:
+                self.store._conn.execute(
+                    "UPDATE tasks SET state='claimed', claimed_by_id=?"
+                    " WHERE task_id=?", (target_id, task_id))
+            self.store._conn.commit()
+        with self.assertRaises(vp.PlatformError) as caught:
+            self.service._dispatch(self.owner, "delete_seat", {
+                "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertEqual(caught.exception.code, "seat_has_active_tasks")
+        for task_id in task_ids:
+            self.assertIn(task_id, str(caught.exception))
+        with self.assertRaises(vp.PlatformError) as caught:
+            self.store.assert_agent_deletable(target_id)
+        for task_id in task_ids:
+            self.assertIn(task_id, str(caught.exception))
+        self.assertIsNotNone(self.store.get_agent(target_id))
+        # Refusal deleted nothing and wrote no deletion audit event.
+        self.assertEqual(self.store.list_agent_audit_events(target_id), [])
+
+    def test_soft_delete_claim_race_blocked_by_write_transaction(self):
+        # d927be70 round2: the claimed re-check and the deletion must
+        # share one SQLite write transaction (BEGIN IMMEDIATE). Park
+        # soft_delete_agent right after its claimed enumeration, then
+        # try to claim a task for the seat from an independent SQLite
+        # connection (another process): the write must be blocked by
+        # the database lock, not slip through the check window. With
+        # only the in-process lock this external UPDATE succeeded and
+        # the seat was deleted with a claimed task.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task = self.store.create_task(
+            project_id="project-test", goal="race task",
+            title="race task", assignee_id=target_id,
+            assignee_name="Worker", created_by=self.owner_id)
+        task_id = task["task_id"]
+        # Unassign so the seat has no active task at check time; the
+        # external writer below is the racing claim itself.
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE tasks SET assignee_id=NULL WHERE task_id=?",
+                (task_id,))
+            self.store._conn.commit()
+        entered = threading.Event()
+        release = threading.Event()
+        outcome = {}
+        original = self.store._claimed_task_ids_locked
+
+        def gated(agent_id):
+            claimed = original(agent_id)
+            entered.set()
+            release.wait(10)
+            return claimed
+
+        def run_delete():
+            try:
+                outcome["result"] = self.store.soft_delete_agent(
+                    target_id, actor_id="coord-x")
+            except BaseException as exc:  # surfaced by assertions below
+                outcome["error"] = exc
+
+        self.store._claimed_task_ids_locked = gated
+        worker = threading.Thread(target=run_delete, daemon=True)
+        worker.start()
+        locked_error = None
+        try:
+            self.assertTrue(entered.wait(10),
+                            "soft_delete_agent never reached claimed check")
+            external = sqlite3.connect(self.store.db_path, timeout=0.3)
+            try:
+                external.execute(
+                    "UPDATE tasks SET state='claimed', claimed_by_id=?"
+                    " WHERE task_id=?", (target_id, task_id))
+                external.commit()
+            except sqlite3.OperationalError as exc:
+                locked_error = str(exc)
+            finally:
+                external.close()
+        finally:
+            release.set()
+            worker.join(10)
+            del self.store._claimed_task_ids_locked
+        self.assertFalse(worker.is_alive())
+        self.assertIsNotNone(
+            locked_error,
+            "external claim write slipped through the delete check window")
+        self.assertIn("locked", locked_error)
+        self.assertNotIn("error", outcome)
+        self.assertTrue(outcome["result"]["deleted"])
+        with self.store._lock:
+            state = self.store._conn.execute(
+                "SELECT state FROM tasks WHERE task_id=?",
+                (task_id,)).fetchone()[0]
+        self.assertNotEqual(state, "claimed")
+        audit = self.store.list_agent_audit_events(target_id)
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["kind"], "agent_deleted")
+        self.assertEqual(audit[0]["actor_id"], "coord-x")
+
 
 class TestMergeWebhookUrlPort(unittest.TestCase):
     def test_merge_variants(self):

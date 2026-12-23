@@ -916,6 +916,18 @@ CREATE TABLE IF NOT EXISTS seat_tool_events (
   project_id TEXT,
   summary TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS idx_seat_tool_events_agent ON seat_tool_events(agent_id, seq);
+CREATE TABLE IF NOT EXISTS agent_audit_events (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  at REAL NOT NULL,
+  kind TEXT NOT NULL,
+  target_agent_id TEXT NOT NULL,
+  actor_id TEXT,
+  result TEXT NOT NULL,
+  detail TEXT);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_target
+  ON agent_audit_events(target_agent_id, seq);
+CREATE INDEX IF NOT EXISTS idx_agent_audit_actor
+  ON agent_audit_events(actor_id, seq);
 CREATE TABLE IF NOT EXISTS memory_entries (
   memory_id TEXT PRIMARY KEY,
   scope_type TEXT NOT NULL,
@@ -963,6 +975,7 @@ _SEAT_ID_ARGUMENT_KEYS = {
     "reviewer", "reviewer_id", "claimed_by_id", "reserved_for_id",
     "actor_id", "created_by", "granted_by", "updated_by", "author_id",
     "reporter_id", "source_agent_id", "target_agent_id", "mentions",
+    "confirm_agent_id",
 }
 
 
@@ -2162,13 +2175,94 @@ class Store:
             self._conn.commit()
         return self.get_agent(agent_id)
 
-    def assert_agent_deletable(self, agent_id):
+    def _claimed_task_ids_locked(self, agent_id):
+        """All in-flight claimed task_ids for a seat (lock held).
+
+        Shared by assert_agent_deletable and soft_delete_agent so the
+        refusal always enumerates the complete claimed list, never
+        just the first active task."""
+        return [r[0] for r in self._conn.execute(
+            "SELECT task_id FROM tasks WHERE state='claimed'"
+            " AND (claimed_by_id=? OR assignee_id=?)"
+            " ORDER BY created_at, task_id",
+            (agent_id, agent_id)).fetchall()]
+
+    def _ensure_agent_audit_table_locked(self):
+        self._conn.execute(
+            "CREATE TABLE IF NOT EXISTS agent_audit_events ("
+            " seq INTEGER PRIMARY KEY AUTOINCREMENT,"
+            " at REAL NOT NULL, kind TEXT NOT NULL,"
+            " target_agent_id TEXT NOT NULL, actor_id TEXT,"
+            " result TEXT NOT NULL, detail TEXT)")
+
+    def _record_agent_audit_locked(self, kind, target_agent_id,
+                                   actor_id, result, at, detail=None):
+        """Append a formal audit event (lock held, caller commits).
+
+        Records who did what to which seat, with outcome and time;
+        detail carries counts only, never credentials or content."""
+        self._ensure_agent_audit_table_locked()
+        cur = self._conn.execute(
+            "INSERT INTO agent_audit_events"
+            "(at, kind, target_agent_id, actor_id, result, detail)"
+            " VALUES (?,?,?,?,?,?)",
+            (at, kind, target_agent_id, actor_id, result,
+             json.dumps(detail, ensure_ascii=False, sort_keys=True)
+             if detail is not None else None))
+        return {"seq": cur.lastrowid, "at": at, "kind": kind,
+                "target_agent_id": target_agent_id,
+                "actor_id": actor_id, "result": result}
+
+    def _latest_agent_audit_locked(self, target_agent_id, kind):
+        self._ensure_agent_audit_table_locked()
+        row = self._conn.execute(
+            "SELECT seq, at, kind, target_agent_id, actor_id, result"
+            " FROM agent_audit_events"
+            " WHERE target_agent_id=? AND kind=?"
+            " ORDER BY seq DESC LIMIT 1",
+            (target_agent_id, kind)).fetchone()
+        return dict(row) if row is not None else None
+
+    def list_agent_audit_events(self, target_agent_id=None, limit=100):
+        """Queryable audit trail, newest first."""
+        limit = max(1, min(int(limit), 500))
+        with self._lock:
+            self._ensure_agent_audit_table_locked()
+            if target_agent_id is None:
+                rows = self._conn.execute(
+                    "SELECT seq, at, kind, target_agent_id, actor_id,"
+                    " result, detail FROM agent_audit_events"
+                    " ORDER BY seq DESC LIMIT ?", (limit,)).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT seq, at, kind, target_agent_id, actor_id,"
+                    " result, detail FROM agent_audit_events"
+                    " WHERE target_agent_id=?"
+                    " ORDER BY seq DESC LIMIT ?",
+                    (target_agent_id, limit)).fetchall()
+        events = []
+        for row in rows:
+            event = dict(row)
+            if event.get("detail"):
+                try:
+                    event["detail"] = json.loads(event["detail"])
+                except (TypeError, ValueError):
+                    pass
+            events.append(event)
+        return events
+
+    def assert_agent_deletable(self, agent_id, allow_deleted=False):
         with self._lock:
             row = self._conn.execute(
-                "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
+                "SELECT scopes, enabled, deleted_at FROM agents WHERE id=?",
                 (agent_id,)).fetchone()
-            if row is None:
+            if row is None or (row["deleted_at"] is not None
+                               and not allow_deleted):
                 raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
+            if row["deleted_at"] is not None:
+                # delete_seat idempotency: soft_delete_agent returns
+                # already_deleted; nothing left to guard.
+                return True
             scopes = set((row["scopes"] or "").split(","))
             if "owner" in scopes and row["enabled"]:
                 remaining = self._conn.execute(
@@ -2177,6 +2271,11 @@ class Store:
                 ).fetchone()[0]
                 if not remaining:
                     raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
+            claimed = self._claimed_task_ids_locked(agent_id)
+            if claimed:
+                raise PlatformError(
+                    "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
+                    409, "seat_has_active_tasks")
             active = self._active_task_for_seat_locked(agent_id)
             if active is not None:
                 raise PlatformError(
@@ -2184,40 +2283,106 @@ class Store:
                     409, "seat_has_active_tasks")
         return True
 
-    def soft_delete_agent(self, agent_id):
-        with self._lock:
+    def soft_delete_agent(self, agent_id, actor_id=None):
+        """delete_seat semantics: disable + clear alias/tokens/channel
+        and seat-pool membership, preserving the agent row, audit
+        history and historical task attribution. Idempotent: deleting
+        an already-deleted seat returns already_deleted instead of an
+        error. Owner/app seats and seats with in-flight claimed tasks
+        are refused (claimed list named in the error).
+
+        The claimed/active re-check, refusal, deletion, cleanup and
+        audit write all run inside one SQLite write transaction
+        (_begin_atomic / BEGIN IMMEDIATE), not just the in-process
+        lock: a claim issued from another process/connection cannot
+        slip between the claimed enumeration and the deletion write,
+        because it waits on the database write lock until this
+        transaction commits or rolls back."""
+        if agent_id in MACHINE_OWNER_SEAT_IDS or agent_id == "owner":
+            raise PlatformError("owner/app 席位不能删除", 409,
+                                "machine_owner_seat")
+        self._begin_atomic()
+        try:
             row = self._conn.execute(
-                "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
+                "SELECT scopes, enabled, deleted_at FROM agents WHERE id=?",
                 (agent_id,)).fetchone()
             if row is None:
                 raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
-            scopes = set((row["scopes"] or "").split(","))
-            if "owner" in scopes and row["enabled"]:
-                remaining = self._conn.execute(
-                    "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
-                    " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
-                ).fetchone()[0]
-                if not remaining:
-                    raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
-            active = self._active_task_for_seat_locked(agent_id)
-            if active is not None:
-                raise PlatformError(
-                    f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
-                    409, "seat_has_active_tasks")
-            try:
+            if row["deleted_at"] is not None:
+                result = {"deleted": True, "already_deleted": True,
+                          "agent_id": agent_id, "history_preserved": True,
+                          "audit_event": self._latest_agent_audit_locked(
+                              agent_id, "agent_deleted")}
+            else:
+                scopes = set((row["scopes"] or "").split(","))
+                if "owner" in scopes and row["enabled"]:
+                    remaining = self._conn.execute(
+                        "SELECT COUNT(*) FROM agents WHERE enabled=1 AND deleted_at IS NULL"
+                        " AND id<>? AND ','||scopes||',' LIKE '%,owner,%'", (agent_id,)
+                    ).fetchone()[0]
+                    if not remaining:
+                        raise PlatformError("不能删除最后一个 owner", 409, "last_owner")
+                claimed = self._claimed_task_ids_locked(agent_id)
+                if claimed:
+                    raise PlatformError(
+                        "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
+                        409, "seat_has_active_tasks")
+                active = self._active_task_for_seat_locked(agent_id)
+                if active is not None:
+                    raise PlatformError(
+                        f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
+                        409, "seat_has_active_tasks")
+                tables = {r[0] for r in self._conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'")}
+                counts = {}
+                deleted_at = _now()
                 self._conn.execute(
                     "UPDATE agents SET enabled=0, deleted_at=? WHERE id=?",
-                    (_now(), agent_id))
-                self._conn.execute("DELETE FROM oauth_tokens WHERE agent_id=?", (agent_id,))
-                self._conn.execute("DELETE FROM agent_tokens WHERE agent_id=?", (agent_id,))
-                self._conn.execute(
+                    (deleted_at, agent_id))
+                for table in ("oauth_tokens", "agent_tokens"):
+                    counts[table] = self._conn.execute(
+                        f"DELETE FROM {table} WHERE agent_id=?",
+                        (agent_id,)).rowcount
+                counts["coordinator_grants"] = self._conn.execute(
                     "UPDATE coordinator_grants SET revoked_at=?"
-                    " WHERE agent_id=? AND revoked_at IS NULL", (_now(), agent_id))
-                self._conn.commit()
-            except Exception:
-                self._conn.rollback()
-                raise
-        return {"deleted": True, "agent_id": agent_id, "history_preserved": True}
+                    " WHERE agent_id=? AND revoked_at IS NULL",
+                    (_now(), agent_id)).rowcount
+                if "web_seat_aliases" in tables:
+                    # Both directions: an alias FROM this seat and
+                    # aliases pointing TO it must not resolve to a
+                    # deleted seat after delete_seat.
+                    counts["web_seat_aliases"] = self._conn.execute(
+                        "DELETE FROM web_seat_aliases"
+                        " WHERE old_id=? OR target_id=?",
+                        (agent_id, agent_id)).rowcount
+                if "seat_id_aliases" in tables:
+                    counts["seat_id_aliases"] = self._conn.execute(
+                        "DELETE FROM seat_id_aliases"
+                        " WHERE old_id=? OR new_id=?",
+                        (agent_id, agent_id)).rowcount
+                if "channel_members" in tables:
+                    counts["channel_members"] = self._conn.execute(
+                        "DELETE FROM channel_members WHERE agent_id=?",
+                        (agent_id,)).rowcount
+                if "seat_pool_members" in tables:
+                    counts["seat_pool_members"] = self._conn.execute(
+                        "UPDATE seat_pool_members SET status='disabled',"
+                        " updated_at=? WHERE agent_id=? AND status<>'disabled'",
+                        (_now(), agent_id)).rowcount
+                # Formal audit event in the same write transaction as
+                # the claimed re-check, deletion and cleanup: target,
+                # actor, result, time. Not just agents.deleted_at.
+                audit_event = self._record_agent_audit_locked(
+                    "agent_deleted", agent_id, actor_id, "deleted",
+                    deleted_at, detail={"cleaned": counts})
+                result = {"deleted": True, "already_deleted": False,
+                          "agent_id": agent_id, "history_preserved": True,
+                          "cleaned": counts, "audit_event": audit_event}
+        except BaseException:
+            self._end_atomic(ok=False)
+            raise
+        self._end_atomic(ok=True)
+        return result
 
     def set_agent_enabled(self, agent_id, enabled):
         return self.update_agent(agent_id, enabled=enabled)
@@ -15203,7 +15368,7 @@ OWNER_TOOL_DEFS = [
      "description": "（项目负责人专用）软删除席位并撤销令牌；任务和消息历史保留。最后一个 owner 或仍关联未结任务的席位不可删除。",
      "inputSchema": _schema({"agent_id": _string("席位 ID", 120)}, ["agent_id"])},
     {"name": "delete_seat",
-     "description": "（机主专用）删除席位：软删除并撤销令牌，任务和消息历史保留。二次确认：confirm_agent_id 必须与 agent_id 完全一致。最后一个 owner 或仍关联未结任务的席位不可删除。",
+     "description": "（owner/coordinator 专用）删除席位：disable 并清 alias/令牌/频道成员/号池成员，审计与历史任务归属保留；重复删除幂等返回 already_deleted。二次确认：confirm_agent_id 必须与 agent_id 完全一致。owner/app、最后一个 owner 或有在途 claimed 单的席位不可删除。",
      "inputSchema": _schema({
          "agent_id": _string("席位 ID", 120),
          "confirm_agent_id": _string("二次确认：重复填写 agent_id", 120)},
@@ -15397,6 +15562,12 @@ OWNER_TOOL_DEFS = [
 # with the coordinator as actor, and fenced by expected_version. Global
 # admin powers (tokens, grants, other projects) are never delegated.
 COORDINATOR_TOOL_DEFS = [
+    {"name": "delete_seat",
+     "description": "（owner/coordinator 专用）删除席位：disable 并清 alias/令牌/频道成员/号池成员，审计与历史保留；幂等。confirm_agent_id 须与 agent_id 一致；owner/app 与在途 claimed 席位拒绝。",
+     "inputSchema": _schema({
+         "agent_id": _string("席位 ID", 120),
+         "confirm_agent_id": _string("二次确认：重复填写 agent_id", 120)},
+        ["agent_id", "confirm_agent_id"])},
     {"name": "start_task",
      "description": "（coordinator 专用，受授权限制）派一个新任务。只能在 owner "
                     "授权的项目（及频道）内派单；指定 agent/reviewer 时必须是该频道成员。"
@@ -17071,8 +17242,12 @@ class MCPService:
                     "enabled": bool(updated.get("enabled")),
                     "tool_profile": updated.get("tool_profile", "")}
         if name in ("delete_agent", "delete_seat"):
-            if not s.is_machine_owner(agent_id):
-                raise PermissionError("仅机主可删除席位")
+            # delete_seat permission: owner/coordinator scope (or the
+            # machine owner); ordinary agents are refused.
+            if not (s.is_machine_owner(agent_id)
+                    or {"owner", "coordinator"}
+                    & set(agent.get("scopes", []))):
+                raise PermissionError("仅 owner/coordinator 可删除席位")
             target_id = a.get("agent_id")
             if name == "delete_seat":
                 if not isinstance(target_id, str) or not target_id:
@@ -17091,12 +17266,13 @@ class MCPService:
                 if target_id in MACHINE_OWNER_SEAT_IDS:
                     raise PlatformError("机主席位已合并隐藏，不能删除",
                                   409, "machine_owner_seat")
-                s.assert_agent_deletable(target_id)
+                s.assert_agent_deletable(
+                    target_id, allow_deleted=(name == "delete_seat"))
                 if wake_engine is not None:
                     registered = wake_engine._agent_locked(target_id)
                     if registered is not None and not registered["revoked"]:
                         wake_engine.revoke(target_id, actor=agent_id)
-                result = s.soft_delete_agent(target_id)
+                result = s.soft_delete_agent(target_id, actor_id=agent_id)
             finally:
                 if wake_lock is not None:
                     wake_lock.release()

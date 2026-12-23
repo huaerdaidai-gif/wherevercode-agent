@@ -51,6 +51,7 @@ class TaskSnapshot:
     queued_at: Optional[float] = None      # when it entered queued
     last_progress_at: Optional[float] = None  # last report_progress / claim
     channel_id: Optional[str] = None
+    kind: str = "work"  # work | review | pack; candidate eligibility
 
 
 @dataclass

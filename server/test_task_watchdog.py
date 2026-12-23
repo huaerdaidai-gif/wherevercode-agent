@@ -181,8 +181,11 @@ class _FakeStore:
             "CREATE TABLE task_events (task_id TEXT, at REAL, kind TEXT);")
         self.posts = []; self.reassigns = []
         self.members = None  # None = everyone member
+    agents = None
     def list_agents(self):
-        return [{"id": s, "enabled": 1}
+        if self.agents is not None:
+            return self.agents
+        return [{"id": s, "enabled": 1, "scopes": "agent", "roles": "dev,review"}
                 for s in ("muse", "muse1", "muse2", "muse3")]
     def get_member_role(self, channel_id, agent_id):
         if self.members is not None and agent_id not in self.members:
@@ -457,6 +460,52 @@ class ReworkRound4(unittest.TestCase):
             self.assertEqual(SqliteStore(path).list_pending(),[])
             acts=wd2.scan([queued(30)],T0+900)
             self.assertEqual([a.kind for a in acts],["queued_nudge"])
+
+class CandidateExclusion(unittest.TestCase):
+    """5fb9a596: watchdog must not reassign to ineligible seats."""
+    def _host(self, store):
+        from task_watchdog_host import WatchdogHost
+        d = tempfile.mkdtemp()
+        return WatchdogHost(store, os.path.join(d, "watchdog.db"),
+                            clock=lambda: T0)
+    def _agents(self):
+        base = {"enabled": 1, "scopes": "agent", "roles": "dev,review"}
+        return [dict(base, id=s) for s in ("muse", "muse1")] + [
+            dict(base, id="app", scopes="agent,owner"),
+            dict(base, id="local-app"),
+            dict(base, id="owner-seat", scopes="owner"),
+            dict(base, id="test-seat"),
+            dict(base, id="disabled-seat", enabled=0),
+            dict(base, id="reviewer-only", roles="review"),
+            dict(base, id="dev-only", roles="dev"),
+        ]
+    def test_work_excludes_owner_test_disabled_review_only(self):
+        store = _FakeStore(); store.agents = self._agents()
+        seats = self._host(store)._idle_seats(TaskSnapshot(
+            task_id="t", title="x", state="queued", assignee="muse1",
+            kind="work"))
+        self.assertEqual(seats, ["muse1", "dev-only"])  # assignee excluded by watchdog layer
+    def test_review_requires_review_role(self):
+        store = _FakeStore(); store.agents = self._agents()
+        seats = self._host(store)._idle_seats(TaskSnapshot(
+            task_id="t", title="x", state="queued", assignee="muse1",
+            kind="review"))
+        self.assertEqual(seats, ["muse1", "reviewer-only"])
+    def test_no_eligible_candidate_stays_queued_escalates(self):
+        store = _FakeStore()
+        store.agents = [a for a in self._agents()
+                        if a["id"] not in ("dev-only", "reviewer-only")]
+        store._conn.execute(
+            "INSERT INTO tasks VALUES ('t1','demo','queued','muse1',NULL,"
+            "1,1,?,?, 'chan1','chan1',NULL,NULL)", (T0 - 20 * 60, T0 - 20 * 60))
+        store._conn.commit()
+        acts = self._host(store).scan_once(T0)
+        self.assertEqual(store.reassigns, [])
+        self.assertEqual([a.kind for a in acts], ["queued_escalate"])
+        row = store._conn.execute(
+            "SELECT assignee_id FROM tasks WHERE task_id='t1'").fetchone()
+        self.assertEqual(row[0], "muse1")
+
 
 if __name__ == "__main__":
     unittest.main()
