@@ -52,6 +52,8 @@ class TaskSnapshot:
     last_progress_at: Optional[float] = None  # last report_progress / claim
     channel_id: Optional[str] = None
     kind: str = "work"  # work | review | pack; candidate eligibility
+    reserved_for_id: Optional[str] = None  # rework reservation holder
+    reserved_until: Optional[float] = None  # reservation expiry (epoch)
 
 
 @dataclass
@@ -277,9 +279,16 @@ class TaskWatchdog:
         self.nudge_interval = nudge_interval
 
     # -- internals ---------------------------------------------------------
-    def _emit(self, action: WatchdogAction, *, dedup: bool = True) -> Optional[WatchdogAction]:
+    def _emit(self, action: WatchdogAction, *, dedup: bool = True,
+              dedup_key: Optional[str] = None) -> Optional[WatchdogAction]:
+        # dedup_key (stable per task+version) gates repeat nudges to
+        # one per nudge_interval, while the action's idempotency_key
+        # carries a time bucket: channel post_message 409s on same
+        # key + different text, and nudge text embeds waited minutes,
+        # so a stable key would make every repeat nudge undeliverable.
         if dedup and not self.store.claim_notice(
-                action.idempotency_key, action.at, self.nudge_interval):
+                dedup_key or action.idempotency_key, action.at,
+                self.nudge_interval):
             self.store.audit({**asdict(action), "result": "deduped"})
             return None
         try:
@@ -291,6 +300,16 @@ class TaskWatchdog:
             return action
         self.store.audit({**asdict(action), "result": "sent"})
         return action
+
+    def _emit_nudge(self, action: WatchdogAction) -> Optional[WatchdogAction]:
+        # Base key dedups to one nudge per interval; bucketed key is
+        # what reaches post_message, so repeat nudges with updated
+        # waited-minutes text never 409 on same-key-different-text.
+        base = action.idempotency_key
+        bucket = (int(action.at // self.nudge_interval)
+                  if self.nudge_interval > 0 else 0)
+        action.idempotency_key = f"{base}:n{bucket}"
+        return self._emit(action, dedup_key=base)
 
     def _idle_candidates(self, task: TaskSnapshot) -> list:
         # Host may filter by the task's channel membership; older
@@ -380,20 +399,23 @@ class TaskWatchdog:
             waited = now - task.queued_at
             if waited >= QUEUED_REASSIGN_AFTER:
                 return self._reassign_or_escalate(task, now, waited)
-            if waited >= QUEUED_NUDGE_AFTER and task.assignee:
-                return self._emit(WatchdogAction(
+            holder = task.reserved_for_id if (
+                task.reserved_for_id and task.reserved_until
+                and task.reserved_until > now) else task.assignee
+            if waited >= QUEUED_NUDGE_AFTER and holder:
+                return self._emit_nudge(WatchdogAction(
                     kind="queued_nudge", task_id=task.task_id,
-                    mentions=[task.assignee],
-                    text=(f"@{task.assignee} 催领：任务 {task.task_id}「{task.title}」"
+                    mentions=[holder],
+                    text=(f"@{holder} 催领：任务 {task.task_id}「{task.title}」"
                           f"已 queued {int(waited // 60)} 分钟未领取，请立刻 claim "
                           f"并 report_progress；有阻塞立刻上报主席位，不许静默。"),
                     idempotency_key=f"watchdog:queued_nudge:{task.task_id}:v{task.version}",
-                    old_seat=task.assignee, reason="queued_over_5m", at=now))
+                    old_seat=holder, reason="queued_over_5m", at=now))
         elif task.state == "claimed" and task.last_progress_at is not None:
             silent = now - task.last_progress_at
             holder = task.claimed_by or task.assignee
             if silent >= CLAIMED_NUDGE_AFTER and holder:
-                return self._emit(WatchdogAction(
+                return self._emit_nudge(WatchdogAction(
                     kind="claimed_nudge", task_id=task.task_id,
                     mentions=[holder],
                     text=(f"@{holder} 催阻塞上报：任务 {task.task_id}「{task.title}」"
@@ -404,6 +426,50 @@ class TaskWatchdog:
         return None
 
     def _reassign_or_escalate(self, task, now, waited):
+        # Active rework reservation: watchdog must NOT reassign (and
+        # therefore never transfers the reservation). The reservation
+        # window (lease_seconds, ~2h) outranks the 15m queued timeout;
+        # auto-reassigning would strip the previous executor's rework
+        # right after 15m, and reassigning without transferring would
+        # strand the new seat with task_reserved. Keep nudging the
+        # reserved holder and escalate to the chair once for a human
+        # (coordinator) decision. This check runs BEFORE claiming the
+        # reassign_once key, so after the reservation expires a later
+        # scan can still auto-reassign this round.
+        if task.reserved_for_id and task.reserved_until \
+                and task.reserved_until > now:
+            holder = task.reserved_for_id
+            esc_key = (f"watchdog:reserved_escalate_once:"
+                       f"{task.task_id}:r{task.round}")
+            action = WatchdogAction(
+                kind="queued_escalate", task_id=task.task_id,
+                mentions=[self.chair_seat, holder],
+                text=(f"@{self.chair_seat} @{holder} 返工保留期内超时："
+                      f"任务 {task.task_id}「{task.title}」queued "
+                      f"{int(waited // 60)} 分钟未领，保留席 {holder} "
+                      f"保留期未到，watchdog 不自动改派、不转保留席；"
+                      f"请 {holder} 立刻 claim，或主席位人工改派裁定。"),
+                idempotency_key=esc_key,
+                old_seat=holder, new_seat=self.chair_seat,
+                reason="queued_over_15m_reserved", at=now)
+            # Reliable outbox (same as no-idle escalate): persist
+            # pending atomically with the once-key BEFORE posting, so
+            # a post failure / crash cannot burn the once-key and
+            # lose the chair escalation forever; _flush_pending
+            # retries it next scan, exactly once on success.
+            payload = {**asdict(action), "_once_key": esc_key}
+            if self.store.claim_once_with_pending(
+                    esc_key, now, esc_key, payload, "ready"):
+                return self._emit_reliable(action)
+            return self._emit_nudge(WatchdogAction(
+                kind="queued_nudge", task_id=task.task_id,
+                mentions=[holder],
+                text=(f"@{holder} 催领：任务 {task.task_id}「{task.title}」"
+                      f"返工保留期内 queued {int(waited // 60)} 分钟未领取，"
+                      f"请立刻 claim 并 report_progress；有阻塞立刻上报"
+                      f"主席位，不许静默。"),
+                idempotency_key=f"watchdog:queued_nudge:{task.task_id}:v{task.version}",
+                old_seat=holder, reason="queued_over_15m_reserved", at=now))
         # Cross-scan idempotency (review blocker): at most one reassign /
         # escalate per task per round, ever. The once-key is claimed in
         # the persistent store before acting, so later scans (even after
@@ -416,7 +482,7 @@ class TaskWatchdog:
                 "at": now, "result": "reassign_once_deduped",
                 "idempotency_key": once_key})
             if task.assignee:
-                return self._emit(WatchdogAction(
+                return self._emit_nudge(WatchdogAction(
                     kind="queued_nudge", task_id=task.task_id,
                     mentions=[task.assignee],
                     text=(f"@{task.assignee} 催领：任务 {task.task_id}「{task.title}」"
