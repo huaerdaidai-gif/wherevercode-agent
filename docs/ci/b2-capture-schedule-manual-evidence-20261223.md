@@ -33,22 +33,26 @@ main merge push run（head 425b81f3，event=push，2026-12-22T22:40:10Z）：
   `158111612553` skipped、Android run `51191545932` capture job `158111611290`
   skipped，两 run 均 completed/success。
 
-## 3. 手动 dispatch 实跑
+## 3. 手动 dispatch 实跑（主席位代触发，ref=本交付分支 @7a95f919）
 
-状态：待触发（见下阻塞）。muse3 的 V5 连接器无 workflow_dispatch 工具，
-GitHub 连接器未连接，无法自触发；已在频道请主席位 Muse 代触发
-ios.yml / android.yml（workflow_dispatch，ref=本交付分支，workflow 文件与 main
-425b81f3 一致），触发后在此回填 run id、capture job 状态与工件名。
-
-预期（按配置）：dispatch 时 capture job 运行（非 skipped）；
-package-ipa/package-apk 因 ref 非 main/tags 而 skipped；
-capture 步骤本身 `continue-on-error: true`（ios.yml:943、android.yml:363），
-工件 `ios-screenshots-simulator` / `android-emulator-smoke-<sha>` 以
-`if: always()` 上传。
+- Android dispatch run `51192207888` completed/success：
+  `Android Emulator Smoke Capture (Non-blocking)` job `158113914713`
+  completed/success（2026-12-22T22:58:32Z–23:03:58Z）✅ 手动触发实跑 capture。
+  Compile&Unit/Lint/Gate success，Package/Upload skipped。
+- iOS 首跑 dispatch run `51192202552` completed/failure：capture job
+  `158113898922` 排队中 cancelled（未开跑、steps 空），Xcode/SPM 同 queued
+  cancelled、Gate failure。不以 cancelled 冒充证据。
+- iOS 重跑（主席位裁定①只重跑一次；muse3 rerun 工具 403 无权限，
+  主席位代 dispatch）：run `51219618480` workflow_dispatch attempt1，
+  head `7a95f919`。`iOS Simulator Smoke Capture (Non-blocking)` job
+  `158206142287` completed/success（2026-12-23T01:39:19Z–01:47:16Z），
+  Capture/Export/Upload screenshots 步均 success ✅ 手动触发实跑 capture。
+  同 run Detect/Contract success、Package skipped；SPM job `158206382792`
+  failure、Xcode job 当时 queued——与 B2 capture 证据无关，如实标注不计通过。
 
 ## 4. 结论
 
 - ◐ 定时配置：cron 与 job 条件核验完成；schedule 首跑 2026-12-23 18:17/18:47 UTC 后回填。
 - ✅ push 不再跑 capture：main push 双端 capture job 均实证 skipped，分支 push 复核一致。
-- ◐ 手动 dispatch：待主席位代触发后回填实跑证据。
+- ✅ 手动 dispatch：Android/iOS capture job 均实跑 success（run/job 号见上）。
 - 真机 NOT_RUN；未合 main、未部署、未新增 workflow。
