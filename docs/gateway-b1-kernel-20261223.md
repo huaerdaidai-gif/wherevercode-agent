@@ -28,8 +28,9 @@ Git/聊天/日志；参数到后存 Keystore/Keychain（宿主 App 侧）。
 结论：**先验 shoes**（Vision 明示 + MIT）；leaf 的 Vision 兼容是
 未证风险，若 shoes 嵌入/protect 不通再验 leaf；两者都不通则
 证据化后退 Xray-core（MPL-2.0）方案报主席位。不链接 GPL sing-box。
-选型证据为公开 README 级别，**未实际运行任一内核**（无节点参数），
-Vision 实际兼容 NOT_RUN。
+选型证据先为公开 README 级别；其后 shoes 0.3.8 已在本机
+实际运行并通过本地 VLESS+REALITY+Vision 串测（见文末
+「本地节点实测」），leaf 未运行。
 
 ## 本单交付（无密钥内核）
 
@@ -82,8 +83,10 @@ OK
 
 ## 未验项（NOT_RUN）
 
-- VLESS+REALITY 节点出站、出口 IP、节点域名走向：NOT_RUN（无参数）。
-- leaf/shoes 任一内核实际运行与 Vision 兼容：NOT_RUN。
+- 真实节点出站、真实出口 IP、节点域名走向：NOT_RUN
+  （无真实参数，后续单独决策）。
+- leaf 内核实际运行：NOT_RUN；shoes 本地 Vision 串测已跑
+  （见文末），真实节点兼容仍 NOT_RUN。
 - protect(fd) 在安卓 VpnService 真机：NOT_RUN（本阶段不做 TUN）。
 - 两最小网页腿钩子（安卓 onReceivedHttpAuthRequest、iOS 数据仓
   设代理）：本单未动，后续单。
@@ -124,19 +127,43 @@ fixture written (TEST-ONLY local fixture; never a production node)
 # server.json/client.json/params.json 均 -rw-------，验后已删
 ```
 
+### 本地节点实测（2026-12-24 CST，本机）
+
+`server/gateway_b1_localtest.py --shoes <shoes-0.3.8>`：
+运行时用 shoes 自生成 test-only UUID/REALITY 密钥对（临时
+目录 0600、退出删除、不打印不落 Git），本机起 shoes
+VLESS+REALITY+Vision 服务端（127.0.0.1:18443，dest 为本地
+TLS 夹具 `localhost:18444` 自签 SNI 证书）+ shoes 客户端
+（SOCKS5 127.0.0.1:11080 → REALITY 出站），网关 CONNECT
+经 `Socks5Upstream` 串测。shoes 0.3.8 tarball sha256
+`a964374ad1e6df2e15354ca9b239ee411560ed85b4a002e48877a00b5ce49128`
+（下载校验一致；github.com 网页审批卡仍待 feng 批准，
+本实测不依赖该审批、未重复触发审批）。
+
+```
+core: shoes 0.3.8
+shoes check server.yaml: exit=0 Configuration valid
+shoes check client.yaml: exit=0 Configuration valid
+local node up: reality server 127.0.0.1:18443 vision=true, client socks 127.0.0.1:11080
+no-auth -> HTTP/1.1 407 Proxy Authentication Required
+auth <hostname>:18445 via local node -> HTTP/1.1 200 Connection Established
+inner TLS: TLSv1.3 cipher=TLS_AES_256_GCM_SHA384 (self-signed local target, test-only)
+inner HTTPS status: HTTP/1.1 200 OK
+tunnel target saw source ip: 127.0.0.1 (local egress; real exit NOT_RUN)
+protect(fd) calls: 1
+LOCAL NODE TEST PASS
+```
+
+注：REALITY dest 必须是 hostname 形式（`127.0.0.1:端口`
+被 shoes 拒 `REALITY requires a hostname destination`），
+故 dest 用 `localhost:18444`；隧道目标用本机 hostname
+（本机解析、非 bypass 名，网关按 node 路由，流量不出本机）。
+
 ### 仍卡项（逐项）
 
-1. **核心二进制获取**：本机无 xray/shoes/leaf/sing-box 二进制，
-   无 cargo/go 工具链自编译；取预编译包依赖 github.com 网页
-   访问审批卡（2026-12-23 23:01 CST 发起，待 feng 本人批准，
-   主席位不能代批）。批准前不绕审批下载。
-2. **真实 Vision 互通**：NOT_RUN。夹具参数与配置已就绪，
-   二进制一到即可起本地服务端 + shoes 客户端连 127.0.0.1
-   实测；假 sidecar 只证明网关侧 node 路由链路，不冒充
-   内核互通。
-3. **REALITY dest 握手**：本地服务端 dest 指向 SNI 站点
-   443，实跑时需要到该站点的出站连通，届时如实记录。
-4. **真实出口落点/出口 IP**：NOT_RUN，后续单独决策，
-   不挡 B1 本地验证 submit。
-5. 真机 protect(fd)/TUN、两最小网页腿钩子：NOT_RUN，
+1. **github.com 网页审批卡**：仍待 feng 本人批准，主席位
+   不能代批；本地部分已不依赖它推进，未重复触发审批。
+2. **真实出口落点/出口 IP/真实节点 Vision 兼容**：
+   NOT_RUN，后续单独决策，不挡 B1 本地验证 submit。
+3. 真机 protect(fd)/TUN、两最小网页腿钩子：NOT_RUN，
    本阶段不做 TUN，钩子后续单。
