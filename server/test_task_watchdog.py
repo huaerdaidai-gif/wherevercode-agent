@@ -461,9 +461,6 @@ class ReworkRound4(unittest.TestCase):
             acts=wd2.scan([queued(30)],T0+900)
             self.assertEqual([a.kind for a in acts],["queued_nudge"])
 
-if __name__ == "__main__":
-    unittest.main()
-
 class CandidateExclusion(unittest.TestCase):
     """5fb9a596: watchdog must not reassign to ineligible seats."""
     def _host(self, store):
@@ -508,3 +505,7 @@ class CandidateExclusion(unittest.TestCase):
         row = store._conn.execute(
             "SELECT assignee_id FROM tasks WHERE task_id='t1'").fetchone()
         self.assertEqual(row[0], "muse1")
+
+
+if __name__ == "__main__":
+    unittest.main()
