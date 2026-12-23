@@ -11,6 +11,7 @@
 
 import Foundation
 import Network
+import Security
 
 /// 探针开关与加载决策（纯逻辑，可单测）。
 public enum GatewayProbePolicy {
@@ -89,29 +90,244 @@ public struct GatewayConnectRequest: Equatable {
     }
 }
 
+
+/// 目的地最小 allowlist（返工阻断 1）：loopback 监听不构成调用者
+/// 认证，本机进程可扫描临时端口。探针只许精确 hostname+port：
+/// CONNECT httpbin.org:443 / ws.postman-echo.com:443，明文 HTTP
+/// 只许 httpbin.org:80；其余任意公网域名、IP 字面量、非允许
+/// 端口一律拒绝。DNS 解析后逐个校验，只从公网/VPN fake-ip 里选一个
+/// 钉死直连，私网条目永不连接（防 rebinding），不二次解析。
+public enum GatewayDestinationPolicy {
+    private static let allowedConnect: Set<String> = [
+        "httpbin.org:443", "ws.postman-echo.com:443",
+    ]
+    private static let allowedPlainHTTP: Set<String> = ["httpbin.org:80"]
+
+    public static func normalizeHost(_ host: String) -> String {
+        var normalized = host.trimmingCharacters(in: .whitespaces).lowercased()
+        if normalized.hasSuffix(".") { normalized.removeLast() }
+        return normalized
+    }
+
+    public static func isAllowed(host: String, port: UInt16,
+                                 plainHTTP: Bool) -> Bool {
+        let normalized = normalizeHost(host)
+        guard !normalized.isEmpty, !normalized.contains("@"),
+              !normalized.contains("/"), !normalized.contains(":")
+        else { return false }
+        let key = "\(normalized):\(port)"
+        return plainHTTP ? allowedPlainHTTP.contains(key)
+            : allowedConnect.contains(key)
+    }
+
+    /// 解析并校验；返回可直连的已校验 IP 与全部结果（日志证据）。
+    public static func resolveAddress(host: String)
+        -> (selected: String?, all: [String]) {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var result: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(normalizeHost(host), nil, &hints, &result) == 0,
+              let first = result else { return (nil, []) }
+        defer { freeaddrinfo(first) }
+        var addresses: [String] = []
+        var cursor: UnsafeMutablePointer<addrinfo>? = first
+        while let current = cursor {
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let rc = getnameinfo(
+                current.pointee.ai_addr, current.pointee.ai_addrlen,
+                &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
+            if rc == 0 {
+                let text = String(cString: buffer)
+                if !addresses.contains(text) { addresses.append(text) }
+            }
+            cursor = current.pointee.ai_next
+        }
+        return (validatedAddress(addresses), addresses)
+    }
+
+    public static func resolvePublicAddress(host: String) -> String? {
+        resolveAddress(host: host).selected
+    }
+
+    public static func validatedAddress(_ addresses: [String]) -> String? {
+        // 只从可用地址（公网或 VPN fake-ip）里选一个并钉死直连，
+        // 其余结果永不连接；整单拒绝会误杀 A/AAAA fake-ip 并存
+        // （366 真机），与安卓同口径。顺序：IPv4 fake-ip >
+        // IPv4 公网 > IPv6 fake-ip > IPv6 公网。
+        func rank(_ text: String) -> Int {
+            let v4 = !text.contains(":") ||
+                text.lowercased().hasPrefix("::ffff:")
+            switch (isVpnFakeIP(text), isPublicAddress(text), v4) {
+            case (true, _, true): return 0
+            case (_, true, true): return 1
+            case (true, _, false): return 2
+            case (_, true, false): return 3
+            default: return 4
+            }
+        }
+        return addresses.filter { rank($0) < 4 }.min { rank($0) < rank($1) }
+    }
+
+    /// VPN fake-ip 段：198.18.0.0/15、fc00::/18（sing-box）、
+    /// fdfe:dcba:9876::/48（mihomo 默认 fake-ip-range6），
+    /// 含 IPv4-mapped 形式。
+    public static func isVpnFakeIP(_ text: String) -> Bool {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, text, &v4) == 1 {
+            let b = withUnsafeBytes(of: v4.s_addr) { Array($0) }
+            return b.count == 4 && b[0] == 198 && (18...19).contains(b[1])
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, text, &v6) == 1 {
+            let b = withUnsafeBytes(of: v6) { Array($0) }
+            guard b.count == 16 else { return false }
+            if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF {
+                return b[12] == 198 && (18...19).contains(b[13])
+            }
+            if b[0] == 0xFC && b[1] & 0xC0 == 0 { return true }
+            return Array(b[0..<6]) == [0xFD, 0xFE, 0xDC, 0xBA, 0x98, 0x76]
+        }
+        return false
+    }
+
+    public static func isPublicAddress(_ text: String) -> Bool {
+        var v4 = in_addr()
+        if inet_pton(AF_INET, text, &v4) == 1 {
+            return isPublicIPv4(withUnsafeBytes(of: v4.s_addr) { Array($0) })
+        }
+        var v6 = in6_addr()
+        if inet_pton(AF_INET6, text, &v6) == 1 {
+            return isPublicIPv6(withUnsafeBytes(of: v6) { Array($0) })
+        }
+        return false
+    }
+
+    private static func isPublicIPv4(_ b: [UInt8]) -> Bool {
+        guard b.count == 4 else { return false }
+        let (a, c, d) = (b[0], b[1], b[2])
+        switch true {
+        case a == 0 || a == 10 || a == 127: return false
+        case a == 100 && (64...127).contains(c): return false
+        case a == 169 && c == 254: return false
+        case a == 172 && (16...31).contains(c): return false
+        case a == 192 && c == 0 && (d == 0 || d == 2): return false
+        case a == 192 && c == 88 && d == 99: return false
+        case a == 192 && c == 168: return false
+        case a == 198 && (18...19).contains(c): return false
+        case a == 198 && c == 51 && d == 100: return false
+        case a == 203 && c == 0 && d == 113: return false
+        case a >= 224: return false
+        default: return true
+        }
+    }
+
+    private static func isPublicIPv6(_ b: [UInt8]) -> Bool {
+        guard b.count == 16 else { return false }
+        if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xFF && b[11] == 0xFF {
+            return isPublicIPv4(Array(b[12..<16]))
+        }
+        switch true {
+        case b.allSatisfy { $0 == 0 }: return false
+        case b[0..<15].allSatisfy({ $0 == 0 }) && b[15] == 1: return false
+        case b[0] == 0x64 && b[1] == 0xFF && b[2] == 0x9B: return false
+        case b[0] == 0x01 && b[1] == 0x00 && b[2..<8].allSatisfy({ $0 == 0 }):
+            return false
+        case b[0] == 0x20 && b[1] == 0x01 && b[2] == 0x0D && b[3] == 0xB8:
+            return false
+        case b[0] & 0xFE == 0xFC: return false
+        case b[0] == 0xFE && b[1] & 0xC0 == 0x80: return false
+        case b[0] == 0xFF: return false
+        default: return true
+        }
+    }
+}
+
+/// loopback 调用方凭证（返工阻断：调用方认证）：每次启动生成
+/// 32 字节不可猜测随机密码，只在进程内存传递给本 App 的探针
+/// 客户端（ProxyConfiguration.applyCredential），不写日志/不落盘。
+/// 入口转发前验证 Proxy-Authorization，缺失/错误一律 407
+/// fail-closed，不连目标。本机其他进程扫到临时端口也用不了。
+public struct GatewayCallerCredential: Equatable, Sendable {
+    public let username: String
+    public let password: String
+
+    public init(username: String, password: String) {
+        self.username = username
+        self.password = password
+    }
+
+    public static func make() -> GatewayCallerCredential {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        precondition(status == errSecSuccess, "secure random unavailable")
+        let password = bytes.map { String(format: "%02x", $0) }.joined()
+        return GatewayCallerCredential(username: "gwprobe", password: password)
+    }
+
+    public var headerValue: String {
+        "Basic " + Data("\(username):\(password)".utf8).base64EncodedString()
+    }
+
+    /// 只认恰好一条 Proxy-Authorization: Basic <base64(user:pass)>，
+    /// 常量时间比较；缺失/重复/格式错/凭证错全部拒绝。
+    public func isAuthorized(headerText: String) -> Bool {
+        let values = headerText.components(separatedBy: "\r\n").dropFirst()
+            .filter { $0.lowercased().hasPrefix("proxy-authorization:") }
+            .map { String($0.dropFirst("proxy-authorization:".count))
+                .trimmingCharacters(in: .whitespaces) }
+        guard values.count == 1 else { return false }
+        let parts = values[0].split(separator: " ", maxSplits: 1)
+        guard parts.count == 2, parts[0].lowercased() == "basic",
+              let decoded = Data(base64Encoded: String(parts[1])),
+              let text = String(data: decoded, encoding: .utf8)
+        else { return false }
+        let expected = Array("\(username):\(password)".utf8)
+        let actual = Array(text.utf8)
+        var diff = expected.count ^ actual.count
+        for i in 0..<max(expected.count, actual.count) {
+            let a = i < expected.count ? expected[i] : 0
+            let b = i < actual.count ? actual[i] : 0
+            diff |= Int(a ^ b)
+        }
+        return diff == 0
+    }
+}
+
 /// 给 URLSession / WKWebsiteDataStore 共用的代理配置。
 /// allowFailover=false 是 fail-closed 的系统侧一半。
+@available(macOS 14.0, iOS 17.0, *)
 public enum GatewayProbeConfiguration {
-    public static func proxyConfiguration(port: UInt16) -> ProxyConfiguration {
+    public static func proxyConfiguration(
+        port: UInt16, credential: GatewayCallerCredential
+    ) -> ProxyConfiguration {
         let endpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"),
             port: NWEndpoint.Port(rawValue: port)!)
         var proxy = ProxyConfiguration(httpCONNECTProxy: endpoint, tlsOptions: nil)
         proxy.allowFailover = false
+        proxy.applyCredential(username: credential.username,
+                              password: credential.password)
         return proxy
     }
 
     /// URLSession 同步配置：与 WebView 用同一个 loopback 端口。
-    public static func urlSessionConfiguration(port: UInt16) -> URLSessionConfiguration {
+    public static func urlSessionConfiguration(
+        port: UInt16, credential: GatewayCallerCredential
+    ) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.proxyConfigurations = [proxyConfiguration(port: port)]
+        configuration.proxyConfigurations = [
+            proxyConfiguration(port: port, credential: credential)]
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
         return configuration
     }
 
-    public static func urlSession(port: UInt16) -> URLSession {
-        URLSession(configuration: urlSessionConfiguration(port: port))
+    public static func urlSession(
+        port: UInt16, credential: GatewayCallerCredential
+    ) -> URLSession {
+        URLSession(configuration: urlSessionConfiguration(
+            port: port, credential: credential))
     }
 }
 
@@ -134,6 +350,8 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     private var snapshot = Snapshot()
     private var startContinuation: CheckedContinuation<UInt16, Error>?
     public private(set) var port: UInt16?
+    /// 本次启动的调用方凭证；stop 后清空，下次启动重新生成。
+    public private(set) var credential: GatewayCallerCredential?
 
     /// 事件回调（任意队列）：CONNECT 目标、字节数、失败原因。
     public var onEvent: (@Sendable (String) -> Void)?
@@ -148,6 +366,7 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     /// 启动并返回实际端口；失败抛错，调用方必须 fail-closed。
     public func start() async throws -> UInt16 {
         if let port { return port }
+        credential = GatewayCallerCredential.make()
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"), port: NWEndpoint.Port.any)
@@ -197,14 +416,16 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         let active = Array(connections.values)
         connections.removeAll()
         port = nil
+        credential = nil
         lock.unlock()
         active.forEach { $0.cancel() }
         emit("loopback 代理已停止")
     }
 
     private func accept(_ connection: NWConnection) {
+        guard let credential else { connection.cancel(); return }
         let handler = GatewayProxyConnection(
-            client: connection, queue: queue,
+            client: connection, queue: queue, credential: credential,
             onEvent: { [weak self] event in self?.record(event) },
             onFinish: { [weak self] finished in
                 guard let self else { return }
@@ -268,6 +489,7 @@ enum GatewayProxyEvent {
 final class GatewayProxyConnection: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
+    private let credential: GatewayCallerCredential
     private let onEvent: (GatewayProxyEvent) -> Void
     private let onFinish: (GatewayProxyConnection) -> Void
     private var target: NWConnection?
@@ -276,10 +498,12 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private let lock = NSLock()
 
     init(client: NWConnection, queue: DispatchQueue,
+         credential: GatewayCallerCredential,
          onEvent: @escaping (GatewayProxyEvent) -> Void,
          onFinish: @escaping (GatewayProxyConnection) -> Void) {
         self.client = client
         self.queue = queue
+        self.credential = credential
         self.onEvent = onEvent
         self.onFinish = onFinish
     }
@@ -303,9 +527,11 @@ final class GatewayProxyConnection: @unchecked Sendable {
         onFinish(self)
     }
 
-    private func fail(_ status: String, reason: String) {
+    private func fail(_ status: String, reason: String,
+                      extraHeaders: String = "") {
         onEvent(.message("代理拒绝/失败 \(status)：\(reason)"))
-        let response = "HTTP/1.1 \(status)\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        let response = "HTTP/1.1 \(status)\r\n\(extraHeaders)"
+            + "Content-Length: 0\r\nConnection: close\r\n\r\n"
         client.send(content: Data(response.utf8),
                     completion: .contentProcessed { [weak self] _ in
                         self?.cancel()
@@ -338,7 +564,22 @@ final class GatewayProxyConnection: @unchecked Sendable {
     }
 
     private func handle(headerText: String, leftover: Data) {
+        // 调用方认证在任何转发/解析目标之前：缺失/错误凭证
+        // 407 fail-closed，不连目标、不计数、凭证不进日志。
+        guard credential.isAuthorized(headerText: headerText) else {
+            fail("407 Proxy Authentication Required",
+                 reason: "调用方凭证缺失或错误，拒绝转发（fail-closed）",
+                 extraHeaders: "Proxy-Authenticate: Basic realm=\"gateway-probe\"\r\n")
+            return
+        }
         if let connect = GatewayConnectRequest.parse(headerText: headerText) {
+            guard GatewayDestinationPolicy.isAllowed(
+                host: connect.host, port: connect.port, plainHTTP: false)
+            else {
+                fail("403 Forbidden",
+                     reason: "目的地不在探针 allowlist：\(connect.host):\(connect.port)")
+                return
+            }
             onEvent(.connect(target: "\(connect.host):\(connect.port)"))
             openTarget(host: connect.host, port: connect.port) { [weak self] target in
                 guard let self else { return }
@@ -364,10 +605,17 @@ final class GatewayProxyConnection: @unchecked Sendable {
               let rewritten = Self.rewriteAbsoluteHTTP(headerText: headerText)
         else {
             fail("405 Method Not Allowed",
-                 reason: "只支持 CONNECT 与绝对 URI HTTP：\(headerText.prefix(80))")
+                 reason: "只支持 CONNECT 与绝对 URI HTTP")
             return
         }
         _ = firstLine
+        guard GatewayDestinationPolicy.isAllowed(
+            host: rewritten.host, port: rewritten.port, plainHTTP: true)
+        else {
+            fail("403 Forbidden",
+                 reason: "目的地不在探针 allowlist：\(rewritten.host):\(rewritten.port)")
+            return
+        }
         onEvent(.http(target: "\(rewritten.host):\(rewritten.port) \(rewritten.path)"))
         openTarget(host: rewritten.host, port: rewritten.port) { [weak self] target in
             guard let self else { return }
@@ -393,8 +641,13 @@ final class GatewayProxyConnection: @unchecked Sendable {
         let parts = first.split(separator: " ")
         guard parts.count == 3, parts[2].hasPrefix("HTTP/"),
               let url = URL(string: String(parts[1])),
-              url.scheme == "http", let host = url.host else { return nil }
-        let port = UInt16(url.port ?? 80)
+              url.scheme == "http", url.user == nil, url.password == nil,
+              let host = url.host else { return nil }
+        // 非 failable 转换会对超范围端口 trap（返工阻断 4）：
+        // 显式验证 1...65535 并用 UInt16(exactly:) 拒绝非法端口。
+        let rawPort = url.port ?? 80
+        guard (1...65535).contains(rawPort),
+              let port = UInt16(exactly: rawPort) else { return nil }
         var path = url.path.isEmpty ? "/" : url.path
         if let query = url.query { path += "?\(query)" }
         var out = ["\(parts[0]) \(path) \(parts[2])"]
@@ -414,7 +667,30 @@ final class GatewayProxyConnection: @unchecked Sendable {
             fail("502 Bad Gateway", reason: "端口非法 \(port)")
             return
         }
-        let target = NWConnection(host: NWEndpoint.Host(host), port: nwPort, using: .tcp)
+        // DNS 解析后校验私网并只连已校验 IP（防 rebinding/TOCTOU）。
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let resolution = GatewayDestinationPolicy.resolveAddress(host: host)
+            self?.queue.async { [weak self] in
+                guard let self else { return }
+                guard let address = resolution.selected else {
+                    self.fail("403 Forbidden",
+                              reason: "目的地无可用公网/fake-ip 地址：\(host) 解析=[\(resolution.all.joined(separator: ","))]")
+                    return
+                }
+                // 成功也打印全部解析结果+选用地址，与安卓同口径，
+                // fake-ip 路径真机日志可直接对账。
+                self.onEvent(.message(
+                    "目的地解析 \(host)=[\(resolution.all.joined(separator: ","))] 选用 \(address)"))
+                self.connectTarget(address: address, host: host,
+                                   port: port, nwPort: nwPort, ready: ready)
+            }
+        }
+    }
+
+    private func connectTarget(address: String, host: String, port: UInt16,
+                               nwPort: NWEndpoint.Port,
+                               ready: @escaping (NWConnection) -> Void) {
+        let target = NWConnection(host: NWEndpoint.Host(address), port: nwPort, using: .tcp)
         self.target = target
         var settled = false
         target.stateUpdateHandler = { [weak self] state in

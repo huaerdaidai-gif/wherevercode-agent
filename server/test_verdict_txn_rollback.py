@@ -203,37 +203,32 @@ class TestVerdictEdgeBranchRollback(ServerMixin, unittest.TestCase):
         store._event = exploding
         return original
 
-    def test_verdict_ignored_failure_rolls_back(self):
+    def test_verdict_on_non_reviewing_parent_refused(self):
+        # Verdict-landing fix (2026-12-23): a verdict whose parent
+        # left REVIEWING is refused explicitly with an audit event;
+        # it no longer records DONE on the child while the parent
+        # verdict silently stays stale (old verdict_ignored path).
+        from platform import PlatformError
         tid, review_id, gen, nonce = self.reviewing_pair()
-        # Parent leaves REVIEWING before the verdict lands.
         self.store._update(tid, state="cancelled")
         self.store._conn.commit()
-        original = self.explode_on("verdict_ignored")
-        try:
-            with self.assertRaises(RuntimeError):
-                self.store.submit_verdict(
-                    review_id, self.rev_id, "rev", "approve", "late",
-                    attempt_id="e1rv", execution_generation=gen,
-                    execution_nonce=nonce)
-        finally:
-            self.store._event = original
+        with self.assertRaises(PlatformError) as ctx:
+            self.store.submit_verdict(
+                review_id, self.rev_id, "rev", "approve", "late",
+                attempt_id="e1rv", execution_generation=gen,
+                execution_nonce=nonce)
+        self.assertEqual(ctx.exception.code, "parent_not_reviewing")
         review = self.independent(
             "SELECT state, verdict FROM tasks WHERE task_id=?",
             (review_id,))
         self.assertEqual(review, [{"state": "claimed", "verdict": None}])
+        work = self.independent(
+            "SELECT state, verdict FROM tasks WHERE task_id=?", (tid,))
+        self.assertEqual(work, [{"state": "cancelled", "verdict": None}])
         events = self.independent(
-            "SELECT kind FROM task_events WHERE task_id IN (?,?)"
-            " AND kind IN ('verdict','verdict_ignored')",
-            (tid, review_id))
-        self.assertEqual(events, [])
-        result = self.store.submit_verdict(
-            review_id, self.rev_id, "rev", "approve", "late",
-            attempt_id="e1rv", execution_generation=gen,
-            execution_nonce=nonce)
-        self.assertTrue(result["ok"])
-        review = self.independent(
-            "SELECT state FROM tasks WHERE task_id=?", (review_id,))
-        self.assertEqual(review[0]["state"], "done")
+            "SELECT kind FROM task_events WHERE task_id=?"
+            " AND kind='verdict_refused'", (review_id,))
+        self.assertEqual(len(events), 1)
 
     def test_rounds_exceeded_failure_rolls_back(self):
         tid, review_id, gen, nonce = self.reviewing_pair()

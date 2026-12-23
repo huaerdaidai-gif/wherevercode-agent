@@ -1,0 +1,531 @@
+"""Task watchdog: timeout nudge / reassign / escalate for queued & claimed tasks.
+
+Standalone, wiring-minimal module (单A). It does not modify the verdict /
+kind / review state machine (单B) or workflows (单C). The host injects:
+
+- ``notifier(action)``  -- send a structured channel message. ``action.mentions``
+  carries the seat ids to @ (existing hook mechanism wakes them; this module
+  never polls with a model).
+- ``reassigner(task_id, expected_version, new_seat) -> bool`` -- atomic CAS
+  reassignment in the host store. Returning False means a concurrent claim /
+  reassign won the race; the watchdog then audits the conflict and does not
+  announce a reassign that did not happen.
+- ``idle_seats() -> list[str]`` -- currently idle seat ids (may be empty).
+- ``store`` -- dedup + audit persistence (MemoryStore / SqliteStore below).
+- ``clock() -> float`` -- injectable epoch seconds for tests.
+
+All actions are audited and carry an idempotency key. Repeated scans inside
+the nudge interval do not re-notify the same task for the same reason.
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+import time
+from dataclasses import dataclass, field, asdict
+from typing import Callable, Iterable, Optional, Protocol
+
+QUEUED_NUDGE_AFTER = 5 * 60
+QUEUED_REASSIGN_AFTER = 15 * 60
+CLAIMED_NUDGE_AFTER = 15 * 60
+DEFAULT_NUDGE_INTERVAL = 5 * 60
+CHAIR_SEAT = "muse"
+
+
+class ReassignRejected(Exception):
+    """Candidate is ineligible (e.g. not a channel member): not a CAS
+    conflict. The watchdog excludes this candidate and tries the next
+    idle seat instead of retrying the same head candidate forever."""
+
+
+@dataclass(frozen=True)
+class TaskSnapshot:
+    task_id: str
+    title: str
+    state: str  # queued | claimed | reviewing | ...
+    assignee: Optional[str] = None
+    claimed_by: Optional[str] = None
+    version: int = 0
+    round: int = 1                         # task round; reassign-once scope
+    queued_at: Optional[float] = None      # when it entered queued
+    last_progress_at: Optional[float] = None  # last report_progress / claim
+    channel_id: Optional[str] = None
+
+
+@dataclass
+class WatchdogAction:
+    kind: str  # queued_nudge | queued_reassign | queued_escalate | claimed_nudge | changes_requested_notice
+    task_id: str
+    mentions: list
+    text: str
+    idempotency_key: str
+    old_seat: Optional[str] = None
+    new_seat: Optional[str] = None
+    reason: str = ""
+    at: float = 0.0
+    delivered: bool = False
+    conflict: bool = False
+
+
+class Store(Protocol):
+    def claim_notice(self, key: str, now: float, interval: float) -> bool:
+        """Atomically record a notice; True iff caller may send it now."""
+    def claim_once(self, key: str, now: float) -> bool:
+        """Atomically claim a permanent once-key; True iff first caller."""
+    def release_once(self, key: str) -> None:
+        """Release a once-key (CAS lost; a later scan may retry)."""
+    def put_pending(self, key: str, payload: dict, state: str) -> None:
+        """Persist a notice outbox row: state intent|ready."""
+    def set_pending_state(self, key: str, state: str) -> None: ...
+    def drop_pending(self, key: str) -> None: ...
+    def list_pending(self) -> list: ...
+    def once_claimed(self, key) -> bool: ...
+    def claim_once_with_pending(self, once_key, now, key, payload, state) -> bool: ...
+    def drop_pending_and_release(self, key, once_key) -> None: ...
+    def replace_pending(self, old_key, key, payload, state) -> None:
+        """Atomically swap one outbox row for another (same txn/lock)."""
+    def audit(self, event: dict) -> None: ...
+
+
+class MemoryStore:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._notices: dict[str, float] = {}
+        self._once: set[str] = set()
+        self._pending: dict[str, dict] = {}
+        self.events: list[dict] = []
+
+    def claim_notice(self, key, now, interval):
+        with self._lock:
+            last = self._notices.get(key)
+            if last is not None and now - last < interval:
+                return False
+            self._notices[key] = now
+            return True
+
+    def claim_once(self, key, now):
+        with self._lock:
+            if key in self._once:
+                return False
+            self._once.add(key)
+            return True
+
+    def release_once(self, key):
+        with self._lock:
+            self._once.discard(key)
+
+    def put_pending(self, key, payload, state):
+        with self._lock:
+            self._pending[key] = {"key": key, "payload": dict(payload),
+                                  "state": state}
+
+    def set_pending_state(self, key, state):
+        with self._lock:
+            if key in self._pending:
+                self._pending[key]["state"] = state
+
+    def drop_pending(self, key):
+        with self._lock:
+            self._pending.pop(key, None)
+
+    def list_pending(self):
+        with self._lock:
+            return [dict(v) for v in self._pending.values()]
+
+    def once_claimed(self, key) -> bool: ...
+    def once_claimed(self,key):
+        with self._lock: return key in self._once
+    def claim_once_with_pending(self, once_key, now, key, payload, state):
+        with self._lock:
+            if once_key in self._once: return False
+            self._once.add(once_key)
+            self._pending[key]={"key":key,"payload":dict(payload),"state":state}
+            return True
+    def drop_pending_and_release(self, key, once_key):
+        with self._lock:
+            self._pending.pop(key,None); self._once.discard(once_key)
+    def replace_pending(self, old_key, key, payload, state):
+        with self._lock:
+            if old_key != key:
+                self._pending.pop(old_key, None)
+            self._pending[key] = {"key": key, "payload": dict(payload),
+                                  "state": state}
+    def audit(self, event):
+        with self._lock:
+            self.events.append(dict(event))
+
+
+class SqliteStore:
+    """Persistent dedup + audit. claim_notice is a single conditional upsert,
+    so concurrent scanners cannot both win the same notice slot."""
+
+    def __init__(self, path: str):
+        self._lock = threading.Lock()
+        self._db = sqlite3.connect(path, check_same_thread=False)
+        with self._lock, self._db:
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS watchdog_notices "
+                "(key TEXT PRIMARY KEY, sent_at REAL NOT NULL)")
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS watchdog_audit "
+                "(id INTEGER PRIMARY KEY AUTOINCREMENT, at REAL, event TEXT)")
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS watchdog_once "
+                "(key TEXT PRIMARY KEY, claimed_at REAL NOT NULL)")
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS watchdog_pending "
+                "(key TEXT PRIMARY KEY, payload TEXT NOT NULL, "
+                "state TEXT NOT NULL)")
+
+    def claim_notice(self, key, now, interval):
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT INTO watchdog_notices(key, sent_at) VALUES(?,?) "
+                "ON CONFLICT(key) DO UPDATE SET sent_at=excluded.sent_at "
+                "WHERE watchdog_notices.sent_at <= ?",
+                (key, now, now - interval))
+            return cur.rowcount == 1
+
+    def claim_once(self, key, now):
+        with self._lock, self._db:
+            cur = self._db.execute(
+                "INSERT OR IGNORE INTO watchdog_once(key, claimed_at) "
+                "VALUES(?,?)", (key, now))
+            return cur.rowcount == 1
+
+    def release_once(self, key):
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM watchdog_once WHERE key=?", (key,))
+
+    def put_pending(self, key, payload, state):
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO watchdog_pending(key, payload, state) "
+                "VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET "
+                "payload=excluded.payload, state=excluded.state",
+                (key, json.dumps(payload, ensure_ascii=False), state))
+
+    def set_pending_state(self, key, state):
+        with self._lock, self._db:
+            self._db.execute(
+                "UPDATE watchdog_pending SET state=? WHERE key=?",
+                (state, key))
+
+    def drop_pending(self, key):
+        with self._lock, self._db:
+            self._db.execute(
+                "DELETE FROM watchdog_pending WHERE key=?", (key,))
+
+    def list_pending(self):
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT key, payload, state FROM watchdog_pending").fetchall()
+            return [{"key": k, "payload": json.loads(pl), "state": st}
+                    for k, pl, st in rows]
+
+    def once_claimed(self, key) -> bool: ...
+    def once_claimed(self,key):
+        with self._lock: return self._db.execute('SELECT 1 FROM watchdog_once WHERE key=?',(key,)).fetchone() is not None
+    def claim_once_with_pending(self, once_key, now, key, payload, state):
+        with self._lock, self._db:
+            cur=self._db.execute("INSERT OR IGNORE INTO watchdog_once(key,claimed_at) VALUES(?,?)",(once_key,now))
+            if cur.rowcount!=1: return False
+            self._db.execute("INSERT INTO watchdog_pending(key,payload,state) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,state=excluded.state",(key,json.dumps(payload,ensure_ascii=False),state))
+            return True
+    def drop_pending_and_release(self, key, once_key):
+        with self._lock, self._db:
+            self._db.execute("DELETE FROM watchdog_pending WHERE key=?",(key,))
+            if once_key: self._db.execute("DELETE FROM watchdog_once WHERE key=?",(once_key,))
+    def replace_pending(self, old_key, key, payload, state):
+        # One transaction: the old intent is never deleted without its
+        # replacement already durable, so a crash mid candidate-switch
+        # (or switching to the escalate intent) cannot strand the
+        # once-key with no pending row to recover from.
+        with self._lock, self._db:
+            if old_key != key:
+                self._db.execute(
+                    "DELETE FROM watchdog_pending WHERE key=?", (old_key,))
+            self._db.execute(
+                "INSERT INTO watchdog_pending(key,payload,state) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,"
+                "state=excluded.state",
+                (key, json.dumps(payload, ensure_ascii=False), state))
+    def audit(self, event):
+        with self._lock, self._db:
+            self._db.execute(
+                "INSERT INTO watchdog_audit(at, event) VALUES(?,?)",
+                (event.get("at"), json.dumps(event, ensure_ascii=False)))
+
+
+class TaskWatchdog:
+    def __init__(self, *, notifier: Callable[[WatchdogAction], None],
+                 reassigner: Optional[Callable[[str, int, str], bool]] = None,
+                 idle_seats: Optional[Callable[[], list]] = None,
+                 store: Optional[Store] = None,
+                 clock: Callable[[], float] = time.time,
+                 chair_seat: str = CHAIR_SEAT,
+                 nudge_interval: float = DEFAULT_NUDGE_INTERVAL):
+        self.notifier = notifier
+        self.reassigner = reassigner
+        self.idle_seats = idle_seats or (lambda: [])
+        self.store = store or MemoryStore()
+        self.clock = clock
+        self.chair_seat = chair_seat
+        self.nudge_interval = nudge_interval
+
+    # -- internals ---------------------------------------------------------
+    def _emit(self, action: WatchdogAction, *, dedup: bool = True) -> Optional[WatchdogAction]:
+        if dedup and not self.store.claim_notice(
+                action.idempotency_key, action.at, self.nudge_interval):
+            self.store.audit({**asdict(action), "result": "deduped"})
+            return None
+        try:
+            self.notifier(action)
+            action.delivered = True
+        except Exception as exc:  # audit, never crash the scan loop
+            self.store.audit({**asdict(action), "result": "notify_failed",
+                              "error": repr(exc)})
+            return action
+        self.store.audit({**asdict(action), "result": "sent"})
+        return action
+
+    def _idle_candidates(self, task: TaskSnapshot) -> list:
+        # Host may filter by the task's channel membership; older
+        # zero-arg callables stay supported.
+        try:
+            seats = self.idle_seats(task)
+        except TypeError:
+            seats = self.idle_seats()
+        out = []
+        for seat in seats or []:
+            if seat and seat != task.assignee and seat != self.chair_seat \
+                    and seat not in out:
+                out.append(seat)
+        return out
+
+    def _flush_pending(self, tasks, now) -> list:
+        """Reliable notice outbox: a reassign/escalate notice persisted
+        before/with the CAS is (re)sent on a later scan if the process
+        died or the channel post failed. 'intent' rows (persisted
+        before CAS) only send once the live snapshot proves the new
+        seat actually holds the task; otherwise they are dropped, so
+        a crash before CAS never announces a reassign that did not
+        happen, and a crash after CAS never loses the notice."""
+        by_id = {t.task_id: t for t in tasks}
+        recovered = []
+        for row in self.store.list_pending():
+            payload, key, state = row["payload"], row["key"], row["state"]
+            snap = by_id.get(payload.get("task_id"))
+            if snap is None:
+                self.store.drop_pending_and_release(key,payload.get("_once_key"))
+                self.store.audit({**payload,"result":"pending_orphan_dropped"})
+                continue
+            if state == "intent":
+                proven = snap is not None and payload.get("new_seat") in (
+                    snap.assignee, snap.claimed_by)
+                if not proven:
+                    if snap is not None:
+                        self.store.drop_pending_and_release(key,payload.get("_once_key"))
+                        self.store.audit({**payload,
+                                          "result": "pending_intent_dropped"})
+                    continue
+                self.store.set_pending_state(key, "ready")
+            clean={k:v for k,v in payload.items() if not k.startswith("_")}
+            action = WatchdogAction(**{**clean, "delivered": False,
+                                       "conflict": False})
+            try:
+                self.notifier(action)
+            except Exception as exc:
+                self.store.audit({**asdict(action),
+                                  "result": "pending_notify_failed",
+                                  "error": repr(exc)})
+                continue
+            action.delivered = True
+            self.store.drop_pending(key)
+            self.store.audit({**asdict(action), "result": "pending_sent"})
+            recovered.append(action)
+        return recovered
+
+    def _emit_reliable(self, action: WatchdogAction) -> WatchdogAction:
+        """Send a notice already persisted as ready in the outbox;
+        on failure it stays pending for the next scan to retry."""
+        try:
+            self.notifier(action)
+            action.delivered = True
+        except Exception as exc:
+            self.store.audit({**asdict(action), "result": "notify_failed",
+                              "error": repr(exc)})
+            return action
+        self.store.drop_pending(action.idempotency_key)
+        self.store.audit({**asdict(action), "result": "sent"})
+        return action
+
+    # -- main scan ---------------------------------------------------------
+    def scan(self, tasks: Iterable[TaskSnapshot],
+             now: Optional[float] = None) -> list[WatchdogAction]:
+        now = self.clock() if now is None else now
+        tasks = list(tasks)
+        actions: list[WatchdogAction] = self._flush_pending(tasks, now)
+        for task in tasks:
+            action = self._scan_one(task, now)
+            if action is not None:
+                actions.append(action)
+        return actions
+
+    def _scan_one(self, task: TaskSnapshot, now: float) -> Optional[WatchdogAction]:
+        if task.state == "queued" and task.queued_at is not None:
+            waited = now - task.queued_at
+            if waited >= QUEUED_REASSIGN_AFTER:
+                return self._reassign_or_escalate(task, now, waited)
+            if waited >= QUEUED_NUDGE_AFTER and task.assignee:
+                return self._emit(WatchdogAction(
+                    kind="queued_nudge", task_id=task.task_id,
+                    mentions=[task.assignee],
+                    text=(f"@{task.assignee} 催领：任务 {task.task_id}「{task.title}」"
+                          f"已 queued {int(waited // 60)} 分钟未领取，请立刻 claim "
+                          f"并 report_progress；有阻塞立刻上报主席位，不许静默。"),
+                    idempotency_key=f"watchdog:queued_nudge:{task.task_id}:v{task.version}",
+                    old_seat=task.assignee, reason="queued_over_5m", at=now))
+        elif task.state == "claimed" and task.last_progress_at is not None:
+            silent = now - task.last_progress_at
+            holder = task.claimed_by or task.assignee
+            if silent >= CLAIMED_NUDGE_AFTER and holder:
+                return self._emit(WatchdogAction(
+                    kind="claimed_nudge", task_id=task.task_id,
+                    mentions=[holder],
+                    text=(f"@{holder} 催阻塞上报：任务 {task.task_id}「{task.title}」"
+                          f"claimed 后已 {int(silent // 60)} 分钟无 progress，"
+                          f"请立刻 report_progress 报进展或阻塞原因，不许静默停滞。"),
+                    idempotency_key=f"watchdog:claimed_nudge:{task.task_id}:v{task.version}",
+                    old_seat=holder, reason="claimed_no_progress_15m", at=now))
+        return None
+
+    def _reassign_or_escalate(self, task, now, waited):
+        # Cross-scan idempotency (review blocker): at most one reassign /
+        # escalate per task per round, ever. The once-key is claimed in
+        # the persistent store before acting, so later scans (even after
+        # a restart, even though reassign bumped the version) cannot
+        # churn the seat again; they fall back to nudging the assignee.
+        once_key = f"watchdog:reassign_once:{task.task_id}:r{task.round}"
+        if self.store.once_claimed(once_key):
+            self.store.audit({
+                "kind": "queued_reassign", "task_id": task.task_id,
+                "at": now, "result": "reassign_once_deduped",
+                "idempotency_key": once_key})
+            if task.assignee:
+                return self._emit(WatchdogAction(
+                    kind="queued_nudge", task_id=task.task_id,
+                    mentions=[task.assignee],
+                    text=(f"@{task.assignee} 催领：任务 {task.task_id}「{task.title}」"
+                          f"已 queued {int(waited // 60)} 分钟未领取（本轮已改派/升级过，"
+                          f"不再重复改派），请立刻 claim 并 report_progress；"
+                          f"有阻塞立刻上报主席位，不许静默。"),
+                    idempotency_key=f"watchdog:queued_nudge:{task.task_id}:v{task.version}",
+                    old_seat=task.assignee, reason="queued_over_15m_after_reassign",
+                    at=now))
+            return None
+        candidates = self._idle_candidates(task)
+        if candidates and self.reassigner is not None:
+            rejected = []; claimed=False; pending_key=None
+            for replacement in candidates:
+                action = WatchdogAction(
+                    kind="queued_reassign", task_id=task.task_id,
+                    mentions=[replacement, self.chair_seat],
+                    text=(f"@{replacement} @{self.chair_seat} 超时改派：任务 {task.task_id}"
+                          f"「{task.title}」queued {int(waited // 60)} 分钟未领，"
+                          f"由 {task.assignee} 改派 {replacement}（原因 queued_over_15m），"
+                          f"请新席位立刻 claim 并 report_progress。"),
+                    idempotency_key=f"watchdog:reassign:{task.task_id}:v{task.version}",
+                    old_seat=task.assignee, new_seat=replacement,
+                    reason="queued_over_15m", at=now)
+                # Outbox intent BEFORE the CAS, ready AFTER it: crash
+                # either side is recoverable (see _flush_pending).
+                payload={**asdict(action),"_once_key":once_key}
+                if not claimed:
+                    if not self.store.claim_once_with_pending(once_key,now,action.idempotency_key,payload,"intent"):
+                        return None
+                    claimed=True
+                else:
+                    # Atomic swap: previous (rejected) intent stays
+                    # durable until this candidate's intent replaces it.
+                    self.store.replace_pending(pending_key,
+                        action.idempotency_key,payload,"intent")
+                pending_key=action.idempotency_key
+                try:
+                    # Fencing: host CAS on expected_version.
+                    won = bool(self.reassigner(
+                        task.task_id, task.version, replacement))
+                except ReassignRejected as exc:
+                    # Ineligible candidate (e.g. non-member): exclude
+                    # and try the next idle seat, never retry the head.
+                    rejected.append(replacement)
+                    # Keep this intent durable: it is only replaced
+                    # atomically by the next candidate / escalate
+                    # intent. A crash before that replacement leaves
+                    # an unproven intent that _flush_pending drops
+                    # while releasing the once-key, so a restart
+                    # retries instead of stranding the round.
+                    self.store.audit({**asdict(action),
+                                      "result": "candidate_rejected",
+                                      "error": repr(exc)})
+                    continue
+                if not won:
+                    # CAS lost: release once-key + intent, retry later.
+                    self.store.drop_pending_and_release(action.idempotency_key,once_key)
+                    action.mentions, action.text = [], ""
+                    action.conflict = True
+                    self.store.audit({**asdict(action),
+                                      "result": "cas_conflict"})
+                    return action
+                self.store.set_pending_state(action.idempotency_key, "ready")
+                return self._emit_reliable(action)
+            # Every candidate ineligible: fall through to escalate
+            # (once-key stays consumed; no unbounded retry loop).
+            self.store.audit({"kind": "queued_reassign",
+                              "task_id": task.task_id, "at": now,
+                              "result": "all_candidates_rejected",
+                              "rejected": rejected})
+        # No idle seat (or no CAS port): escalate to chair, mention old seat too.
+        mentions = [self.chair_seat] + ([task.assignee] if task.assignee else [])
+        action = WatchdogAction(
+            kind="queued_escalate", task_id=task.task_id, mentions=mentions,
+            text=(f"@{self.chair_seat} 超时升级：任务 {task.task_id}「{task.title}」"
+                  f"queued {int(waited // 60)} 分钟未领（原指派 {task.assignee}），"
+                  f"无空闲合法席位可改派，请主席位接管或改派并明示。"),
+            idempotency_key=f"watchdog:escalate:{task.task_id}:v{task.version}",
+            old_seat=task.assignee, new_seat=self.chair_seat,
+            reason="queued_over_15m_no_idle", at=now)
+        payload={**asdict(action),"_once_key":once_key}
+        if 'claimed' in locals() and claimed:
+            # All candidates rejected: atomically turn the last
+            # candidate intent into the escalate intent.
+            self.store.replace_pending(pending_key,
+                action.idempotency_key,payload,"ready")
+        elif not self.store.claim_once_with_pending(once_key,now,action.idempotency_key,payload,"ready"):
+            return None
+        return self._emit_reliable(action)
+
+    # -- 单B interface ------------------------------------------------------
+    def on_changes_requested(self, task: TaskSnapshot,
+                             verdict_id: Optional[str] = None,
+                             now: Optional[float] = None) -> Optional[WatchdogAction]:
+        """Call after 单B records a changes_requested verdict. Immediately
+        @s the original seat; deduped per task+version/verdict."""
+        now = self.clock() if now is None else now
+        seat = task.assignee or task.claimed_by
+        if not seat:
+            self.store.audit({"kind": "changes_requested_notice",
+                              "task_id": task.task_id, "at": now,
+                              "result": "no_seat"})
+            return None
+        suffix = verdict_id or f"v{task.version}"
+        return self._emit(WatchdogAction(
+            kind="changes_requested_notice", task_id=task.task_id,
+            mentions=[seat],
+            text=(f"@{seat} 打回通知：任务 {task.task_id}「{task.title}」"
+                  f"changes_requested，请立刻 start_rework 返工并 report_progress；"
+                  f"有阻塞立刻上报主席位。"),
+            idempotency_key=f"watchdog:changes_requested:{task.task_id}:{suffix}",
+            old_seat=seat, reason="changes_requested", at=now))

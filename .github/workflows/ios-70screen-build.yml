@@ -16,13 +16,16 @@ jobs:
           xcodebuild -version
           mkdir -p ci-logs
 
-      - name: Version gate (must be 1.5 / 6)
+      - name: Version gate (read actual project version)
+        id: ver
         run: |
           P=ios/WhereverCodeAgent.xcodeproj/project.pbxproj
-          MV=$(grep -oE 'MARKETING_VERSION = [^;]+' $P | sort -u)
-          BV=$(grep -oE 'CURRENT_PROJECT_VERSION = [^;]+' $P | sort -u)
-          echo "$MV / $BV"
-          [ "$MV" = "MARKETING_VERSION = 1.5" ] && [ "$BV" = "CURRENT_PROJECT_VERSION = 6" ]
+          MV=$(grep -oE 'MARKETING_VERSION = [^;]+' $P | sort -u | sed 's/MARKETING_VERSION = //')
+          BV=$(grep -oE 'CURRENT_PROJECT_VERSION = [^;]+' $P | sort -u | sed 's/CURRENT_PROJECT_VERSION = //')
+          echo "project version: $MV / $BV"
+          [ -n "$MV" ] && [ -n "$BV" ] && [ "$(echo "$MV" | wc -l)" = 1 ] && [ "$(echo "$BV" | wc -l)" = 1 ]
+          echo "mv=$MV" >> "$GITHUB_OUTPUT"
+          echo "bv=$BV" >> "$GITHUB_OUTPUT"
 
       - name: Verify 70-Screen Contract & State Machine
         run: |
@@ -70,22 +73,22 @@ jobs:
           V=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' $APP/Info.plist)
           B=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' $APP/Info.plist)
           echo "App Info.plist: $V ($B)"
-          [ "$V" = "1.5" ] && [ "$B" = "6" ]
+          [ "$V" = "${{ steps.ver.outputs.mv }}" ] && [ "$B" = "${{ steps.ver.outputs.bv }}" ]
           mkdir -p Payload
           cp -R $APP Payload/
-          zip -qry wherevercode-agent-ios-1.5-6-unsigned.ipa Payload
-          SHA=$(shasum -a 256 wherevercode-agent-ios-1.5-6-unsigned.ipa | tee wherevercode-agent-ios-1.5-6-unsigned.ipa.sha256)
-          echo "commit=$GITHUB_SHA run=$GITHUB_RUN_ID" >> wherevercode-agent-ios-1.5-6-unsigned.ipa.sha256
+          zip -qry wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned.ipa Payload
+          SHA=$(shasum -a 256 wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned.ipa | tee wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned.ipa.sha256)
+          echo "commit=$GITHUB_SHA run=$GITHUB_RUN_ID" >> wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned.ipa.sha256
           echo "::notice::IPA_SHA256=$SHA (version=$V build=$B commit=$GITHUB_SHA run=$GITHUB_RUN_ID)"
           grep -E "Test Case '.*' (passed|failed)|Executed [0-9]+ tests|\*\* TEST SUCCEEDED \*\*" ci-logs/xcodebuild-test.log | tail -25 | while IFS= read -r l; do echo "::notice::$l"; done
 
       - name: Upload IPA
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: wherevercode-agent-ios-1.5-6-unsigned
+          name: wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned
           path: |
-            wherevercode-agent-ios-1.5-6-unsigned.ipa
-            wherevercode-agent-ios-1.5-6-unsigned.ipa.sha256
+            wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned.ipa
+            wherevercode-agent-ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-unsigned.ipa.sha256
           if-no-files-found: error
 
       - name: Surface errors as annotations
@@ -98,5 +101,5 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ios-1.5-6-ci-logs
+          name: ios-${{ steps.ver.outputs.mv }}-${{ steps.ver.outputs.bv }}-ci-logs
           path: ci-logs

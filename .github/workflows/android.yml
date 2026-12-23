@@ -21,6 +21,8 @@ on:
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "47 18 * * *" # emulator-capture nightly (UTC); other jobs skip schedule
 
 concurrency:
   group: android-${{ github.ref }}
@@ -32,7 +34,7 @@ permissions:
 jobs:
   changes:
     name: Detect Android Changes
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository }}
+    if: ${{ github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -90,8 +92,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.0"
-          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }} # B3: non-main read-only (fork PRs included), same as lint/package
       - name: Run JVM unit tests (compile + testDebugUnitTest)
+        env:
+          # B5: JaCoCo report + coverage only on main/tag; branch unit tests unchanged
+          COVERAGE: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && '1' || '0' }}
         run: |
           python3 - << 'PYEOF'
           import glob, os, re, subprocess, sys, time, xml.etree.ElementTree as ET
@@ -102,8 +107,8 @@ jobs:
           cmd = [
               "gradle", "-p", "android",
               ":app:testDebugUnitTest",
-              ":app:jacocoTestDebugUnitTestReport",
-              "-PenableCoverage=true",
+              *( [":app:jacocoTestDebugUnitTestReport"] if os.environ.get("COVERAGE") == "1" else [] ),
+              *(["-PenableCoverage=true"] if os.environ.get("COVERAGE") == "1" else []),
               "-PciCommitSha=0000000000000000000000000000000000000000",
               "-PciBuildTimeUtc=1970-01-01T00:00:00Z",
               "--build-cache", "--parallel", "--console=plain", "--stacktrace",
@@ -182,6 +187,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
       - name: Evaluate Android coverage gate
+        if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
         run: |
           set -euo pipefail
           python3 scripts/check_coverage.py \
@@ -235,7 +241,7 @@ jobs:
   gate:
     name: Android Gate (Compile & Unit Tests)
     needs: [changes, gate-run]
-    if: ${{ always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
+    if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -260,8 +266,8 @@ jobs:
           echo "Android Gate passed."
 
   package-apk:
-    name: Android Package APKs
-    needs: [gate]
+    name: Android Package APKs (build)
+    needs: [changes] # B1: build in parallel with gate; upload-apk waits for gate
     # 354 B1: never package/upload APKs from an unmerged
     # branch, workflow_dispatch included; main/tags only
     # (mirrors ios.yml package-ipa).
@@ -286,30 +292,49 @@ jobs:
           # Build variants sequentially: parallel debug+compat Kotlin compiles OOM in IR lowering.
           gradle -p android :app:assembleDebug --build-cache --no-parallel --max-workers=2 -Dkotlin.daemon.jvmargs=-Xmx4g --stacktrace
           gradle -p android :app:assembleCompat --build-cache --no-parallel --max-workers=2 -Dkotlin.daemon.jvmargs=-Xmx4g --stacktrace
-      - name: Upload debug APK
+      - name: Stash APKs for gated upload
         if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: internal-apks-${{ github.sha }}
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/compat/*.apk
+          if-no-files-found: warn
+          retention-days: 1
+
+  upload-apk:
+    name: Android Upload APKs (after gate)
+    needs: [gate, package-apk]
+    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: internal-apks-${{ github.sha }}
+          path: apks
+      - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wherevercode-agent-ci-apk-${{ github.sha }}
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: apks/debug/*.apk
           if-no-files-found: warn
           retention-days: 14
       - name: Upload compatibility APK
-        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wherevercode-agent-compat-apk-${{ github.sha }}
-          path: android/app/build/outputs/apk/compat/*.apk
+          path: apks/compat/*.apk
           if-no-files-found: warn
           retention-days: 14
 
   emulator-capture:
     name: Android Emulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
-    # 354 B1: never package/upload APKs from an unmerged
-    # branch, workflow_dispatch included; main/tags only
-    # (mirrors ios.yml package-ipa).
-    if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+    # B2: manual + nightly schedule only; no longer on main/tag push.
+    # Schedule runs on main, dispatch is maintainer-triggered.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

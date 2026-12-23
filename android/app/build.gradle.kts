@@ -271,6 +271,8 @@ dependencies {
     // user's browser for the SIWC authorization flow. No other new deps:
     // token storage reuses security-crypto, HTTP reuses HttpsURLConnection.
     implementation("androidx.browser:browser:1.8.0")
+    // 网关探针 WebView 代理：ProxyController（365 真机缺此依赖恒 ClassNotFound）。
+    implementation("androidx.webkit:webkit:1.9.0")
     // Brain Engine + core: coroutines for the engine's Flow-based
     // chat loop, Room for the task store (kapt, see below), security-crypto
     // for Keystore-backed EncryptedSharedPreferences (brain keys).

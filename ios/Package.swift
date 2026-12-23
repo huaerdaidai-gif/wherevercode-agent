@@ -1,4 +1,4 @@
-// swift-tools-version: 5.10
+// swift-tools-version: 5.9
 import PackageDescription
 
 // Seat heartbeat policy lives in Services/WebSeatEngine.swift
@@ -14,7 +14,7 @@ let package = Package(
     name: "WhereverCodeAgent",
     platforms: [
         .iOS(.v17),
-        .macOS(.v14)
+        .macOS(.v13)
     ],
     products: [
         .library(name: "WhereverCodeAgent", targets: ["WhereverCodeAgent"])
