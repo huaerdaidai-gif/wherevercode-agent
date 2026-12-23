@@ -4,11 +4,15 @@
 // 打开开关才启动 loopback 代理；启动失败明说并拒绝加载，
 // 绝不静默直连（fail-closed）。探针 WebView 在
 // ProxyController 设置成功之后才创建，不碰四腿席位的 WebView。
-// ProxyController 是进程级覆盖，离开本页/关开关即清除。
+// ProxyController 是进程级覆盖，故本页跑在独立进程
+// :gatewayprobe（Manifest 声明），只创建探针 WebView，
+// 设置/清除不影响主进程四腿；离开本页/关开关即清除。
 
 package wherevercode.agent.ui
 
+import android.webkit.HttpAuthHandler
 import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -52,6 +56,8 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
     val token = remember { GatewayProbeToken.make() }
     val log = remember { mutableStateListOf<String>() }
     var proxy by remember { mutableStateOf<GatewayLoopbackProxy?>(null) }
+    // 启动/关闭竞态代次：关闭先于启动完成时丢弃迟到结果。
+    var generation by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
     fun append(text: String) {
@@ -71,6 +77,7 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
     }
 
     fun stop() {
+        generation += 1
         showWebView = false
         GatewayWebViewProxy.clear()
         proxy?.stop()
@@ -86,16 +93,25 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             return
         }
         append("探针开关打开，随机串 gwprobe=$token，启动 loopback 代理…")
+        val myGeneration = ++generation
         scope.launch {
-            val started = GatewayLoopbackProxy { event ->
+            val started = GatewayLoopbackProxy(onEvent = { event ->
                 scope.launch(Dispatchers.Main) { append(event) }
-            }
+            })
             proxy = started
             try {
                 val startedPort = withContext(Dispatchers.IO) { started.start() }
+                if (myGeneration != generation || !enabled) {
+                    // 关闭先于启动完成：立即停掉迟到 listener，不留后台代理。
+                    started.stop()
+                    if (proxy === started) proxy = null
+                    append("探针已在启动完成前关闭，迟到 listener 已停止")
+                    return@launch
+                }
                 port = startedPort
                 append("代理就绪 127.0.0.1:$startedPort，可跑网络库 / WebView / WebSocket / 长连接探针")
             } catch (e: Exception) {
+                if (myGeneration != generation) return@launch
                 // fail-closed：代理没起来就不加载任何页面，不直连。
                 append("代理启动失败：${e.message}。拒绝直连加载（fail-closed），开关已关。")
                 enabled = false
@@ -103,6 +119,10 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
                 proxy = null
             }
         }
+    }
+
+    fun requireCredential() = proxy?.credential.also {
+        if (it == null) append("调用方凭证未就绪，拒绝加载（fail-closed）")
     }
 
     fun requirePort(): Int? =
@@ -136,8 +156,8 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
         }
         Text(
             "打开才启动 127.0.0.1 loopback 代理（借系统出口）。启动失败拒绝直连加载" +
-                "（fail-closed）。WebView 代理为进程级覆盖，关开关/离开页面即清除，" +
-                "探针期间不要跑四腿任务。真机覆盖结论以本页日志为准：" +
+                "（fail-closed）。探针跑在独立进程 :gatewayprobe，WebView 代理" +
+                "覆盖只作用于本进程，不影响主进程四腿；关开关/离开页面即清除。真机覆盖结论以本页日志为准：" +
                 "随机串回显 + 代理 CONNECT 计数增加。",
         )
         Text("随机串 gwprobe：$token")
@@ -147,12 +167,13 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             enabled = port != null,
             onClick = {
                 val p = requirePort() ?: return@Button
+                val credential = requireCredential() ?: return@Button
                 val url = GatewayProbeToken.echoUrl(token)
                 append("网络库探针 GET $url（经 127.0.0.1:$p）")
                 scope.launch {
                     try {
                         val (status, body) = withContext(Dispatchers.IO) {
-                            GatewayProbeClient.httpsGetViaProxy(url, p)
+                            GatewayProbeClient.httpsGetViaProxy(url, p, credential)
                         }
                         append("网络库回话 status=$status 随机串回显=${body.contains(token)}")
                     } catch (e: Exception) {
@@ -186,12 +207,13 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             enabled = port != null,
             onClick = {
                 val p = requirePort() ?: return@Button
+                val credential = requireCredential() ?: return@Button
                 append("WebSocket 探针 wss://ws.postman-echo.com/raw（经 127.0.0.1:$p），发送随机串 $token")
                 scope.launch {
                     try {
                         val reply = withContext(Dispatchers.IO) {
                             GatewayProbeClient.webSocketEchoViaProxy(
-                                "ws.postman-echo.com", "/raw", token, p,
+                                "ws.postman-echo.com", "/raw", token, p, credential,
                             )
                         }
                         append("WebSocket 回话：${reply.take(120)} 随机串回显=${reply.contains(token)}")
@@ -207,13 +229,14 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
             enabled = port != null,
             onClick = {
                 val p = requirePort() ?: return@Button
+                val credential = requireCredential() ?: return@Button
                 val url = GatewayProbeToken.delayUrl(token)
                 append("长连接探针 GET $url（服务端延迟 3 秒，经 127.0.0.1:$p）")
                 scope.launch {
                     val startedAt = System.currentTimeMillis()
                     try {
                         val (status, body) = withContext(Dispatchers.IO) {
-                            GatewayProbeClient.httpsGetViaProxy(url, p)
+                            GatewayProbeClient.httpsGetViaProxy(url, p, credential)
                         }
                         val elapsed = (System.currentTimeMillis() - startedAt) / 1000.0
                         append(
@@ -236,6 +259,22 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
                 factory = { context ->
                     WebView(context).apply {
                         settings.javaScriptEnabled = true
+                        // 只应答本机 loopback 代理的 407 调用方认证，
+                        // 其他 host 的 HTTP auth 一律取消（fail-closed）。
+                        webViewClient = object : WebViewClient() {
+                            override fun onReceivedHttpAuthRequest(
+                                view: WebView?, handler: HttpAuthHandler?,
+                                host: String?, realm: String?,
+                            ) {
+                                val credential = proxy?.credential
+                                if (host == "127.0.0.1" && credential != null) {
+                                    handler?.proceed(
+                                        credential.username, credential.password)
+                                } else {
+                                    handler?.cancel()
+                                }
+                            }
+                        }
                         loadUrl(GatewayProbeToken.echoUrl(token))
                     }
                 },

@@ -16,6 +16,18 @@
   - iOS：`ProxyConfiguration.allowFailover = false`。
   - 安卓：网络库显式 `Proxy(127.0.0.1:port)` 无直连回退；
     WebView 走 `ProxyController`，设置失败拒绝 load。
+- 目的地最小 allowlist（双端统一）：CONNECT 只许
+  `httpbin.org:443` / `ws.postman-echo.com:443`，明文 HTTP 只许
+  `httpbin.org:80`；其余域名/IP/端口一律 403。DNS 解析后任一
+  地址落入 loopback/private/link-local/reserved 整单拒绝，
+  且只连已校验 IP（防 DNS rebinding）。随机端口与 UI 开关
+  不作为安全边界。
+- 调用方认证（双端统一）：每次启动生成 32 字节不可猜测随机
+  凭证，只在进程内存交给本 App 探针客户端（iOS
+  `ProxyConfiguration.applyCredential`；安卓网络库/WebSocket
+  带 `Proxy-Authorization`，WebView 只应答 127.0.0.1 代理的
+  407），不写日志/不落盘。入口转发前验证，缺失/错误一律
+  407 fail-closed、不连目标；stop 清空，下次启动重新生成。
 - 证据三件套对上才算真走本地网关：探针随机串 `gwprobe=<16 位>`
   被 echo 服务回显、代理日志出现对应 `CONNECT host:443`、
   代理计数（CONNECT 数 / 上下行字节）增加。
@@ -54,7 +66,12 @@
 - `android/app/src/main/java/wherevercode/agent/ui/GatewayProbeScreen.kt`
   - 开发者选项入口页；开关、四个探针按钮、日志与计数同 iOS。
   - 顺序：先设 ProxyController，成功后才创建 WebView 并 load。
-  - 注意：ProxyController 是进程级覆盖，探针期间不要跑四腿任务。
+  - 隔离：探针 Activity 在 Manifest 声明独立进程
+    `:gatewayprobe`，该进程只创建探针 WebView；
+    ProxyController 进程级覆盖只作用于该进程，
+    设置/清除不影响主进程四腿 WebView。
+  - 关闭语义：`stop()` 原子禁止新连接并关闭全部活动
+    client/target 连接，已建立隧道立即中断。
 - `android/app/src/test/java/wherevercode/agent/core/gateway/GatewayProbeTest.kt`
   - 默认关 / fail-closed / CONNECT 解析 / 改写 / 随机串。
 
@@ -97,7 +114,8 @@
 6. 点「WebSocket 探针」：`CONNECT ws.postman-echo.com:443` +
    回话含随机串；失败判读同 iPhone 第 6 步。
 7. 点「长连接探针」：耗时约 3 秒、status=200、随机串回显=true。
-8. 关开关：代理停止、WebView 代理覆盖清除；探针期间未跑四腿任务。
+8. 关开关：代理停止且活动连接全部关闭、WebView 代理覆盖清除；
+   探针在独立进程 :gatewayprobe，主进程四腿不受影响（真机待验）。
 9. 记录：MIUI/Android 版本、WebView 版本、构建号、每步日志截图、
    CONNECT 计数前后值。
 

@@ -1,7 +1,7 @@
 // WhereverCode Agent — Android tests
 //
 // 网关阶段 A 探针纯逻辑：默认关、fail-closed 决策、
-// CONNECT 解析、绝对 URI 改写、随机串 echo URL。
+// CONNECT 解析、绝对 URI 改写、随机串 echo URL、allowlist/私网/stop 隧道中断负例。
 // 不起真代理、不发真请求；真机覆盖结论待 Funk 验（NOT_RUN）。
 
 package wherevercode.agent.core.gateway
@@ -11,6 +11,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 
 class GatewayProbeTest {
 
@@ -79,5 +83,183 @@ class GatewayProbeTest {
         assertEquals(token, token.lowercase())
         assertTrue(GatewayProbeToken.echoUrl(token).contains("gwprobe=$token"))
         assertTrue(GatewayProbeToken.delayUrl(token).contains("gwprobe=$token"))
+    }
+
+    @Test
+    fun destinationAllowlistRejectsEverythingElse() {
+        assertTrue(GatewayDestinationPolicy.isAllowed("httpbin.org", 443, false))
+        assertTrue(GatewayDestinationPolicy.isAllowed("ws.postman-echo.com", 443, false))
+        assertTrue(GatewayDestinationPolicy.isAllowed("HTTPBIN.ORG.", 443, false))
+        assertTrue(GatewayDestinationPolicy.isAllowed("httpbin.org", 80, true))
+        // 任意公网域名 / IP 字面量 / 私网 / 非允许端口 / 明文非探针目标
+        assertFalse(GatewayDestinationPolicy.isAllowed("example.com", 443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("8.8.8.8", 443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("127.0.0.1", 443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("192.168.1.1", 443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("10.0.0.1", 80, true))
+        assertFalse(GatewayDestinationPolicy.isAllowed("::1", 443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("fe80::1", 443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("httpbin.org", 8443, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("httpbin.org", 80, false))
+        assertFalse(GatewayDestinationPolicy.isAllowed("ws.postman-echo.com", 80, true))
+        assertFalse(GatewayDestinationPolicy.isAllowed("example.com", 80, true))
+        assertFalse(GatewayDestinationPolicy.isAllowed("httpbin.org.evil.com", 443, false))
+    }
+
+    @Test
+    fun resolvedPrivateAddressRejectsWholeDestination() {
+        val public = InetAddress.getByName("93.184.216.34")
+        assertTrue(GatewayDestinationPolicy.isPublicAddress(public))
+        for (ip in listOf(
+            "127.0.0.1", "10.1.2.3", "172.16.0.1", "192.168.0.1",
+            "169.254.1.1", "100.64.0.1", "0.0.0.0", "224.0.0.1",
+            "::1", "fe80::1", "fd00::1", "ff02::1", "::ffff:127.0.0.1",
+        )) {
+            assertFalse(ip, GatewayDestinationPolicy.isPublicAddress(InetAddress.getByName(ip)))
+            // DNS 任一结果落私网（rebinding）整单拒绝
+            assertNull(GatewayDestinationPolicy.validatedAddress(
+                listOf(public, InetAddress.getByName(ip))))
+        }
+        assertEquals(public, GatewayDestinationPolicy.validatedAddress(listOf(public)))
+        assertNull(GatewayDestinationPolicy.validatedAddress(emptyList()))
+    }
+
+    @Test
+    fun proxyRejectsNonAllowlistedConnectAndHttp() {
+        val proxy = GatewayLoopbackProxy()
+        val port = proxy.start()
+        val auth = "Proxy-Authorization: ${proxy.credential!!.headerValue}\r\n"
+        try {
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 5_000
+                client.getOutputStream().write(
+                    ("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n" +
+                        auth + "\r\n").toByteArray())
+                val response = client.getInputStream().bufferedReader().readLine()
+                assertTrue(response, response.contains("403"))
+            }
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 5_000
+                client.getOutputStream().write(
+                    ("GET http://127.0.0.1:8080/ HTTP/1.1\r\n" +
+                        "Host: 127.0.0.1\r\n" + auth + "\r\n").toByteArray())
+                val response = client.getInputStream().bufferedReader().readLine()
+                assertTrue(response, response.contains("403"))
+            }
+            assertEquals(0, proxy.snapshot().connectCount)
+            assertEquals(0, proxy.snapshot().httpCount)
+        } finally {
+            proxy.stop()
+        }
+    }
+
+    @Test
+    fun stopClosesEstablishedTunnelImmediately() {
+        val targetServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val proxy = GatewayLoopbackProxy(
+            resolveTarget = { _, _ ->
+                InetSocketAddress("127.0.0.1", targetServer.localPort)
+            },
+        )
+        val port = proxy.start()
+        val auth = "Proxy-Authorization: ${proxy.credential!!.headerValue}\r\n"
+        val client = Socket("127.0.0.1", port)
+        try {
+            client.soTimeout = 5_000
+            client.getOutputStream().write(
+                ("CONNECT httpbin.org:443 HTTP/1.1\r\nHost: httpbin.org:443\r\n" +
+                    auth + "\r\n").toByteArray())
+            client.getOutputStream().flush()
+            val reader = client.getInputStream().bufferedReader()
+            assertTrue(reader.readLine().contains("200"))
+            assertEquals("", reader.readLine())
+            val target = targetServer.accept()
+            client.getOutputStream().write("ping".toByteArray())
+            client.getOutputStream().flush()
+            val buf = ByteArray(4)
+            assertEquals(4, target.getInputStream().read(buf))
+            assertEquals(1, proxy.snapshot().connectCount)
+            val bytesBefore = proxy.snapshot().bytesFromClient
+            proxy.stop()
+            // 已建立隧道立即中断：客户端读到 EOF/异常，计数不再增长
+            val after = runCatching { client.getInputStream().read() }.getOrDefault(-1)
+            assertEquals(-1, after)
+            Thread.sleep(200)
+            assertEquals(bytesBefore, proxy.snapshot().bytesFromClient)
+            target.close()
+        } finally {
+            runCatching { client.close() }
+            proxy.stop()
+            targetServer.close()
+        }
+    }
+
+    @Test
+    fun callerCredentialRequiredBeforeForwarding() {
+        val targetServer = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val proxy = GatewayLoopbackProxy(
+            resolveTarget = { _, _ ->
+                InetSocketAddress("127.0.0.1", targetServer.localPort)
+            },
+        )
+        val port = proxy.start()
+        try {
+            val credential = proxy.credential!!
+            assertEquals(64, credential.password.length) // 32 字节 hex
+            fun connect(authHeader: String): String =
+                Socket("127.0.0.1", port).use { client ->
+                    client.soTimeout = 5_000
+                    client.getOutputStream().write(
+                        ("CONNECT httpbin.org:443 HTTP/1.1\r\n" +
+                            "Host: httpbin.org:443\r\n" + authHeader +
+                            "\r\n").toByteArray())
+                    client.getInputStream().bufferedReader().readLine()
+                }
+            // 无凭证 / 错误凭证：407，不连目标、不计数
+            assertTrue(connect("").contains("407"))
+            val wrong = GatewayCallerCredential("gwprobe", "wrong-test-password")
+            assertTrue(
+                connect("Proxy-Authorization: ${wrong.headerValue}\r\n")
+                    .contains("407"))
+            assertEquals(0, proxy.snapshot().connectCount)
+            // 正确凭证才建立隧道
+            assertTrue(
+                connect("Proxy-Authorization: ${credential.headerValue}\r\n")
+                    .contains("200"))
+            targetServer.accept().close()
+            assertEquals(1, proxy.snapshot().connectCount)
+            // 明文 HTTP 无凭证同样 407
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 5_000
+                client.getOutputStream().write(
+                    ("GET http://httpbin.org/get HTTP/1.1\r\n" +
+                        "Host: httpbin.org\r\n\r\n").toByteArray())
+                assertTrue(
+                    client.getInputStream().bufferedReader().readLine()
+                        .contains("407"))
+            }
+            assertEquals(0, proxy.snapshot().httpCount)
+        } finally {
+            proxy.stop()
+            targetServer.close()
+        }
+    }
+
+    @Test
+    fun callerCredentialGeneratedUnpredictablePerStart() {
+        val first = GatewayCallerCredential.make()
+        val second = GatewayCallerCredential.make()
+        assertEquals(64, first.password.length)
+        assertFalse(first.password == second.password)
+        assertFalse(first.isAuthorized(
+            "CONNECT httpbin.org:443 HTTP/1.1\r\n" +
+                "Proxy-Authorization: ${second.headerValue}"))
+        assertFalse(first.isAuthorized(
+            "CONNECT httpbin.org:443 HTTP/1.1\r\n" +
+                "Proxy-Authorization: ${first.headerValue}\r\n" +
+                "Proxy-Authorization: ${first.headerValue}"))
+        assertTrue(first.isAuthorized(
+            "CONNECT httpbin.org:443 HTTP/1.1\r\n" +
+                "Proxy-Authorization: ${first.headerValue}"))
     }
 }

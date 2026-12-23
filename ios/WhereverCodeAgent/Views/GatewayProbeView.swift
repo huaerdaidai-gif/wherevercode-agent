@@ -65,6 +65,14 @@ final class GatewayProbeModel: ObservableObject {
         append("探针已关：代理停止，探针 WebView 已销毁")
     }
 
+    private func requireCredential() -> GatewayCallerCredential? {
+        guard let credential = proxy?.credential else {
+            append("调用方凭证未就绪，拒绝加载（fail-closed）")
+            return nil
+        }
+        return credential
+    }
+
     private func requirePort() -> UInt16? {
         switch GatewayProbePolicy.decision(enabled: enabled, proxyPort: port) {
         case .viaProxy(let port):
@@ -79,12 +87,12 @@ final class GatewayProbeModel: ObservableObject {
     }
 
     func runURLSessionProbe() {
-        guard let port = requirePort() else { return }
+        guard let port = requirePort(), let credential = requireCredential() else { return }
         let url = GatewayProbeToken.echoURL(token: token)
         append("URLSession 探针 GET \(url.absoluteString)（经 127.0.0.1:\(port)）")
         Task {
             do {
-                let session = GatewayProbeConfiguration.urlSession(port: port)
+                let session = GatewayProbeConfiguration.urlSession(port: port, credential: credential)
                 let (data, response) = try await session.data(from: url)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 let body = String(decoding: data, as: UTF8.self)
@@ -98,12 +106,12 @@ final class GatewayProbeModel: ObservableObject {
     }
 
     func runWebViewProbe() {
-        guard let port = requirePort() else { return }
+        guard let port = requirePort(), let credential = requireCredential() else { return }
         // 顺序即证据：先建独立数据仓并设 proxyConfigurations，
         // 再用它创建 WKWebView，最后才 load。
         let store = WKWebsiteDataStore.nonPersistent()
         store.proxyConfigurations = [
-            GatewayProbeConfiguration.proxyConfiguration(port: port)
+            GatewayProbeConfiguration.proxyConfiguration(port: port, credential: credential)
         ]
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
@@ -115,11 +123,11 @@ final class GatewayProbeModel: ObservableObject {
     }
 
     func runWebSocketProbe() {
-        guard let port = requirePort() else { return }
+        guard let port = requirePort(), let credential = requireCredential() else { return }
         let url = URL(string: "wss://ws.postman-echo.com/raw")!
         append("WebSocket 探针 \(url.absoluteString)（经 127.0.0.1:\(port)），发送随机串 \(token)")
         Task {
-            let session = GatewayProbeConfiguration.urlSession(port: port)
+            let session = GatewayProbeConfiguration.urlSession(port: port, credential: credential)
             let task = session.webSocketTask(with: url)
             task.resume()
             do {
@@ -142,7 +150,7 @@ final class GatewayProbeModel: ObservableObject {
     }
 
     func runLongConnectionProbe() {
-        guard let port = requirePort() else { return }
+        guard let port = requirePort(), let credential = requireCredential() else { return }
         var components = URLComponents()
         components.scheme = "https"
         components.host = "httpbin.org"
@@ -153,7 +161,7 @@ final class GatewayProbeModel: ObservableObject {
         Task {
             let started = Date()
             do {
-                let session = GatewayProbeConfiguration.urlSession(port: port)
+                let session = GatewayProbeConfiguration.urlSession(port: port, credential: credential)
                 let (data, response) = try await session.data(from: url)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? -1
                 let elapsed = String(format: "%.1f", Date().timeIntervalSince(started))
