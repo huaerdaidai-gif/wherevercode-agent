@@ -826,44 +826,151 @@ object GatewayProbeClient {
  * 调用方必须拒绝加载 WebView（fail-closed），不静默直连。
  * 探针 WebView 必须在设置成功之后才创建并 load。
  */
-object GatewayWebViewProxy {
-    /** 成功返回 null；失败返回明说的原因。 */
-    /**
-     * 凭证经 WebViewClient.onReceivedHttpAuthRequest 应答
-     * （只应答 127.0.0.1 代理的 407），见探针页；规则本身
-     * 不嵌凭证，避免凭证进 ProxyConfig 字符串/日志。
-     * 365 真机教训：此前反射调用但 APK 没带 androidx.webkit
-     * 依赖，恒 ClassNotFound；现已加 webkit 依赖并直调，
-     * 先查设备 WebView 是否支持 PROXY_OVERRIDE。
-     */
-    fun apply(port: Int): String? = runCatching {
-        check(
-            androidx.webkit.WebViewFeature.isFeatureSupported(
-                androidx.webkit.WebViewFeature.PROXY_OVERRIDE,
-            ),
-        ) { "设备 WebView 不支持 PROXY_OVERRIDE" }
-        val config = androidx.webkit.ProxyConfig.Builder()
-            .addProxyRule("127.0.0.1:$port")
-            .build()
-        val done = java.util.concurrent.CountDownLatch(1)
-        androidx.webkit.ProxyController.getInstance().setProxyOverride(
-            config,
-            java.util.concurrent.Executor { it.run() },
-            Runnable { done.countDown() },
-        )
-        check(done.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
-            "ProxyController 设置超时"
+/**
+ * WebView 代理设置的一次性结算门（纯逻辑，可单测）。
+ *
+ * 366/分支真机根因：旧 apply() 在按钮 onClick 主线程里
+ * CountDownLatch.await 等 ProxyController 回调，回调投递被
+ * 主线程自己堵死，5 秒超时 + ANR，WebView 根本没创建。
+ * 现改为全异步：主线程只发起、立刻返回，回调/超时都在
+ * 主线程 Looper 结算；本门保证每次设置只结算一次：
+ * - 回调先到：交付成功，调用方这时才可创建 WebView；
+ * - 超时先到：交付失败（fail-closed），迟到回调必须清掉
+ *   可能已生效的覆盖，不许超时后悄悄变成已设置；
+ * - 设置中被 clear（关开关/离开页）：迟到回调只清覆盖、
+ *   不交付成功；已被更新一次设置取代时不许清新覆盖。
+ */
+internal class GatewayWebViewApplyGate {
+    enum class CallbackAction { DELIVER_SUCCESS, CLEAR_LATE, IGNORE }
+    enum class TimeoutAction { DELIVER_TIMEOUT, CLEAR_CANCELLED, IGNORE }
+
+    private var latest = 0
+    private val settled = mutableSetOf<Int>()
+    private val cancelled = mutableSetOf<Int>()
+
+    @Synchronized
+    fun begin(): Int = ++latest
+
+    @Synchronized
+    fun onCallback(generation: Int): CallbackAction {
+        if (generation in settled || generation in cancelled) {
+            settled.add(generation)
+            return if (generation == latest) {
+                CallbackAction.CLEAR_LATE
+            } else {
+                CallbackAction.IGNORE
+            }
         }
-        null
-    }.getOrElse { e ->
-        "WebView 代理设置失败（${e.message}），" +
-            "拒绝直连加载 WebView（fail-closed）"
+        settled.add(generation)
+        return CallbackAction.DELIVER_SUCCESS
+    }
+
+    @Synchronized
+    fun onTimeout(generation: Int): TimeoutAction {
+        if (generation in settled) return TimeoutAction.IGNORE
+        settled.add(generation)
+        return when {
+            generation in cancelled && generation == latest ->
+                TimeoutAction.CLEAR_CANCELLED
+            generation in cancelled -> TimeoutAction.IGNORE
+            else -> TimeoutAction.DELIVER_TIMEOUT
+        }
+    }
+
+    /** 同步失败（不支持/抛错）结算；已结算返回 false 不重复交付。 */
+    @Synchronized
+    fun onSyncFailure(generation: Int): Boolean {
+        if (generation in settled || generation in cancelled) return false
+        settled.add(generation)
+        return true
+    }
+
+    /** clear() 时把最新一次未结算设置标记取消，迟到回调只清不交付。 */
+    @Synchronized
+    fun cancelLatestPending() {
+        if (latest > 0 && latest !in settled) cancelled.add(latest)
+    }
+}
+
+object GatewayWebViewProxy {
+    private val gate = GatewayWebViewApplyGate()
+    private val mainHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private val mainExecutor =
+        java.util.concurrent.Executor { command -> mainHandler.post(command) }
+
+    /**
+     * 异步设置代理覆盖，绝不在主线程等待。
+     * onResult 在主线程回调：null=设置成功（这时才可创建
+     * WebView 并 load）；非 null=失败原因，调用方必须拒绝
+     * 加载（fail-closed）。凭证经探针页
+     * WebViewClient.onReceivedHttpAuthRequest 应答（只应答
+     * 127.0.0.1 代理的 407），规则本身不嵌凭证。
+     */
+    fun applyAsync(port: Int, onResult: (String?) -> Unit) {
+        val generation = gate.begin()
+        val timeout = Runnable {
+            when (gate.onTimeout(generation)) {
+                GatewayWebViewApplyGate.TimeoutAction.DELIVER_TIMEOUT ->
+                    onResult(
+                        "WebView 代理设置失败（ProxyController 设置超时），" +
+                            "拒绝直连加载 WebView（fail-closed）",
+                    )
+                GatewayWebViewApplyGate.TimeoutAction.CLEAR_CANCELLED ->
+                    clearOverride()
+                GatewayWebViewApplyGate.TimeoutAction.IGNORE -> Unit
+            }
+        }
+        try {
+            check(
+                androidx.webkit.WebViewFeature.isFeatureSupported(
+                    androidx.webkit.WebViewFeature.PROXY_OVERRIDE,
+                ),
+            ) { "设备 WebView 不支持 PROXY_OVERRIDE" }
+            val config = androidx.webkit.ProxyConfig.Builder()
+                .addProxyRule("127.0.0.1:$port")
+                .build()
+            mainHandler.postDelayed(timeout, 5_000)
+            androidx.webkit.ProxyController.getInstance().setProxyOverride(
+                config,
+                mainExecutor,
+                Runnable {
+                    mainHandler.removeCallbacks(timeout)
+                    when (gate.onCallback(generation)) {
+                        GatewayWebViewApplyGate.CallbackAction
+                            .DELIVER_SUCCESS -> onResult(null)
+                        GatewayWebViewApplyGate.CallbackAction
+                            .CLEAR_LATE -> clearOverride()
+                        GatewayWebViewApplyGate.CallbackAction
+                            .IGNORE -> Unit
+                    }
+                },
+            )
+        } catch (e: Exception) {
+            mainHandler.removeCallbacks(timeout)
+            if (gate.onSyncFailure(generation)) {
+                // 统一异步交付，避免在点击处理中重入改 UI 状态。
+                mainHandler.post {
+                    onResult(
+                        "WebView 代理设置失败（${e.message}），" +
+                            "拒绝直连加载 WebView（fail-closed）",
+                    )
+                }
+            }
+        }
     }
 
     fun clear() {
+        // 设置在途时先标记取消：迟到回调只清覆盖、不交付成功，
+        // 不许关开关后覆盖又悄悄生效。
+        gate.cancelLatestPending()
+        clearOverride()
+    }
+
+    private fun clearOverride() {
         runCatching {
             androidx.webkit.ProxyController.getInstance().clearProxyOverride(
-                java.util.concurrent.Executor { it.run() },
+                mainExecutor,
                 Runnable {},
             )
         }

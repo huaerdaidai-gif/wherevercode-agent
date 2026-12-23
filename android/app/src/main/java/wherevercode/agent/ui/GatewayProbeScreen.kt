@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,8 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
     var enabled by remember { mutableStateOf(GatewayProbePolicy.DEFAULT_ENABLED) }
     var port by remember { mutableStateOf<Int?>(null) }
     var showWebView by remember { mutableStateOf(false) }
+    var webViewApplying by remember { mutableStateOf(false) }
+    var webViewRun by remember { mutableStateOf(0) }
     val token = remember { GatewayProbeToken.make() }
     val log = remember { mutableStateListOf<String>() }
     var proxy by remember { mutableStateOf<GatewayLoopbackProxy?>(null) }
@@ -79,6 +82,7 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
     fun stop() {
         generation += 1
         showWebView = false
+        webViewApplying = false
         GatewayWebViewProxy.clear()
         proxy?.stop()
         proxy = null
@@ -185,21 +189,34 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
         ) { Text("网络库探针（HTTPS echo）") }
 
         Button(
-            enabled = port != null,
+            enabled = port != null && !webViewApplying,
             onClick = {
                 val p = requirePort() ?: return@Button
-                // 顺序即证据：先设 ProxyController，成功后才创建
-                // WebView 并 load；设置失败拒绝加载，不直连。
-                val failure = GatewayWebViewProxy.apply(p)
-                if (failure != null) {
-                    append(failure)
-                    return@Button
+                // 顺序即证据：异步设 ProxyController，主线程不等待
+                // （旧同步 latch 等待真机死锁+ANR）；回调成功后才
+                // 创建 WebView 并 load，失败/超时拒绝加载，不直连。
+                val myGeneration = generation
+                webViewApplying = true
+                showWebView = false
+                append("WebView 探针：ProxyController 设置中（127.0.0.1:$p）…")
+                GatewayWebViewProxy.applyAsync(p) { failure ->
+                    // 回调在主线程；关开关/重启后的迟到结果丢弃，
+                    // 覆盖清理由 GatewayWebViewProxy 的取消门负责。
+                    if (myGeneration != generation || !enabled) {
+                        return@applyAsync
+                    }
+                    webViewApplying = false
+                    if (failure != null) {
+                        append(failure)
+                        return@applyAsync
+                    }
+                    append(
+                        "WebView 探针：ProxyController 已设（127.0.0.1:$p）" +
+                            "→ 创建 WebView → load ${GatewayProbeToken.echoUrl(token)}",
+                    )
+                    webViewRun += 1
+                    showWebView = true
                 }
-                append(
-                    "WebView 探针：ProxyController 已设（127.0.0.1:$p）" +
-                        "→ 创建 WebView → load ${GatewayProbeToken.echoUrl(token)}",
-                )
-                showWebView = true
             },
         ) { Text("WebView 探针（echo）") }
 
@@ -252,6 +269,8 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
         ) { Text("长连接探针（延迟 3 秒）") }
 
         if (showWebView) {
+            // 每轮新 WebView：重跑探针不复用旧实例的已加载页面。
+            key(webViewRun) {
             AndroidView(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -278,7 +297,9 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
                         loadUrl(GatewayProbeToken.echoUrl(token))
                     }
                 },
+                onRelease = { it.destroy() },
             )
+            }
         }
 
         Text("探针日志（出口证据）")

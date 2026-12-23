@@ -347,4 +347,58 @@ class GatewayProbeTest {
             "CONNECT httpbin.org:443 HTTP/1.1\r\n" +
                 "Proxy-Authorization: ${first.headerValue}"))
     }
+
+    @Test
+    fun webViewApplyGateSettlesOnceAsync() {
+        // 真机死锁回归：设置全异步结算，成功只交付一次。
+        val gate = GatewayWebViewApplyGate()
+        val first = gate.begin()
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.DELIVER_SUCCESS,
+            gate.onCallback(first),
+        )
+        assertEquals(
+            GatewayWebViewApplyGate.TimeoutAction.IGNORE,
+            gate.onTimeout(first),
+        )
+        // 超时先到交付失败，迟到回调必须清覆盖、不许变成功。
+        val second = gate.begin()
+        assertEquals(
+            GatewayWebViewApplyGate.TimeoutAction.DELIVER_TIMEOUT,
+            gate.onTimeout(second),
+        )
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.CLEAR_LATE,
+            gate.onCallback(second),
+        )
+        // 设置中 clear：迟到回调只清不交付；超时到先清已取消的。
+        val third = gate.begin()
+        gate.cancelLatestPending()
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.CLEAR_LATE,
+            gate.onCallback(third),
+        )
+        val fourth = gate.begin()
+        gate.cancelLatestPending()
+        assertEquals(
+            GatewayWebViewApplyGate.TimeoutAction.CLEAR_CANCELLED,
+            gate.onTimeout(fourth),
+        )
+        // 已被新设置取代的迟到回调不许清新覆盖。
+        val fifth = gate.begin()
+        gate.cancelLatestPending()
+        val sixth = gate.begin()
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.IGNORE,
+            gate.onCallback(fifth),
+        )
+        assertEquals(
+            GatewayWebViewApplyGate.CallbackAction.DELIVER_SUCCESS,
+            gate.onCallback(sixth),
+        )
+        // 同步失败只结算一次。
+        val seventh = gate.begin()
+        assertTrue(gate.onSyncFailure(seventh))
+        assertFalse(gate.onSyncFailure(seventh))
+    }
 }

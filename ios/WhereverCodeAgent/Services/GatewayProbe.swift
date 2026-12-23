@@ -676,6 +676,10 @@ final class GatewayProxyConnection: @unchecked Sendable {
                               reason: "目的地无可用公网/fake-ip 地址：\(host) 解析=[\(resolution.all.joined(separator: ","))]")
                     return
                 }
+                // 成功也打印全部解析结果+选用地址，与安卓同口径，
+                // fake-ip 路径真机日志可直接对账。
+                self.onEvent(.message(
+                    "目的地解析 \(host)=[\(resolution.all.joined(separator: ","))] 选用 \(address)"))
                 self.connectTarget(address: address, host: host,
                                    port: port, nwPort: nwPort, ready: ready)
             }

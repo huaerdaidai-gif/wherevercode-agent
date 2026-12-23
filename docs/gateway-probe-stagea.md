@@ -63,12 +63,13 @@
   - `GatewayProbeClient`：HttpURLConnection 显式 Proxy 跑
     HTTPS / 长连接；WebSocket 走 CONNECT 隧道 + TLS + 最小
     RFC6455 握手/文本帧，无直连回退。
-  - `GatewayWebViewProxy`：反射 `androidx.webkit.ProxyController`
-    设置进程级代理覆盖（避免为探针新增编译依赖）；无此依赖或
-    设置失败时明说并拒绝加载 WebView。关闭/离开页面即清除。
+  - `GatewayWebViewProxy`：直调 `androidx.webkit.ProxyController`
+    异步设置进程级代理覆盖（主线程只发起不等待，旧同步
+    latch 等待真机死锁+ANR）；设置失败/超时明说并拒绝加载
+    WebView，迟到回调清覆盖。关闭/离开页面即清除。
 - `android/app/src/main/java/wherevercode/agent/ui/GatewayProbeScreen.kt`
   - 开发者选项入口页；开关、四个探针按钮、日志与计数同 iOS。
-  - 顺序：先设 ProxyController，成功后才创建 WebView 并 load。
+  - 顺序：异步设 ProxyController，回调成功后才创建 WebView 并 load。
   - 隔离：探针 Activity 在 Manifest 声明独立进程
     `:gatewayprobe`，该进程只创建探针 WebView；
     ProxyController 进程级覆盖只作用于该进程，
@@ -109,7 +110,7 @@
    失败则明说且拒绝加载（fail-closed）。
 4. 点「网络库探针」：`CONNECT httpbin.org:443`、status=200、
    随机串回显=true、计数增加。
-5. 点「WebView 探针」：日志先写 ProxyController 已设再 load；
+5. 点「WebView 探针」：日志先写设置中、回调后写已设再 load；
    页面 echo 含随机串、CONNECT 计数增加。若日志写
    「WebView 代理设置失败…拒绝直连加载」，说明该构建无
    androidx.webkit 或系统 WebView 不支持覆盖，如实记录，
