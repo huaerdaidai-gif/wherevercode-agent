@@ -15,7 +15,12 @@ bound. This host closes that loop inside the platform process:
   unrestricted because the watchdog is the platform itself);
 - idle seats are enabled agents holding no claimed task and no other
   queued assignment (optional allowlist env ``V5_WATCHDOG_SEATS``,
-  comma-separated seat ids);
+  comma-separated seat ids), further filtered by candidate exclusion:
+  owner/app machine-owner seats, test seats, disabled/deleted seats and
+  review-only seats (for work tasks) never receive a reassignment; a
+  review task only goes to a seat whose roles include ``review``. With
+  no eligible candidate the task stays queued and escalates to the
+  chair instead of being forced onto an ineligible seat;
 - dedup / once-keys / audit persist in ``watchdog.db`` beside the
   platform DB, so a restart cannot re-nudge or re-reassign.
 
@@ -45,6 +50,46 @@ _QUEUED_ANCHOR_KINDS = ("created", "reassigned", "requeued",
                         "lease_expired")
 
 
+# Machine-owner seats never take reassigned work: ``app`` is the owner
+# seat and ``local-app`` its merged local alias (platform
+# MACHINE_OWNER_SEAT_IDS). ``owner`` scope is likewise excluded.
+_NEVER_REASSIGN_IDS = frozenset(("app", "local-app", "owner"))
+
+
+def _csv(value):
+    if isinstance(value, (list, tuple, set)):
+        return {str(v).strip() for v in value if str(v).strip()}
+    return {v.strip() for v in str(value or "").split(",") if v.strip()}
+
+
+def _candidate_eligible(agent, kind="work"):
+    """Watchdog reassignment candidate exclusion (existing fields only).
+
+    Excluded: disabled/deleted seats; owner/app/local-app machine-owner
+    seats (id or ``owner`` scope); test seats (``test`` marker in id,
+    name or tool_profile, e.g. local-app); review-only seats
+    (roles == {review}) for work/pack tasks. Review tasks require the
+    ``review`` role when roles are recorded; seats with no recorded
+    roles keep the legacy behaviour for work but are not assumed
+    review-eligible. No eligible candidate -> caller escalates and the
+    task stays queued.
+    """
+    if not agent.get("enabled") or agent.get("deleted_at"):
+        return False
+    seat = agent.get("id") or ""
+    scopes = _csv(agent.get("scopes"))
+    roles = _csv(agent.get("roles"))
+    if seat in _NEVER_REASSIGN_IDS or "owner" in scopes:
+        return False
+    marker = " ".join(str(agent.get(k) or "") for k in
+                      ("id", "name", "tool_profile")).lower()
+    if "test" in marker:
+        return False
+    if kind == "review":
+        return "review" in roles
+    return roles != {"review"}
+
+
 class WatchdogHost:
     def __init__(self, store, watchdog_db_path, *, clock=time.time,
                  seat_allowlist=None):
@@ -53,6 +98,7 @@ class WatchdogHost:
         self.seat_allowlist = seat_allowlist
         self._channels: dict[str, str] = {}
         self._member_channels: dict[str, str] = {}
+        self._has_kind = None  # probed lazily (older test DBs lack kind)
         self.watchdog = TaskWatchdog(
             notifier=self._notify,
             reassigner=self._reassign,
@@ -64,12 +110,16 @@ class WatchdogHost:
     # -- snapshot ------------------------------------------------------
     def snapshots(self):
         conn = self.store._conn
+        if self._has_kind is None:
+            with self.store._lock:
+                self._has_kind = any(r[1] == "kind" for r in conn.execute(
+                    "PRAGMA table_info(tasks)"))
         with self.store._lock:
             rows = conn.execute(
                 "SELECT task_id, title, state, assignee_id, claimed_by_id,"
                 " version, round, updated_at, created_at, channel_id,"
-                " project_id,"
-                " verdict, reviewed_at FROM tasks"
+                " project_id," + (" kind," if self._has_kind else "")
+                + " verdict, reviewed_at FROM tasks"
                 " WHERE state IN ('queued','claimed')").fetchall()
             snaps, verdicts = [], {}
             for r in rows:
@@ -93,7 +143,8 @@ class WatchdogHost:
                     round=r["round"] or 1,
                     queued_at=anchor or r.get("created_at") or r["updated_at"],
                     last_progress_at=last or r["updated_at"],
-                    channel_id=channel))
+                    channel_id=channel,
+                    kind=(r.get("kind") or "work") if self._has_kind else "work"))
                 if r["state"] == "queued" and r.get("verdict") == "changes_requested":
                     verdicts[r["task_id"]] = r.get("reviewed_at")
             return snaps, verdicts
@@ -136,9 +187,10 @@ class WatchdogHost:
             busy |= {r[0] for r in conn.execute(
                 "SELECT assignee_id FROM tasks WHERE state='queued'"
                 " AND assignee_id IS NOT NULL")}
+            kind = getattr(task, "kind", None) or "work"
             seats = [a["id"] for a in self.store.list_agents()
-                     if a.get("enabled") and a["id"] not in busy
-                     and a["id"] != CHAIR_SEAT]
+                     if a["id"] not in busy and a["id"] != CHAIR_SEAT
+                     and _candidate_eligible(a, kind)]
         if self.seat_allowlist is not None:
             seats = [s for s in seats if s in self.seat_allowlist]
         # Membership filter (review blocker): coordinator_reassign_task
