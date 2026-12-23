@@ -253,7 +253,7 @@ class GatewayB2CoreLifecycle(
             return fail("内核未启动：$invalid（fail-closed）")
         }
         val binary = binaryProvider()
-        if (binary == null || !binary.isFile || !binary.canExecute()) {
+        if (binary == null || !binary.isFile) {
             return fail("内核二进制未打包（jniLibs libshoes.so 缺失），" +
                 "node 路由 fail-closed，不以外部端口冒充集成")
         }
