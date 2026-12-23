@@ -512,6 +512,51 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertIsNotNone(self.store.get_agent(target_id))
         self.assertIsNotNone(self.store.get_task(task_id))
 
+    def test_delete_seat_cleanup_idempotent_and_coordinator(self):
+        # 5fb9a596: alias/channel/pool cleanup, idempotency,
+        # owner/coordinator permission, owner/app hard refusal.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        chan = self.store.platform_channel_id()
+        with self.store._lock:
+            self.store._conn.execute(
+                "INSERT OR REPLACE INTO channel_members"
+                " (channel_id, agent_id, agent_name, joined_at, role)"
+                " VALUES (?,?,?,?, 'member')",
+                (chan, target_id, "Worker", time_now()))
+            self.store._conn.execute(
+                "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
+                " VALUES (?,?,?,?)",
+                ("old-" + target_id, target_id, time_now(), time_now() + 3600))
+            self.store._conn.commit()
+        coord = {"id": "coord-x", "name": "Coord",
+                 "scopes": ["agent", "coordinator"]}
+        deleted = self.service._dispatch(coord, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(deleted["deleted"])
+        self.assertFalse(deleted["already_deleted"])
+        self.assertIsNone(self.store.get_agent(target_id))
+        with self.store._lock:
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM channel_members WHERE agent_id=?",
+                (target_id,)).fetchone())
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM seat_id_aliases WHERE new_id=?",
+                (target_id,)).fetchone())
+            row = self.store._conn.execute(
+                "SELECT enabled, deleted_at FROM agents WHERE id=?",
+                (target_id,)).fetchone()
+            self.assertEqual(row[0], 0)
+            self.assertIsNotNone(row[1])  # audit/history row preserved
+        again = self.service._dispatch(coord, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(again["already_deleted"])
+        for protected in ("app", "local-app"):
+            with self.assertRaises(vp.PlatformError):
+                self.service._dispatch(self.owner, "delete_seat", {
+                    "agent_id": protected, "confirm_agent_id": protected})
+
 
 class TestMergeWebhookUrlPort(unittest.TestCase):
     def test_merge_variants(self):
