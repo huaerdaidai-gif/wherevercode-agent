@@ -2235,9 +2235,18 @@ class Store:
                     counts[table] = self._conn.execute(
                         f"DELETE FROM {table} WHERE agent_id=?",
                         (agent_id,)).rowcount
-                self._conn.execute(
+                counts["coordinator_grants"] = self._conn.execute(
                     "UPDATE coordinator_grants SET revoked_at=?"
-                    " WHERE agent_id=? AND revoked_at IS NULL", (_now(), agent_id))
+                    " WHERE agent_id=? AND revoked_at IS NULL",
+                    (_now(), agent_id)).rowcount
+                if "web_seat_aliases" in tables:
+                    # Both directions: an alias FROM this seat and
+                    # aliases pointing TO it must not resolve to a
+                    # deleted seat after delete_seat.
+                    counts["web_seat_aliases"] = self._conn.execute(
+                        "DELETE FROM web_seat_aliases"
+                        " WHERE old_id=? OR target_id=?",
+                        (agent_id, agent_id)).rowcount
                 if "seat_id_aliases" in tables:
                     counts["seat_id_aliases"] = self._conn.execute(
                         "DELETE FROM seat_id_aliases"
