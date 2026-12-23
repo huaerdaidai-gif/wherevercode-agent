@@ -353,8 +353,17 @@ jobs:
             echo "### APK libshoes verification (package-verify)"
             echo "- sha: \`${{ github.sha }}\`"
           } >> "$GITHUB_STEP_SUMMARY"
-          for apk in android/app/build/outputs/apk/debug/app-debug.apk android/app/build/outputs/apk/compat/app-compat.apk; do
-            test -f "$apk"
+          # Unsigned compat builds are named app-compat-unsigned.apk, so
+          # glob both variant dirs (same as package-apk) and hard-fail
+          # unless at least the debug+compat pair is present.
+          shopt -s nullglob
+          apks=(android/app/build/outputs/apk/debug/*.apk android/app/build/outputs/apk/compat/*.apk)
+          echo "apks found: ${apks[*]:-none}"
+          if [ "${#apks[@]}" -lt 2 ]; then
+            echo "::error::expected debug+compat APKs, found ${#apks[@]}"
+            exit 1
+          fi
+          for apk in "${apks[@]}"; do
             entry=$(unzip -l "$apk" | grep -E 'lib/arm64-v8a/libshoes\.so$' || true)
             if [ -z "$entry" ]; then
               echo "::error::MISSING lib/arm64-v8a/libshoes.so in $apk"
