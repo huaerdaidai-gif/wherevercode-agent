@@ -529,6 +529,49 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
                 "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
                 " VALUES (?,?,?,?)",
                 ("old-" + target_id, target_id, time_now(), time_now() + 3600))
+            # web_seat_aliases both directions (5fb9a596 round2 A):
+            # alias FROM target and alias pointing TO target.
+            self.store._conn.execute(
+                "INSERT INTO web_seat_aliases"
+                "(old_id,target_id,created_by,created_at,reason)"
+                " VALUES (?,?,?,?,?)",
+                (target_id, "canonical-x", "test", time_now(), ""))
+            self.store._conn.execute(
+                "INSERT INTO web_seat_aliases"
+                "(old_id,target_id,created_by,created_at,reason)"
+                " VALUES (?,?,?,?,?)",
+                ("web-old-" + target_id, target_id, "test", time_now(), ""))
+            # Tokens / grants / pool rows that delete_seat must clear.
+            self.store._conn.execute(
+                "INSERT INTO oauth_tokens"
+                "(token_hash,token_type,agent_id,client_id,resource,"
+                "created_at,expires_at) VALUES (?,?,?,?,?,?,?)",
+                ("hash-" + target_id, "access", target_id, "client-x",
+                 "res", time_now(), time_now() + 3600))
+            self.store._conn.execute(
+                "INSERT INTO agent_tokens"
+                "(token_id,agent_id,name,token_hash,token_hint,created_at)"
+                " VALUES (?,?,?,?,?,?)",
+                ("tok-" + target_id, target_id, "t",
+                 "ahash-" + target_id, "hint", time_now()))
+            self.store._conn.execute(
+                "INSERT INTO coordinator_grants"
+                "(grant_id,agent_id,project_id,granted_by,created_at)"
+                " VALUES (?,?,?,?,?)",
+                ("grant-" + target_id, target_id, "proj-x", "test",
+                 time_now()))
+            self.store._conn.execute(
+                "CREATE TABLE IF NOT EXISTS seat_pool_members ("
+                "member_id TEXT PRIMARY KEY, pool_id TEXT NOT NULL,"
+                " agent_id TEXT NOT NULL, alias TEXT NOT NULL DEFAULT '',"
+                " status TEXT NOT NULL DEFAULT 'active',"
+                " created_at REAL NOT NULL, updated_at REAL NOT NULL)")
+            self.store._conn.execute(
+                "INSERT INTO seat_pool_members"
+                "(member_id,pool_id,agent_id,alias,status,created_at,updated_at)"
+                " VALUES (?,?,?,?,?,?,?)",
+                ("member-" + target_id, "pool-x", target_id, "",
+                 "active", time_now(), time_now()))
             self.store._conn.commit()
         coord = {"id": "coord-x", "name": "Coord",
                  "scopes": ["agent", "coordinator"]}
@@ -544,6 +587,31 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             self.assertIsNone(self.store._conn.execute(
                 "SELECT 1 FROM seat_id_aliases WHERE new_id=?",
                 (target_id,)).fetchone())
+            # web alias cleared in both directions, counts reported.
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM web_seat_aliases"
+                " WHERE old_id=? OR target_id=?",
+                (target_id, target_id)).fetchone())
+            self.assertEqual(deleted["cleaned"]["web_seat_aliases"], 2)
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM oauth_tokens WHERE agent_id=?",
+                (target_id,)).fetchone())
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM agent_tokens WHERE agent_id=?",
+                (target_id,)).fetchone())
+            self.assertEqual(deleted["cleaned"]["oauth_tokens"], 1)
+            self.assertEqual(deleted["cleaned"]["agent_tokens"], 1)
+            grant = self.store._conn.execute(
+                "SELECT revoked_at FROM coordinator_grants"
+                " WHERE agent_id=?", (target_id,)).fetchone()
+            self.assertIsNotNone(grant[0])
+            self.assertEqual(deleted["cleaned"]["coordinator_grants"], 1)
+            pool = self.store._conn.execute(
+                "SELECT status FROM seat_pool_members WHERE agent_id=?",
+                (target_id,)).fetchone()
+            self.assertEqual(pool[0], "disabled")
+            self.assertEqual(deleted["cleaned"]["seat_pool_members"], 1)
+            self.assertEqual(deleted["cleaned"]["channel_members"], 1)
             row = self.store._conn.execute(
                 "SELECT enabled, deleted_at FROM agents WHERE id=?",
                 (target_id,)).fetchone()
@@ -556,6 +624,29 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             with self.assertRaises(vp.PlatformError):
                 self.service._dispatch(self.owner, "delete_seat", {
                     "agent_id": protected, "confirm_agent_id": protected})
+
+    def test_delete_seat_refuses_claimed_task_and_names_it(self):
+        # 5fb9a596 round2 B: claimed refusal via delete_seat itself,
+        # error must list the claimed task_id.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task = self.store.create_task(
+            project_id="project-test", goal="claimed task",
+            title="claimed task", assignee_id=target_id,
+            assignee_name="Worker", created_by=self.owner_id)
+        task_id = task["task_id"]
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE tasks SET state='claimed', claimed_by_id=?"
+                " WHERE task_id=?", (target_id, task_id))
+            self.store._conn.commit()
+        with self.assertRaises(vp.PlatformError) as caught:
+            self.service._dispatch(self.owner, "delete_seat", {
+                "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertEqual(caught.exception.code, "seat_has_active_tasks")
+        self.assertIn(task_id, str(caught.exception))
+        self.assertIsNotNone(self.store.get_agent(target_id))
 
 
 class TestMergeWebhookUrlPort(unittest.TestCase):
