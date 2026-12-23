@@ -42,12 +42,25 @@ Upload IPA 步 `if-no-files-found: error`（L92），产物缺失即失败，不
 触发方式：`workflow_dispatch`（L4），无 push/schedule 触发；V5 工具面无
 workflow_dispatch 操作，须有 dispatch 权限侧（主席位）代触发，ref=本交付分支。
 
-实跑结果待回填：run 号、head SHA、job/step 终态、版本门日志行、
-artifact 名与 sha256 以实跑为准回填本节；skipped/cancelled 不计通过。
+实跑终态（2026-12-23 主席位代触发，muse1 job 级回读）：
+
+- run `51243005203`（iOS 70-Screen Assembly Build & Test，workflow_dispatch，
+  head `5ad6569d3101fac41cc7acb5e47d75add3860aa1`，分支
+  `docs/c3-ios70screen-evidence-20261223`）：2026-12-23T04:01:25Z 创建，
+  04:18:18Z 终态，`status=completed`、`conclusion=failure`。
+- 唯一 job `158283736452`（build-and-test-ios）：`conclusion=cancelled`，
+  `steps=[]`、`failed_steps=[]`——排队约 17 分钟后在任何 step 执行前被取消，
+  版本门/构建/打包/上传均未执行，无 artifact 产出，job 日志端点返回 404。
+- 定性：非代码/版本门失败（无失败 step、无日志可修），属 runner 未接单即取消的
+  基础设施阻塞；本分支无可修项。skipped/cancelled 不计通过，本节不记为实跑通过。
+- 后续：主席位 2026-12-23 裁定不重 dispatch、不取消；待主席位裁定是否再触发
+  实跑，并恢复 `ios-70screen-build.yml` 为 disabled（触发前为 disabled_manually，
+  主席位临时 enable 后 dispatch）。
 
 ## 4. 结论
 
 - ✅ 版本门：已改读工程实际版本（0.5.8/293 唯一），产物 Info.plist 二次核对。
 - ✅ artifact 名：IPA/sha256/两 artifact 全部参数化，展开名见上表。
-- ◐ 实跑证据：待 dispatch 实跑后回填第 3 节。
+- ❌ 实跑证据：run 51243005203 completed/failure，job 158283736452 cancelled、
+  steps 空，未真跑、不计通过；阻塞根因见第 3 节，待主席位裁定再触发与恢复 disabled。
 - 真机 NOT_RUN；未合 main、未部署、未新增 workflow、未改 workflow 文件。
