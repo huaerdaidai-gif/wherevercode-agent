@@ -230,6 +230,15 @@ class GatewayB2CoreLifecycle(
         }.getOrDefault(false)
     },
     private val hostPid: () -> Int = { AndroidProcess.myPid() },
+    private val childPidProvider: (Process) -> Long = { proc ->
+        // Android stub 无 Process.pid()，反射读 UnixProcess.pid 字段；
+        // 读不到记 -1（诊断如实），不影响 Ready 判定。
+        runCatching {
+            val f = proc.javaClass.getDeclaredField("pid")
+            f.isAccessible = true
+            (f.get(proc) as Number).toLong()
+        }.getOrDefault(-1L)
+    },
     private val onEvent: (String) -> Unit = {},
 ) {
     sealed interface State {
@@ -254,7 +263,7 @@ class GatewayB2CoreLifecycle(
         }
         val binary = binaryProvider()
         if (binary == null || !binary.isFile) {
-            return fail("内核二进制未打包（jniLibs libshoes.so 缺失），" +
+            return fail("内核二进制缺失（jniLibs libshoes.so 未 provision），" +
                 "node 路由 fail-closed，不以外部端口冒充集成")
         }
         return try {
@@ -272,6 +281,11 @@ class GatewayB2CoreLifecycle(
             configFile = cfg
             val proc = launcher(binary, cfg)
             process = proc
+            // 排空子进程输出：redirectErrorStream 合并后无人读会堵满管道
+            // 把内核挂死。守护线程只排空不落日志（配置含节点参数）。
+            Thread {
+                runCatching { proc.inputStream.bufferedReader().forEachLine { } }
+            }.apply { isDaemon = true; name = "gateway-b2-core-drain"; start() }
             val deadline = System.currentTimeMillis() + 10_000
             var ready = false
             while (System.currentTimeMillis() < deadline) {
@@ -283,12 +297,7 @@ class GatewayB2CoreLifecycle(
                 stopLocked()
                 return fail("内核启动后 SOCKS 入站未就绪（fail-closed）")
             }
-            // Android stub 无 Process.pid()，反射读 UnixProcess.pid 字段。
-            val childPid = runCatching {
-                val f = proc.javaClass.getDeclaredField("pid")
-                f.isAccessible = true
-                (f.get(proc) as Number).toLong()
-            }.getOrDefault(-1L)
+            val childPid = childPidProvider(proc)
             state = State.Ready(socksPort, childPid, hostPid())
             onEvent("内核已启动（主进程托管 hostPid=${hostPid()} childPid=$childPid socks=127.0.0.1:$socksPort）")
             state

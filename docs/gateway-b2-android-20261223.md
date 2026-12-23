@@ -36,6 +36,16 @@
   目录 0600），SOCKS 探针就绪才记 Ready（host/child pid
   同进程验证），切网重启、关开关停止删配置。设置页已去掉
   手填外部 SOCKS 端口，旧字段仅 JSON 兼容、不再作就绪依据。
+- 内核二进制打包（round3）：shoes v0.3.8 上游
+  `shoes-aarch64-unknown-linux-musl.tar.gz`（静态 musl、
+  ELF64 AArch64、无 PT_INTERP/DT_NEEDED，Android arm64 直跑），
+  `android/tools/provision-shoes.sh` 钉版下载 + SHA-256 校验
+  （tarball `e394e1f4…`，与上游 SHA256SUMS 一致）后装入
+  `jniLibs/arm64-v8a/libshoes.so`（二进制不进 Git，同
+  provision-node 模式）；CI gate/package/signed 三处构建前
+  provision，package job 构建后逐 APK 校验
+  `lib/arm64-v8a/libshoes.so` 在包。许可证 MIT，notices 见
+  `THIRD_PARTY_NOTICES/shoes-0.3.8/`。
 - 切网监听（ConnectivityManager NetworkCallback）：onAvailable/
   onLost 断旧上游活动连接、保留本地监听端口、按需重连，
   绝不直连兜底。关开关清除代理覆盖、停代理、释放锁，
@@ -46,18 +56,22 @@
 ## 未验项（NOT_RUN）
 
 - 真实节点出站、真实出口 IP、节点域名走向实测：NOT_RUN
-  （无真实参数）。内核生命周期代码已集成主进程，但
-  `libshoes.so` 安卓二进制尚未打包进 jniLibs：缺失时诊断
-  明说未打包、node 路由 502 fail-closed，不冒充已集成
-  可用；二进制 provisioning（构建/许可证 notices）待
-  负责人确认后单独落地。
+  （无真实参数）。`libshoes.so` 已随 APK 打包（provision
+  脚本 + CI 校验，见上）；本地 assembleDebug 包内校验与
+  CI 实质 job 以交付帖实读为准，Package job 按 354 口径
+  只在 main/tag 跑、分支 skipped 不计通过。真机内核
+  Ready（小米 12 实机启动 shoes）NOT_RUN，装机后验。
 - 真机（小米 12）四腿主进程覆盖、切网、熄屏保活：NOT_RUN。
 - 不做 TUN（本阶段口径不变）。
 
 ## 验证
 
-- `GatewayB2Test` 13 例（round2 新增加载门三入口拦截、
-  内核配置渲染、缺二进制 fail-closed、生命周期启停重启）：路由表（含仿冒豆包子域不直连）、
+- `GatewayB2Test`（round3 恢复生命周期 Ready 测试：假
+  launcher 按配置端口真开 ServerSocket、默认探针真连、
+  childPid 注入、restart/stop/删配置全断言；此前删测根因
+  是假 Process 无 pid 字段断言 childPid!=0）：加载门三入口
+  拦截、内核配置渲染、缺二进制 fail-closed、生命周期
+  Ready 启停重启，及路由表（含仿冒豆包子域不直连）、
   加载门 fail-closed、节点校验/脱敏/JSON 往返、诊断出口
   不编造、node 无内核 502、缺凭证 407、SOCKS5 域名透传、
   切网断上游保端口、豆包直连校验地址。

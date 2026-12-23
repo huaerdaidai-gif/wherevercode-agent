@@ -105,7 +105,7 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth())
         OutlinedTextField(sni, { sni = it }, label = { Text("SNI") },
             modifier = Modifier.fillMaxWidth())
-        Text("本地内核由主进程托管启动（libshoes.so），不手填外部 SOCKS 端口；二进制未打包时诊断明说 fail-closed。")
+        Text("本地内核由主进程托管启动（libshoes.so），不手填外部 SOCKS 端口；二进制缺失时诊断明说 fail-closed。")
         Button(onClick = {
             val node = GatewayNodeConfig(
                 server = server.trim(),

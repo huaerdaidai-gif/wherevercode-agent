@@ -46,6 +46,8 @@ jobs:
           umask 077
           python scripts/release/android_release.py prepare --keystore "$RUNNER_TEMP/maintainer.keystore" --version "$WHEREVERCODE_VERSION_CODE"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/maintainer.keystore" >> "$GITHUB_ENV"
+      - name: Provision shoes core (pinned, sha256-verified)
+        run: bash android/tools/provision-shoes.sh
       - name: Build signed production-identity candidate
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}

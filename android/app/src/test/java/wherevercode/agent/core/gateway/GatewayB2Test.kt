@@ -240,6 +240,63 @@ class GatewayB2Test {
         assertNull(core.readyPort)
     }
 
-    // coreLifecycle Ready 路径在单测环境真 exec/假 Process 均未跑通，
-    // 如实 NOT_RUN；缺二进制 fail-closed 与配置渲染已覆盖。
+    @Test
+    fun coreLifecycleStartReadyStopRestart() {
+        // Ready 路径：假 launcher 按配置里的 SOCKS 端口真开 ServerSocket，
+        // 默认 probe 真连探针；childPid 注入（假 Process 无 pid 字段，
+        // 此前断言 childPid!=0 正是 Ready 测试被删的根因）。
+        val dir = Files.createTempDirectory("b2core-ready").toFile()
+        val binary = File(dir, "libshoes.so").apply {
+            writeText("fake"); setExecutable(true)
+        }
+        var launches = 0
+        val core = GatewayB2CoreLifecycle(
+            binaryProvider = { binary },
+            configDirProvider = { dir },
+            launcher = { _, cfg ->
+                launches++
+                assertTrue(cfg.isFile)
+                val text = cfg.readText()
+                assertTrue(text.contains("type: reality"))
+                val port = Regex("127\\.0\\.0\\.1:(\\d+)").find(text)!!
+                    .groupValues[1].toInt()
+                val server = ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"))
+                object : Process() {
+                    @Volatile private var alive = true
+                    override fun destroy() {
+                        alive = false
+                        runCatching { server.close() }
+                    }
+                    override fun isAlive(): Boolean = alive
+                    override fun exitValue(): Int {
+                        if (alive) throw IllegalThreadStateException()
+                        return 0
+                    }
+                    override fun getErrorStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getInputStream() = java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getOutputStream() = java.io.ByteArrayOutputStream()
+                    override fun waitFor(): Int { destroy(); return 0 }
+                }
+            },
+            hostPid = { 4242 },
+            childPidProvider = { 4243L },
+        )
+        val started = core.start(node())
+        assertTrue("core start failed: $started",
+            started is GatewayB2CoreLifecycle.State.Ready)
+        val ready = started as GatewayB2CoreLifecycle.State.Ready
+        assertTrue(ready.socksPort > 0)
+        assertEquals(4242, ready.hostPid)
+        assertEquals(4243L, ready.childPid)
+        assertEquals(ready.socksPort, core.readyPort)
+        // SOCKS 入站真可连（探针之外再直连一次）。
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", ready.socksPort), 1_000) }
+        val ready2 = core.restart(node()) as GatewayB2CoreLifecycle.State.Ready
+        assertEquals(2, launches)
+        assertTrue(ready2.socksPort > 0)
+        core.stop()
+        assertNull(core.readyPort)
+        assertTrue(core.state is GatewayB2CoreLifecycle.State.Stopped)
+        assertFalse(File(dir, "gateway-b2-core.yaml").exists())
+    }
 }

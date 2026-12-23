@@ -25,6 +25,20 @@ Termux license collection; the target texts are included above. The ICU package
 copyright entry in the inspected archive was a 404 placeholder, so its license
 text is included from the matching upstream ICU 79.1 release tag.
 
+## shoes core (gateway B2)
+
+`android/tools/provision-shoes.sh` downloads the pinned upstream
+cfal/shoes v0.3.8 release asset
+`shoes-aarch64-unknown-linux-musl.tar.gz` (SHA-256
+`e394e1f447102935a286ab8616970f762a9cd53ee816033e0e151cb7788aca55`,
+matching upstream `SHA256SUMS`), verifies it, and installs the
+statically linked aarch64 binary as `jniLibs/arm64-v8a/libshoes.so`
+in generated APKs. The binary is not committed in this source tree.
+shoes is MIT licensed: `shoes-0.3.8/LICENSE`; upstream dependency
+notices: `shoes-0.3.8/THIRD_PARTY_NOTICES.md` (the full licenses
+bundle ships inside the upstream tarball and its presence is checked
+by the provision script).
+
 ## Android and Gradle dependencies
 
 Dependency graphs were resolved using Gradle 8.2 and Temurin JDK 17 for
