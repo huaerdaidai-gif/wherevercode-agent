@@ -743,6 +743,13 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             title="race task", assignee_id=target_id,
             assignee_name="Worker", created_by=self.owner_id)
         task_id = task["task_id"]
+        # Unassign so the seat has no active task at check time; the
+        # external writer below is the racing claim itself.
+        with self.store._lock:
+            self.store._conn.execute(
+                "UPDATE tasks SET assignee_id=NULL WHERE task_id=?",
+                (task_id,))
+            self.store._conn.commit()
         entered = threading.Event()
         release = threading.Event()
         outcome = {}
