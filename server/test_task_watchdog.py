@@ -407,5 +407,56 @@ class ReworkRound3(unittest.TestCase):
         wd=TaskWatchdog(notifier=lambda a:None,store=store,clock=lambda:T0)
         self.assertEqual(wd.scan([],T0),[]); self.assertEqual(store.list_pending(),[])
 
+class ReworkRound4(unittest.TestCase):
+    """Crash between candidate rejection and next intent must recover."""
+    def _crash_store(self, path):
+        class CrashStore(SqliteStore):
+            def replace_pending(self, *a):
+                raise RuntimeError("simulated crash before intent swap")
+        return CrashStore(path)
+    def test_crash_after_reject_before_next_intent_retries_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"wd.db")
+            def reject_first(t,v,seat):
+                if seat=="muse2": raise ReassignRejected("not_member")
+                return True
+            wd,_=make(idle=["muse2","muse3"],reassigner=reject_first,
+                      store=self._crash_store(path))
+            with self.assertRaises(RuntimeError):
+                wd.scan([queued(16)],T0)
+            # Restart over same DB: rejected intent still durable.
+            st=SqliteStore(path)
+            self.assertEqual(len(st.list_pending()),1)
+            self.assertEqual(st.list_pending()[0]["payload"]["new_seat"],"muse2")
+            calls=[]; sent=[]
+            wd2=TaskWatchdog(notifier=sent.append,
+                idle_seats=lambda:["muse3"],
+                reassigner=lambda t,v,s:calls.append(s) or True,
+                store=SqliteStore(path),clock=lambda:T0)
+            acts=wd2.scan([queued(20)],T0+60)
+            self.assertEqual(calls,["muse3"])  # retried, not stranded
+            self.assertEqual([a.kind for a in acts],["queued_reassign"])
+            self.assertEqual(SqliteStore(path).list_pending(),[])
+            # No duplicate reassign on later scans.
+            wd2.scan([queued(30,assignee="muse3",version=2)],T0+900)
+            self.assertEqual(calls,["muse3"])
+    def test_crash_all_rejected_before_escalate_intent_recovers(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=os.path.join(d,"wd.db")
+            def reject_all(t,v,seat): raise ReassignRejected("not_member")
+            wd,_=make(idle=["muse2"],reassigner=reject_all,
+                      store=self._crash_store(path))
+            with self.assertRaises(RuntimeError):
+                wd.scan([queued(16)],T0)
+            sent=[]
+            wd2=TaskWatchdog(notifier=sent.append,
+                idle_seats=lambda:["muse2"],reassigner=reject_all,
+                store=SqliteStore(path),clock=lambda:T0)
+            acts=wd2.scan([queued(20)],T0+60)
+            self.assertEqual([a.kind for a in acts],["queued_escalate"])
+            self.assertEqual(SqliteStore(path).list_pending(),[])
+            acts=wd2.scan([queued(30)],T0+900)
+            self.assertEqual([a.kind for a in acts],["queued_nudge"])
+
 if __name__ == "__main__":
     unittest.main()

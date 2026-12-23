@@ -83,6 +83,8 @@ class Store(Protocol):
     def once_claimed(self, key) -> bool: ...
     def claim_once_with_pending(self, once_key, now, key, payload, state) -> bool: ...
     def drop_pending_and_release(self, key, once_key) -> None: ...
+    def replace_pending(self, old_key, key, payload, state) -> None:
+        """Atomically swap one outbox row for another (same txn/lock)."""
     def audit(self, event: dict) -> None: ...
 
 
@@ -143,6 +145,12 @@ class MemoryStore:
     def drop_pending_and_release(self, key, once_key):
         with self._lock:
             self._pending.pop(key,None); self._once.discard(once_key)
+    def replace_pending(self, old_key, key, payload, state):
+        with self._lock:
+            if old_key != key:
+                self._pending.pop(old_key, None)
+            self._pending[key] = {"key": key, "payload": dict(payload),
+                                  "state": state}
     def audit(self, event):
         with self._lock:
             self.events.append(dict(event))
@@ -230,6 +238,20 @@ class SqliteStore:
         with self._lock, self._db:
             self._db.execute("DELETE FROM watchdog_pending WHERE key=?",(key,))
             if once_key: self._db.execute("DELETE FROM watchdog_once WHERE key=?",(once_key,))
+    def replace_pending(self, old_key, key, payload, state):
+        # One transaction: the old intent is never deleted without its
+        # replacement already durable, so a crash mid candidate-switch
+        # (or switching to the escalate intent) cannot strand the
+        # once-key with no pending row to recover from.
+        with self._lock, self._db:
+            if old_key != key:
+                self._db.execute(
+                    "DELETE FROM watchdog_pending WHERE key=?", (old_key,))
+            self._db.execute(
+                "INSERT INTO watchdog_pending(key,payload,state) VALUES(?,?,?) "
+                "ON CONFLICT(key) DO UPDATE SET payload=excluded.payload,"
+                "state=excluded.state",
+                (key, json.dumps(payload, ensure_ascii=False), state))
     def audit(self, event):
         with self._lock, self._db:
             self._db.execute(
@@ -297,7 +319,7 @@ class TaskWatchdog:
             payload, key, state = row["payload"], row["key"], row["state"]
             snap = by_id.get(payload.get("task_id"))
             if snap is None:
-                self.store.drop_pending(key)
+                self.store.drop_pending_and_release(key,payload.get("_once_key"))
                 self.store.audit({**payload,"result":"pending_orphan_dropped"})
                 continue
             if state == "intent":
@@ -406,7 +428,7 @@ class TaskWatchdog:
             return None
         candidates = self._idle_candidates(task)
         if candidates and self.reassigner is not None:
-            rejected = []; claimed=False
+            rejected = []; claimed=False; pending_key=None
             for replacement in candidates:
                 action = WatchdogAction(
                     kind="queued_reassign", task_id=task.task_id,
@@ -426,7 +448,11 @@ class TaskWatchdog:
                         return None
                     claimed=True
                 else:
-                    self.store.put_pending(action.idempotency_key,payload,"intent")
+                    # Atomic swap: previous (rejected) intent stays
+                    # durable until this candidate's intent replaces it.
+                    self.store.replace_pending(pending_key,
+                        action.idempotency_key,payload,"intent")
+                pending_key=action.idempotency_key
                 try:
                     # Fencing: host CAS on expected_version.
                     won = bool(self.reassigner(
@@ -435,7 +461,12 @@ class TaskWatchdog:
                     # Ineligible candidate (e.g. non-member): exclude
                     # and try the next idle seat, never retry the head.
                     rejected.append(replacement)
-                    self.store.drop_pending(action.idempotency_key)
+                    # Keep this intent durable: it is only replaced
+                    # atomically by the next candidate / escalate
+                    # intent. A crash before that replacement leaves
+                    # an unproven intent that _flush_pending drops
+                    # while releasing the once-key, so a restart
+                    # retries instead of stranding the round.
                     self.store.audit({**asdict(action),
                                       "result": "candidate_rejected",
                                       "error": repr(exc)})
@@ -468,7 +499,10 @@ class TaskWatchdog:
             reason="queued_over_15m_no_idle", at=now)
         payload={**asdict(action),"_once_key":once_key}
         if 'claimed' in locals() and claimed:
-            self.store.put_pending(action.idempotency_key,payload,"ready")
+            # All candidates rejected: atomically turn the last
+            # candidate intent into the escalate intent.
+            self.store.replace_pending(pending_key,
+                action.idempotency_key,payload,"ready")
         elif not self.store.claim_once_with_pending(once_key,now,action.idempotency_key,payload,"ready"):
             return None
         return self._emit_reliable(action)
