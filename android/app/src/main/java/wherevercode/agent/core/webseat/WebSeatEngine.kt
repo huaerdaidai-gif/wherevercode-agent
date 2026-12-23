@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.webkit.HttpAuthHandler
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
@@ -41,6 +42,8 @@ import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformHttpException
 import wherevercode.agent.core.agent.PlatformTokenIssuer
 import wherevercode.agent.core.agent.UrlConnectionPlatformHttpClient
+import wherevercode.agent.core.gateway.GatewayB2LoadGate
+import wherevercode.agent.core.gateway.GatewayB2Runtime
 import wherevercode.agent.core.platform.LocalPlatform
 import kotlin.coroutines.resume
 
@@ -249,13 +252,49 @@ class WebSeatSession(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 wakeOnMain(view)
             }
+
+            // B2 最小钩子：只应答本机 loopback 网关代理的 407，
+            // 其他 host 的 HTTP auth 一律取消（fail-closed）。
+            // 不碰脚本/确认逻辑。
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?, handler: HttpAuthHandler?,
+                host: String?, realm: String?,
+            ) {
+                val credential = GatewayB2Runtime.credential()
+                if (host == "127.0.0.1" && credential != null &&
+                    GatewayB2Runtime.isEnabled()
+                ) {
+                    handler?.proceed(credential.username, credential.password)
+                } else {
+                    handler?.cancel()
+                }
+            }
         }
         webViewRef = created
         host.attachBackground(created)
+        // B2 关开关重建：清覆盖后销毁本 WebView，下次取用重建，
+        // 不自动降级直连复用旧页面。
+        GatewayB2Runtime.onRebuildWebViews = { destroyWebView() }
         // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
         // 主页一次，与登录探测分离；幂等靠 webViewRef 单例，
         // 重复初始化不重复导航。
-        if (needsInitialLoad(created.url)) created.loadUrl(resolved.homeUrl)
+        if (needsInitialLoad(created.url)) {
+            // B2 加载门：开关开时代理覆盖设置成功前不许 load；
+            // 设置失败 fail-closed 不加载（绝不直连兜底）。
+            when (val decision = GatewayB2Runtime.loadDecision()) {
+                is GatewayB2LoadGate.Decision.DirectAllowed ->
+                    created.loadUrl(resolved.homeUrl)
+                is GatewayB2LoadGate.Decision.ViaProxy ->
+                    created.loadUrl(resolved.homeUrl)
+                is GatewayB2LoadGate.Decision.FailClosed -> {
+                    GatewayB2Runtime.ensureApplied { error ->
+                        if (error == null && webViewRef === created) {
+                            created.loadUrl(resolved.homeUrl)
+                        }
+                    }
+                }
+            }
+        }
         return created
     }
 
