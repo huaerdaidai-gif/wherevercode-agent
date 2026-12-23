@@ -254,12 +254,14 @@ class GatewayB2Test {
                 launches++
                 assertTrue(cfg.isFile)
                 assertTrue(cfg.readText().contains("type: reality"))
-                ProcessBuilder("sleep", "30").start()
+                ProcessBuilder("/bin/sh", "-c", "sleep 30").start()
             },
             probe = { true },
             hostPid = { 4242 },
         )
-        val ready = core.start(node()) as GatewayB2CoreLifecycle.State.Ready
+        val started = core.start(node())
+        assertTrue("core start failed: $started", started is GatewayB2CoreLifecycle.State.Ready)
+        val ready = started as GatewayB2CoreLifecycle.State.Ready
         assertTrue(ready.socksPort > 0)
         assertEquals(4242, ready.hostPid)
         assertTrue(ready.childPid > 0)
