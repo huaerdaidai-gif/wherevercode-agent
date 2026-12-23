@@ -88,9 +88,36 @@ class Socks5Upstream:
         self.proxy_port = proxy_port
 
     def dial(self, host: str, port: int, protect: ProtectFn) -> socket.socket:
-        sock = socket.create_connection((self.proxy_host, self.proxy_port), timeout=10)
+        # protect(fd) MUST run on the unconnected fd, before connect():
+        # on Android VpnService a socket connected before protect() can be
+        # captured by the VPN and loop back into the proxy. So create the
+        # socket explicitly (never socket.create_connection, which connects
+        # first), protect it, then settimeout/connect. Any failure closes
+        # the socket.
+        sock: Optional[socket.socket] = None
+        last: Optional[OSError] = None
+        infos = socket.getaddrinfo(
+            self.proxy_host, self.proxy_port, type=socket.SOCK_STREAM)
+        for family, socktype, proto, _canon, sockaddr in infos:
+            candidate = socket.socket(family, socktype, proto)
+            try:
+                protect(candidate.fileno())
+                candidate.settimeout(10)
+                candidate.connect(sockaddr)
+            except OSError as exc:  # try next address
+                last = exc
+                candidate.close()
+                continue
+            except BaseException:
+                candidate.close()
+                raise
+            sock = candidate
+            break
+        if sock is None:
+            raise OSError(
+                f"socks5 dial {self.proxy_host}:{self.proxy_port} "
+                f"failed: {last}")
         try:
-            protect(sock.fileno())
             sock.sendall(b"\x05\x01\x00")
             greeting = _recv_exact(sock, 2)
             if greeting != b"\x05\x00":
