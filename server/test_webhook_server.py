@@ -529,13 +529,8 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
                 "INSERT INTO seat_id_aliases(old_id,new_id,created_at,expires_at)"
                 " VALUES (?,?,?,?)",
                 ("old-" + target_id, target_id, time_now(), time_now() + 3600))
-            # web_seat_aliases both directions (5fb9a596 round2 A):
-            # alias FROM target and alias pointing TO target.
-            self.store._conn.execute(
-                "INSERT INTO web_seat_aliases"
-                "(old_id,target_id,created_by,created_at,reason)"
-                " VALUES (?,?,?,?,?)",
-                (target_id, "canonical-x", "test", time_now(), ""))
+            # web_seat_aliases pointing TO target (5fb9a596 round2 A);
+            # the old_id direction is covered below via a merged seat.
             self.store._conn.execute(
                 "INSERT INTO web_seat_aliases"
                 "(old_id,target_id,created_by,created_at,reason)"
@@ -592,7 +587,7 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
                 "SELECT 1 FROM web_seat_aliases"
                 " WHERE old_id=? OR target_id=?",
                 (target_id, target_id)).fetchone())
-            self.assertEqual(deleted["cleaned"]["web_seat_aliases"], 2)
+            self.assertEqual(deleted["cleaned"]["web_seat_aliases"], 1)
             self.assertIsNone(self.store._conn.execute(
                 "SELECT 1 FROM oauth_tokens WHERE agent_id=?",
                 (target_id,)).fetchone())
@@ -620,6 +615,27 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         again = self.service._dispatch(coord, "delete_seat", {
             "agent_id": target_id, "confirm_agent_id": target_id})
         self.assertTrue(again["already_deleted"])
+        # old_id direction: deleting a merged old identity resolves to
+        # the canonical seat and clears the web alias row itself.
+        canonical_id = "seat-" + uuid.uuid4().hex[:12]
+        merged_old_id = "web-old-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(canonical_id, "Canonical",
+                                "v5_" + uuid.uuid4().hex, ["agent"], ["dev"])
+        with self.store._lock:
+            self.store._conn.execute(
+                "INSERT INTO web_seat_aliases"
+                "(old_id,target_id,created_by,created_at,reason)"
+                " VALUES (?,?,?,?,?)",
+                (merged_old_id, canonical_id, "test", time_now(), ""))
+            self.store._conn.commit()
+        merged = self.service._dispatch(coord, "delete_seat", {
+            "agent_id": merged_old_id, "confirm_agent_id": merged_old_id})
+        self.assertEqual(merged["agent_id"], canonical_id)
+        self.assertEqual(merged["cleaned"]["web_seat_aliases"], 1)
+        with self.store._lock:
+            self.assertIsNone(self.store._conn.execute(
+                "SELECT 1 FROM web_seat_aliases WHERE old_id=?",
+                (merged_old_id,)).fetchone())
         for protected in ("app", "local-app"):
             with self.assertRaises(vp.PlatformError):
                 self.service._dispatch(self.owner, "delete_seat", {
