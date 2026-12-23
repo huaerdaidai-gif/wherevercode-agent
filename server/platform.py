@@ -963,6 +963,7 @@ _SEAT_ID_ARGUMENT_KEYS = {
     "reviewer", "reviewer_id", "claimed_by_id", "reserved_for_id",
     "actor_id", "created_by", "granted_by", "updated_by", "author_id",
     "reporter_id", "source_agent_id", "target_agent_id", "mentions",
+    "confirm_agent_id",
 }
 
 
@@ -2162,13 +2163,18 @@ class Store:
             self._conn.commit()
         return self.get_agent(agent_id)
 
-    def assert_agent_deletable(self, agent_id):
+    def assert_agent_deletable(self, agent_id, allow_deleted=False):
         with self._lock:
             row = self._conn.execute(
-                "SELECT scopes, enabled FROM agents WHERE id=? AND deleted_at IS NULL",
+                "SELECT scopes, enabled, deleted_at FROM agents WHERE id=?",
                 (agent_id,)).fetchone()
-            if row is None:
+            if row is None or (row["deleted_at"] is not None
+                               and not allow_deleted):
                 raise PlatformError(f"agent {agent_id} 不存在", 404, "agent_not_found")
+            if row["deleted_at"] is not None:
+                # delete_seat idempotency: soft_delete_agent returns
+                # already_deleted; nothing left to guard.
+                return True
             scopes = set((row["scopes"] or "").split(","))
             if "owner" in scopes and row["enabled"]:
                 remaining = self._conn.execute(
@@ -17151,7 +17157,8 @@ class MCPService:
                 if target_id in MACHINE_OWNER_SEAT_IDS:
                     raise PlatformError("机主席位已合并隐藏，不能删除",
                                   409, "machine_owner_seat")
-                s.assert_agent_deletable(target_id)
+                s.assert_agent_deletable(
+                    target_id, allow_deleted=(name == "delete_seat"))
                 if wake_engine is not None:
                     registered = wake_engine._agent_locked(target_id)
                     if registered is not None and not registered["revoked"]:
