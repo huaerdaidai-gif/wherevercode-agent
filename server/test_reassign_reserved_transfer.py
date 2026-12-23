@@ -17,6 +17,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from platform import PlatformError, Store
+import seat_pool
 
 
 class ReassignReservedTransfer(unittest.TestCase):
@@ -63,9 +64,10 @@ class ReassignReservedTransfer(unittest.TestCase):
         self.assertEqual(result["task"]["state"], "claimed")
         row = self.store._row(tid)
         self.assertEqual(row["claimed_by_id"], "dev2")
-        # claim consumes the reservation
-        self.assertIsNone(row["reserved_for_id"])
-        self.assertIsNone(row["reserved_until"])
+        # claim does NOT consume the reservation (contract
+        # a07-rework-rounds: reserved_for_id survives claimed/reviewing)
+        self.assertEqual(row["reserved_for_id"], "dev2")
+        self.assertIsNotNone(row["reserved_until"])
 
     def test_reassign_refreshes_reservation_window(self):
         tid = self._rework_task(reserved_until=time.time() + 60)
@@ -100,22 +102,42 @@ class ReassignReservedTransfer(unittest.TestCase):
             "coord", tid, "dev2", "换人返工",
             expected_version=row["version"])
         row = self.store._row(tid)
+        self.assertEqual(row["reserved_for_id"], "dev2")
         with self.assertRaises(PlatformError):
             self.store.claim_task(tid, "dev1", "dev1",
                                   expected_version=row["version"],
                                   attempt_id="claim-dev1-1")
 
     def test_pool_switch_transfers_reservation(self):
+        # Real chain: rework round reserved for dev1 -> dev1 claims
+        # (reservation survives claim) -> dev1 releases -> pool switch
+        # must transfer the reservation to the next seat dev2, who can
+        # then claim. No hand-built queued+reserved state.
+        group = seat_pool.create_group(self.store, "pool-label", "号池")
+        first = seat_pool.add_member(
+            self.store, group["pool_id"], "dev1", alias="dev1",
+            capabilities="work", ordinal=0, quota_limit=10)
+        seat_pool.add_member(
+            self.store, group["pool_id"], "dev2", alias="dev2",
+            capabilities="work", ordinal=1, quota_limit=10)
         tid = self._rework_task()
-        task = self.store._row(tid)
-        outcome = {"next": {
-            "selected": True,
-            "member": {"agent_id": "dev2", "alias": "dev2",
-                       "member_id": "m2"},
-            "group": {"pool_id": "pool-1"}}}
-        self.store.reassign_pool_next(task, outcome)
+        self.store._update(
+            tid, seat_pool_id=group["pool_id"],
+            seat_pool_member_id=first["member_id"],
+            seat_pool_task_type="work")
         self.store._conn.commit()
         row = self.store._row(tid)
+        claimed = self.store.claim_task(
+            tid, "dev1", "dev1", expected_version=row["version"],
+            attempt_id="claim-dev1-pool")
+        self.assertEqual(self.store._row(tid)["reserved_for_id"], "dev1")
+        self.store.release_task(
+            tid, "dev1", "dev1", reason="干不了",
+            attempt_id="release-dev1-pool",
+            execution_generation=claimed["execution_generation"],
+            execution_nonce=claimed["execution_nonce"])
+        row = self.store._row(tid)
+        self.assertEqual(row["state"], "queued")
         self.assertEqual(row["assignee_id"], "dev2")
         self.assertEqual(row["reserved_for_id"], "dev2")
         self.store.claim_task(tid, "dev2", "dev2",

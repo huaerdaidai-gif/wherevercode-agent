@@ -5025,9 +5025,12 @@ class Store:
                 self._update(row["parent_id"],
                              assigned_reviewer_id=agent_id,
                              assigned_reviewer_name=agent_name)
+            # Reservation is NOT consumed on claim: the task-dispatch
+            # contract (a07-rework-rounds) keeps reserved_for_id through
+            # claimed/reviewing, and the pool switch in release_task
+            # relies on it still being present to transfer.
             self._update(task_id, state=CLAIMED, lease_until=now + self.lease_seconds,
                          claimed_by_id=agent_id, claimed_by_name=agent_name,
-                         reserved_for_id=None, reserved_until=None,
                          attempt=row["attempt"] + 1, attempt_id=attempt_id,
                          generation_nonce=nonce, nonce_epoch=0,
                          last_nonce_rotation_at=None,
