@@ -2,6 +2,9 @@ import base64
 import socket
 import threading
 import unittest
+from unittest import mock
+
+import gateway_b1
 
 from gateway_b1 import (
     ConnectGateway, DirectUpstream, GatewayConfig, NodeParamsMissing,
@@ -143,6 +146,91 @@ class Socks5UpstreamTest(unittest.TestCase):
         srv.close()
         self.assertEqual(seen, {"atyp": 3, "host": "example.com", "port": 443})
         self.assertTrue(protected)
+
+    def _dial_with_fake_socket(self, connect_error=None):
+        """Dial Socks5Upstream against an observable fake socket.
+
+        Returns (events, fake, result_or_exc). ``events`` records, in
+        order: socket creation, protect(fd), settimeout, connect, close.
+        """
+        events = []
+
+        class FakeSocket:
+            def __init__(self, family, socktype, proto):
+                events.append(("socket", family, socktype, proto))
+                self._recv_queue = [
+                    b"\x05\x00",                      # greeting reply
+                    b"\x05\x00\x00\x01",            # connect reply head
+                    b"\x7f\x00\x00\x01\x00\x00",  # bound addr+port
+                ]
+                self.closed = False
+
+            def fileno(self):
+                return 4242
+
+            def settimeout(self, timeout):
+                events.append(("settimeout", timeout))
+
+            def connect(self, sockaddr):
+                events.append(("connect", sockaddr))
+                if connect_error is not None:
+                    raise connect_error
+
+            def sendall(self, data):
+                events.append(("sendall", data))
+
+            def recv(self, count):
+                return self._recv_queue.pop(0)
+
+            def close(self):
+                events.append(("close",))
+                self.closed = True
+
+        fake = None
+
+        def factory(family, socktype, proto):
+            nonlocal fake
+            fake = FakeSocket(family, socktype, proto)
+            return fake
+
+        infos = [(socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                  ("127.0.0.1", 1080))]
+        with mock.patch.object(gateway_b1.socket, "socket", factory), \
+                mock.patch.object(gateway_b1.socket, "getaddrinfo",
+                                  return_value=infos), \
+                mock.patch.object(
+                    gateway_b1.socket, "create_connection",
+                    side_effect=AssertionError(
+                        "create_connection connects before protect()")):
+            try:
+                result = Socks5Upstream("127.0.0.1", 1080).dial(
+                    "example.com", 443,
+                    lambda fd: events.append(("protect", fd)))
+            except BaseException as exc:  # noqa: BLE001 - asserted by caller
+                result = exc
+        return events, fake, result
+
+    def test_protect_strictly_before_connect(self):
+        # Regression: protect(fd) must run on the unconnected fd, strictly
+        # before connect(), or Android VpnService may capture the socket
+        # and loop the proxy into itself.
+        events, fake, result = self._dial_with_fake_socket()
+        self.assertIs(result, fake)
+        kinds = [event[0] for event in events]
+        self.assertEqual(kinds[:4],
+                         ["socket", "protect", "settimeout", "connect"])
+        self.assertIn(("protect", 4242), events)
+        self.assertLess(kinds.index("protect"), kinds.index("connect"))
+        self.assertFalse(fake.closed)
+
+    def test_connect_failure_closes_socket_after_protect(self):
+        events, fake, result = self._dial_with_fake_socket(
+            connect_error=OSError("refused"))
+        self.assertIsInstance(result, OSError)
+        kinds = [event[0] for event in events]
+        self.assertEqual(kinds, ["socket", "protect", "settimeout",
+                                 "connect", "close"])
+        self.assertTrue(fake.closed)
 
 
 class NodeUpstreamTest(unittest.TestCase):
