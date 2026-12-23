@@ -15438,6 +15438,12 @@ OWNER_TOOL_DEFS = [
 # with the coordinator as actor, and fenced by expected_version. Global
 # admin powers (tokens, grants, other projects) are never delegated.
 COORDINATOR_TOOL_DEFS = [
+    {"name": "delete_seat",
+     "description": "（owner/coordinator 专用）删除席位：disable 并清 alias/令牌/频道成员/号池成员，审计与历史保留；幂等。confirm_agent_id 须与 agent_id 一致；owner/app 与在途 claimed 席位拒绝。",
+     "inputSchema": _schema({
+         "agent_id": _string("席位 ID", 120),
+         "confirm_agent_id": _string("二次确认：重复填写 agent_id", 120)},
+        ["agent_id", "confirm_agent_id"])},
     {"name": "start_task",
      "description": "（coordinator 专用，受授权限制）派一个新任务。只能在 owner "
                     "授权的项目（及频道）内派单；指定 agent/reviewer 时必须是该频道成员。"
