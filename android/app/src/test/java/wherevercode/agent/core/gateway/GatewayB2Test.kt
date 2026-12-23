@@ -271,6 +271,7 @@ class GatewayB2Test {
             hostPid = { 4242 },
         )
         val started = core.start(node())
+        System.err.println("core start state: $started")
         assertTrue("core start failed: $started", started is GatewayB2CoreLifecycle.State.Ready)
         val ready = started as GatewayB2CoreLifecycle.State.Ready
         assertTrue(ready.socksPort > 0)
