@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import android.webkit.HttpAuthHandler
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
@@ -41,6 +42,8 @@ import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformHttpException
 import wherevercode.agent.core.agent.PlatformTokenIssuer
 import wherevercode.agent.core.agent.UrlConnectionPlatformHttpClient
+import wherevercode.agent.core.gateway.GatewayB2LoadGate
+import wherevercode.agent.core.gateway.GatewayB2Runtime
 import wherevercode.agent.core.platform.LocalPlatform
 import kotlin.coroutines.resume
 
@@ -249,13 +252,36 @@ class WebSeatSession(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 wakeOnMain(view)
             }
+
+            // B2 最小钩子：只应答本机 loopback 网关代理的 407，
+            // 其他 host 的 HTTP auth 一律取消（fail-closed）。
+            // 不碰脚本/确认逻辑。
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?, handler: HttpAuthHandler?,
+                host: String?, realm: String?,
+            ) {
+                val credential = GatewayB2Runtime.credential()
+                if (host == "127.0.0.1" && credential != null &&
+                    GatewayB2Runtime.isEnabled()
+                ) {
+                    handler?.proceed(credential.username, credential.password)
+                } else {
+                    handler?.cancel()
+                }
+            }
         }
         webViewRef = created
         host.attachBackground(created)
+        // B2 关开关重建：清覆盖后销毁本 WebView，下次取用重建，
+        // 不自动降级直连复用旧页面。
+        GatewayB2Runtime.onRebuildWebViews = { destroyWebView() }
         // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
         // 主页一次，与登录探测分离；幂等靠 webViewRef 单例，
         // 重复初始化不重复导航。
-        if (needsInitialLoad(created.url)) created.loadUrl(resolved.homeUrl)
+        if (needsInitialLoad(created.url)) {
+            // B2 加载门统一收口（round2）：全部入口经 gatedLoad。
+            gatedLoad(created, resolved.homeUrl)
+        }
         return created
     }
 
@@ -271,7 +297,41 @@ class WebSeatSession(
     }
 
     fun loadHome() {
-        webViewOnMain().loadUrl(resolved.homeUrl)
+        gatedLoad(webViewOnMain(), resolved.homeUrl)
+    }
+
+    /**
+     * B2 fail-closed 加载门统一收口（round2）：初始 load、loadHome、
+     * navigateForAsk、reloadOrLoad 全部经此。开关开且代理覆盖未确认
+     * 成功时拦截加载、暂停并销毁现有 WebView（绝不直连兜底），
+     * 同时尝试补设置覆盖，成功后才对同一 WebView 补载。
+     */
+    private fun gatedLoad(view: WebView, url: String): Boolean {
+        val decision = GatewayB2Runtime.loadDecision()
+        if (GatewayB2LoadGate.guard(decision) { view.loadUrl(url) }) return true
+        Log.w(TAG, "B2 load gate fail-closed, load blocked driverId=${resolved.driverId}")
+        runCatching { view.stopLoading() }
+        GatewayB2Runtime.ensureApplied { error ->
+            if (error == null && webViewRef === view &&
+                GatewayB2LoadGate.allows(GatewayB2Runtime.loadDecision())
+            ) {
+                view.loadUrl(url)
+            } else if (webViewRef === view) {
+                destroyWebView()
+            }
+        }
+        return false
+    }
+
+    private fun gatedReload(view: WebView): Boolean {
+        val decision = GatewayB2Runtime.loadDecision()
+        if (GatewayB2LoadGate.guard(decision) { view.reload() }) return true
+        Log.w(TAG, "B2 load gate fail-closed, reload blocked driverId=${resolved.driverId}")
+        runCatching { view.stopLoading() }
+        GatewayB2Runtime.ensureApplied { error ->
+            if (error != null && webViewRef === view) destroyWebView()
+        }
+        return false
     }
 
     /** 首次加载生命周期（GPT 二轮 P1）：新建席位/应用重启后
@@ -939,7 +999,7 @@ class WebSeatSession(
         val stamp = "n" + System.currentTimeMillis() + "-" +
             java.util.UUID.randomUUID()
         evalString(WebSeatNavToken.script(stamp))
-        withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+        withContext(Dispatchers.Main) { gatedLoad(webViewOnMain(), want) }
         return stamp
     }
 
@@ -952,9 +1012,9 @@ class WebSeatSession(
         if (WebSeatVerifyPolicy.shouldReloadInsteadOfLoad(current, want)) {
             Log.i(TAG, "ask READY retry: reload same URL " +
                 "driverId=${resolved.driverId}")
-            withContext(Dispatchers.Main) { webViewOnMain().reload() }
+            withContext(Dispatchers.Main) { gatedReload(webViewOnMain()) }
         } else {
-            withContext(Dispatchers.Main) { webViewOnMain().loadUrl(want) }
+            withContext(Dispatchers.Main) { gatedLoad(webViewOnMain(), want) }
         }
     }
 

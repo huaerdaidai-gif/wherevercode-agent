@@ -46,12 +46,34 @@ jobs:
           umask 077
           python scripts/release/android_release.py prepare --keystore "$RUNNER_TEMP/maintainer.keystore" --version "$WHEREVERCODE_VERSION_CODE"
           echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/maintainer.keystore" >> "$GITHUB_ENV"
+      - name: Provision shoes core (pinned, sha256-verified)
+        run: bash android/tools/provision-shoes.sh
       - name: Build signed production-identity candidate
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle -p android :app:assembleCompat --stacktrace
+      - name: Verify signed APK carries libshoes.so (arm64-v8a)
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/compat/app-compat.apk
+          test -f "$apk"
+          entry=$(unzip -l "$apk" | grep -E 'lib/arm64-v8a/libshoes\.so$' || true)
+          if [ -z "$entry" ]; then
+            echo "::error::MISSING lib/arm64-v8a/libshoes.so in signed APK $apk"
+            exit 1
+          fi
+          echo "libshoes entry: $entry"
+          sha256sum "$apk"
+          stat -c 'signed apk bytes: %s' "$apk"
+          {
+            echo "### Signed APK libshoes verification"
+            echo "- apk: \`$apk\`"
+            echo "- entry: \`$entry\`"
+            echo "- sha256: \`$(sha256sum "$apk" | cut -d' ' -f1)\`"
+            echo "- bytes: $(stat -c %s "$apk")"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Preserve built candidate before verification
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

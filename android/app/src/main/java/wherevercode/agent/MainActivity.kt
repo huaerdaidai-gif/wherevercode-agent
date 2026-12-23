@@ -14484,6 +14484,17 @@ class MainActivity : AppCompatActivity() {
                 }
             },
         )
+        // 网关阶段 B2 设置（主进程）：开关默认关、手填节点、诊断。
+        box.addView(
+            Button(this).apply {
+                text = "网关阶段 B2 设置（默认关）"
+                setOnClickListener {
+                    startActivity(
+                        Intent(this@MainActivity, wherevercode.agent.ui.GatewayB2Activity::class.java),
+                    )
+                }
+            },
+        )
         // 本机当主机开关（P0）：默认关；开则前台服务托管 Hand，
         // 中继配置自动取已配对设备记录里已有的，不让用户手填。
         val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
