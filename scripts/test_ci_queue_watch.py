@@ -281,5 +281,109 @@ with tempfile.TemporaryDirectory() as d:
           and state_of(state)["status"]=="done")
 
 
+# 15. Mac build subprocess non-zero -> failed + 15-min backoff, never
+# "reported" with an immediate re-trigger next cycle (continuation
+# task 279bbbe5 blocker 1). After backoff it retries; a later success
+# completes the finding.
+with tempfile.TemporaryDirectory() as d:
+    state=os.path.join(d,"s.json"); notes=os.path.join(d,"n.jsonl")
+    runs=os.path.join(d,"mac-runs")
+    bad="echo run >> %s; exit 7" % runs
+    kw=dict(apply=True,execute_mac_build=True,notify_cmd="cat >> "+notes,
+            state_path=state)
+    r1=run_once(FakeGH(),now=now,mac_build_cmd=bad,**kw)
+    f1=[f for f in r1["findings"] if f["rule"]=="ios_queued_5m"][0]
+    check("mac non-zero is failed not reported",
+          f1["state_status"]=="failed"
+          and f1["mac_build_result"]["exit_code"]==7)
+    r2=run_once(FakeGH(),now=now,mac_build_cmd=bad,**kw)
+    f2=[f for f in r2["findings"] if f["rule"]=="ios_queued_5m"][0]
+    check("mac failure backoff: no immediate re-trigger",
+          f2.get("notify_result")=="deduped"
+          and open(runs).read().count("run")==1)
+    r3=run_once(FakeGH(),now=now+timedelta(seconds=901),
+                mac_build_cmd=bad,**kw)
+    check("mac failure retries after backoff",
+          open(runs).read().count("run")==2
+          and [f for f in r3["findings"]
+               if f["rule"]=="ios_queued_5m"][0]["state_status"]=="failed")
+    r4=run_once(FakeGH(),now=now+timedelta(seconds=1802),
+                mac_build_cmd="true",**kw)
+    f4=[f for f in r4["findings"] if f["rule"]=="ios_queued_5m"][0]
+    check("mac success after backoff completes",
+          f4["state_status"]=="done"
+          and f4["mac_build_result"]["exit_code"]==0)
+with tempfile.TemporaryDirectory() as d:
+    # Bad template / timeout class: exception is failed, not a crash.
+    state=os.path.join(d,"s.json")
+    r1=run_once(FakeGH(),apply=True,execute_mac_build=True,
+                mac_build_cmd="build {bogus}",now=now,state_path=state)
+    f1=[f for f in r1["findings"] if f["rule"]=="ios_queued_5m"][0]
+    check("mac command exception is failed with verbatim error",
+          f1["state_status"]=="failed"
+          and "MAC BUILD FAILED" in f1["mac_build_result"]["error"])
+
+# 16. Channel notify interface (blocker 2): payload shape, env builder
+# missing-name error, delivery, and failure -> failed/backoff/retry
+# without repeating a completed cancel.
+from ci_queue_watch import (channel_notifier_from_env,
+                            channel_notify_text, post_channel_notify)
+import io as _io
+captured={}
+class FakeResp:
+    status=201
+    def read(self): return b'{"id":"post-1"}'
+    def __enter__(self): return self
+    def __exit__(self,*a): return False
+def fake_opener(req,timeout=None):
+    captured["url"]=req.full_url
+    captured["auth"]=req.headers.get("Authorization")
+    captured["body"]=_json.loads(req.data.decode("utf-8"))
+    return FakeResp()
+finding={"rule":"ios_queued_5m","run_id":50,"branch":"fix/q",
+         "head_sha":"a"*40,"mode":"apply","dedup_key":"k1",
+         "mac":{"instruction":"verify on Mac","commands":["xcodebuild"]},
+         "mac_build_result":"NOT_RUN"}
+out=post_channel_notify(finding,"https://example.invalid/post","tok",
+                        "chan-1",mentions=["muse"],opener=fake_opener)
+check("channel notify posts text+mentions+idempotency key",
+      "HTTP 201" in out and captured["body"]["channel_id"]=="chan-1"
+      and captured["body"]["mentions"]==["muse"]
+      and captured["body"]["idempotency_key"]=="ci-watch-k1"
+      and "ios_queued_5m" in captured["body"]["text"]
+      and "xcodebuild" in captured["body"]["text"])
+check("channel notify text carries sha and dedup key",
+      "a"*40 in channel_notify_text(finding)
+      and "k1" in channel_notify_text(finding))
+try:
+    channel_notifier_from_env({})
+    check("channel env missing names reported", False)
+except ValueError as err:
+    check("channel env missing names reported",
+          "CI_WATCH_CHANNEL_URL" in str(err)
+          and "CI_WATCH_CHANNEL_TOKEN" in str(err))
+with tempfile.TemporaryDirectory() as d:
+    state=os.path.join(d,"s.json"); gh=CancelGH(); posts=[]
+    def flaky(f):
+        if not posts:
+            posts.append("fail"); raise RuntimeError("HTTP 403")
+        posts.append(f["dedup_key"]); return "channel notify HTTP 201"
+    r1=run_once(gh,apply=True,now=now,notify_channel=flaky,
+                state_path=state)
+    check("channel notify failure is failed, cancel kept",
+          gh.cancels==1 and state_of(state)["status"]=="failed"
+          and "NOTIFY FAILED" in r1["findings"][0]["notify_result"])
+    r2=run_once(gh,apply=True,now=now,notify_channel=flaky,
+                state_path=state)
+    check("channel notify failure backoff deduped",
+          r2["findings"][0].get("notify_result")=="deduped"
+          and len(posts)==1)
+    r3=run_once(gh,apply=True,now=now+timedelta(seconds=901),
+                notify_channel=flaky,state_path=state)
+    check("channel notify retry after backoff, still one cancel",
+          gh.cancels==1 and len(posts)==2
+          and state_of(state)["status"]=="done")
+
+
 print("FAILURES:", failures if failures else "none")
 sys.exit(1 if failures else 0)

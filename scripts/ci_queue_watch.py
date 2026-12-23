@@ -373,8 +373,100 @@ class GitHub:
         return status
 
 
+def channel_notify_text(finding):
+    """Human-readable channel post body for one finding."""
+    lines = [
+        "[ci-queue-watch] %s run %s branch=%s sha=%s mode=%s" % (
+            finding.get("rule"), finding.get("run_id"),
+            finding.get("branch"), finding.get("head_sha"),
+            finding.get("mode")),
+    ]
+    if finding.get("job"):
+        lines.append("job: %s" % finding["job"])
+    if finding.get("reason"):
+        lines.append("reason: %s" % finding["reason"])
+    if finding.get("cancel_result"):
+        lines.append("cancel: %s" % finding["cancel_result"])
+    if finding.get("mac"):
+        lines.append("mac: %s" % finding["mac"]["instruction"])
+        lines.extend("  $ %s" % c for c in finding["mac"]["commands"])
+        lines.append("mac_build_result: %s"
+                     % finding.get("mac_build_result"))
+    lines.append("dedup_key: %s" % finding.get("dedup_key"))
+    return "\n".join(lines)
+
+
+def post_channel_notify(finding, url, token, channel_id, mentions=(),
+                        opener=None):
+    """POST one finding to the team channel endpoint.
+
+    Explicit interface (the resident host owns the real endpoint and
+    credential; nothing is baked into this script):
+      POST <url>  Authorization: Bearer <token>
+      {"channel_id": ..., "text": ..., "mentions": [...],
+       "idempotency_key": <dedup_key>}
+    Any non-2xx or transport error raises, so the caller records the
+    notification as failed (backoff + retry) instead of delivered.
+    Returns a short verbatim result string on success.
+    """
+    body = json.dumps({
+        "channel_id": channel_id,
+        "text": channel_notify_text(finding),
+        "mentions": list(mentions),
+        "idempotency_key": "ci-watch-" + str(finding.get("dedup_key")),
+    }, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=body, method="POST", headers={
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + token,
+        "User-Agent": "ci-queue-watch/1.0",
+    })
+    open_fn = opener or urllib.request.urlopen
+    try:
+        with open_fn(req, timeout=30) as resp:
+            detail = resp.read().decode(errors="replace")[:300]
+            status = resp.status
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode(errors="replace")[:300]
+        raise RuntimeError(
+            "channel notify HTTP %s: %s" % (err.code, detail)) from None
+    if not 200 <= status < 300:
+        raise RuntimeError(
+            "channel notify HTTP %s: %s" % (status, detail))
+    return "channel notify HTTP %s %s" % (status, detail)
+
+
+def channel_notifier_from_env(env=None):
+    """Build the channel notifier from CI_WATCH_CHANNEL_* env vars.
+
+    Required: CI_WATCH_CHANNEL_URL, CI_WATCH_CHANNEL_TOKEN,
+    CI_WATCH_CHANNEL_ID. Optional: CI_WATCH_CHANNEL_MENTIONS
+    (comma-separated seat ids). Missing names are reported by name
+    only; values never appear in errors or logs.
+    """
+    env = os.environ if env is None else env
+    required = ("CI_WATCH_CHANNEL_URL", "CI_WATCH_CHANNEL_TOKEN",
+                "CI_WATCH_CHANNEL_ID")
+    missing = [k for k in required if not env.get(k)]
+    if missing:
+        raise ValueError(
+            "channel notify env missing: %s" % ", ".join(missing))
+    mentions = [m.strip() for m in
+                env.get("CI_WATCH_CHANNEL_MENTIONS", "").split(",")
+                if m.strip()]
+
+    def notify(finding):
+        return post_channel_notify(
+            finding, env["CI_WATCH_CHANNEL_URL"],
+            env["CI_WATCH_CHANNEL_TOKEN"], env["CI_WATCH_CHANNEL_ID"],
+            mentions=mentions)
+
+    return notify
+
+
+
 def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
-             now=None, notify_cmd=None, state_path=None):
+             now=None, notify_cmd=None, state_path=None,
+             notify_channel=None):
     now = now or datetime.now(timezone.utc)
     items = gh.active_runs_with_jobs()
     branches = {
@@ -412,6 +504,7 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
         # "failed" (cancel/notify error, e.g. read-only Actions token 403)
         # keeps the 15-minute backoff, then retries; steps that already
         # succeeded are remembered so a retry never re-cancels.
+        mac_failed = False
         needs_cancel = bool(finding.get("cancel"))
         needs_mac = bool(finding.get("mac"))
         cancel_done = bool(prev.get("cancel_done"))
@@ -420,12 +513,12 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
         can_cancel_now = needs_cancel and apply and not cancel_done
         can_mac_now = (needs_mac and execute_mac_build and mac_build_cmd
                        and not mac_done)
-        can_notify_now = bool(notify_cmd) and not notified
+        can_notify_now = bool(notify_cmd or notify_channel) and not notified
         # A notification sent for a dry-run observation does not cover the
         # apply cycle: when a real action runs now, notify again with its
         # result even if an earlier cycle already notified.
         if can_cancel_now or can_mac_now:
-            can_notify_now = bool(notify_cmd)
+            can_notify_now = bool(notify_cmd or notify_channel)
         if prev.get("status")=="done" or (
                 prev.get("status")=="failed"
                 and now.timestamp()-prev.get("at",0)<900) or (
@@ -452,45 +545,65 @@ def run_once(gh, apply=False, execute_mac_build=False, mac_build_cmd=None,
             if mac_done:
                 finding["mac_build_result"]="already executed in an earlier cycle"
             elif execute_mac_build and mac_build_cmd:
-                cmd = mac_build_cmd.format(
-                    sha=finding["head_sha"], branch=finding["branch"] or ""
-                )
-                proc = subprocess.run(
-                    cmd, shell=True, capture_output=True, text=True,
-                    timeout=3600,
-                )
-                finding["mac_build_result"] = {
-                    "command": cmd,
-                    "exit_code": proc.returncode,
-                    "stdout_tail": proc.stdout[-2000:],
-                    "stderr_tail": proc.stderr[-2000:],
-                }
-                mac_done = proc.returncode == 0
+                try:
+                    cmd = mac_build_cmd.format(
+                        sha=finding["head_sha"],
+                        branch=finding["branch"] or "",
+                    )
+                    proc = subprocess.run(
+                        cmd, shell=True, capture_output=True, text=True,
+                        timeout=3600,
+                    )
+                    finding["mac_build_result"] = {
+                        "command": cmd,
+                        "exit_code": proc.returncode,
+                        "stdout_tail": proc.stdout[-2000:],
+                        "stderr_tail": proc.stderr[-2000:],
+                    }
+                    mac_done = proc.returncode == 0
+                    # Non-zero exit is a failed step (failed/backoff
+                    # below), not a reported observation: otherwise the
+                    # next watch cycle re-triggers the same broken
+                    # build with no backoff.
+                    mac_failed = proc.returncode != 0
+                except Exception as err:  # timeout, bad template, ...
+                    finding["mac_build_result"] = {
+                        "command": mac_build_cmd,
+                        "error": "MAC BUILD FAILED: %s" % err,
+                    }
+                    mac_done = False
+                    mac_failed = True
             else:
                 finding["mac_build_result"] = (
                     "NOT_RUN: instruction emitted only "
                     "(pass --execute-mac-build --mac-build-cmd to run it "
                     "on a machine that owns the Mac route)"
                 )
-        if notify_cmd and can_notify_now:
+        if (notify_cmd or notify_channel) and can_notify_now:
             try:
-                proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
-                finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
-                notified = proc.returncode == 0
+                if notify_channel:
+                    finding["notify_result"] = notify_channel(finding)
+                    notified = True
+                else:
+                    proc=subprocess.run(notify_cmd,shell=True,input=json.dumps(finding,ensure_ascii=False),capture_output=True,text=True,timeout=120)
+                    finding["notify_result"]="exit %s %s"%(proc.returncode,(proc.stderr or proc.stdout)[-500:])
+                    notified = proc.returncode == 0
             except Exception as err:  # undelivered is not done
                 finding["notify_result"]="NOTIFY FAILED: %s" % err
                 notified = False
-        elif notify_cmd:
+        elif notify_cmd or notify_channel:
             finding["notify_result"]="already notified in an earlier cycle"
         else:
-            finding["notify_result"]="NOT_SENT: no notify_cmd configured"
+            finding["notify_result"]=("NOT_SENT: no notify_cmd or "
+                                      "channel notifier configured")
             notified = False
         cancel_failed = str(finding.get("cancel_result","")).startswith("CANCEL FAILED")
-        notify_failed = bool(notify_cmd) and can_notify_now and not notified
+        notify_failed = (bool(notify_cmd or notify_channel)
+                         and can_notify_now and not notified)
         complete = (apply and notified
                     and (not needs_cancel or cancel_done)
                     and (not needs_mac or mac_done))
-        if cancel_failed or notify_failed:
+        if cancel_failed or notify_failed or mac_failed:
             status = "failed"
         elif complete:
             status = "done"
@@ -562,6 +675,7 @@ def main(argv=None):
                         help="re-check every N seconds until no findings")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--notify-cmd",default=None,help="shell cmd receiving finding JSON on stdin (channel notifier)")
+    parser.add_argument("--notify-channel",action="store_true",help="post findings to the team channel via CI_WATCH_CHANNEL_URL/TOKEN/ID env (see docs/ci-queue-watch-host.md)")
     parser.add_argument("--state",default=None,help="dedup state JSON file")
     parser.add_argument("--watch-max",type=int,default=0)
     parser.add_argument("--record", default=None,
@@ -570,6 +684,13 @@ def main(argv=None):
     if args.execute_mac_build and not args.mac_build_cmd:
         parser.error("--execute-mac-build requires --mac-build-cmd")
 
+    notify_channel = None
+    if args.notify_channel:
+        try:
+            notify_channel = channel_notifier_from_env()
+        except ValueError as err:
+            print("ci-queue-watch FAILED: %s" % err, file=sys.stderr)
+            return 1
     gh = GitHub(repo=args.repo); cycles=0
     while True:
         try:
@@ -577,7 +698,7 @@ def main(argv=None):
                 gh,
                 apply=args.apply,
                 execute_mac_build=args.execute_mac_build,
-                mac_build_cmd=args.mac_build_cmd,notify_cmd=args.notify_cmd,state_path=args.state)
+                mac_build_cmd=args.mac_build_cmd,notify_cmd=args.notify_cmd,state_path=args.state,notify_channel=notify_channel)
         except Exception as err:
             print("ci-queue-watch FAILED: %s" % err, file=sys.stderr)
             return 1
