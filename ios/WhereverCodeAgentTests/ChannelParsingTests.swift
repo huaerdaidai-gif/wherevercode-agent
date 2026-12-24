@@ -360,6 +360,10 @@ final class ChannelParsingTests: XCTestCase {
         let seats = (1...21).map { "seat\($0)" }
         XCTAssertEqual(mentionMatches(in: "@", memberNames: seats), seats)
         XCTAssertEqual(mentionMatches(in: "@seat1", memberNames: seats).count, 10)
+        // 实际候选 chip 布局常量：大字 + 加大内边距（渲染处引用同一常量）。
+        XCTAssertEqual(mentionChipFontSize, 16)
+        XCTAssertEqual(mentionChipPaddingHorizontal, 16)
+        XCTAssertEqual(mentionChipPaddingVertical, 10)
         XCTAssertEqual(applyingMention("Alice", to: "hi @Al"), "hi @Alice ")
         XCTAssertEqual(applyingMention("Alice", to: "no token"), "no token")
     }
