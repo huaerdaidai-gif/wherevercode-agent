@@ -47,7 +47,7 @@ data class SupervisorCurrentTask(
         }
 }
 
-/** 服务端五类任务计数：排队/待审/僵尸/在办/待决，互不串算。 */
+/** 服务端五类任务计数（与 iOS 同口径）：排队/待审/僵尸/在办/待决，互不串算。 */
 data class SupervisorTaskCounts(
     val queuedWork: Int = 0,
     val pendingReview: Int = 0,
