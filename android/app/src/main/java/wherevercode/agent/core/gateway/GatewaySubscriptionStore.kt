@@ -24,7 +24,6 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
-import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -136,21 +135,12 @@ object GatewaySubscriptionFetcher {
         return url
     }
 
-    private fun readLimited(conn: HttpsURLConnection): String {
-        val out = StringBuilder()
-        conn.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-            val buf = CharArray(8192)
-            while (true) {
-                val n = reader.read(buf)
-                if (n < 0) break
-                out.append(buf, 0, n)
-                if (out.length > MAX_BYTES) {
-                    throw IOException("订阅内容过大，已拒绝")
-                }
-            }
+    private fun readLimited(conn: HttpsURLConnection): String =
+        // 按实际读取字节累计限流（非字符数）：多字节 UTF-8
+        // 内容超过 MAX_BYTES 字节立即中止。
+        conn.inputStream.use { input ->
+            GatewayLimitedUtf8Reader.read(input, MAX_BYTES)
         }
-        return out.toString()
-    }
 }
 
 /**
@@ -179,11 +169,12 @@ class GatewayTcpTlsLatencyProber(
                 ) as SSLSocket
                 tls.use { ssl ->
                     ssl.soTimeout = timeoutMs
-                    if (!isIpLiteral(node.sni)) {
-                        ssl.sslParameters = ssl.sslParameters.apply {
-                            serverNames = listOf<javax.net.ssl.SNIServerName>(SNIHostName(node.sni))
-                        }
-                    }
+                    // SNI + 主机名验证：tlsVerify=true 时设 HTTPS
+                    // endpointIdentificationAlgorithm，证书主机名
+                    // 不匹配判不可达；skip-cert-verify 明确例外。
+                    ssl.sslParameters = GatewayTlsProbeParameters.create(
+                        node.sni, node.tlsVerify,
+                    )
                     ssl.startHandshake()
                 }
             }
@@ -217,9 +208,6 @@ class GatewayTcpTlsLatencyProber(
         return SSLContext.getInstance("TLS")
             .apply { init(null, trustAll, null) }.socketFactory
     }
-
-    private fun isIpLiteral(host: String): Boolean =
-        host.contains(':') || host.all { it.isDigit() || it == '.' }
 
     private fun errorKind(e: Exception): String = when (e) {
         is java.net.SocketTimeoutException -> "连接超时"
