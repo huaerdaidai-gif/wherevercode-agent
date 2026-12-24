@@ -33,7 +33,7 @@ final class GatewayB2Model: ObservableObject {
     @Published private(set) var diagnosticLines: [String] = []
     @Published private(set) var isBusy = false
 
-    let kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+    let kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
     private let switchLog = GatewayB2SwitchLog()
 
     init() {
