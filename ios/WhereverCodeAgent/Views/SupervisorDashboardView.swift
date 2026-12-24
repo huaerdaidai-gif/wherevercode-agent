@@ -690,7 +690,7 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
     }
 
     public func isSelected(for activeFilter: SupervisorFilter) -> Bool {
-        self != .zombie && activeFilter == targetFilter
+        activeFilter == targetFilter
     }
 
     public static func forFilter(_ filter: SupervisorFilter) -> SupervisorSummaryItem {
