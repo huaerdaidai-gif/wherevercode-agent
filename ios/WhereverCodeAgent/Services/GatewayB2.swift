@@ -1816,6 +1816,15 @@ public enum GatewayB2LoadGate {
         return .viaProxy(port: proxyPort)
     }
 
+    /// 数据仓应用结果判定（GPT 阻断）：代理已应用但确认
+    /// 过期/失败时整体失败，调用方必须返回 false 且不 load，
+    /// 加载门保持 fail-closed。无需确认（清配置）只看 applied。
+    public static func storeApplySucceeded(
+        applied: Bool, needsConfirm: Bool, confirmed: Bool
+    ) -> Bool {
+        applied && (!needsConfirm || confirmed)
+    }
+
     /// 所有 load 入口统一经此门：failClosed 时绝不执行加载动作。
     @discardableResult
     public static func guardLoad(

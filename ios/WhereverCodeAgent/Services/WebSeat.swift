@@ -3536,14 +3536,20 @@ public final class WebSeatSession {
         // GPT P1 时序：先确认数据仓代理应用成功并落账，
         // 再重建/loadHome；应用失败或注册已过期（旧 Session
         // 迟到回调）一律不 load，fail-closed 不留空白页重试。
+        let confirmed: Bool
         if let port {
-            guard applied, GatewayB2Runtime.shared.confirmStoreApplied(
-                id: seat.seatId, token: gatewayRegistrationToken,
-                port: port, generation: generation)
-            else { return applied }
-        } else if !applied {
-            return applied
+            confirmed = applied && GatewayB2Runtime.shared
+                .confirmStoreApplied(
+                    id: seat.seatId, token: gatewayRegistrationToken,
+                    port: port, generation: generation)
+        } else {
+            confirmed = true
         }
+        // 确认失败（注册过期/换代）必须返回 false，不得报成功。
+        guard GatewayB2LoadGate.storeApplySucceeded(
+            applied: applied, needsConfirm: port != nil,
+            confirmed: confirmed)
+        else { return false }
         // init 注册时的首次应用只设配置不重建（WebView 刚建）。
         guard gatewayApplierArmed else { return applied }
         // 重建 WebView 使新代理配置对全部页面生效（关闭清配置

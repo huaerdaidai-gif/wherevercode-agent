@@ -885,4 +885,49 @@ final class GatewayB2Tests: XCTestCase {
             "concurrent confirm must survive setEnabled merge")
     }
 
+    /// GPT 阻断：代理应用成功但确认过期时整体返回 false，
+    /// 且加载门保持 fail-closed（不放行、不报成功）。
+    func testExpiredConfirmReturnsFalseAndLoadGateFailClosed() async {
+        XCTAssertFalse(GatewayB2LoadGate.storeApplySucceeded(
+            applied: true, needsConfirm: true, confirmed: false))
+        XCTAssertTrue(GatewayB2LoadGate.storeApplySucceeded(
+            applied: true, needsConfirm: true, confirmed: true))
+        XCTAssertTrue(GatewayB2LoadGate.storeApplySucceeded(
+            applied: true, needsConfirm: false, confirmed: false))
+        XCTAssertFalse(GatewayB2LoadGate.storeApplySucceeded(
+            applied: false, needsConfirm: false, confirmed: true))
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18085,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        let state = GatewayB2State(enabled: true)
+        _ = await runtime.setEnabled(true, state: state)
+        let token = UUID()
+        var applierResult: Bool?
+        // 模拟 WebSeat：应用成功，但用过期 generation 确认。
+        runtime.registerStoreApplier(id: "seat-a", token: token) {
+            port, _, generation in
+            guard let port else { return false }
+            let applied = true
+            let confirmed = applied && runtime.confirmStoreApplied(
+                id: "seat-a", token: token, port: port,
+                generation: generation - 1)
+            let result = GatewayB2LoadGate.storeApplySucceeded(
+                applied: applied, needsConfirm: true,
+                confirmed: confirmed)
+            applierResult = result
+            return result
+        }
+        XCTAssertEqual(applierResult, false)
+        XCTAssertTrue(runtime.snapshot.appliedStoreIds.isEmpty)
+        if case .failClosed = runtime.loadDecision(
+            host: "www.doubao.com", storeId: "seat-a") {
+        } else {
+            XCTFail("expired confirm must keep load gate fail-closed")
+        }
+    }
+
 }
