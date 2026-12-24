@@ -605,6 +605,7 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(summary?.needsDecisionTasks, 5); XCTAssertEqual(summary?.hasTaskCounts, true)
         XCTAssertEqual(SupervisorSummaryItem.working.label, "在办")
         XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
+        XCTAssertEqual(SupervisorTurnMapping.label("running"), "在办")
     }
 }
 // iOS CI 排队取消后同SHA双端重跑
