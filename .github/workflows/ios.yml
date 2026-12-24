@@ -150,15 +150,128 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  shoes-kernel:
+    name: iOS Shoes Kernel XCFramework
+    needs: [changes]
+    if: ${{ needs.changes.outputs.ios == 'true' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    env:
+      # Same pinned upstream release as Android (android/tools/provision-shoes.sh).
+      SHOES_VERSION: "0.3.8"
+      SHOES_TAG: "v0.3.8"
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+      CARGO_TARGET_DIR: /tmp/shoes-target
+    steps:
+      - name: Check out
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Select latest stable Xcode on the runner
+        run: |
+          set -euo pipefail
+          XCODE="$(ls -d /Applications/Xcode*.app 2>/dev/null | grep -v -i beta | sort -V | tail -1 || true)"
+          if [ -n "$XCODE" ]; then
+            sudo xcode-select -s "$XCODE"
+          fi
+          xcodebuild -version
+
+      - name: Cache Cargo registry and shoes build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            /tmp/shoes-target
+          key: shoes-ios-${{ runner.os }}-v0.3.8-${{ hashFiles('.github/workflows/ios.yml') }}
+          restore-keys: |
+            shoes-ios-${{ runner.os }}-v0.3.8-
+
+      - name: Build shoes static libraries and XCFramework (fail-closed)
+        run: |
+          set -euo pipefail
+          # Pinned source: exact upstream tag matching the Android kernel.
+          # Any failure below fails the job; there is no direct-connect
+          # fallback and no placeholder kernel.
+          rm -rf /tmp/shoes-src
+          git clone --depth 1 --branch "$SHOES_TAG" \
+            https://github.com/cfal/shoes.git /tmp/shoes-src
+          cd /tmp/shoes-src
+          SHOES_COMMIT="$(git rev-parse HEAD)"
+          echo "shoes $SHOES_TAG commit $SHOES_COMMIT"
+          grep -q "^version = \"$SHOES_VERSION\"" Cargo.toml || {
+            echo "::error::shoes Cargo.toml version is not $SHOES_VERSION"
+            exit 1
+          }
+          test -f include/shoes.h || {
+            echo "::error::shoes $SHOES_TAG has no include/shoes.h C interface"
+            exit 1
+          }
+          test -f LICENSE
+          test -f THIRD_PARTY_NOTICES.md
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustc --version
+          cargo --version
+          cargo build --release --lib --locked --target aarch64-apple-ios
+          cargo build --release --lib --locked --target aarch64-apple-ios-sim
+          DEVICE_LIB="$CARGO_TARGET_DIR/aarch64-apple-ios/release/libshoes.a"
+          SIM_LIB="$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/libshoes.a"
+          test -f "$DEVICE_LIB"
+          test -f "$SIM_LIB"
+          lipo -info "$DEVICE_LIB"
+          lipo -info "$SIM_LIB"
+          mkdir -p /tmp/shoes-headers "$GITHUB_WORKSPACE/ios/Frameworks"
+          cp include/shoes.h /tmp/shoes-headers/
+          printf 'module Shoes {\n  header "shoes.h"\n  export *\n}\n' \
+            > /tmp/shoes-headers/module.modulemap
+          rm -rf "$GITHUB_WORKSPACE/ios/Frameworks/Shoes.xcframework"
+          xcodebuild -create-xcframework \
+            -library "$DEVICE_LIB" -headers /tmp/shoes-headers \
+            -library "$SIM_LIB" -headers /tmp/shoes-headers \
+            -output "$GITHUB_WORKSPACE/ios/Frameworks/Shoes.xcframework"
+          test -f "$GITHUB_WORKSPACE/ios/Frameworks/Shoes.xcframework/Info.plist"
+          {
+            echo "shoes_version=$SHOES_VERSION"
+            echo "shoes_tag=$SHOES_TAG"
+            echo "shoes_commit=$SHOES_COMMIT"
+            echo "deployment_target=$IPHONEOS_DEPLOYMENT_TARGET"
+            shasum -a 256 Cargo.lock include/shoes.h "$DEVICE_LIB" "$SIM_LIB"
+            find "$GITHUB_WORKSPACE/ios/Frameworks/Shoes.xcframework" \
+              -type f -exec shasum -a 256 {} +
+          } > "$GITHUB_WORKSPACE/ios/Frameworks/shoes-kernel-manifest.txt"
+          cat "$GITHUB_WORKSPACE/ios/Frameworks/shoes-kernel-manifest.txt"
+
+      - name: Upload shoes XCFramework
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: shoes-xcframework-${{ github.sha }}
+          path: |
+            ios/Frameworks/Shoes.xcframework
+            ios/Frameworks/shoes-kernel-manifest.txt
+          if-no-files-found: error
+          retention-days: 14
+
   gate-run:
     name: iOS Xcode Build & Simulator Tests
-    needs: [changes]
+    needs: [changes, shoes-kernel]
     if: ${{ needs.changes.outputs.ios == 'true' }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download shoes XCFramework (fail-closed if missing)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: shoes-xcframework-${{ github.sha }}
+          path: ios/Frameworks
+
+      - name: Verify shoes XCFramework present
+        run: |
+          set -euo pipefail
+          test -f ios/Frameworks/Shoes.xcframework/Info.plist
+          test -f ios/Frameworks/shoes-kernel-manifest.txt
+          cat ios/Frameworks/shoes-kernel-manifest.txt
 
       - name: Select latest stable Xcode on the runner
         id: xcode
@@ -708,7 +821,7 @@ jobs:
 
   gate:
     name: iOS Gate (Build & Unit Tests)
-    needs: [changes, contract-checks, spm-tests, gate-run]
+    needs: [changes, contract-checks, spm-tests, shoes-kernel, gate-run]
     if: ${{ always() && github.event_name != 'schedule' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -723,21 +836,21 @@ jobs:
             echo "No iOS paths changed; iOS Gate passed without running macOS jobs."
             exit 0
           fi
-          for res in "${{ needs.contract-checks.result }}" "${{ needs.spm-tests.result }}" "${{ needs.gate-run.result }}"; do
+          for res in "${{ needs.contract-checks.result }}" "${{ needs.spm-tests.result }}" "${{ needs.shoes-kernel.result }}" "${{ needs.gate-run.result }}"; do
             if [ "$res" = "cancelled" ]; then
-              echo "::error::iOS Gate: upstream job was cancelled (contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}); run cancelled, not a test failure"
+              echo "::error::iOS Gate: upstream job was cancelled (contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, shoes-kernel=${{ needs.shoes-kernel.result }}, gate-run=${{ needs.gate-run.result }}); run cancelled, not a test failure"
               exit 1
             fi
             if [ "$res" != "success" ]; then
-              echo "iOS Gate failed: contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, gate-run=${{ needs.gate-run.result }}"
+              echo "iOS Gate failed: contract-checks=${{ needs.contract-checks.result }}, spm-tests=${{ needs.spm-tests.result }}, shoes-kernel=${{ needs.shoes-kernel.result }}, gate-run=${{ needs.gate-run.result }}"
               exit 1
             fi
           done
-          echo "iOS Gate passed (contract-checks + spm-tests + xcode simulator tests)."
+          echo "iOS Gate passed (contract-checks + spm-tests + shoes kernel + xcode simulator tests)."
 
   package-ipa:
     name: iOS Package Unsigned IPA (build)
-    needs: [changes] # B1: build in parallel with gate; upload-ipa waits for gate
+    needs: [changes, shoes-kernel] # B1: build in parallel with gate; upload-ipa waits for gate
     # 354 B1: never package/upload an IPA from an unmerged
     # branch, workflow_dispatch included; main/tags only.
     if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
@@ -746,6 +859,19 @@ jobs:
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download shoes XCFramework (fail-closed if missing)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: shoes-xcframework-${{ github.sha }}
+          path: ios/Frameworks
+
+      - name: Verify shoes XCFramework present
+        run: |
+          set -euo pipefail
+          test -f ios/Frameworks/Shoes.xcframework/Info.plist
+          test -f ios/Frameworks/shoes-kernel-manifest.txt
+          cat ios/Frameworks/shoes-kernel-manifest.txt
 
       - name: Select latest stable Xcode on the runner
         id: xcode
