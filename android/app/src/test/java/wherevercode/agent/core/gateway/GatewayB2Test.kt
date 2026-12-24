@@ -557,6 +557,49 @@ class GatewayB2Test {
         assertEquals(b.id, applied.get()?.id)
     }
 
+
+    @Test
+    fun coordinatorRefreshDetectsCredentialRotationSameId() {
+        // 同 id/server/port/sni/name，仅轮换凭据配置：refresh 必须生效。
+        val anyOld = GatewayNodeEntry.of("rot", anyTlsNode())
+        val anyNew = GatewayNodeEntry.of(
+            "rot", anyTlsNode().copy(password = "test-" + "rotated-pass", tlsVerify = true))
+        assertEquals(anyOld.id, anyNew.id)
+        val vlessOld = GatewayNodeEntry.of("rot2", node())
+        val vlessNew = GatewayNodeEntry.of(
+            "rot2", node().copy(
+                uuid = "223e4567-e89b-12d3-a456-426614174001",
+                realityPublicKey = "test-rotated-key", shortId = "1234abcd",
+                flow = ""))
+        assertEquals(vlessOld.id, vlessNew.id)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(anyOld, vlessOld),
+            manualId = anyOld.id, currentId = anyOld.id,
+            prober = GatewayLatencyProber { e, _ ->
+                GatewayNodeLatency(e.id, 10L, null, System.currentTimeMillis()) },
+        )
+        coordinator.refresh(
+            listOf(anyNew, vlessNew), manualId = anyOld.id, currentId = anyOld.id)
+        assertEquals(anyOld.id, coordinator.manualId())
+        assertEquals(anyOld.id, coordinator.currentId())
+        assertEquals(anyNew.config, coordinator.current()?.config)
+        assertEquals(
+            vlessNew.config,
+            coordinator.selector.entries.first { it.id == vlessOld.id }.config)
+        // 运行时取配置走同一 refresh 路径，必须拿到新配置。
+        val stateRef = AtomicReference(GatewaySubscriptionState(
+            url = "https://example.com/sub", nodes = listOf(anyOld),
+            manualId = anyOld.id, currentId = anyOld.id))
+        val core = runtimeCore(
+            stateRef, AtomicReference(null),
+            java.util.concurrent.atomic.AtomicInteger(0), mutableListOf(),
+            GatewayLatencyProber { e, _ ->
+                GatewayNodeLatency(e.id, 10L, null, System.currentTimeMillis()) })
+        assertEquals(anyOld.config, core.currentNodeConfig())
+        stateRef.set(stateRef.get().copy(nodes = listOf(anyNew)))
+        assertEquals(anyNew.config, core.currentNodeConfig())
+    }
+
     private fun runtimeCore(
         stateRef: AtomicReference<GatewaySubscriptionState>,
         slotRef: AtomicReference<GatewayNodeConfig?>,
