@@ -420,7 +420,7 @@ fun SupervisorSeat.turnStateLabel(): String? = when (displayTurnState?.lowercase
     "dispatched" -> "已派发"
     "accepted" -> "已认领"
     "preparing" -> "准备中"
-    "running" -> "执行中"
+    "running" -> "在办"
     "waiting_blocked" -> "阻塞等待"
     "review_ready" -> "待审核/决策"
     "reviewing" -> "审核中"
