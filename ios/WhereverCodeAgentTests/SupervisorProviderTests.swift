@@ -607,6 +607,18 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
         XCTAssertEqual(SupervisorTurnMapping.label("Running"), "在办")
         XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("working"), "running")
+        let flatTop = SupervisorSummary.from(dict: [
+            "seat_count": 2, "queued_work_count": 2, "pending_review_count": 3,
+            "zombie_subtask_count": 1, "in_progress_count": 4, "needs_decision_count": 5])
+        XCTAssertEqual(flatTop?.queuedTasks, 2); XCTAssertEqual(flatTop?.reviewingTasks, 3)
+        XCTAssertEqual(flatTop?.zombieTasks, 1); XCTAssertEqual(flatTop?.workingTasks, 4)
+        XCTAssertEqual(flatTop?.needsDecisionTasks, 5); XCTAssertEqual(flatTop?.hasTaskCounts, true)
+        let flatSummary = SupervisorSummary.from(dict: ["summary": [
+            "total_seats": 2, "zombie_subtask_count": 1,
+            "in_progress_count": 4, "needs_decision_count": 5] as [String: Any]])
+        XCTAssertEqual(flatSummary?.zombieTasks, 1); XCTAssertEqual(flatSummary?.workingTasks, 4)
+        XCTAssertEqual(flatSummary?.needsDecisionTasks, 5)
+        XCTAssertEqual(flatSummary?.hasTaskCounts, true)
     }
 }
 // iOS CI 排队取消后同SHA双端重跑
