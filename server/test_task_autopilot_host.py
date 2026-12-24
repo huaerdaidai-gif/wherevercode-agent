@@ -68,6 +68,10 @@ class _FakeStore:
         return {"id": "m1"}
 
     def expire_leases(self):
+        with self._lock:
+            return self._expire_leases()
+
+    def _expire_leases(self):
         self.order.append("expire_leases")
         self._conn.execute(
             "UPDATE tasks SET state='queued', claimed_by_id=NULL,"
@@ -204,9 +208,9 @@ class AutopilotHost(unittest.TestCase):
         import sys
         for verdict, expect in (("go", 1), ("wait", 0)):
             store = _FakeStore()
-            store.add("p", state="reviewing", assignee="muse1")
-            store.add("w", kind="review", parent_id="p",
-                      assignee="chatgpt")
+            # needs_decision escalate 是模糊动作（post），watchdog
+            # 本身不处理，落账只能来自 autopilot+judge 路径。
+            store.add("w", state="needs_decision", assignee="muse1")
             d = tempfile.mkdtemp()
             runner = start_task_watchdog(
                 store, os.path.join(d, "platform.db"),
@@ -217,8 +221,14 @@ class AutopilotHost(unittest.TestCase):
                 })
             try:
                 self.assertIsNotNone(runner.host.judge)
-                runner.host._autopilot_once(T0)
-                self.assertEqual(len(store.reassigns), expect, verdict)
+                # runner 首轮 scan 即生产路径；等其落账后断言。
+                import time
+                for _ in range(100):
+                    if len(store.posts) >= expect and expect:
+                        break
+                    time.sleep(0.05)
+                time.sleep(0.3)
+                self.assertEqual(len(store.posts), expect, verdict)
             finally:
                 runner.stop()
 
@@ -226,8 +236,7 @@ class AutopilotHost(unittest.TestCase):
         # 未配置 judge：judge=off，模糊动作 fail-closed 等待，
         # 事实僵尸清理照跑。
         store = _FakeStore()
-        store.add("p", state="reviewing", assignee="muse1")
-        store.add("w", kind="review", parent_id="p", assignee="chatgpt")
+        store.add("w", state="needs_decision", assignee="muse1")
         store.add("done-p", state="approved", assignee="muse1")
         store.add("z", kind="review", parent_id="done-p",
                   assignee="chatgpt")
@@ -237,8 +246,13 @@ class AutopilotHost(unittest.TestCase):
             environ={"V5_WATCHDOG_INTERVAL": "3600"})
         try:
             self.assertIsNone(runner.host.judge)
-            runner.host._autopilot_once(T0)
-            self.assertEqual(store.reassigns, [])
+            import time
+            for _ in range(100):
+                if store.cancels:
+                    break
+                time.sleep(0.05)
+            time.sleep(0.3)
+            self.assertEqual(store.posts, [])
             self.assertEqual(store.cancels, ["z"])
         finally:
             runner.stop()
