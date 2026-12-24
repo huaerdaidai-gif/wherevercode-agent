@@ -542,9 +542,16 @@ class GatewaySubscriptionTest {
         val kmf = javax.net.ssl.KeyManagerFactory.getInstance(
             javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm(),
         ).apply { init(keyStore, "fake-test-pass".toCharArray()) }
+        // 私钥条目不能直接作信任锚：抽证书建独立信任库。
+        val trustStore = java.security.KeyStore.getInstance(
+            java.security.KeyStore.getDefaultType(),
+        ).apply {
+            load(null, null)
+            setCertificateEntry("fake", keyStore.getCertificate("fake"))
+        }
         val tmf = javax.net.ssl.TrustManagerFactory.getInstance(
             javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm(),
-        ).apply { init(keyStore) }
+        ).apply { init(trustStore) }
         val serverCtx = javax.net.ssl.SSLContext.getInstance("TLS")
             .apply { init(kmf.keyManagers, null, null) }
         val clientCtx = javax.net.ssl.SSLContext.getInstance("TLS")
@@ -588,7 +595,8 @@ class GatewaySubscriptionTest {
         }
 
         // server 与 SNI 不同 + 校验开：按 SNI 校验证书成功。
-        assertNotNull(probeOnce("jp.example.com", true).latencyMs)
+        val ok = probeOnce("jp.example.com", true)
+        assertNotNull("握手应成功，error=${ok.error}", ok.latencyMs)
         // 主机名不匹配 + 校验开：判不可达。
         assertNull(probeOnce("other.example.com", true).latencyMs)
         // skip-cert-verify 明确例外：不匹配也放行握手。
