@@ -571,6 +571,8 @@ class GatewaySubscriptionTest {
                             raw, raw.inetAddress.hostAddress,
                             raw.port, true,
                         ) as javax.net.ssl.SSLSocket
+                        // createSocket 默认 client 模式，服务端须显式切换。
+                        ssl.useClientMode = false
                         ssl.use { it.startHandshake() }
                     }
                 }
