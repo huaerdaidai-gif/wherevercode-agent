@@ -561,6 +561,19 @@ final class GatewayB2Tests: XCTestCase {
         sub.lastUpdatedAtMs = 0
         XCTAssertTrue(GatewayB2SubscriptionAutoUpdate.shouldUpdate(
             subscription: sub, nowMs: 1))
+        // 间隔解析：空/非法/负数保留旧值，0 合法，上限 720。
+        XCTAssertEqual(GatewayB2SubscriptionAutoUpdate
+            .clampIntervalHours(text: "", fallback: 12), 12)
+        XCTAssertEqual(GatewayB2SubscriptionAutoUpdate
+            .clampIntervalHours(text: "abc", fallback: 12), 12)
+        XCTAssertEqual(GatewayB2SubscriptionAutoUpdate
+            .clampIntervalHours(text: "-3", fallback: 12), 12)
+        XCTAssertEqual(GatewayB2SubscriptionAutoUpdate
+            .clampIntervalHours(text: "0", fallback: 12), 0)
+        XCTAssertEqual(GatewayB2SubscriptionAutoUpdate
+            .clampIntervalHours(text: " 48 ", fallback: 12), 48)
+        XCTAssertEqual(GatewayB2SubscriptionAutoUpdate
+            .clampIntervalHours(text: "9999", fallback: 12), 720)
     }
 
     func testDoubaoDirectPolicyNegatives() {
