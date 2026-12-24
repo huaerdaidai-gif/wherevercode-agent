@@ -19703,6 +19703,27 @@ def start_lease_sweeper(store, environ=None):
     return runner
 
 
+def shutdown_lease_sweeper_and_close(lease_sweeper, discovery, adapter,
+                                     store, timeout=5.0):
+    """Stop the lease sweeper, then close adapter/Store.
+
+    LeaseSweeper.stop(timeout) may return False while a sweep is
+    still accessing the Store; in that case wait for the sweeper
+    thread to exit before closing anything it may touch.
+    """
+    stopped = (lease_sweeper is None
+               or lease_sweeper.stop(timeout=timeout))
+    if discovery is not None:
+        discovery.stop()
+    if not stopped:
+        _log.warning(
+            "lease sweeper still running after %ss; waiting for it "
+            "to exit before closing adapter/store", timeout)
+        lease_sweeper.stop(timeout=None)
+    adapter.close()
+    store.close()
+
+
 def main():
     import argparse
 
@@ -19853,12 +19874,8 @@ def main():
                 watchdog_runner.stop()
             except Exception:
                 _log.exception("task watchdog stop failed")
-        if lease_sweeper is not None:
-            lease_sweeper.stop()
-        if discovery is not None:
-            discovery.stop()
-        adapter.close()
-        store.close()
+        shutdown_lease_sweeper_and_close(lease_sweeper, discovery,
+                                         adapter, store)
 
 
 if __name__ == "__main__":
