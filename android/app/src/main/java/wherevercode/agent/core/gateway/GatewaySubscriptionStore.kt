@@ -151,6 +151,10 @@ object GatewaySubscriptionFetcher {
  */
 class GatewayTcpTlsLatencyProber(
     private val clock: () -> Long = System::currentTimeMillis,
+    // 可注入 SSL 工厂（单测本地假证书握手用）；生产默认按节点
+    // tlsVerify 口径选工厂，见 sslFactory。
+    private val socketFactory: (GatewayNodeConfig) -> SSLSocketFactory =
+        { node -> sslFactory(node) },
 ) : GatewayLatencyProber {
 
     override fun probe(
@@ -165,18 +169,21 @@ class GatewayTcpTlsLatencyProber(
                     InetSocketAddress(node.server, node.port), timeoutMs,
                 )
                 socket.soTimeout = timeoutMs
-                val factory = sslFactory(node)
+                // TCP 连 node.server；TLS peerHost 用计划值
+                // （有效 DNS SNI 优先，IP/空回退 server），JSSE
+                // HTTPS 身份校验按 peerHost 而非 serverNames。
+                val plan = GatewayTlsProbeParameters.plan(
+                    node.server, node.sni, node.tlsVerify,
+                )
+                val factory = socketFactory(node)
                 val tls = factory.createSocket(
-                    socket, node.server, node.port, true,
+                    socket, plan.peerHost, node.port, true,
                 ) as SSLSocket
                 tls.use { ssl ->
                     ssl.soTimeout = timeoutMs
                     // SNI + 主机名验证：tlsVerify=true 时设 HTTPS
                     // endpointIdentificationAlgorithm，证书主机名
                     // 不匹配判不可达；skip-cert-verify 明确例外。
-                    val plan = GatewayTlsProbeParameters.plan(
-                        node.sni, node.tlsVerify,
-                    )
                     ssl.sslParameters = ssl.sslParameters.apply {
                         serverNames = plan.sniHostName?.let { host ->
                             listOf<SNIServerName>(SNIHostName(host))
@@ -196,6 +203,7 @@ class GatewayTcpTlsLatencyProber(
         }
     }
 
+    companion object {
     private fun sslFactory(node: GatewayNodeConfig): SSLSocketFactory {
         // 仅 AnyTLS 节点被用户显式关校验（skip-cert-verify）时
         // 测速握手不校验证书，与节点自身口径一致；其余默认校验。
@@ -216,6 +224,8 @@ class GatewayTcpTlsLatencyProber(
         })
         return SSLContext.getInstance("TLS")
             .apply { init(null, trustAll, null) }.socketFactory
+    }
+
     }
 
     private fun errorKind(e: Exception): String = when (e) {
