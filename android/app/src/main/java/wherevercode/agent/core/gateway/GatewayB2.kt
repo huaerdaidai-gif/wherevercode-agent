@@ -975,8 +975,21 @@ object GatewayB2Runtime {
     private val coreExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gateway-b2-core").apply { isDaemon = true }
     }
-    /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
-    @Volatile var onRebuildWebViews: (() -> Unit)? = null
+    /** 关开关/切网后 WebView 重建回调注册表（每席位 session 注册一个，
+     *  关开关时全部销毁，防存量页面在覆盖清除后变直连）。 */
+    private val rebuildCallbacks = mutableSetOf<() -> Unit>()
+    var onRebuildWebViews: (() -> Unit)?
+        get() = null
+        set(value) {
+            if (value != null) synchronized(rebuildCallbacks) {
+                rebuildCallbacks.add(value)
+            }
+        }
+
+    private fun rebuildAllWebViews() {
+        val callbacks = synchronized(rebuildCallbacks) { rebuildCallbacks.toList() }
+        callbacks.forEach { runCatching { it() } }
+    }
     private val events = mutableListOf<String>()
     private val switchLog = GatewaySwitchLog()
     private val failedNames = mutableSetOf<String>()
@@ -1228,7 +1241,7 @@ object GatewayB2Runtime {
         GatewayB2Store.setEnabled(context, enabled)
         if (!enabled) {
             stopLocked()
-            onRebuildWebViews?.invoke()
+            rebuildAllWebViews()
             onResult(null)
             return
         }
@@ -1298,7 +1311,10 @@ object GatewayB2Runtime {
     }
 
     @Synchronized
-    fun stop() = stopLocked()
+    fun stop() {
+        stopLocked()
+        rebuildAllWebViews()
+    }
 
     private fun stopLocked() {
         GatewayWebViewProxy.clear()
