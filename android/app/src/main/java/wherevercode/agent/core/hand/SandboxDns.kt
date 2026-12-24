@@ -184,15 +184,14 @@ class DnsForwarder(
                     val resp = DatagramPacket(buf, buf.size)
                     out.receive(resp)
                     // 响应 ID 必须与查询一致，防串话/伪造回包。
-                    if (resp.length < 2 || query.size < 2 ||
-                        resp.data[0] != query[0] || resp.data[1] != query[1]
+                    if (resp.length >= 2 && query.size >= 2 &&
+                        resp.data[0] == query[0] && resp.data[1] == query[1]
                     ) {
-                        continue
+                        listen.send(DatagramPacket(
+                            resp.data, resp.length, client))
+                        forwardedCount.incrementAndGet()
+                        return
                     }
-                    listen.send(DatagramPacket(
-                        resp.data, resp.length, client))
-                    forwardedCount.incrementAndGet()
-                    return
                 }
             } catch (_: Exception) {
                 // 试下一个上游；全失败不回包，客户端自行超时重试。
