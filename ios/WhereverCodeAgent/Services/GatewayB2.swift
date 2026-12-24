@@ -2245,6 +2245,10 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 注入内核启动后的本地 SOCKS 端口；nil = 未启动/缺失，
     /// 节点路由 502 fail-closed，不报节点可用。
     private var kernelSocksPort: UInt16?
+    /// 每次 enable 开始与每次 stop 递增：锁外 await（内核/代理
+    /// 启动）恢复后校验代次，失效的旧启动不得发布端口、不得
+    /// 再起 proxy，且须停掉刚启动的内核（GPT P1 竞态）。
+    private var enableGeneration = 0
     private var handle: GatewayB2ProxyHandle?
     /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
     /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
@@ -2477,6 +2481,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             return nil
         }
         current.enabled = true
+        enableGeneration += 1
+        let startGeneration = enableGeneration
         appliedStores.removeAll()
         refreshProxyAppliedLocked()
         current.lastError = nil
@@ -2490,16 +2496,39 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 let socksPort = try await kernelToStart.start(
                     node: selectedNode)
                 lock.lock()
+                // await 期间被 disable（或新一轮 enable 取代）：
+                // 不发布 SOCKS 端口、不再起 proxy；未被新一轮
+                // 接管时停掉刚启动的内核，不留 SOCKS 残留。
+                guard current.enabled,
+                      enableGeneration == startGeneration else {
+                    let superseded = current.enabled
+                    lock.unlock()
+                    if !superseded { kernelToStart.stop() }
+                    return nil
+                }
                 kernelSocksPort = socksPort
                 lock.unlock()
             } catch {
                 lock.lock()
+                guard current.enabled,
+                      enableGeneration == startGeneration else {
+                    lock.unlock()
+                    return nil
+                }
                 kernelSocksPort = nil
                 current.lastError =
                     "出站内核启动失败：\(error)（节点路由 502 fail-closed）"
                 lock.unlock()
             }
         }
+        // 起 proxy 前再校验：disable 已发生则 starter 根本不调用。
+        lock.lock()
+        guard current.enabled,
+              enableGeneration == startGeneration else {
+            lock.unlock()
+            return nil
+        }
+        lock.unlock()
         do {
             let started = try await starter { [weak self] host, _, _ in
                 guard let self else {
@@ -2518,10 +2547,14 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                     kernelSocksPort: kernelSocksPort)
             }
             lock.lock()
-            // 启动期间被关掉：立刻停掉刚起的代理，不留幽灵监听。
-            guard current.enabled else {
+            // 启动期间被关掉/被新一轮取代：立刻停掉刚起的代理，
+            // 不留幽灵监听；未被新一轮接管时内核一并停掉。
+            guard current.enabled,
+                  enableGeneration == startGeneration else {
+                let superseded = current.enabled
                 lock.unlock()
                 started.stop()
+                if !superseded { kernelToStart.stop() }
                 return nil
             }
             handle = started
@@ -2556,6 +2589,12 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         } catch {
             let reason = "loopback 代理启动失败：\(error)（fail-closed，拒绝直连加载）"
             lock.lock()
+            // 失效的旧启动失败不得覆盖新一轮状态。
+            guard current.enabled,
+                  enableGeneration == startGeneration else {
+                lock.unlock()
+                return nil
+            }
             current.proxyPort = nil
             appliedStores.removeAll()
             refreshProxyAppliedLocked()
@@ -2578,6 +2617,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         let old = handle
         handle = nil
         current.enabled = false
+        enableGeneration += 1
         current.proxyPort = nil
         appliedStores.removeAll()
         refreshProxyAppliedLocked()
