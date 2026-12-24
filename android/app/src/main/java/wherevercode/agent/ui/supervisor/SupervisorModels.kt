@@ -488,6 +488,7 @@ enum class SupervisorFilter(val label: String) {
     WORKING("在办"),
     WAITING("等待"),
     REVIEWING("待审"),
+    ZOMBIE("僵尸"),
     NEEDS_DECISION("待决");
 
     fun includes(state: SupervisorSeatState): Boolean = when (this) {
@@ -498,6 +499,7 @@ enum class SupervisorFilter(val label: String) {
             state == SupervisorSeatState.NEEDS_DECISION ||
             state == SupervisorSeatState.QUEUED
         REVIEWING -> state == SupervisorSeatState.REVIEWING
+        ZOMBIE -> false
         NEEDS_DECISION -> state == SupervisorSeatState.NEEDS_DECISION
     }
 
@@ -506,6 +508,7 @@ enum class SupervisorFilter(val label: String) {
             val status = seat.currentTask?.status?.lowercase()
             status == "reviewing" || status == "review" || seat.displayTurnState?.lowercase() == "reviewing"
         }
+        ZOMBIE -> seat.taskCounts.zombieSubtask > 0
         NEEDS_DECISION -> seat.currentTask?.status?.equals("needs_decision", ignoreCase = true) == true
         else -> includes(seat.displayState(now))
     }
@@ -524,7 +527,7 @@ enum class SupervisorSummaryItem(
     TOTAL_SEATS("总席位", SupervisorFilter.ALL),
     QUEUED("排队", SupervisorFilter.WAITING),
     REVIEWING("待审", SupervisorFilter.REVIEWING),
-    ZOMBIE("僵尸", SupervisorFilter.WAITING),
+    ZOMBIE("僵尸", SupervisorFilter.ZOMBIE),
     WORKING("在办", SupervisorFilter.WORKING),
     NEEDS_DECISION("待决", SupervisorFilter.NEEDS_DECISION),
     STALLED("停摆", SupervisorFilter.ABNORMAL);
@@ -539,14 +542,14 @@ enum class SupervisorSummaryItem(
         STALLED -> summary.stalledSeats
     }
 
-    fun isSelected(activeFilter: SupervisorFilter): Boolean =
-        this != ZOMBIE && activeFilter == targetFilter
+    fun isSelected(activeFilter: SupervisorFilter): Boolean = activeFilter == targetFilter
 
     companion object {
         fun forFilter(filter: SupervisorFilter): SupervisorSummaryItem = when (filter) {
             SupervisorFilter.ALL -> TOTAL_SEATS
             SupervisorFilter.WORKING -> WORKING
             SupervisorFilter.REVIEWING -> REVIEWING
+            SupervisorFilter.ZOMBIE -> ZOMBIE
             SupervisorFilter.NEEDS_DECISION -> NEEDS_DECISION
             SupervisorFilter.WAITING -> QUEUED
             SupervisorFilter.ABNORMAL -> STALLED
