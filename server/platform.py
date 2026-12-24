@@ -3329,6 +3329,23 @@ class Store:
         Generation, attempt_id and bound_generation stay put.
         """
         now = _now()
+        # Receipt recovery: if no credential-bearing activity has
+        # happened in this generation, the holder may have lost the
+        # claim response. Return the same receipt to the same
+        # authenticated seat instead of forcing a 15-minute wait.
+        # No rotation, no lease change; once progress/submit/release
+        # proves possession, the silence/rotation fence applies.
+        used = self._conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id=? AND generation=?"
+            " AND kind IN ('progress','submitted','released') LIMIT 1",
+            (row["task_id"], int(row["attempt"] or 0))).fetchone()
+        if used is None and row.get("generation_nonce"):
+            return {"task": agent_view(row, self),
+                    "lease_seconds": self.lease_seconds,
+                    "execution_generation": int(row["attempt"] or 0),
+                    "execution_nonce": row["generation_nonce"],
+                    "receipt_recovered": True,
+                    "nonce_epoch": int(row.get("nonce_epoch") or 0)}
         block = self._rotation_block(row, now)
         if block == "rotation_silent_period":
             raise PlatformError(
