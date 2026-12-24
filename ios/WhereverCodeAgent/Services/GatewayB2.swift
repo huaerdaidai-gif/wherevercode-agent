@@ -1836,6 +1836,83 @@ public enum GatewayB2LoadGate {
     }
 }
 
+/// App 内 WKWebView 入口覆盖注册表（E round3 返工）。
+/// 全仓实查（import WebKit / WKWebViewConfiguration /
+/// SFSafariViewController / ASWebAuthenticationSession）：
+/// 生产代码只有两个 WKWebView 创建点——网页腿席位与网关
+/// 探针页；无通用内嵌浏览器、无打开链接 WebView、无
+/// SafariServices。WebSeatViews 只包装席位已有 WebView，
+/// 不新建。附件 URL 预览走 UIApplication.shared.open 离开
+/// App 到系统浏览器，不在 App 内、无法被 proxyConfigurations
+/// 覆盖，如实登记为 externalOpen，不冒充已覆盖。
+/// 新增 WKWebView 创建点必须先登记到这里并接入同一
+/// GatewayB2WebViewWiring + GatewayB2LoadGate，否则
+/// testWebViewCoverageRegistry 失败提醒补登记。
+public enum GatewayWebViewCoverage {
+    public enum Surface: String, CaseIterable, Equatable, Sendable {
+        /// 网页腿席位（WebSeatSession，含登录浏览器与隐藏宿主，
+        /// 同一个 WebView 实例两种呈现）。
+        case webSeat
+        /// 网关阶段 A 探针页（开发者选项，独立 nonPersistent
+        /// 数据仓 + 自有 loopback 代理）。
+        case gatewayProbe
+        /// 附件 URL 预览：系统打开，离开 App。
+        case externalOpen
+    }
+
+    public struct Entry: Equatable, Sendable {
+        public let surface: Surface
+        /// 创建点（文件:符号），审查可逐一核对。
+        public let creationSite: String
+        /// 是否为 App 内 WKWebView。
+        public let isInAppWebView: Bool
+        /// 是否经 GatewayB2WebViewWiring 应用 proxyConfigurations。
+        public let usesGatewayWiring: Bool
+        /// 是否经 GatewayB2LoadGate 加载门（fail-closed）。
+        public let usesLoadGate: Bool
+        public init(
+            surface: Surface, creationSite: String,
+            isInAppWebView: Bool, usesGatewayWiring: Bool,
+            usesLoadGate: Bool
+        ) {
+            self.surface = surface
+            self.creationSite = creationSite
+            self.isInAppWebView = isInAppWebView
+            self.usesGatewayWiring = usesGatewayWiring
+            self.usesLoadGate = usesLoadGate
+        }
+        /// App 内入口必须接线+加载门齐全才算覆盖；
+        /// 非 App 内入口永不算覆盖（明说不冒充）。
+        public var covered: Bool {
+            isInAppWebView && usesGatewayWiring && usesLoadGate
+        }
+    }
+
+    public static let entries: [Entry] = [
+        Entry(
+            surface: .webSeat,
+            creationSite: "WebSeat.swift:WebSeatSession.init/applyGatewayProxyOnMain",
+            isInAppWebView: true,
+            usesGatewayWiring: true, usesLoadGate: true),
+        Entry(
+            surface: .gatewayProbe,
+            creationSite: "GatewayProbeView.swift:GatewayProbeModel.runWebViewProbe",
+            isInAppWebView: true,
+            usesGatewayWiring: true, usesLoadGate: true),
+        Entry(
+            surface: .externalOpen,
+            creationSite: "FlagshipRouteDestinations.swift:previewChannelFile",
+            isInAppWebView: false,
+            usesGatewayWiring: false, usesLoadGate: false),
+    ]
+
+    /// 未覆盖的 App 内入口（应恒为空；非空即覆盖缺口）。
+    public static var uncoveredInAppSurfaces: [Surface] {
+        entries.filter { $0.isInAppWebView && !$0.covered }
+            .map(\.surface)
+    }
+}
+
 // MARK: - 订阅状态 / 网关状态（Codable，Keychain 存储）
 
 /// 订阅状态（字段与安卓 GatewaySubscriptionState 同名）。
