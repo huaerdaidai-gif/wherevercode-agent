@@ -241,4 +241,124 @@ class GatewayRulesTest {
         assertTrue(diag.lines().any { it.contains("命中规则") && it.contains(rule) })
         assertTrue(diag.lines().any { it.contains("规则集") })
     }
+
+    @Test
+    fun adBlockDefaultsOffAndExplicitSettingKept() {
+        // 豆包打回项1：广告拦截默认关（显式断言，不只靠行为推断）。
+        assertFalse(GatewayRuleSettings().adBlock)
+        assertFalse(GatewayRuleSettings.decode(null).adBlock)
+        assertFalse(GatewayRuleSettings.decode("").adBlock)
+        // 存量无 adBlock 键 / 显式 0 均关；用户显式开（=1）不被覆盖。
+        assertFalse(
+            GatewayRuleSettings.decode("cnDirect=1 foreignNode=1").adBlock,
+        )
+        assertFalse(
+            GatewayRuleSettings.decode(
+                "cnDirect=1 foreignNode=1 adBlock=0",
+            ).adBlock,
+        )
+        assertTrue(
+            GatewayRuleSettings.decode(
+                "cnDirect=1 foreignNode=1 adBlock=1",
+            ).adBlock,
+        )
+        assertTrue(
+            GatewayRuleSettings.decode(
+                GatewayRuleSettings(adBlock = true).encode(),
+            ).adBlock,
+        )
+    }
+
+    @Test
+    fun domainSuffixWildcardNormalizedNotDeadRule() {
+        // 豆包打回项2口径：*.example.com 规范化为 example.com，
+        // 导入无错且真命中；*example.com/空后缀/残留* 逐条报错。
+        val r = GatewayRules.parseImport(
+            """
+            DOMAIN-SUFFIX,*.example.com,DIRECT
+            DOMAIN-SUFFIX,.example.org,DIRECT
+            DOMAIN-SUFFIX,*example.net,DIRECT
+            DOMAIN-SUFFIX,*.,DIRECT
+            DOMAIN-SUFFIX,*,DIRECT
+            DOMAIN-SUFFIX,foo.*.example.com,DIRECT
+            DOMAIN,*.exact.example.com,DIRECT
+            {"domain_suffix":["*.sing.example.com"],"outbound":"direct"}
+            """.trimIndent(),
+        )
+        assertEquals(3, r.rules.size)
+        assertEquals("example.com", r.rules[0].value)
+        assertEquals("example.org", r.rules[1].value)
+        assertEquals("sing.example.com", r.rules[2].value)
+        assertEquals(5, r.errors.size)
+        val s = GatewayRuleSettings(customRules = r.rules)
+        assertEquals(GatewayRuleAction.DIRECT, act("www.example.com", s))
+        assertEquals(GatewayRuleAction.DIRECT, act("example.com", s))
+        assertEquals(GatewayRuleAction.NODE, act("badexample.com", s))
+        assertEquals(GatewayRuleAction.NODE, act("example.com.evil.example", s))
+        // matcher 直构未归一化值同口径；非法值永不命中。
+        assertTrue(
+            GatewayCustomRule(
+                GatewayRuleType.DOMAIN_SUFFIX, "*.example.com",
+                GatewayRuleAction.DIRECT,
+            ).matches("www.example.com"),
+        )
+        assertFalse(
+            GatewayCustomRule(
+                GatewayRuleType.DOMAIN_SUFFIX, "*example.com",
+                GatewayRuleAction.DIRECT,
+            ).matches("www.example.com"),
+        )
+    }
+
+    @Test
+    fun keywordAndIpCidrParserMatcherSameCalibre() {
+        // 豆包打回项3：纯数字 KEYWORD 不误伤 IP 字面量，只匹配域名。
+        val kw = GatewayRules.parseImport("DOMAIN-KEYWORD,113,REJECT")
+        assertEquals(1, kw.rules.size)
+        assertEquals(0, kw.errors.size)
+        val s = GatewayRuleSettings(customRules = kw.rules)
+        assertEquals(GatewayRuleAction.NODE, act("203.0.113.9", s))
+        assertEquals(GatewayRuleAction.REJECT, act("host113.example.com", s))
+        assertEquals(GatewayRuleAction.REJECT, act("113.example.com", s))
+        assertFalse(
+            GatewayCustomRule(
+                GatewayRuleType.DOMAIN_KEYWORD, "113",
+                GatewayRuleAction.REJECT,
+            ).matches("203.0.113.9"),
+        )
+        // IP-CIDR 尾点等非法值：导入逐条报错 + 直构 matcher 不命中。
+        val bad = GatewayRules.parseImport(
+            """
+            IP-CIDR,203.0.113.0/24.,DIRECT
+            IP-CIDR,203.0.113.0./24,DIRECT
+            IP-CIDR,203.0.113.0/+24,DIRECT
+            IP-CIDR,+203.0.113.0/24,DIRECT
+            DOMAIN-KEYWORD,*,REJECT
+            """.trimIndent(),
+        )
+        assertEquals(0, bad.rules.size)
+        assertEquals(5, bad.errors.size)
+        for (v in listOf(
+            "203.0.113.0/24.", "203.0.113.0./24", "203.0.113.0/+24",
+        )) {
+            assertFalse(
+                v,
+                GatewayCustomRule(
+                    GatewayRuleType.IP_CIDR, v, GatewayRuleAction.DIRECT,
+                ).matches("203.0.113.9"),
+            )
+            assertTrue(GatewayRules.normalizeCidr(v) == null)
+        }
+        // 合法 CIDR 仍命中；host 带根尾点归一化后命中（同口径）。
+        val ok = GatewayRules.parseImport(
+            "IP-CIDR,203.0.113.0/24,DIRECT\n" +
+                "{\"ip_cidr\":[\"198.51.100.0/24.\"],\"outbound\":\"direct\"}",
+        )
+        assertEquals(1, ok.rules.size)
+        assertEquals(1, ok.errors.size)
+        val okSettings = GatewayRuleSettings(customRules = ok.rules)
+        assertEquals(GatewayRuleAction.DIRECT, act("203.0.113.9", okSettings))
+        assertEquals(GatewayRuleAction.DIRECT, act("203.0.113.9.", okSettings))
+        assertEquals(GatewayRuleAction.NODE, act("198.51.100.9", okSettings))
+    }
 }

@@ -33,11 +33,26 @@ data class GatewayCustomRule(
     fun matches(host: String): Boolean {
         val h = GatewayRules.normalizeHost(host)
         if (h.isEmpty()) return false
+        // matcher 与导入 parser 同口径：直构的未归一化值也按同一
+        // 规则归一化/判非法，非法值永不命中（不留死规则/误命中）。
         return when (type) {
-            GatewayRuleType.DOMAIN -> h == value
-            GatewayRuleType.DOMAIN_SUFFIX ->
-                h == value || h.endsWith(".$value")
-            GatewayRuleType.DOMAIN_KEYWORD -> h.contains(value)
+            GatewayRuleType.DOMAIN ->
+                h == GatewayRules.normalizeHost(value).removePrefix(".")
+            GatewayRuleType.DOMAIN_SUFFIX -> {
+                val v = GatewayRules.normalizeSuffix(value)
+                GatewayRules.isValidDomain(v) &&
+                    (h == v || h.endsWith(".$v"))
+            }
+            // KEYWORD 只匹配域名：纯数字 keyword（如 "113"）不得
+            // 子串命中 IP 字面量 203.0.113.9；含 */空白// 的非法
+            // keyword 与导入口径一致，永不命中。
+            GatewayRuleType.DOMAIN_KEYWORD -> {
+                val k = value.trim().lowercase()
+                k.isNotEmpty() &&
+                    k.none { it.isWhitespace() || it == ',' || it == '/' || it == '*' } &&
+                    GatewayRules.parseIpv4(h) == null &&
+                    h.contains(k)
+            }
             GatewayRuleType.IP_CIDR -> GatewayRules.ipInCidr(h, value)
         }
     }
@@ -103,6 +118,16 @@ object GatewayRules {
         host.trim().lowercase()
             .removePrefix("[").removeSuffix("]")
             .removeSuffix(".")
+
+    /**
+     * DOMAIN-SUFFIX 值归一化口径（导入与 matcher 共用）：Clash/
+     * sing-box 常见的 "*.example.com" 与 ".example.com" 一律
+     * 规范化为 "example.com"（后缀语义相同，不留永不命中的死
+     * 规则）；"*example.com"、空后缀、残留 "*" 不规范化，
+     * 由 isValidDomain 判非法并逐条报错。
+     */
+    fun normalizeSuffix(raw: String): String =
+        normalizeHost(raw).removePrefix("*.").removePrefix(".")
 
     // ---- 内置后缀表（自维护精选，离线数 KB；后缀匹配精确或点界） ----
 
@@ -223,6 +248,10 @@ object GatewayRules {
      * - 裸域名行 example.com,DIRECT 或 example.com（默认 DOMAIN-SUFFIX,DIRECT？
      *   不猜：裸域名无动作逐条报错，要求写明动作）。
      * MATCH/FINAL/GEOIP/GEOSITE/RULE-SET 等不支持类型逐条报错不静默吞。
+     * 口径：DOMAIN-SUFFIX 的 "*.example.com" 规范化为 example.com；
+     * "*example.com"/空后缀报错。DOMAIN-KEYWORD 只匹配域名，
+     * 不命中 IP 字面量。IP-CIDR 值带尾点（如 203.0.113.0/24.）
+     * 为非法：导入逐条报错且 matcher 不命中，parser/matcher 同口径。
      */
     fun parseImport(text: String): ImportResult {
         val rules = mutableListOf<GatewayCustomRule>()
@@ -296,13 +325,21 @@ object GatewayRules {
     ): GatewayCustomRule? {
         val v = rawValue.trim()
         return when (type) {
-            GatewayRuleType.DOMAIN, GatewayRuleType.DOMAIN_SUFFIX -> {
+            GatewayRuleType.DOMAIN -> {
+                // DOMAIN 精确匹配不接受通配：*.example.com 报错，
+                // 不静默降级为后缀（语义不同）。
                 val d = normalizeHost(v).removePrefix(".")
+                if (isValidDomain(d)) GatewayCustomRule(type, d, action) else null
+            }
+            GatewayRuleType.DOMAIN_SUFFIX -> {
+                val d = normalizeSuffix(v)
                 if (isValidDomain(d)) GatewayCustomRule(type, d, action) else null
             }
             GatewayRuleType.DOMAIN_KEYWORD -> {
                 val k = v.lowercase()
-                if (k.isNotEmpty() && k.none { it.isWhitespace() || it == ',' }) {
+                if (k.isNotEmpty() &&
+                    k.none { it.isWhitespace() || it == ',' || it == '/' || it == '*' }
+                ) {
                     GatewayCustomRule(type, k, action)
                 } else {
                     null
@@ -322,7 +359,10 @@ object GatewayRules {
             return false
         }
         val labels = d.split('.')
-        return labels.size >= 2 && labels.all { it.isNotEmpty() && it.length <= 63 }
+        return labels.size >= 2 && labels.all {
+            it.isNotEmpty() && it.length <= 63 &&
+                !it.startsWith("-") && !it.endsWith("-")
+        }
     }
 
     /** 校验并归一化 IPv4 CIDR（主机位清零）；IPv6 CIDR 暂不支持返回 null。 */
@@ -330,6 +370,7 @@ object GatewayRules {
         val parts = raw.trim().split('/')
         if (parts.size != 2) return null
         val ip = parseIpv4(parts[0]) ?: return null
+        if (parts[1].isEmpty() || !parts[1].all { it.isDigit() }) return null
         val prefix = parts[1].toIntOrNull() ?: return null
         if (prefix !in 0..32) return null
         val masked = maskIpv4(ip, prefix)
@@ -341,6 +382,8 @@ object GatewayRules {
         val parts = cidr.split('/')
         if (parts.size != 2) return false
         val net = parseIpv4(parts[0]) ?: return false
+        // 与 normalizeCidr 同口径：尾点/符号等非法前缀永不命中。
+        if (parts[1].isEmpty() || !parts[1].all { it.isDigit() }) return false
         val prefix = parts[1].toIntOrNull() ?: return false
         if (prefix !in 0..32) return false
         return maskIpv4(ip, prefix).contentEquals(maskIpv4(net, prefix))
@@ -361,6 +404,7 @@ object GatewayRules {
         if (parts.size != 4) return null
         val out = ByteArray(4)
         for ((i, p) in parts.withIndex()) {
+            if (p.isEmpty() || !p.all { it.isDigit() }) return null
             val v = p.toIntOrNull() ?: return null
             if (v !in 0..255 || (p.length > 1 && p.startsWith("0"))) return null
             out[i] = v.toByte()
