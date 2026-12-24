@@ -810,6 +810,15 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     private func beatOnce(_ seat: WebSeatRecord) async throws {
+        // 渲染内存守卫调度（审查 daf896c6：回收方法此前
+        // 无调用路径）：15 秒心跳顺带扫本腿闲置，超限
+        // 卸页释放内容进程；正在提问永不回收，登录态
+        // 在数据仓不丢，下次提问导航重载。
+        if sessions[seat.seatId]?.recycleIdlePage() == true {
+            NSLog("WebSeatEngine: renderer memory recycle seat=%@ count=%d",
+                  seat.seatId,
+                  sessions[seat.seatId]?.memoryRecycleCount ?? -1)
+        }
         let fresh = freshSeat(seat)
         let healthy = DirectDmPolicy.heartbeatHealthy(
             loggedIn: loggedInSeats.contains(seat.seatId))

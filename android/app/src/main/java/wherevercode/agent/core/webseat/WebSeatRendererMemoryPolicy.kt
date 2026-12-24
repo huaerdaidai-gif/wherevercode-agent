@@ -31,9 +31,14 @@ object WebSeatRendererMemoryPolicy {
     /**
      * 决策口径：
      * - 正在提问永不回收/冻结（回复不能断）。
-     * - RUNNING_CRITICAL / COMPLETE：闲置腿立即回收。
+     * - RUNNING_CRITICAL / COMPLETE：闲置腿立即回收（系统
+     *   已在杀进程边缘，豁免也不保命）。
      *   UI_HIDDEN（熄屏/退后台）不回收——值班腿熄屏要答话，
-     *   这是已通路径，不动。
+     *   这是已通路径，不动；且 UI_HIDDEN 状态持续期间，
+     *   后续心跳的闲置回收同样豁免（uiHidden=true），
+     *   否则熄屏 20 分钟后心跳扫闲置仍会回收值班腿，
+     *   豁免形同虚设。回前台/提问清 uiHidden 后恢复闲置
+     *   回收计时（lastUse 不被后台 probe/心跳刷新）。
      * - RUNNING_MODERATE/LOW：冻结（onPause + 渲染优先级降级）。
      * - 无压力时闲置超 [IDLE_RECYCLE_MS] 回收，压常驻 RSS。
      * 时间全是单调时钟（elapsedRealtime），墙钟跳变不影响。
@@ -44,6 +49,7 @@ object WebSeatRendererMemoryPolicy {
         lastUseAtMs: Long,
         asking: Boolean,
         trimLevel: Int = 0,
+        uiHidden: Boolean = false,
     ): Action {
         if (asking || webViewCreatedAtMs <= 0L) return Action.NONE
         if (trimLevel == TRIM_RUNNING_CRITICAL ||
@@ -55,6 +61,9 @@ object WebSeatRendererMemoryPolicy {
             trimLevel == TRIM_RUNNING_LOW
         ) {
             return Action.FREEZE
+        }
+        if (uiHidden || trimLevel == TRIM_UI_HIDDEN) {
+            return Action.NONE
         }
         val lastUse = maxOf(lastUseAtMs, webViewCreatedAtMs)
         if (nowMs - lastUse >= IDLE_RECYCLE_MS) {

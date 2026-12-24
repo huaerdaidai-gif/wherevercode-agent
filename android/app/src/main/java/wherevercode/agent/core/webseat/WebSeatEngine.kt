@@ -222,6 +222,16 @@ class WebSeatSession(
     /** 内存守卫回收次数（诊断/真机验收计数）。 */
     @Volatile var memoryRecycleCount: Int = 0
         private set
+    /** UI_HIDDEN 持续状态：熄屏/退后台期间闲置回收豁免
+     * （值班腿要答话）；回前台/提问清除。 */
+    @Volatile var uiHidden: Boolean = false
+    /** 内存冻结状态与冻结/解冻计数（恢复证据）。 */
+    @Volatile var memoryFrozen: Boolean = false
+        private set
+    @Volatile var memoryFreezeCount: Int = 0
+        private set
+    @Volatile var memoryThawCount: Int = 0
+        private set
     /** 本腿渲染进程终止次数（隔离证据/诊断计数）。 */
     var renderProcessGoneCount: Int = 0
         private set
@@ -429,6 +439,15 @@ class WebSeatSession(
                     WebView.RENDERER_PRIORITY_IMPORTANT, false)
             }
             view.onResume()
+            if (memoryFrozen) {
+                memoryFrozen = false
+                memoryThawCount += 1
+                Log.w(TAG, "renderer memory thaw " +
+                    "driverId=${resolved.driverId} " +
+                    "freezeCount=$memoryFreezeCount " +
+                    "thawCount=$memoryThawCount " +
+                    "priority=IMPORTANT")
+            }
             view.resumeTimers()
             view.setNetworkAvailable(true)
             view.evaluateJavascript(WEB_SEAT_WAKE_SCRIPT, null)
@@ -462,6 +481,7 @@ class WebSeatSession(
         block: suspend () -> T,
     ): T {
         askingNow = true
+        uiHidden = false
         lastUseAtMs = monotonicMs()
         try {
             return runAskKeepAliveWindow(
@@ -564,6 +584,13 @@ class WebSeatSession(
                                 WebView.RENDERER_PRIORITY_WAIVED, true)
                         }
                         view.onPause()
+                        memoryFrozen = true
+                        memoryFreezeCount += 1
+                        Log.w(TAG, "renderer memory freeze " +
+                            "driverId=${resolved.driverId} " +
+                            "reason=$reason " +
+                            "freezeCount=$memoryFreezeCount " +
+                            "priority=WAIVED")
                     } catch (e: Exception) {
                         Log.w(TAG, "memory freeze failed " +
                             "driverId=${resolved.driverId}: " +
@@ -579,9 +606,18 @@ class WebSeatSession(
     private fun recycleForMemory(reason: String) {
         if (existingWebView() == null || askingNow) return
         memoryRecycleCount += 1
+        val nowMs = monotonicMs()
         Log.w(TAG, "renderer memory recycle " +
             "driverId=${resolved.driverId} reason=$reason " +
-            "count=$memoryRecycleCount; rebuild on next use")
+            "count=$memoryRecycleCount " +
+            "webViewAgeMs=${nowMs - webViewCreatedAtMs} " +
+            "idleMs=${nowMs - lastUseAtMs} " +
+            "uiHidden=$uiHidden frozen=$memoryFrozen " +
+            "webViewPackage=" + runCatching {
+                WebView.getCurrentWebViewPackage()
+                    ?.let { it.packageName + "/" + it.versionName }
+            }.getOrNull() +
+            "; rebuild on next use")
         destroyWebView()
     }
 
@@ -593,6 +629,7 @@ class WebSeatSession(
             webViewCreatedAtMs = webViewCreatedAtMs,
             lastUseAtMs = lastUseAtMs,
             asking = askingNow,
+            uiHidden = uiHidden,
         )
         if (action != WebSeatRendererMemoryPolicy.Action.RECYCLE) {
             return false
@@ -797,7 +834,10 @@ class WebSeatSession(
     @Volatile var lastLoginReasonCode: Int = -1
 
     suspend fun probe(): Probe? {
-        lastUseAtMs = monotonicMs()
+        // 后台 probe/probeLogin 不算真实使用：绝不刷新
+        // lastUseAtMs，否则周期探测让闲置回收永不触发
+        // （审查 daf896c6 P1）。真实使用只有提问
+        // （withAskKeepAlive 起止刷新）。
         wakeWebView()
         val parsed = parseProbe(evalString(scripts.probe))
         lastProbe = parsed
@@ -2959,12 +2999,20 @@ class WebSeatEngine(
     fun onMemoryPressure(level: Int) {
         val now = SystemClock.elapsedRealtime()
         sessions.values.forEach { session ->
+            if (level ==
+                WebSeatRendererMemoryPolicy.TRIM_UI_HIDDEN
+            ) {
+                // 锁存熄屏/退后台状态：后续心跳闲置回收
+                // 同样豁免，直到回前台/提问清除。
+                session.uiHidden = true
+            }
             val action = WebSeatRendererMemoryPolicy.decide(
                 nowMs = now,
                 webViewCreatedAtMs = session.webViewCreatedAtMs,
                 lastUseAtMs = session.lastUseAtMs,
                 asking = session.askingNow,
                 trimLevel = level,
+                uiHidden = session.uiHidden,
             )
             if (action != WebSeatRendererMemoryPolicy.Action.NONE) {
                 scope.launch {
@@ -2975,6 +3023,11 @@ class WebSeatEngine(
                 }
             }
         }
+    }
+
+    /** 回前台：清 UI_HIDDEN 豁免，闲置回收恢复计时。 */
+    fun onForeground() {
+        sessions.values.forEach { it.uiHidden = false }
     }
 
     fun shutdown() {

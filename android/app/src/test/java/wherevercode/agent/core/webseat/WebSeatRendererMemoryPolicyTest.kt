@@ -117,6 +117,75 @@ class WebSeatRendererMemoryPolicyTest {
     }
 
     @Test
+    fun uiHiddenStateExemptsLaterIdleRecycle() {
+        // 审查 daf896c6：UI_HIDDEN 当拍不回收不够，熄屏
+        // 持续期间心跳扫闲置（trim=0）同样必须豁免，
+        // 否则值班腿熄屏 20 分钟后仍被回收。
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.NONE,
+            policy.decide(
+                nowMs = created + policy.IDLE_RECYCLE_MS * 3,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created,
+                asking = false,
+                trimLevel = 0,
+                uiHidden = true,
+            ),
+        )
+        // 回前台清豁免后，同一闲置时长立即回收（后台
+        // probe/心跳不刷新 lastUse，计时不被污染）。
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
+            policy.decide(
+                nowMs = created + policy.IDLE_RECYCLE_MS * 3,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created,
+                asking = false,
+                trimLevel = 0,
+                uiHidden = false,
+            ),
+        )
+        // 系统杀进程边缘（CRITICAL）豁免不保命，仍回收。
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
+            policy.decide(
+                nowMs = created + 60_000L,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created,
+                asking = false,
+                trimLevel = policy.TRIM_RUNNING_CRITICAL,
+                uiHidden = true,
+            ),
+        )
+    }
+
+    @Test
+    fun freezeThenPressureClearsBackToNone() {
+        // 冻结恢复口径：MODERATE 冻结，压力解除且未闲置
+        // 超限时不再冻结/回收，唤醒路径恢复 IMPORTANT。
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.FREEZE,
+            policy.decide(
+                nowMs = created + 60_000L,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created + 60_000L,
+                asking = false,
+                trimLevel = policy.TRIM_RUNNING_MODERATE,
+            ),
+        )
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.NONE,
+            policy.decide(
+                nowMs = created + 120_000L,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created + 60_000L,
+                asking = false,
+                trimLevel = 0,
+            ),
+        )
+    }
+
+    @Test
     fun afterAskAgeLimit() {
         assertFalse(
             policy.shouldRecycleAfterAsk(

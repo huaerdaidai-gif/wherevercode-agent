@@ -19828,6 +19828,10 @@ class MainActivity : AppCompatActivity() {
         teamChannelFeed?.reconnectNow()
         // 网页席位：回前台引擎起转（席位在线），与 iOS 同口径。
         webSeatEngine.start()
+        // 渲染内存守卫：回前台清 UI_HIDDEN 闲置回收豁免。
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.onForeground() }
+        }
     }
 
     override fun onPause() {
