@@ -132,6 +132,31 @@ class TriageTest(unittest.TestCase):
         d = triage_message(self.msg(mentions=["v5-platform", "gemini"]),
                            now=NOW)
         self.assertEqual(d.mentions, ["gemini"])
+        d = triage_message(
+            self.msg(mentions=["v5-platform", "gemini", "muse3"]),
+            now=NOW)
+        self.assertEqual(d.mentions, ["gemini"])
+
+    def test_platform_only_never_falls_through_to_model(self):
+        # Regression (doubao review P1): platform-only mentions used to
+        # empty the known-seat list and reach model triage, waking
+        # whatever seat the model named.
+        called = []
+        d = triage_message(
+            self.msg(sender="app", mentions=["v5-platform"]),
+            judge=lambda p: called.append(p) or json.dumps(
+                {"seat": "muse2", "confidence": 0.99}),
+            now=NOW)
+        self.assertEqual((d.action, d.reason, d.mentions),
+                         ("wait", "platform_gemini_only", []))
+        self.assertEqual(called, [])
+
+    def test_missing_or_stale_fetched_at_wakes_nobody(self):
+        for kw in ({"fetched_at": NOW - 3600}, {"fetched_at": None}):
+            d = triage_message(
+                self.msg(mentions=["muse3"], **kw), now=NOW)
+            self.assertEqual((d.action, d.reason, d.mentions),
+                             ("wait", "stale_state", []))
 
 
 class PatrolTest(unittest.TestCase):
@@ -156,6 +181,10 @@ class PatrolTest(unittest.TestCase):
                             for r in reasons))
         self.assertTrue(all(f.action == "report" for f in findings))
         self.assertTrue(all(f.mentions == ["muse"] for f in findings))
+        stale = [f for f in findings
+                 if f.reason.startswith("stale_snapshots_skipped")]
+        self.assertEqual(len(stale), 1)
+        self.assertIn("1 个任务快照过期", stale[0].text)
 
     def test_healthy_tasks_no_findings(self):
         self.assertEqual(patrol_tasks(
@@ -165,6 +194,12 @@ class PatrolTest(unittest.TestCase):
 class SeatMessageTest(unittest.TestCase):
     def test_unknown_seat_no_prompt(self):
         self.assertIsNone(seat_message("nobody", "hi"))
+
+    def test_gemini_message_mentions_platform_exactly_once(self):
+        text = seat_message("gemini", "任务 abc 改派给你。")
+        self.assertEqual(text.count("@V5 Platform"), 1)
+        self.assertNotIn("@gemini", text)
+        self.assertIn(SEAT_PROMPTS["gemini"], text)
 
 
 if __name__ == "__main__":

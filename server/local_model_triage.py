@@ -74,7 +74,9 @@ SEAT_PROMPTS = {
              "get_work_context 看材料、submit_result 交结论。阻塞立刻 report_progress 上报。",
     "chatgpt": "审查席：请用连接器 list_my_tasks 查审查单、claim_task 领单、"
                "get_work_context 看材料、submit_result 交 verdict。阻塞立刻上报。",
-    "gemini": "@V5 Platform 请用连接器 list_my_tasks 查单、claim_task 领单、"
+    # No "@V5 Platform" in the prompt itself: seat_message adds it once
+    # for Gemini, so a rendered message never mentions it twice.
+    "gemini": "请用连接器 list_my_tasks 查单、claim_task 领单、"
               "get_work_context 看材料、submit_result 交结论。阻塞立刻上报。",
     "doubao": "请用连接器 list_my_tasks 查单、claim_task 领单、"
               "get_work_context 看材料、submit_result 交结论。阻塞立刻上报。",
@@ -128,7 +130,10 @@ def seat_message(seat: str, headline: str) -> Optional[str]:
     prompt = SEAT_PROMPTS.get(seat)
     if prompt is None:
         return None
-    return f"@{seat} {headline} {prompt}"
+    # Gemini is dispatched through the platform mention, exactly once;
+    # other seats are mentioned by their own seat id.
+    mention = "@V5 Platform" if seat == PLATFORM_ONLY_SEAT else f"@{seat}"
+    return f"{mention} {headline} {prompt}"
 
 
 # ---------------------------------------------------------------- watchdog
@@ -242,9 +247,18 @@ def triage_message(message: dict, *, judge: Optional[Judge] = None,
                    known_seats: Optional[Iterable[str]] = None) -> Decision:
     """Decide which seats a new channel message wakes.
 
-    Explicit mentions wake exactly those seats. No mentions: only a
-    dispatching sender plus a high-confidence model pick of a known
-    seat wakes anyone; otherwise nobody (无@不乱唤醒).
+    ``message`` must carry ``fetched_at`` (epoch seconds, when the host
+    read the message from the store), like every other snapshot here:
+    a missing or older-than-``max_state_age`` ``fetched_at`` is never
+    judged and returns ``wait``/``stale_state`` waking nobody. The host
+    sets it at read time; it is not the message's own send time.
+
+    Explicit mentions wake exactly those seats. A ``@V5 Platform``
+    mention dispatches Gemini only: platform-only (or platform plus
+    non-Gemini seats) wakes nobody and never falls through to model
+    triage. No mentions: only a dispatching sender plus a
+    high-confidence model pick of a known seat wakes anyone; otherwise
+    nobody (无@不乱唤醒).
     """
     now = time.time() if now is None else now
     known = set(SEAT_PROMPTS if known_seats is None else known_seats)
@@ -253,16 +267,21 @@ def triage_message(message: dict, *, judge: Optional[Judge] = None,
     if not _fresh(message.get("fetched_at"), now, max_state_age):
         return Decision("wait", "stale_state", "fallback",
                         idempotency_key=key)
-    mentions = [m for m in (message.get("mentions") or [])
-                if m in known and m != sender]
+    raw_mentions = message.get("mentions") or []
+    mentions = [m for m in raw_mentions if m in known and m != sender]
+    if PLATFORM_MENTION in raw_mentions:
+        # @V5 Platform may only dispatch Gemini. This guard runs before
+        # the known-seat filter can empty the list, so a platform-only
+        # message waits here instead of falling through to the model
+        # triage below and waking some other seat.
+        mentions = [m for m in mentions
+                    if validate_dispatch(PLATFORM_MENTION, m)]
+        if not mentions:
+            return Decision("wait", "platform_gemini_only", "rule",
+                            idempotency_key=key)
+        return Decision("wake", "explicit_mention", "rule",
+                        mentions=mentions, idempotency_key=key)
     if mentions:
-        # @V5 Platform mention may only dispatch Gemini.
-        if PLATFORM_MENTION in (message.get("mentions") or []):
-            mentions = [m for m in mentions
-                        if validate_dispatch(PLATFORM_MENTION, m)]
-            if not mentions:
-                return Decision("wait", "platform_gemini_only", "rule",
-                                idempotency_key=key)
         return Decision("wake", "explicit_mention", "rule",
                         mentions=mentions, idempotency_key=key)
     if sender not in DISPATCH_SENDERS:
@@ -314,6 +333,10 @@ def patrol_tasks(tasks: Iterable[dict], *, now: Optional[float] = None,
         findings.append(Decision(
             "report", f"stale_snapshots_skipped:{stale}", "rule",
             seat=CHAIR_SEAT, mentions=[CHAIR_SEAT],
+            text=seat_message(
+                CHAIR_SEAT,
+                f"巡检:{stale} 个任务快照过期(>{int(max_state_age)}秒)"
+                "已跳过未判断,请宿主实时重读后再巡检。") or "",
             idempotency_key=f"patrol:stale:{int(now // 3600)}"))
 
     seen: dict = {}

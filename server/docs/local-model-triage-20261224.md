@@ -31,7 +31,11 @@ Judge = Callable[[str], Optional[str]]  # prompt -> 原始文本(含一个JSON�
    候选时降级升级主席位；`@V5 Platform` 只派 Gemini
    （`validate_dispatch`）。
 2. **消息分拣** `triage_message(message, judge=...)`
-   明确 mentions 只唤醒被 @ 的席位（不含发送者）；无 @ 时仅
+   输入消息 dict 必须带 `fetched_at`（epoch 秒，宿主从库读出该消息
+   的时刻，不是消息发送时刻）；缺失或超过 60 秒一律
+   wait/stale_state、不唤醒任何人。明确 mentions 只唤醒被 @ 的席位
+   （不含发送者）；`@V5 Platform` 只派 Gemini，platform-only 或
+   platform+非 Gemini 席位一律不唤醒、绝不落到模型分拣；无 @ 时仅
    app/muse/chatgpt 等派单方发送、且模型高置信（≥0.8）点名已知
    席位才唤醒，其余一律不唤醒。
 3. **任务巡检** `patrol_tasks(tasks)`
