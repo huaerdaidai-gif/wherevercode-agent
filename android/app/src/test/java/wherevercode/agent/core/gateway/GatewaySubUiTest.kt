@@ -16,7 +16,7 @@ import org.junit.Test
 
 class GatewaySubUiTest {
 
-    private fun entry(id: String, latency: Int?) = GatewayNodeEntry(
+    private fun entry(id: String, latency: Int?) = GatewayUiNodeEntry(
         id = id, name = id, typeLabel = "ANYTLS",
         server = "$id.example.com", port = 443, latencyMs = latency,
     )
@@ -227,10 +227,10 @@ class GatewaySubUiTest {
 
     @Test
     fun switchHistoryCappedAndStateRoundTrip() {
-        var history = emptyList<GatewaySwitchRecord>()
+        var history = emptyList<GatewayUiSwitchRecord>()
         repeat(60) { i ->
             history = GatewaySwitchHistory.append(
-                history, GatewaySwitchRecord(i.toLong(), "a$i", "b$i", "测试"),
+                history, GatewayUiSwitchRecord(i.toLong(), "a$i", "b$i", "测试"),
             )
         }
         assertEquals(GatewaySwitchHistory.CAP, history.size)
