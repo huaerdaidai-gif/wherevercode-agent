@@ -94,6 +94,37 @@ class GatewaySubUiTest {
             GatewaySubscriptionSettings(url = "http://sub.example.com/x")
                 .validate() != null,
         )
+        // 审查阻断（8d65caef round2）：user-info 凭据不得进脱敏展示/toString，
+        // 只露 scheme+host(+port)，path/query/fragment 一并剥离。
+        val withUserInfo = GatewaySubscriptionSettings(
+            url = "https://fake-user:fake-secret@sub.example.com:8443/path" +
+                "?token=<redacted>",
+        )
+        assertNull(withUserInfo.validate())
+        assertEquals(
+            "https://sub.example.com:8443/<已脱敏>",
+            withUserInfo.maskedUrl(),
+        )
+        assertFalse(withUserInfo.maskedUrl().contains("fake-user"))
+        assertFalse(withUserInfo.maskedUrl().contains("fake-secret"))
+        assertFalse(withUserInfo.toString().contains("fake-user"))
+        assertFalse(withUserInfo.toString().contains("fake-secret"))
+        assertFalse(withUserInfo.toString().contains("fake-token-123"))
+        // authority 非法（无主机/坏端口）拒绝；解析失败的脱敏不回显原文。
+        assertTrue(
+            GatewaySubscriptionSettings(url = "https:///path?token=x")
+                .validate() != null,
+        )
+        assertTrue(
+            GatewaySubscriptionSettings(
+                url = "https://sub.example.com:99999/path",
+            ).validate() != null,
+        )
+        assertEquals(
+            "<已设置·已脱敏>",
+            GatewaySubscriptionSettings(url = "not a url fake-secret")
+                .maskedUrl(),
+        )
         assertFalse(sub.isDue(1_000_000L + 23L * 3_600_000L))
         assertTrue(sub.isDue(1_000_000L + 24L * 3_600_000L))
         assertFalse(sub.copy(autoUpdate = false).isDue(Long.MAX_VALUE / 2))
