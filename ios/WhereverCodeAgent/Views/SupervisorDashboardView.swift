@@ -635,6 +635,8 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .reviewing:
             let status = seat.currentTask?.status.lowercased()
             return status == "reviewing" || status == "review" || seat.displayTurnState?.lowercased() == "reviewing"
+        case .zombie:
+            return seat.taskCounts.zombieSubtask > 0
         case .needsDecision:
             return seat.currentTask?.status.lowercased() == "needs_decision"
         default:
@@ -700,6 +702,7 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .reviewing: return .reviewing
         case .needsDecision: return .needsDecision
         case .waiting: return .queued
+        case .zombie: return .zombie
         case .abnormal: return .stalled
         }
     }
