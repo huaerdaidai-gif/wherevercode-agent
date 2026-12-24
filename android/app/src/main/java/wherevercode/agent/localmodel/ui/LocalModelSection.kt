@@ -107,7 +107,10 @@ object LocalModelSection {
         val store = mgr.store
         val installed = store.installed(spec.id)
         val partBytes = store.partBytes(spec.id)
-        val assessment = LocalModelMemory.assess(spec, totalRam)
+        val assessment = LocalModelMemory.assess(
+            spec, totalRam,
+            store.installed(spec.id)?.sizeBytes ?: store.partBytes(spec.id).takeIf { it > 0 },
+        )
         val isActive = store.activeId() == spec.id
         val rowState = state?.takeIf { it.modelId == spec.id }
         val downloading = rowState?.phase == LocalModelPhase.DOWNLOADING ||
@@ -215,7 +218,7 @@ object LocalModelSection {
                 if (!isActive) {
                     addButton("启用") {
                         try {
-                            store.enable(spec.id, spec.expectedArchitecture)
+                            store.enable(spec.id, spec.expectedArchitecture, totalRam)
                             toast(activity, "已启用 ${spec.displayName}")
                         } catch (e: Exception) {
                             showMessage(activity, "拒绝启用", e.message ?: "架构不兼容")

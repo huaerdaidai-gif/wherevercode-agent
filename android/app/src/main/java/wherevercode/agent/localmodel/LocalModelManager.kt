@@ -75,9 +75,17 @@ class LocalModelManager(
                 val result = downloader.download(
                     url = spec.downloadUrl,
                     partFile = store.partFile(spec.id),
-                    expectedSizeBytes = spec.approxSizeBytes,
+                    expectedSizeBytes = spec.exactSizeBytes ?: 0L,
                     shouldPause = { pauseRequested.get() },
                     onProgress = { downloaded, total ->
+                        if (total != null && total > 0) {
+                            val actual = LocalModelMemory.assess(spec, totalRamBytes, total)
+                            if (actual.verdict == MemoryVerdict.BLOCKED) {
+                                throw java.io.IOException(
+                                    actual.reason + "（实际大小复核，半成品保留可删除）",
+                                )
+                            }
+                        }
                         val now = System.currentTimeMillis()
                         if (now - lastEmitAt >= 400 || downloaded == total) {
                             lastEmitAt = now
@@ -113,7 +121,7 @@ class LocalModelManager(
                         message = "下载完成，正在校验 SHA-256 与 GGUF 架构",
                     ),
                 )
-                val installed = store.verifyAndInstall(spec)
+                val installed = store.verifyAndInstall(spec, totalRamBytes)
                 emit(
                     LocalModelDownloadState(
                         modelId = spec.id,

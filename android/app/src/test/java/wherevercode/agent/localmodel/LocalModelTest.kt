@@ -29,6 +29,13 @@ class LocalModelCatalogTest {
         val lfm = LocalModelCatalog.byId("lfm3-1.7b-q4km")!!
         assertEquals("lfm3", lfm.expectedArchitecture)
         assertEquals(64, lfm.sha256!!.length)
+        for (spec in LocalModelCatalog.models) {
+            assertNotNull(spec.exactSizeBytes)
+            assertEquals(spec.exactSizeBytes, spec.approxSizeBytes)
+            assertEquals(64, spec.sha256!!.length)
+        }
+        assertEquals(688_065_920L, LocalModelCatalog.byId("minicpm5-1b-q4km")!!.exactSizeBytes)
+        assertEquals(1_561_318_368L, LocalModelCatalog.byId("minicpm5-2b-q4km")!!.exactSizeBytes)
     }
 
     @Test
@@ -53,6 +60,20 @@ class LocalModelCatalogTest {
         assertEquals("minicpm5-1b-q4km", LocalModelMemory.recommend(4 * gb).id)
         assertEquals("lfm3-1.7b-q4km", LocalModelMemory.recommend(6 * gb).id)
         assertEquals("minicpm5-2b-q4km", LocalModelMemory.recommend(12 * gb).id)
+    }
+
+    @Test
+    fun `custom actual size blocks on small ram`() {
+        val gb = 1024L * 1024 * 1024
+        val custom = LocalModelCatalog.customSpec("https://example.com/big.gguf")!!
+        assertEquals(
+            MemoryVerdict.BLOCKED,
+            LocalModelMemory.assess(custom, 4 * gb, 3 * gb).verdict,
+        )
+        assertEquals(
+            MemoryVerdict.BLOCKED,
+            LocalModelMemory.assessActualSize(3 * gb, 4 * gb).verdict,
+        )
     }
 }
 
@@ -133,7 +154,7 @@ class ResumableDownloaderTest {
                 val rest = payload.copyOfRange(rangeStart.toInt(), payload.size)
                 DownloadResponse(
                     206, rest.size.toLong(), payload.size.toLong(),
-                    ByteArrayInputStream(rest),
+                    rangeStart, ByteArrayInputStream(rest),
                 )
             }
         }
@@ -166,7 +187,7 @@ class ResumableDownloaderTest {
         val downloader = ResumableDownloader { _, rangeStart ->
             seenRange = rangeStart
             val rest = payload.copyOfRange(200, payload.size)
-            DownloadResponse(206, rest.size.toLong(), 500L, ByteArrayInputStream(rest))
+            DownloadResponse(206, rest.size.toLong(), 500L, 200L, ByteArrayInputStream(rest))
         }
         val result = downloader.download(
             "https://example.com/m.gguf", part, expectedSizeBytes = 500,
@@ -204,11 +225,42 @@ class ResumableDownloaderTest {
     }
 
     @Test
+    fun `approx size mismatch still completes when exact unknown`() {
+        val payload = ByteArray(500) { it.toByte() }
+        val part = tempPart()
+        val downloader = ResumableDownloader { _, _ ->
+            DownloadResponse(200, payload.size.toLong(), null, ByteArrayInputStream(payload))
+        }
+        // 约数 688 不作 exact：expected=0 时实际 500 仍下完。
+        val result = downloader.download("https://example.com/m.gguf", part, expectedSizeBytes = 0)
+        assertEquals(DownloadOutcome.COMPLETED, result.outcome)
+        assertEquals(500L, part.length())
+    }
+
+    @Test
+    fun `misaligned 206 throws and keeps part unchanged`() {
+        val part = tempPart()
+        part.writeBytes(ByteArray(200) { 7 })
+        val downloader = ResumableDownloader { _, _ ->
+            DownloadResponse(206, 300, 500L, 0L, ByteArrayInputStream(ByteArray(300)))
+        }
+        try {
+            downloader.download("https://example.com/m.gguf", part, expectedSizeBytes = 500)
+            fail("misaligned 206 should throw")
+        } catch (expected: IOException) {
+            assertTrue(expected.message!!.contains("错位"))
+        }
+        assertEquals(200L, part.length())
+    }
+
+    @Test
     fun `content range total parsing`() {
         assertEquals(1234L, ResumableDownloader.parseContentRangeTotal("bytes 100-199/1234"))
         assertEquals(1234L, ResumableDownloader.parseContentRangeTotal("bytes */1234"))
         assertNull(ResumableDownloader.parseContentRangeTotal("bytes 100-199/*"))
         assertNull(ResumableDownloader.parseContentRangeTotal(null))
+        assertEquals(100L, ResumableDownloader.parseContentRangeStart("bytes 100-199/1234"))
+        assertNull(ResumableDownloader.parseContentRangeStart("bytes */1234"))
     }
 }
 
@@ -270,6 +322,28 @@ class LocalModelStoreTest {
             assertTrue(expected.message!!.contains("拒绝启用"))
         }
         assertEquals(0L, store.partBytes("test-model"))
+    }
+
+    @Test
+    fun `actual size memory block retains part and refuses enable`() {
+        val store = store()
+        val bytes = GgufTestBytes.gguf("llama")
+        store.partFile("test-model").writeBytes(bytes)
+        try {
+            store.verifyAndInstall(spec(), totalRamBytes = 512L * 1024 * 1024)
+            fail("small ram should block install")
+        } catch (expected: IOException) {
+            assertTrue(expected.message!!.contains("实际文件大小"))
+        }
+        assertEquals(bytes.size.toLong(), store.partBytes("test-model"))
+        store.verifyAndInstall(spec())
+        try {
+            store.enable("test-model", "llama", 512L * 1024 * 1024)
+            fail("small ram should block enable")
+        } catch (expected: IOException) {
+            assertTrue(expected.message!!.contains("拒绝启用"))
+        }
+        assertNull(store.activeId())
     }
 
     @Test

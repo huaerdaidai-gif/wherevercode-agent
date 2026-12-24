@@ -14,6 +14,8 @@ class DownloadResponse(
     val contentLength: Long,
     /** Content-Range 里的总长度；无则 null。 */
     val contentRangeTotal: Long?,
+    /** Content-Range 起始偏移；206 时必须等于已有半成品长度。 */
+    val contentRangeStart: Long? = null,
     val input: InputStream?,
     private val closer: () -> Unit = {},
 ) {
@@ -83,7 +85,15 @@ class ResumableDownloader(
                     existing = 0L
                 }
                 response.statusCode == 206 -> {
-                    // 正常续传，追加写。
+                    if (response.contentRangeStart == null ||
+                        response.contentRangeStart != existing
+                    ) {
+                        throw IOException(
+                            "续传响应错位：Content-Range 起始 " +
+                                "${response.contentRangeStart} != 已有 $existing 字节，" +
+                                "半成品已保留，请重试",
+                        )
+                    }
                 }
                 else -> throw IOException("下载失败：HTTP ${response.statusCode}")
             }
@@ -107,6 +117,11 @@ class ResumableDownloader(
                     val read = input.read(buffer)
                     if (read < 0) break
                     if (read == 0) continue
+                    if (total != null && downloaded + read > total) {
+                        throw IOException(
+                            "下载量超过总长 $total 字节，半成品已保留，请重试",
+                        )
+                    }
                     out.write(buffer, 0, read)
                     downloaded += read
                     onProgress(downloaded, total)
@@ -157,9 +172,20 @@ class ResumableDownloader(
                 contentRangeTotal = parseContentRangeTotal(
                     connection.getHeaderField("Content-Range"),
                 ),
+                contentRangeStart = parseContentRangeStart(
+                    connection.getHeaderField("Content-Range"),
+                ),
                 input = stream,
                 closer = { connection.disconnect() },
             )
+        }
+
+        /** 解析 Content-Range 起始偏移；无则 null。 */
+        fun parseContentRangeStart(header: String?): Long? {
+            if (header.isNullOrBlank()) return null
+            val range = header.trim().removePrefix("bytes").trim()
+            return range.substringBefore('-', "").trim().toLongOrNull()
+                ?.takeIf { it >= 0 }
         }
 
         /** 解析 Content-Range 总长；无总长返回 null。 */

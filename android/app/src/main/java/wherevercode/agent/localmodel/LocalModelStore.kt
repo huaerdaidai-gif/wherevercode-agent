@@ -110,10 +110,18 @@ class LocalModelStore(private val rootDir: File) {
      * GGUF 头解析 + 架构兼容。任一失败删除半成品并抛带原因的
      * IOException——不把坏文件留成“已下完”状态反复续传。
      */
-    fun verifyAndInstall(spec: LocalModelSpec): InstalledLocalModel {
+    fun verifyAndInstall(spec: LocalModelSpec, totalRamBytes: Long = 0L): InstalledLocalModel {
         val part = partFile(spec.id)
         if (!part.exists() || part.length() == 0L) {
             throw IOException("下载文件不存在或为空，无法安装")
+        }
+        if (totalRamBytes > 0) {
+            val assessment = LocalModelMemory.assess(spec, totalRamBytes, part.length())
+            if (assessment.verdict == MemoryVerdict.BLOCKED) {
+                throw IOException(
+                    assessment.reason + "（按实际文件大小复核，拒绝安装，文件保留可删除）",
+                )
+            }
         }
         val actualSha = sha256OfFile(part)
         val expectedSha = spec.sha256?.lowercase()
@@ -163,8 +171,25 @@ class LocalModelStore(private val rootDir: File) {
      * 启用（切换）模型：重新解析 GGUF 头并做架构兼容判定，
      * 不兼容拒绝启用并说明原因（不改当前启用状态）。
      */
-    fun enable(id: String, expectedArchitecture: String? = null): InstalledLocalModel {
+    fun enable(
+        id: String,
+        expectedArchitecture: String? = null,
+        totalRamBytes: Long = 0L,
+    ): InstalledLocalModel {
         val model = installed(id) ?: throw IOException("模型未安装，不能启用")
+        if (totalRamBytes > 0) {
+            val spec = LocalModelCatalog.byId(id)
+            val assessment = if (spec != null) {
+                LocalModelMemory.assess(spec, totalRamBytes, model.sizeBytes)
+            } else {
+                LocalModelMemory.assessActualSize(model.sizeBytes, totalRamBytes)
+            }
+            if (assessment.verdict == MemoryVerdict.BLOCKED) {
+                throw IOException(
+                    assessment.reason + "（按实际文件大小复核，拒绝启用，文件保留可删除）",
+                )
+            }
+        }
         val info = GgufHeader.parse(modelFile(id))
         val incompatible = GgufHeader.incompatibilityReason(info, expectedArchitecture)
         if (incompatible != null) throw IOException(incompatible)
