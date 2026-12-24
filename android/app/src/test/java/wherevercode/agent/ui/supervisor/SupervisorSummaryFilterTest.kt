@@ -144,6 +144,17 @@ class SupervisorSummaryFilterTest {
         assertEquals("在办", SupervisorSummaryItem.WORKING.label)
         assertEquals(1, SupervisorSummaryItem.ZOMBIE.count(summary))
         assertEquals("在办", seats[2].copy(turnState = "RUNNING").turnStateLabel())
+        val flatTop = SupervisorSeatJson.parseSummary(org.json.JSONObject(
+            """{"seat_count":2,"queued_work_count":2,"pending_review_count":3,
+               "zombie_subtask_count":1,"in_progress_count":4,"needs_decision_count":5}"""))!!
+        assertEquals(2, flatTop.queuedTasks); assertEquals(3, flatTop.reviewingTasks)
+        assertEquals(1, flatTop.zombieTasks); assertEquals(4, flatTop.workingTasks)
+        assertEquals(5, flatTop.needsDecisionTasks); assertTrue(flatTop.hasTaskCounts)
+        val flatSummary = SupervisorSeatJson.parseSummary(org.json.JSONObject(
+            """{"summary":{"total_seats":2,"zombie_subtask_count":1,
+               "in_progress_count":4,"needs_decision_count":5}}"""))!!
+        assertEquals(1, flatSummary.zombieTasks); assertEquals(4, flatSummary.workingTasks)
+        assertEquals(5, flatSummary.needsDecisionTasks); assertTrue(flatSummary.hasTaskCounts)
     }
 
     private fun seat(
