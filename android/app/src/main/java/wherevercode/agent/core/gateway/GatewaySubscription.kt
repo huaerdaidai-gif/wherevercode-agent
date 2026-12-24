@@ -656,11 +656,103 @@ class GatewayNodeSelector(
     private fun hysteresisMs(currentLatency: Long): Long =
         maxOf(30L, currentLatency / 5)
 
+    /** 运行时刷新节点集时同步手动/当前偏好（仍在集内才保留）。 */
+    fun syncPreferences(manual: String?, current: String?) {
+        manualId = manual?.takeIf { id -> entries.any { it.id == id } }
+        currentId = current?.takeIf { id -> entries.any { it.id == id } }
+            ?: manualId ?: currentId?.takeIf { id -> entries.any { it.id == id } }
+    }
+
     private fun switchTo(id: String, reason: GatewaySwitchReason) {
         if (currentId == id) return
         log += GatewaySwitchRecord(clock(), currentId, id, reason)
         while (log.size > 100) log.removeAt(0)
         currentId = id
+    }
+}
+
+
+/**
+ * 生产运行时 failover 协调器：把代理 onNodeFailure 事件接通到
+ * [GatewayNodeSelector]。故障时测速其余节点、强制故障节点不可达，
+ * 切换成功经 [onApplyNode] 持久化并重启内核/更新上游；全部失败
+ * 保持当前 fail-closed，绝不 DIRECT。手动偏好由 selector 保留。
+ * 并发/排队重复故障：同一故障节点只处理一次，切换后到达的过期
+ * 事件（failedId != 当前）直接忽略，避免误切新节点。
+ */
+class GatewayNodeFailoverCoordinator(
+    entries: List<GatewayNodeEntry>,
+    manualId: String? = null,
+    currentId: String? = null,
+    private val prober: GatewayLatencyProber,
+    private val onApplyNode: (GatewayNodeEntry, String?, String?) -> Unit = { _, _, _ -> },
+    private val onEvent: (String) -> Unit = {},
+    clock: () -> Long = System::currentTimeMillis,
+) {
+    val selector = GatewayNodeSelector(entries, manualId, currentId, clock)
+    private val handling = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun current(): GatewayNodeEntry? = selector.current()
+    fun currentId(): String? = selector.currentId
+    fun manualId(): String? = selector.manualId
+
+    fun refresh(
+        entries: List<GatewayNodeEntry>,
+        manualId: String?,
+        currentId: String?,
+    ) {
+        if (entries.map { it.id } != selector.entries.map { it.id }) {
+            selector.replaceEntries(entries)
+        }
+        // 协调器已切换但持久化尚未回读时，不用旧 current 覆盖新 current：
+        // 仅当传入 current 与手动偏好一致或协调器无当前时同步。
+        if (selector.currentId == null || currentId == selector.currentId) {
+            selector.syncPreferences(manualId, currentId)
+        } else if (manualId != selector.manualId) {
+            selector.syncPreferences(manualId, selector.currentId)
+        }
+    }
+
+    /**
+     * 处理一次 NODE 隧道/上游故障。[failedId] 为故障发生时捕获的
+     * 当前节点 id；与当前不一致视为过期重复事件，忽略。
+     * 返回处理后的当前节点（未切换时为原当前）。
+     */
+    fun handleNodeFailure(reason: String, failedId: String? = selector.currentId): GatewayNodeEntry? {
+        val before = selector.currentId
+        if (failedId != null && before != null && failedId != before) {
+            onEvent("failover 忽略过期故障事件 failed=$failedId current=$before")
+            return selector.current()
+        }
+        if (!handling.compareAndSet(false, true)) {
+            onEvent("failover 正在处理，合并重复故障事件 current=$before")
+            return selector.current()
+        }
+        try {
+            if (selector.currentId != before) return selector.current()
+            val others = selector.entries.filter { it.id != before }
+            val measured = if (others.isEmpty()) emptyList()
+                else GatewayLatency.measureAll(others, prober)
+            val results = measured + listOfNotNull(
+                before?.let {
+                    GatewayNodeLatency(it, null, "隧道中断", System.currentTimeMillis())
+                },
+            )
+            val next = selector.onTunnelInterrupted(results, detail = reason.take(160))
+            selector.diagnosticLog.takeLast(2).forEach { onEvent(it) }
+            if (next != null && next.id != before) {
+                onApplyNode(next, selector.manualId, selector.currentId)
+                onEvent(
+                    "failover 已应用新节点 ${before ?: "-"} -> ${next.id}" +
+                        "（手动偏好=${selector.manualId ?: "-"} 保留，后续连接走新节点）",
+                )
+            } else {
+                onEvent("failover 无可达备选，保持当前 fail-closed 不直连")
+            }
+            return selector.current()
+        } finally {
+            handling.set(false)
+        }
     }
 }
 
