@@ -4800,6 +4800,84 @@ final class NeedsInitialLoadTests: XCTestCase {
     }
 }
 
+/// 内容进程终止隔离回归（2026-12-24 闪退单 iOS 侧）：
+/// 终止只 reload 本腿（同一视图/数据仓）、他腿回调不误伤、
+/// 60 秒内自动 reload 上限 3 次防崩溃循环、delegate 已接线。
+final class ContentProcessTerminationTests: XCTestCase {
+    func testAutoReloadPolicyCapAndWindow() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertTrue(WebContentProcessTerminationPolicy
+            .shouldAutoReload(previousReloads: [], now: now))
+        XCTAssertTrue(WebContentProcessTerminationPolicy
+            .shouldAutoReload(
+                previousReloads: [now, now], now: now))
+        XCTAssertFalse(WebContentProcessTerminationPolicy
+            .shouldAutoReload(
+                previousReloads: [now, now, now], now: now))
+        // 窗口外的旧 reload 不计数：61 秒后重新允许。
+        XCTAssertTrue(WebContentProcessTerminationPolicy
+            .shouldAutoReload(
+                previousReloads: [now, now, now],
+                now: now.addingTimeInterval(61)))
+    }
+
+    @MainActor
+    private func makeSession(seatId: String) -> WebSeatSession {
+        let record = WebSeatRecord(
+            seatId: seatId, site: .claude,
+            dataStoreId: UUID().uuidString)
+        let resolved = WebSeatResolvedSite(
+            driverId: "claude-web", displayName: "Claude",
+            homeURL: URL(string: "about:blank")!,
+            loginURL: URL(string: "about:blank")!,
+            mentionHandles: ["@Claude"],
+            platformAgentId: "claude", isCustom: false)
+        return WebSeatSession(seat: record, resolved: resolved)
+    }
+
+    @MainActor
+    func testTerminationReloadsOnlyOwnSeatWithinCap() {
+        let seatA = makeSession(seatId: "claude-web-a")
+        let seatB = makeSession(seatId: "claude-web-b")
+        let viewA = seatA.webView
+        let viewB = seatB.webView
+        XCTAssertNotNil(viewA.navigationDelegate,
+                        "termination delegate must be wired")
+
+        // 他腿回调不误伤：A 不计数、不 reload。
+        seatA.handleContentProcessTerminated(viewB)
+        XCTAssertEqual(seatA.contentProcessTerminationCount, 0)
+        XCTAssertEqual(seatA.contentProcessReloadCount, 0)
+
+        // 本腿终止：计数并 reload，视图实例不变（同一
+        // 数据仓/挂载），B 原样保留。
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        seatA.handleContentProcessTerminated(viewA, now: now)
+        XCTAssertEqual(seatA.contentProcessTerminationCount, 1)
+        XCTAssertEqual(seatA.contentProcessReloadCount, 1)
+        XCTAssertTrue(seatA.webView === viewA)
+        XCTAssertTrue(seatB.webView === viewB)
+        XCTAssertEqual(seatB.contentProcessTerminationCount, 0)
+
+        // 窗口内第 4 次终止：只计数、停自动 reload。
+        for _ in 0..<3 {
+            seatA.handleContentProcessTerminated(viewA, now: now)
+        }
+        XCTAssertEqual(seatA.contentProcessTerminationCount, 4)
+        XCTAssertEqual(seatA.contentProcessReloadCount, 3)
+
+        // delegate 接线实测：经 navigationDelegate 回调
+        // 同步达 session（窗口外时间由真实时钟判定，只
+        // 断言终止计数增长）。
+        let delegate = viewA.navigationDelegate
+            as? WebContentProcessTerminationDelegate
+        XCTAssertNotNil(delegate)
+        delegate?.webViewWebContentProcessDidTerminate(viewA)
+        XCTAssertEqual(seatA.contentProcessTerminationCount, 5)
+        XCTAssertEqual(seatB.contentProcessTerminationCount, 0)
+    }
+}
+
 // MARK: - 322: dedicated site flow + canonical display names
 
 final class WebSeat322Tests: XCTestCase {
