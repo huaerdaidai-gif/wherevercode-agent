@@ -129,3 +129,13 @@ rerun 被 GitHub 403 拒，故以本补记推新头重触发 CI。
 3. 运行验收（仍 NOT_RUN）：真机 WKWebView
    proxyConfigurations 覆盖、真实订阅拉取、节点出站/出口
    IP、shoes iOS arm64 构建均未验，模拟器测试不替代。
+
+## E 单 round2 CI 补记（2026-12-24）
+
+头 `d4cc1a45` 同头 iOS run 51541309875：Xcode Build &
+Simulator、Contract 实质 success，SPM 纯逻辑测试步骤
+success，但 coverage artifact 上传 FinalizeArtifact
+ETIMEDOUT 致 SPM job 与 Gate failure，属基础设施故障
+非代码失败；rerun 被 GitHub 403 拒，故以本补记推新头
+重触发 CI。Settings「网关（App 内）」入口亦已补
+（accessibilityIdentifier `settings.gateway`）。
