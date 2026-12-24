@@ -400,6 +400,48 @@ class GatewayB2CoreLifecycle(
 }
 
 
+/**
+ * Termux/沙箱本地代理固定端口（20261224 Funk 令：网关至少打通
+ * Termux）。网关开时在 127.0.0.1 暴露 HTTP [HTTP_PORT] 与
+ * SOCKS5 [SOCKS_PORT]，关网关即关闭监听。本地端口无调用方凭证
+ * （Termux 是另一 App、拿不到进程内凭证），仅回环可达；同机
+ * 其他 App 在网关开时亦可达此端口，诊断页明说。分流与 WebView
+ * 入口同一 [GatewayB2RoutePolicy]：豆包直连、其余 node、
+ * 内核/节点不可用 fail-closed，绝不直连兜底。
+ */
+object GatewayLocalProxy {
+    const val HTTP_PORT = 18080
+    const val SOCKS_PORT = 18081
+    const val PROBE_SOURCE = "gateway-b2-local-proxy"
+
+    /** 沙箱 proxy-probe.json 内容（P3Native 只读 enabled/proxy_url，其余字段供人核对）。 */
+    fun probeJson(
+        enabled: Boolean,
+        httpPort: Int = HTTP_PORT,
+        socksPort: Int = SOCKS_PORT,
+    ): String = JSONObject()
+        .put("enabled", enabled)
+        .put("proxy_url", "http://127.0.0.1:$httpPort")
+        .put("socks_url", "socks5://127.0.0.1:$socksPort")
+        .put("http_port", httpPort)
+        .put("socks_port", socksPort)
+        .put("source", PROBE_SOURCE)
+        .toString()
+
+    /** 写 <state>/p3/proxy-probe.json（沙箱 HOME=state，P3Native.applyProxyProbe 读取）。 */
+    fun writeProbeFile(
+        stateDir: File,
+        enabled: Boolean,
+        httpPort: Int = HTTP_PORT,
+        socksPort: Int = SOCKS_PORT,
+    ): File {
+        val file = File(stateDir, "p3/proxy-probe.json")
+        file.parentFile?.mkdirs()
+        file.writeText(probeJson(enabled, httpPort, socksPort))
+        return file
+    }
+}
+
 /** 诊断快照：出口 IP 未实测时明说，不编造。 */
 data class GatewayB2Diagnostics(
     val enabled: Boolean = false,
@@ -416,6 +458,9 @@ data class GatewayB2Diagnostics(
     val nodeCount: Int = 0,
     val directCount: Int = 0,
     val exitIp: String? = null,
+    val localHttpPort: Int? = null,
+    val localSocksPort: Int? = null,
+    val localProxyError: String? = null,
 ) {
     fun lines(): List<String> = listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
@@ -423,6 +468,17 @@ data class GatewayB2Diagnostics(
             "节点：${if (nodeConfigured) "已手填 ${nodeType ?: ""}（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
         "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
         "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
+        if (localHttpPort != null && localSocksPort != null) {
+            "Termux/沙箱本地代理：HTTP 127.0.0.1:$localHttpPort / " +
+                "SOCKS5 127.0.0.1:$localSocksPort（仅回环、无凭证，" +
+                "同机其他 App 亦可达；关网关即关闭）" +
+                (localProxyError?.let { "；$it" } ?: "")
+        } else {
+            "Termux/沙箱本地代理：未启动（固定端口 HTTP " +
+                "${GatewayLocalProxy.HTTP_PORT} / SOCKS5 " +
+                "${GatewayLocalProxy.SOCKS_PORT}，网关开后监听）" +
+                (localProxyError?.let { "；$it" } ?: "")
+        },
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
         "最近错误：${lastError ?: "-"}",
     )
@@ -444,6 +500,14 @@ class GatewayB2Proxy(
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
     @Volatile var port: Int? = null
+        private set
+    private var localHttpServer: ServerSocket? = null
+    private var localSocksServer: ServerSocket? = null
+    @Volatile var localHttpPort: Int? = null
+        private set
+    @Volatile var localSocksPort: Int? = null
+        private set
+    @Volatile var localError: String? = null
         private set
     @Volatile var credential: GatewayCallerCredential? = null
         private set
@@ -469,25 +533,84 @@ class GatewayB2Proxy(
         server = socket
         port = socket.localPort
         running.set(true)
-        pool.execute {
-            while (running.get()) {
-                val client = try { socket.accept() } catch (_: Exception) { break }
-                if (!running.get()) { runCatching { client.close() }; break }
-                pool.execute { handle(client) }
-            }
-        }
+        acceptLoop(socket) { handle(it, requireAuth = true) }
         onEvent("B2 loopback 代理已监听 127.0.0.1:${socket.localPort}")
         return socket.localPort
     }
 
+    private fun acceptLoop(socket: ServerSocket, handler: (Socket) -> Unit) {
+        pool.execute {
+            while (running.get()) {
+                val client = try { socket.accept() } catch (_: Exception) { break }
+                if (!running.get()) { runCatching { client.close() }; break }
+                pool.execute { handler(client) }
+            }
+        }
+    }
+
+    /**
+     * 开 Termux/沙箱固定端口：HTTP（CONNECT/绝对 URI，无凭证）+
+     * SOCKS5（无认证 CONNECT）。两端口任一绑定失败即全关并抛错，
+     * 不留半开监听；调用方记诊断，不静默换随机端口冒充固定端口。
+     */
+    @Synchronized
+    fun startLocal(
+        httpPort: Int = GatewayLocalProxy.HTTP_PORT,
+        socksPort: Int = GatewayLocalProxy.SOCKS_PORT,
+    ): Pair<Int, Int> {
+        val existingHttp = localHttpPort
+        val existingSocks = localSocksPort
+        if (existingHttp != null && existingSocks != null) {
+            return existingHttp to existingSocks
+        }
+        check(running.get() && port != null) { "本地代理须在网关代理启动后开启" }
+        var http: ServerSocket? = null
+        try {
+            http = ServerSocket(httpPort, 50, InetAddress.getByName("127.0.0.1"))
+            val socks = ServerSocket(socksPort, 50, InetAddress.getByName("127.0.0.1"))
+            localHttpServer = http
+            localSocksServer = socks
+            localHttpPort = http.localPort
+            localSocksPort = socks.localPort
+            localError = null
+            acceptLoop(http) { handle(it, requireAuth = false) }
+            acceptLoop(socks) { handleSocks(it) }
+            onEvent(
+                "Termux/沙箱本地代理已监听 HTTP 127.0.0.1:${http.localPort} " +
+                    "SOCKS5 127.0.0.1:${socks.localPort}（仅回环、无凭证）",
+            )
+            return http.localPort to socks.localPort
+        } catch (e: Exception) {
+            runCatching { http?.close() }
+            localHttpServer = null
+            localSocksServer = null
+            localHttpPort = null
+            localSocksPort = null
+            localError = "本地固定端口启动失败（HTTP $httpPort/SOCKS5 $socksPort）：" +
+                "${e.message}（端口可能被占用，未换随机端口）"
+            throw e
+        }
+    }
+
+    @Synchronized
+    fun stopLocal() {
+        runCatching { localHttpServer?.close() }
+        runCatching { localSocksServer?.close() }
+        localHttpServer = null
+        localSocksServer = null
+        localHttpPort = null
+        localSocksPort = null
+    }
+
     fun stop() {
         running.set(false)
+        stopLocal()
         runCatching { server?.close() }
         server = null
         port = null
         credential = null
         dropUpstreams()
-        onEvent("B2 loopback 代理已停止")
+        onEvent("B2 loopback 代理已停止（本地固定端口已关闭）")
     }
 
     /** 切网：断旧上游/活动隧道，保留本地监听端口，按需重连。 */
@@ -519,7 +642,7 @@ class GatewayB2Proxy(
         }
     }
 
-    private fun handle(client: Socket) {
+    private fun handle(client: Socket, requireAuth: Boolean = true) {
         if (!register(client)) { runCatching { client.close() }; return }
         var target: Socket? = null
         try {
@@ -527,7 +650,7 @@ class GatewayB2Proxy(
             val input = BufferedInputStream(client.getInputStream())
             val header = readHeader(input) ?: return
             val caller = credential
-            if (caller == null || !caller.isAuthorized(header)) {
+            if (requireAuth && (caller == null || !caller.isAuthorized(header))) {
                 reject(client, "407 Proxy Authentication Required",
                     "调用方凭证缺失或错误，拒绝转发（fail-closed）",
                     "Proxy-Authenticate: Basic realm=\"gateway-b2\"\r\n")
@@ -551,10 +674,8 @@ class GatewayB2Proxy(
             }
             val route = GatewayB2RoutePolicy.decide(host)
             lastHost = host; lastRoute = route
-            target = when (route) {
-                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
-                    dialDirect(client, host, destPort)
-                GatewayRoute.NODE -> dialNode(client, host, destPort)
+            target = dialRouted(client, host, destPort, route) { status, reason ->
+                reject(client, status, reason)
             } ?: return
             connectCount.incrementAndGet()
             if (route == GatewayRoute.NODE) nodeCount.incrementAndGet() else directCount.incrementAndGet()
@@ -580,7 +701,113 @@ class GatewayB2Proxy(
         }
     }
 
-    private fun dialDirect(client: Socket, host: String, destPort: Int): Socket? {
+    /** HTTP/SOCKS 两入口共用分流拨号；拒绝响应格式由入口决定。 */
+    private fun dialRouted(
+        client: Socket,
+        host: String,
+        destPort: Int,
+        route: GatewayRoute,
+        onReject: (String, String) -> Unit,
+    ): Socket? = when (route) {
+        GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
+            dialDirect(client, host, destPort, onReject)
+        GatewayRoute.NODE -> dialNode(client, host, destPort, onReject)
+    }
+
+    /**
+     * SOCKS5 入站（Termux ALL_PROXY=socks5://127.0.0.1:18081）：
+     * 只收无认证 CONNECT（UDP ASSOCIATE/BIND 明拒 rep=7），
+     * ATYP 支持域名/IPv4/IPv6，分流与 HTTP 入口同一策略。
+     */
+    private fun handleSocks(client: Socket) {
+        if (!register(client)) { runCatching { client.close() }; return }
+        var target: Socket? = null
+        try {
+            client.soTimeout = 30_000
+            val input = BufferedInputStream(client.getInputStream())
+            val greetHead = readExactly(input, 2)
+            if (greetHead[0] != 0x05.toByte()) return
+            val methods = readExactly(input, greetHead[1].toInt() and 0xff)
+            if (methods.none { it == 0x00.toByte() }) {
+                client.getOutputStream().write(byteArrayOf(0x05, 0xff.toByte()))
+                client.getOutputStream().flush()
+                return
+            }
+            client.getOutputStream().write(byteArrayOf(0x05, 0x00))
+            client.getOutputStream().flush()
+            val head = readExactly(input, 4)
+            if (head[0] != 0x05.toByte()) return
+            if (head[1] != 0x01.toByte()) {
+                socksReply(client, 0x07, "SOCKS5 只支持 CONNECT，cmd=${head[1].toInt() and 0xff} 明拒")
+                return
+            }
+            val host = when (head[3].toInt() and 0xff) {
+                0x01 -> readExactly(input, 4).joinToString(".") { (it.toInt() and 0xff).toString() }
+                0x03 -> {
+                    val len = readExactly(input, 1)[0].toInt() and 0xff
+                    if (len == 0) { socksReply(client, 0x01, "SOCKS5 域名为空"); return }
+                    String(readExactly(input, len), Charsets.UTF_8)
+                }
+                0x04 -> InetAddress.getByAddress(readExactly(input, 16)).hostAddress ?: ""
+                else -> {
+                    socksReply(client, 0x08, "SOCKS5 ATYP 不支持：${head[3].toInt() and 0xff}")
+                    return
+                }
+            }
+            val portBytes = readExactly(input, 2)
+            val destPort = ((portBytes[0].toInt() and 0xff) shl 8) or
+                (portBytes[1].toInt() and 0xff)
+            if (host.isBlank() || destPort !in 1..65535) {
+                socksReply(client, 0x01, "SOCKS5 目的地无效：$host:$destPort")
+                return
+            }
+            val route = GatewayB2RoutePolicy.decide(host)
+            lastHost = host; lastRoute = route
+            target = dialRouted(client, host, destPort, route) { _, reason ->
+                socksReply(client, 0x05, reason)
+            } ?: return
+            connectCount.incrementAndGet()
+            if (route == GatewayRoute.NODE) nodeCount.incrementAndGet()
+            else directCount.incrementAndGet()
+            onEvent("B2 SOCKS5 ${route.name} $host:$destPort")
+            val bound = localSocksPort ?: 0
+            client.getOutputStream().write(
+                byteArrayOf(
+                    0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1,
+                    (bound shr 8).toByte(), bound.toByte(),
+                ),
+            )
+            client.getOutputStream().flush()
+            relayBoth(client, input, target)
+        } catch (e: Exception) {
+            if (running.get()) {
+                lastError = e.message
+                onEvent("B2 SOCKS5 连接失败（不改直连）：${e.message}")
+            }
+        } finally {
+            target?.let { unregister(it); runCatching { it.close() } }
+            unregister(client)
+            runCatching { client.close() }
+        }
+    }
+
+    private fun socksReply(client: Socket, rep: Int, reason: String) {
+        lastError = reason
+        onEvent("B2 SOCKS5 拒绝 rep=$rep：$reason")
+        runCatching {
+            client.getOutputStream().write(
+                byteArrayOf(0x05, rep.toByte(), 0x00, 0x01, 127, 0, 0, 1, 0, 0),
+            )
+            client.getOutputStream().flush()
+        }
+    }
+
+    private fun dialDirect(
+        client: Socket,
+        host: String,
+        destPort: Int,
+        onReject: (String, String) -> Unit,
+    ): Socket? {
         // bypass 私网/回环允许解析私网；豆包直连只连校验后公网/fake-ip。
         val resolution = resolveDirect(host, destPort)
         val selected = resolution.selected
@@ -590,7 +817,7 @@ class GatewayB2Proxy(
                 if (literal != null && (literal.isLoopbackAddress || literal.isSiteLocalAddress)) {
                     InetSocketAddress(literal, destPort)
                 } else {
-                    reject(client, "502 Bad Gateway",
+                    onReject("502 Bad Gateway",
                         "直连目的地无可用地址：$host（不改走节点/不兜底）")
                     return null
                 }
@@ -601,22 +828,27 @@ class GatewayB2Proxy(
             socket.connect(selected, 15_000)
         } catch (e: Exception) {
             unregister(socket); runCatching { socket.close() }
-            reject(client, "502 Bad Gateway", "直连失败 $host:$destPort：${e.message}")
+            onReject("502 Bad Gateway", "直连失败 $host:$destPort：${e.message}")
             return null
         }
         return socket
     }
 
-    private fun dialNode(client: Socket, host: String, destPort: Int): Socket? {
+    private fun dialNode(
+        client: Socket,
+        host: String,
+        destPort: Int,
+        onReject: (String, String) -> Unit,
+    ): Socket? {
         val node = nodeProvider()
         if (node == null || node.validate() != null) {
-            reject(client, "502 Bad Gateway",
+            onReject("502 Bad Gateway",
                 "node 路由但节点未配置/无效，拒绝直连兜底（fail-closed）")
             return null
         }
         val corePort = corePortProvider()
         if (corePort == null || corePort <= 0) {
-            reject(client, "502 Bad Gateway",
+            onReject("502 Bad Gateway",
                 "node 路由但主进程内核未就绪，拒绝直连兜底（fail-closed）")
             return null
         }
@@ -627,7 +859,7 @@ class GatewayB2Proxy(
             socks5Connect(socket, host, destPort)
         } catch (e: Exception) {
             unregister(socket); runCatching { socket.close() }
-            reject(client, "502 Bad Gateway",
+            onReject("502 Bad Gateway",
                 "本地内核上游失败 $host:$destPort：${e.message}（不直连兜底）")
             return null
         }
@@ -785,6 +1017,7 @@ object GatewayB2Runtime {
     @Volatile var proxyApplied: Boolean = false
         private set
     @Volatile private var lastError: String? = null
+    @Volatile private var localProxyError: String? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -846,6 +1079,9 @@ object GatewayB2Runtime {
             nodeCount = p?.nodeCount?.get() ?: 0,
             directCount = p?.directCount?.get() ?: 0,
             exitIp = null,
+            localHttpPort = p?.localHttpPort,
+            localSocksPort = p?.localSocksPort,
+            localProxyError = localProxyError ?: p?.localError,
         )
     }
 
@@ -853,7 +1089,51 @@ object GatewayB2Runtime {
     @Synchronized
     fun init(context: Context) {
         appContext = context.applicationContext
-        if (isEnabled()) startLocked()
+        if (isEnabled()) {
+            startLocked()
+        } else {
+            // 崩溃后残留的本网关探针文件指向已关闭端口：只清自己写的，
+            // 不动用户手写的 proxy-probe 配置。
+            runCatching {
+                val stateDir = File(context.filesDir, "hand-host")
+                val probe = File(stateDir, "p3/proxy-probe.json")
+                if (probe.isFile &&
+                    probe.readText().contains(GatewayLocalProxy.PROBE_SOURCE)
+                ) {
+                    GatewayLocalProxy.writeProbeFile(stateDir, enabled = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * 开本地固定端口并把端口写进沙箱 proxy-probe.json；绑定失败
+     * （端口被占用）记诊断并把探针写 enabled=false，绝不让沙箱
+     * 指向占用该端口的未知监听。WebView 入口不受影响、仍按
+     * 原策略 fail-closed。
+     */
+    private fun ensureLocalProxy(started: GatewayB2Proxy, ctx: Context) {
+        val stateDir = File(ctx.filesDir, "hand-host")
+        try {
+            val (httpPort, socksPort) = started.startLocal()
+            localProxyError = null
+            runCatching {
+                GatewayLocalProxy.writeProbeFile(stateDir, true, httpPort, socksPort)
+            }.onFailure {
+                localProxyError = "proxy-probe.json 写入失败：${it.message}" +
+                    "（Termux 仍可手动用 127.0.0.1:$httpPort/$socksPort）"
+                log(localProxyError!!)
+            }
+            log(
+                "Termux/沙箱本地代理就绪 HTTP 127.0.0.1:$httpPort " +
+                    "SOCKS5 127.0.0.1:$socksPort，proxy-probe.json 已同步",
+            )
+        } catch (e: Exception) {
+            localProxyError = started.localError
+                ?: "本地固定端口启动失败：${e.message}"
+            runCatching { GatewayLocalProxy.writeProbeFile(stateDir, enabled = false) }
+            log("$localProxyError；proxy-probe.json 已写 enabled=false")
+        }
     }
 
     @Synchronized
@@ -906,7 +1186,11 @@ object GatewayB2Runtime {
     /** 返回错误原因或 null。调用方须持锁。 */
     private fun startLocked(): String? {
         val ctx = appContext ?: return "运行时未初始化"
-        if (proxy?.port != null) return null
+        proxy?.takeIf { it.port != null }?.let { existing ->
+            // 已在跑：补开本地固定端口（上次绑定失败可重试）。
+            if (existing.localHttpPort == null) ensureLocalProxy(existing, ctx)
+            return null
+        }
         return try {
             val started = GatewayB2Proxy(
                 nodeProvider = { GatewayB2Store.loadNode(ctx) },
@@ -915,6 +1199,7 @@ object GatewayB2Runtime {
             )
             started.start()
             proxy = started
+            ensureLocalProxy(started, ctx)
             coreExecutor.execute { core.start(GatewayB2Store.loadNode(ctx)) }
             acquireLocks(ctx)
             registerNetworkCallback(ctx)
@@ -935,6 +1220,16 @@ object GatewayB2Runtime {
         core.stop()
         proxy?.stop()
         proxy = null
+        localProxyError = null
+        // 关网关即关本地端口（proxy.stop 已关监听），探针同步
+        // enabled=false，沙箱不再注入指向已关闭端口的代理 env。
+        appContext?.let { ctx ->
+            runCatching {
+                GatewayLocalProxy.writeProbeFile(
+                    File(ctx.filesDir, "hand-host"), enabled = false,
+                )
+            }.onFailure { log("proxy-probe.json 关闭写入失败：${it.message}") }
+        }
         unregisterNetworkCallback()
         releaseLocks()
         log("B2 已关：代理覆盖已清除，代理停止，锁已释放")
