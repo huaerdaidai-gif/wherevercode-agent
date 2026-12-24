@@ -20,9 +20,6 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SNIServerName
-import javax.net.ssl.SSLParameters
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -498,24 +495,26 @@ object GatewayLimitedUtf8Reader {
 }
 
 /**
- * 测速 TLS 握手参数（纯逻辑可单测）：非 IP 的 SNI 写入
- * serverNames（List<SNIServerName>，SNIHostName 为子类）；
- * tlsVerify=true 时启用 HTTPS 主机名验证
- * （endpointIdentificationAlgorithm），证书链可信但主机名
- * 不匹配的端点会被 JSSE 拒绝；显式 skip-cert-verify
+ * 测速 TLS 握手计划（纯数据可单测，Store 侧转 SSLParameters）：
+ * 非 IP 的 SNI 写入 serverNames；tlsVerify=true 时启用 HTTPS
+ * 主机名验证（endpointIdentificationAlgorithm），证书链可信
+ * 但主机名不匹配的端点会被 JSSE 拒绝；显式 skip-cert-verify
  * （tlsVerify=false）保持明确例外，不设主机名验证。
  */
+data class GatewayTlsProbePlan(
+    val sniHostName: String?,
+    val endpointIdentificationAlgorithm: String?,
+)
+
 object GatewayTlsProbeParameters {
-    fun create(sni: String, tlsVerify: Boolean): SSLParameters {
-        val params = SSLParameters()
-        if (sni.isNotBlank() && !isIpLiteral(sni)) {
-            params.serverNames = listOf<SNIServerName>(SNIHostName(sni))
-        }
-        if (tlsVerify) {
-            params.endpointIdentificationAlgorithm = "HTTPS"
-        }
-        return params
-    }
+    fun plan(sni: String, tlsVerify: Boolean): GatewayTlsProbePlan =
+        GatewayTlsProbePlan(
+            sniHostName = sni.takeIf {
+                it.isNotBlank() && !isIpLiteral(it)
+            },
+            endpointIdentificationAlgorithm =
+                if (tlsVerify) "HTTPS" else null,
+        )
 
     private fun isIpLiteral(host: String): Boolean =
         host.contains(':') || host.all { it.isDigit() || it == '.' }
