@@ -37,6 +37,7 @@ import time
 
 from task_watchdog import (ReassignRejected, SqliteStore, TaskSnapshot,
                            TaskWatchdog)
+import task_autopilot
 
 _log = logging.getLogger(__name__)
 CHAIR_SEAT = "muse"
@@ -214,8 +215,93 @@ class WatchdogHost:
         return seats
 
     # -- scan --------------------------------------------------------------
+    def _autopilot_once(self, now):
+        """Digest every stuck cause, not only queued/claimed.
+
+        Factual cleanup (zombie subtasks, expired leases) runs every
+        scan; ambiguous actions are deduped by notice interval so a
+        stuck task is nudged/escalated at most once per interval.
+        """
+        try:
+            self.store.expire_leases()
+        except Exception:
+            _log.exception("autopilot expire_leases failed")
+        conn = self.store._conn
+        with self.store._lock:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT task_id,title,state,kind,assignee_id,claimed_by_id,"
+                "parent_id,version,updated_at,lease_until,channel_id,"
+                "project_id FROM tasks WHERE state NOT IN"
+                " ('done','cancelled','approved')")]
+            parents = {r["parent_id"] for r in rows
+                       if r.get("parent_id")}
+            extra = []
+            for pid in parents:
+                r = conn.execute(
+                    "SELECT task_id,title,state,kind,assignee_id,"
+                    "claimed_by_id,parent_id,version,updated_at,"
+                    "lease_until,channel_id,project_id FROM tasks"
+                    " WHERE task_id=?", (pid,)).fetchone()
+                if r:
+                    extra.append(dict(r))
+        snaps = []
+        for r in rows + extra:
+            channel = r.get("channel_id") or r.get("project_id")
+            self._channels[r["task_id"]] = channel
+            self._member_channels[r["task_id"]] = r.get("channel_id")
+            snaps.append(task_autopilot.Snap(
+                task_id=r["task_id"], title=r["title"] or "",
+                state=r["state"], kind=r.get("kind") or "work",
+                assignee=r["assignee_id"], claimed_by=r["claimed_by_id"],
+                parent_id=r.get("parent_id"), version=r["version"],
+                updated_at=r["updated_at"] or now,
+                lease_until=r.get("lease_until"), channel_id=channel))
+        idle_work = self._idle_seats()
+        review_probe = task_autopilot.Snap(task_id="", kind="review")
+        idle_review = [x for x in self._idle_seats(review_probe)]
+        done = []
+        for a in task_autopilot.plan(snaps, now, idle_work=idle_work,
+                                     idle_review=idle_review,
+                                     chair=CHAIR_SEAT):
+            try:
+                if a.kind == "cancel_zombie":
+                    self.store.coordinator_cancel_task(
+                        CHAIR_SEAT, a.task_id, a.text or a.cause,
+                        unrestricted=True)
+                elif a.kind == "reassign":
+                    snap = next(s for s in snaps if s.task_id == a.task_id)
+                    if not self._reassign(a.task_id, snap.version,
+                                          a.new_seat):
+                        continue
+                elif a.kind == "nudge":
+                    continue  # claimed nudge stays with the watchdog
+                elif a.kind == "expire_lease":
+                    continue  # expire_leases above already swept
+                else:
+                    if not self.watchdog.store.claim_notice(
+                            a.key, now, 30 * 60):
+                        continue
+                    channel = self._channels.get(a.task_id)
+                    if not channel:
+                        continue
+                    mentions = [m for m in a.mentions if m and
+                                self.store.get_member_role(channel, m)
+                                is not None]
+                    self.store.post_message(
+                        CHAIR_SEAT, "Muse", channel, a.text,
+                        mentions=mentions or None,
+                        idempotency_key=f"{a.key}:{int(now // 1800)}")
+                done.append(a)
+                _log.info("autopilot %s task=%s cause=%s seat=%s",
+                          a.kind, a.task_id, a.cause, a.new_seat)
+            except Exception:
+                _log.exception("autopilot action failed %s %s",
+                               a.kind, a.task_id)
+        return done
+
     def scan_once(self, now=None):
         now = self.clock() if now is None else now
+        self._autopilot_once(now)
         snaps, verdicts = self.snapshots()
         actions = self.watchdog.scan(snaps, now)
         by_id = {s.task_id: s for s in snaps}
