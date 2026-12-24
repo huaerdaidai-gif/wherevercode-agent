@@ -613,6 +613,7 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .working: return "在办"
         case .waiting: return "等待"
         case .reviewing: return "待审"
+        case .zombie: return "僵尸"
         case .needsDecision: return "待决"
         }
     }
