@@ -211,6 +211,29 @@ object SupervisorSeatJson {
         )
     }
 
+
+    /** task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。 */
+    internal fun parseTaskCounts(obj: JSONObject, task: SupervisorCurrentTask? = null): SupervisorTaskCounts {
+        val counts = obj.optJSONObject("task_counts")
+        fun pick(key: String, flat: String, legacy: () -> Int): Int {
+            val raw = counts?.let { firstNullableInt(it, listOf(key)) }
+                ?: firstNullableInt(obj, listOf(flat))
+            return maxOf(0, raw ?: legacy())
+        }
+        return SupervisorTaskCounts(
+            queuedWork = pick("queued_work", "queued_work_count") {
+                firstInt(obj, listOf("queued_count", "queued")) },
+            pendingReview = pick("pending_review", "pending_review_count") {
+                firstInt(obj, listOf("reviewing_count")).takeIf { it > 0 }
+                    ?: (obj.optJSONArray("reviewing_tasks")?.length() ?: 0) },
+            zombieSubtask = pick("zombie_subtask", "zombie_subtask_count") { 0 },
+            inProgress = pick("in_progress", "in_progress_count") {
+                if (task?.status == "claimed") 1 else 0 },
+            needsDecision = pick("needs_decision", "needs_decision_count") {
+                if (task?.isNeedsDecision == true) 1 else 0 },
+        )
+    }
+
     fun parseDeviceGroups(root: JSONObject): List<SupervisorDeviceGroup> {
         val raw = root.optJSONArray("device_groups") ?: return emptyList()
         return (0 until raw.length()).mapNotNull { index ->
@@ -246,14 +269,32 @@ object SupervisorSeatJson {
     }
 
     fun parseSummary(root: JSONObject): SupervisorSummary? {
-        val obj = root.optJSONObject("summary") ?: return null
+        val obj = root.optJSONObject("summary")
+        val hasCounts = root.optJSONObject("task_counts") != null ||
+            obj?.optJSONObject("task_counts") != null ||
+            listOf("queued_work_count", "pending_review_count", "zombie_subtask_count",
+                "in_progress_count", "needs_decision_count").any {
+                root.has(it) || obj?.has(it) == true }
+        if (obj == null && !hasCounts && !root.has("seat_count")) return null
+        // 顶层 task_counts（服务端 supervision_card）优先于 summary 内嵌。
+        val counts = when {
+            root.optJSONObject("task_counts") != null -> parseTaskCounts(root)
+            obj != null && (obj.optJSONObject("task_counts") != null ||
+                listOf("queued_work_count", "pending_review_count").any { obj.has(it) }) ->
+                parseTaskCounts(obj)
+            else -> null
+        }
+        val s = obj ?: root
         return SupervisorSummary(
-            totalSeats = firstInt(obj, listOf("total_seats")),
-            workingTasks = firstInt(obj, listOf("working_tasks")),
-            reviewingTasks = firstInt(obj, listOf("reviewing_tasks")),
-            needsDecisionTasks = firstInt(obj, listOf("needs_decision_tasks")),
-            queuedTasks = firstInt(obj, listOf("queued_tasks")),
-            stalledSeats = firstInt(obj, listOf("stalled_seats")),
+            totalSeats = firstInt(s, listOf("total_seats", "seat_count")),
+            workingTasks = counts?.inProgress ?: firstInt(s, listOf("working_tasks")),
+            reviewingTasks = counts?.pendingReview ?: firstInt(s, listOf("reviewing_tasks")),
+            needsDecisionTasks = counts?.needsDecision
+                ?: firstInt(s, listOf("needs_decision_tasks")),
+            queuedTasks = counts?.queuedWork ?: firstInt(s, listOf("queued_tasks")),
+            zombieTasks = counts?.zombieSubtask ?: 0,
+            stalledSeats = firstInt(s, listOf("stalled_seats", "stalled_count")),
+            hasTaskCounts = counts != null,
         )
     }
 
@@ -399,7 +440,7 @@ enum class SupervisorSeatState(val label: String, val sortPriority: Int) {
     LEASE_EXPIRING("租约将尽", 1),
     NEEDS_DECISION("待决", 2),
     REVIEWING("待审", 3),
-    WORKING("执行中", 4),
+    WORKING("在办", 4),
     QUEUED("排队", 5),
     IDLE("闲置", 6);
 
@@ -444,7 +485,7 @@ fun sortedForBoard(seats: List<SupervisorSeat>, now: Double): List<SupervisorSea
 enum class SupervisorFilter(val label: String) {
     ALL("全部"),
     ABNORMAL("异常"),
-    WORKING("执行中"),
+    WORKING("在办"),
     WAITING("等待"),
     REVIEWING("待审"),
     NEEDS_DECISION("待决");
