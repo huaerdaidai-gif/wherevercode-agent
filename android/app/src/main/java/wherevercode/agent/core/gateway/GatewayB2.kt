@@ -562,21 +562,6 @@ data class GatewayNodeFailureEvent(
     val generation: Long,
 )
 
-/** HTTP 连续读超时计数按 generation 隔离：不同节点时代的超时/成功互不累计清零。 */
-internal class GatewayHttpTimeoutTracker(private val escalateCount: Int) {
-    private val counts = ConcurrentHashMap<Long, AtomicInteger>()
-    /** 记一次超时；达阈值返回 true 并清零本 generation 计数。 */
-    fun onTimeout(generation: Long): Boolean {
-        val counter = counts.computeIfAbsent(generation) { AtomicInteger(0) }
-        if (counter.incrementAndGet() >= escalateCount) {
-            counter.set(0); return true
-        }
-        return false
-    }
-    fun onSuccess(generation: Long) { counts[generation]?.set(0) }
-    fun reset(generation: Long) { counts[generation]?.set(0) }
-}
-
 /**
  * B2 loopback CONNECT 代理。调用方 407 认证在转发前；
  * node 路由经本地内核 SOCKS5（域名透传），内核缺失/失败
@@ -593,15 +578,14 @@ class GatewayB2Proxy(
     private val ruleSettingsProvider: () -> GatewayRuleSettings =
         { GatewayRuleSettings() },
     // 非 CONNECT 绝对 URI HTTP 的上游读超时（可注入，测试短值）；
-    // CONNECT 隧道不设空闲超时。连续超时升级阈值同可注入。
+    // CONNECT 隧道不设空闲超时。普通 HTTP 超时只关当前连接，
+    // 永不累计、永不作为节点故障证据触发 failover。
     private val httpReadTimeoutMs: Int = 60_000,
-    private val httpTimeoutEscalateCount: Int = 3,
     // 建连开始时捕获当前节点 id，与 generation 一同绑定故障事件。
     private val nodeIdProvider: () -> String? = { null },
     // 测试钩子：故障上报进临界区前暂停，确定性复现 drop 竞态。
     private val failureReportHookForTest: (String) -> Unit = {},
 ) {
-    private val httpTimeouts = GatewayHttpTimeoutTracker(httpTimeoutEscalateCount)
     // drop 推进 generation/标记本地关闭与故障上报共用同一临界区：
     // 上报在锁内复验 generation 与本地关闭标记，drop 先发生则旧事件
     // 必被拒绝，消除 check-then-callback 的 TOCTOU 窗口。
@@ -1133,9 +1117,10 @@ class GatewayB2Proxy(
         // 注：target 是到本机内核的 loopback，SO_KEEPALIVE
         // 只能探本地内核存活、探不到远端节点，不作探活依据。
         // 非 CONNECT 绝对 URI HTTP 是 request/response 语义：
-        // 保留可注入读超时，超时只关本连接、不调
-        // onNodeFailure，连续 N 次才升级节点故障，防黑洞
-        // 节点永久占 relay 线程/socket。
+        // 保留可注入读超时防黑洞连接永久占 relay 线程/socket；
+        // 超时只关本连接、不调 onNodeFailure，且不同连接的
+        // 超时绝不累计升级（同 generation 多请求空闲超时
+        // 不得凑数误触发节点切换）。
         target.soTimeout = if (plainHttp) httpReadTimeoutMs else 0
         client.soTimeout = 0
         runCatching { target.keepAlive = true }
@@ -1147,20 +1132,12 @@ class GatewayB2Proxy(
         val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         fun noteUpstreamFailure(e: Exception) {
             if (e is java.net.SocketTimeoutException) {
-                // HTTP 读超时：只关本连接；连续达阈值才升级。
-                if (route == GatewayRoute.NODE &&
-                    httpTimeouts.onTimeout(epochAtStart)) {
-                    if (running.get() && !closing.get() &&
-                        epochAtStart == nodeEpoch.get() &&
-                        target !in locallyClosed &&
-                        client !in locallyClosed) {
-                        upstreamFailure.compareAndSet(
-                            null, "HTTP 上游连续读超时升级节点故障")
-                    }
-                }
+                // 普通 HTTP 读超时：只关当前连接（pump 退出后
+                // relay 关闭双端），不记节点故障、不累计、
+                // 不触发 failover。CONNECT 隧道 soTimeout=0，
+                // 静默长连接不会走到这里。
                 return
             }
-            httpTimeouts.reset(epochAtStart)
             if (route == GatewayRoute.NODE && running.get() && !closing.get() &&
                 epochAtStart == nodeEpoch.get() &&
                 target !in locallyClosed && client !in locallyClosed) {
@@ -1185,7 +1162,6 @@ class GatewayB2Proxy(
             BufferedInputStream(target.getInputStream()),
             client.getOutputStream(),
             onReadFailure = { noteUpstreamFailure(it) },
-            onReadSuccess = { httpTimeouts.onSuccess(epochAtStart) },
         )
         closing.set(true)
         runCatching { client.close() }
