@@ -3698,6 +3698,17 @@ class Store:
                     actor_id=member["agent_id"])
         return member
 
+    # Muse 系同类禁令（Funk 2026-12-24）：muse/muse1-4 同属
+    # Muse 系，互不得担任审查人；同类判定按 agent_id。
+    _MUSE_FAMILY = frozenset({"muse", "muse1", "muse2", "muse3", "muse4"})
+
+    @classmethod
+    def _same_seat_family(cls, a, b):
+        if not a or not b:
+            return False
+        a, b = str(a).strip().lower(), str(b).strip().lower()
+        return a == b or (a in cls._MUSE_FAMILY and b in cls._MUSE_FAMILY)
+
     def create_task(self, project_id, goal, assignee_id, assignee_name,
                     reviewer_id=None, reviewer_name=None, title=None,
                     created_by="owner", idempotency_key=None,
@@ -3752,11 +3763,14 @@ class Store:
                     "被审的父任务不在审查中，不能派审查单"
                     f"（state={parent['state']}）",
                     409, "parent_not_reviewing")
-            if assignee_id is not None and assignee_id in (
-                    parent["assignee_id"], parent["claimed_by_id"]):
+            if assignee_id is not None and (
+                    self._same_seat_family(
+                        assignee_id, parent["assignee_id"]) or
+                    self._same_seat_family(
+                        assignee_id, parent["claimed_by_id"])):
                 raise PlatformError(
-                    "审查人不能是父任务的执行者（防自审）", 409,
-                    "self_review_forbidden")
+                    "审查人不能是父任务执行者或其同类席位（防自审/同类互审）",
+                    409, "self_review_forbidden")
             # The assignee IS the designated reviewer; a conflicting
             # reviewer argument is refused instead of silently split.
             if reviewer_id is not None and assignee_id is not None \
@@ -3772,6 +3786,11 @@ class Store:
         elif parent_id:
             raise PlatformError("只有审查单能带 parent_task_id", 400,
                                 "parent_only_for_review")
+        if kind == "work" and reviewer_id is not None and \
+                self._same_seat_family(reviewer_id, assignee_id):
+            raise PlatformError(
+                "审查人不能是执行者或其同类席位（防自审/同类互审）",
+                409, "self_review_forbidden")
         # Carrier supersession: only a work carrier may supersede, and
         # only a needs_decision task in the same project. Anything
         # else fails closed before any write, so a typo can never
@@ -4989,16 +5008,17 @@ class Store:
                 raise PlatformError(
                     "审查单找不到父任务，无法证明不是自审，已拒绝领取",
                     409, "orphan_review")
-            if agent_id in (parent["assignee_id"],
-                            parent["claimed_by_id"]):
+            if self._same_seat_family(agent_id, parent["assignee_id"]) or \
+                    self._same_seat_family(
+                        agent_id, parent["claimed_by_id"]):
                 self._pending_claim_audit = {
                     "task_id": task_id, "agent_id": agent_id,
                     "agent_name": agent_name,
                     "kind": "claim_refused_self_review",
                     "text": f"{agent_name} 领取审查单被拒："
-                            "不能审查自己交付的任务（防自审）"}
+                            "不能审查自己或同类席位交付的任务（防自审/同类互审）"}
                 raise PlatformError(
-                    "不能领取自己交付的审查单（防自审）",
+                    "不能领取自己或同类席位交付的审查单（防自审/同类互审）",
                     409, "self_review_forbidden")
         if public:
             if row["kind"] == "review":
@@ -6559,11 +6579,14 @@ class Store:
                         "审查单找不到父任务，无法证明不是自审，"
                         "已拒绝指派（fail closed）",
                         409, "orphan_review")
-                if new_agent_id in (parent.get("assignee_id"),
-                                    parent.get("claimed_by_id")):
+                if self._same_seat_family(
+                        new_agent_id, parent.get("assignee_id")) or \
+                        self._same_seat_family(
+                            new_agent_id, parent.get("claimed_by_id")):
                     raise PlatformError(
-                        "审查任务不能指派给原执行者",
-                        409, "reviewer_is_executor")
+                        "审查任务不能指派给原执行者或其同类席位"
+                        "（防自审/同类互审）",
+                        409, "self_review_forbidden")
                 # Formal reviewer assignment entry: reassigning a
                 # review designates the reviewer (pool_claimed=0)
                 # on both review and parent, so claim+verdict are
