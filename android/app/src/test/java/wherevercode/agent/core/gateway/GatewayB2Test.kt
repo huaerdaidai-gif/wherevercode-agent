@@ -10,6 +10,7 @@ package wherevercode.agent.core.gateway
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,9 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import kotlin.concurrent.thread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class GatewayB2Test {
 
@@ -268,6 +272,572 @@ class GatewayB2Test {
             assertEquals(1, proxy.nodeCount.get())
         } finally {
             proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    /** 假 SOCKS5 内核：握手成功后按 [reset] 决定 RST 中断或正常关闭。 */
+    private fun fakeCore(reset: Boolean, holdMs: Long = 150): Pair<ServerSocket, Thread> {
+        val core = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val t = thread {
+            runCatching {
+                core.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    fun readN(n: Int): ByteArray {
+                        val buf = ByteArray(n); var off = 0
+                        while (off < n) {
+                            val r = input.read(buf, off, n - off)
+                            if (r < 0) break
+                            off += r
+                        }
+                        return buf
+                    }
+                    readN(3)
+                    socket.getOutputStream().write(byteArrayOf(0x05, 0x00))
+                    val head = readN(5)
+                    val len = head[4].toInt() and 0xff
+                    readN(len + 2)
+                    socket.getOutputStream().write(
+                        byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0),
+                    )
+                    socket.getOutputStream().flush()
+                    Thread.sleep(holdMs)
+                    if (reset) socket.setSoLinger(true, 0)
+                }
+            }
+        }
+        return core to t
+    }
+
+    private fun connectTunnel(port: Int, credential: GatewayCallerCredential?): Socket {
+        val socket = Socket("127.0.0.1", port)
+        socket.soTimeout = 5_000
+        val auth = credential?.let { "Proxy-Authorization: ${it.headerValue}\r\n" } ?: ""
+        socket.getOutputStream().write(
+            ("CONNECT gemini.google.com:443 HTTP/1.1\r\n" +
+                "Host: gemini.google.com:443\r\n$auth\r\n").toByteArray(),
+        )
+        socket.getOutputStream().flush()
+        val buf = ByteArray(4096)
+        val n = socket.getInputStream().read(buf)
+        assertTrue(n > 0 && String(buf, 0, n).contains("200"))
+        return socket
+    }
+
+    @Test
+    fun establishedTunnelResetTriggersNodeFailure() {
+        val (core, coreThread) = fakeCore(reset = true)
+        val latch = CountDownLatch(1)
+        val reason = AtomicReference<String?>(null)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { reason.set(it); latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                // 已建立隧道被上游 RST 中断 -> 触发 failover 回调，
+                // 且隧道被关闭（不改直连兜底）。
+                assertTrue(latch.await(5, TimeUnit.SECONDS))
+                assertNotNull(reason.get())
+            }
+            coreThread.join(5_000)
+            assertEquals(1, proxy.nodeCount.get())
+            assertEquals(0, proxy.directCount.get())
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun establishedTunnelNormalCloseDoesNotTriggerNodeFailure() {
+        val (core, coreThread) = fakeCore(reset = false)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                // 上游正常 EOF 关闭：客户端读到结束，且不误触发切换。
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                assertFalse(latch.await(700, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+
+    @Test
+    fun dropUpstreamsDoesNotTriggerNodeFailure() {
+        // 本地主动 drop 关 socket 不得误记上游故障（防 A<->B 反复切换）。
+        val (core, coreThread) = fakeCore(reset = false, holdMs = 3_000)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use {
+                proxy.dropUpstreams()
+                assertFalse(latch.await(900, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun silentTunnelIdleDoesNotTriggerNodeFailure() {
+        // 静默长连接(WS/SSE)空闲无数据不误切：隧道保持打开，
+        // 无故障回调；随后上游正常关闭也不触发。
+        val (core, coreThread) = fakeCore(reset = false, holdMs = 2_500)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                assertFalse(latch.await(1_200, TimeUnit.MILLISECONDS))
+                // 空闲后隧道仍通：读应超时等待而非已关闭(-1)。
+                client.soTimeout = 600
+                val timedOut = try {
+                    client.getInputStream().read(); false
+                } catch (_: java.net.SocketTimeoutException) { true }
+                assertTrue(timedOut)
+                assertFalse(latch.await(300, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun plainHttpReadTimeoutClosesOnlyConnection() {
+        // 注入 200ms HTTP 读超时：上游静默时本连接被关、
+        // 不调 onNodeFailure。旧头无此参数且 relay 120s/0
+        // 超时，连接 3s 内不会关，本测试在旧头会红。
+        val (holdCore, holdThread) = fakeCore(reset = false, holdMs = 5_000)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = holdCore.localPort) },
+            onNodeFailure = { latch.countDown() },
+            httpReadTimeoutMs = 200,
+        )
+        try {
+            val port = proxy.start()
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 3_000
+                val auth = proxy.credential?.let {
+                    "Proxy-Authorization: ${it.headerValue}\r\n"
+                } ?: ""
+                client.getOutputStream().write(
+                    ("GET http://gemini.google.com/ HTTP/1.1\r\n" +
+                        "Host: gemini.google.com\r\n$auth\r\n").toByteArray(),
+                )
+                client.getOutputStream().flush()
+                // 超时后代理关本连接：读到 EOF(-1)，而非挂满 3s。
+                val n = client.getInputStream().read(ByteArray(1024))
+                assertEquals(-1, n)
+                assertFalse(latch.await(500, TimeUnit.MILLISECONDS))
+            }
+            holdThread.join(6_000)
+        } finally {
+            proxy.stop(); runCatching { holdCore.close() }
+        }
+    }
+
+    // ---- 运行时 failover 集成：代理 + 协调器 + selector 端到端 ----
+
+    /** 可多次 accept 的假 SOCKS5 内核，记录连接数。 */
+    private fun fakeCoreMulti(
+        resetFirst: Boolean,
+        accepts: java.util.concurrent.atomic.AtomicInteger,
+    ): Pair<ServerSocket, Thread> {
+        val core = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val t = thread {
+            var first = true
+            while (!core.isClosed) {
+                val socket = try { core.accept() } catch (_: Exception) { break }
+                accepts.incrementAndGet()
+                val doReset = resetFirst && first
+                first = false
+                thread {
+                    runCatching {
+                        socket.use { s ->
+                            val input = s.getInputStream()
+                            fun readN(n: Int): ByteArray {
+                                val buf = ByteArray(n); var off = 0
+                                while (off < n) {
+                                    val r = input.read(buf, off, n - off)
+                                    if (r < 0) break
+                                    off += r
+                                }
+                                return buf
+                            }
+                            readN(3)
+                            s.getOutputStream().write(byteArrayOf(0x05, 0x00))
+                            val head = readN(5)
+                            val len = head[4].toInt() and 0xff
+                            readN(len + 2)
+                            s.getOutputStream().write(
+                                byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0),
+                            )
+                            s.getOutputStream().flush()
+                            Thread.sleep(150)
+                            if (doReset) s.setSoLinger(true, 0)
+                        }
+                    }
+                }
+            }
+        }
+        return core to t
+    }
+
+    private fun entryFor(name: String, corePort: Int): GatewayNodeEntry =
+        GatewayNodeEntry.of(
+            name,
+            node(corePort = corePort).copy(server = "$name.example.com"),
+        )
+
+    @Test
+    fun runtimeFailoverSwitchesCurrentAndSubsequentRoute() {
+        val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+        val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+        val (coreA, _) = fakeCoreMulti(resetFirst = true, acceptsA)
+        val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+        val a = entryFor("a", coreA.localPort)
+        val b = entryFor("b", coreB.localPort)
+        val applied = AtomicReference<GatewayNodeEntry?>(null)
+        val persisted = AtomicReference<Pair<String?, String?>?>(null)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(a, b), manualId = a.id, currentId = a.id,
+            prober = GatewayLatencyProber { entry, _ ->
+                GatewayNodeLatency(
+                    entry.id,
+                    if (entry.id == b.id) 42L else null,
+                    if (entry.id == b.id) null else "不可达",
+                    System.currentTimeMillis(),
+                )
+            },
+            onApplyNode = { entry, manual, current ->
+                applied.set(entry); persisted.set(manual to current)
+            },
+        )
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { coordinator.current()?.config },
+            onNodeFailure = { reason ->
+                coordinator.handleNodeFailure(reason, failedId = a.id)
+            },
+        )
+        try {
+            val port = proxy.start()
+            // 第一条隧道走 A，上游 RST -> 运行时协调器切到 B。
+            connectTunnel(port, proxy.credential).use { client ->
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+            }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (coordinator.currentId() != b.id &&
+                System.currentTimeMillis() < deadline
+            ) Thread.sleep(20)
+            assertEquals(b.id, coordinator.currentId())
+            assertEquals(a.id, coordinator.manualId())
+            assertEquals(b.id, applied.get()?.id)
+            assertEquals(a.id to b.id, persisted.get())
+            // 过期重复故障事件（仍指 A）不得误切 B。
+            coordinator.handleNodeFailure("duplicate", failedId = a.id)
+            assertEquals(b.id, coordinator.currentId())
+            // 后续连接确实走 B 内核，不直连。
+            connectTunnel(port, proxy.credential).use { }
+            assertTrue(acceptsA.get() >= 1)
+            assertTrue(acceptsB.get() >= 1)
+            assertEquals(0, proxy.directCount.get())
+        } finally {
+            proxy.stop()
+            runCatching { coreA.close() }; runCatching { coreB.close() }
+        }
+    }
+
+    @Test
+    fun runtimeFailoverAllFailKeepsCurrentRefusesDirect() {
+        val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+        val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+        val (coreA, _) = fakeCoreMulti(resetFirst = true, acceptsA)
+        val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+        val a = entryFor("a", coreA.localPort)
+        val b = entryFor("b", coreB.localPort)
+        val applied = AtomicReference<GatewayNodeEntry?>(null)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(a, b), manualId = a.id, currentId = a.id,
+            prober = GatewayLatencyProber { entry, _ ->
+                GatewayNodeLatency(entry.id, null, "不可达", System.currentTimeMillis())
+            },
+            onApplyNode = { entry, _, _ -> applied.set(entry) },
+        )
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { coordinator.current()?.config },
+            onNodeFailure = { reason ->
+                coordinator.handleNodeFailure(reason, failedId = a.id)
+            },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+            }
+            Thread.sleep(700)
+            // 全部失败：保持 A、不应用新节点、绝不直连兜底。
+            assertEquals(a.id, coordinator.currentId())
+            assertEquals(a.id, coordinator.manualId())
+            assertNull(applied.get())
+            assertEquals(0, proxy.directCount.get())
+            assertTrue(coordinator.selector.diagnosticLog.any {
+                it.contains("failover 拒绝")
+            })
+        } finally {
+            proxy.stop()
+            runCatching { coreA.close() }; runCatching { coreB.close() }
+        }
+    }
+
+    @Test
+    fun runtimeNormalCloseDoesNotSwitch() {
+        val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+        val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+        val (coreA, _) = fakeCoreMulti(resetFirst = false, acceptsA)
+        val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+        val a = entryFor("a", coreA.localPort)
+        val b = entryFor("b", coreB.localPort)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(a, b), manualId = a.id, currentId = a.id,
+            prober = GatewayLatencyProber { entry, _ ->
+                GatewayNodeLatency(entry.id, 10L, null, System.currentTimeMillis())
+            },
+        )
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { coordinator.current()?.config },
+            onNodeFailure = { reason ->
+                coordinator.handleNodeFailure(reason, failedId = a.id)
+            },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+            }
+            Thread.sleep(700)
+            assertEquals(a.id, coordinator.currentId())
+            assertEquals(0, acceptsB.get())
+        } finally {
+            proxy.stop()
+            runCatching { coreA.close() }; runCatching { coreB.close() }
+        }
+    }
+
+
+    @Test
+    fun coordinatorConcurrentRefreshDuringFailoverNoRollback() {
+        val a = entryFor("a", 21001); val b = entryFor("b", 21002)
+        val probing = CountDownLatch(1); val release = CountDownLatch(1)
+        val applied = AtomicReference<GatewayNodeEntry?>(null)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(a, b), manualId = a.id, currentId = a.id,
+            prober = GatewayLatencyProber { entry, _ ->
+                probing.countDown(); release.await(5, TimeUnit.SECONDS)
+                GatewayNodeLatency(entry.id, 10L, null, System.currentTimeMillis())
+            },
+            onApplyNode = { entry, _, _ -> applied.set(entry) },
+        )
+        val failThread = thread { coordinator.handleNodeFailure("rst", a.id) }
+        assertTrue(probing.await(5, TimeUnit.SECONDS))
+        // 测速/切换临界区内 refresh 与读取被串行化，不回滚状态。
+        val refreshThread = thread {
+            coordinator.refresh(listOf(a, b), manualId = b.id, currentId = a.id)
+        }
+        Thread.sleep(200)
+        release.countDown()
+        failThread.join(5_000); refreshThread.join(5_000)
+        assertEquals(b.id, coordinator.currentId())
+        assertEquals(b.id, applied.get()?.id)
+    }
+
+
+    @Test
+    fun coordinatorRefreshDetectsCredentialRotationSameId() {
+        // 同 id/server/port/sni/name，仅轮换凭据配置：refresh 必须生效。
+        val anyOld = GatewayNodeEntry.of("rot", anyTlsNode())
+        val anyNew = GatewayNodeEntry.of(
+            "rot", anyTlsNode().copy(password = "test-" + "rotated-pass", tlsVerify = true))
+        assertEquals(anyOld.id, anyNew.id)
+        val vlessOld = GatewayNodeEntry.of("rot2", node())
+        val vlessNew = GatewayNodeEntry.of(
+            "rot2", node().copy(
+                uuid = "223e4567-e89b-12d3-a456-426614174001",
+                realityPublicKey = "test-rotated-key", shortId = "1234abcd",
+                flow = ""))
+        assertEquals(vlessOld.id, vlessNew.id)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(anyOld, vlessOld),
+            manualId = anyOld.id, currentId = anyOld.id,
+            prober = GatewayLatencyProber { e, _ ->
+                GatewayNodeLatency(e.id, 10L, null, System.currentTimeMillis()) },
+        )
+        coordinator.refresh(
+            listOf(anyNew, vlessNew), manualId = anyOld.id, currentId = anyOld.id)
+        assertEquals(anyOld.id, coordinator.manualId())
+        assertEquals(anyOld.id, coordinator.currentId())
+        assertEquals(anyNew.config, coordinator.current()?.config)
+        assertEquals(
+            vlessNew.config,
+            coordinator.selector.entries.first { it.id == vlessOld.id }.config)
+        // 运行时取配置走同一 refresh 路径，必须拿到新配置。
+        val stateRef = AtomicReference(GatewaySubscriptionState(
+            url = "https://example.com/sub", nodes = listOf(anyOld),
+            manualId = anyOld.id, currentId = anyOld.id))
+        val core = runtimeCore(
+            stateRef, AtomicReference(null),
+            java.util.concurrent.atomic.AtomicInteger(0), mutableListOf(),
+            GatewayLatencyProber { e, _ ->
+                GatewayNodeLatency(e.id, 10L, null, System.currentTimeMillis()) })
+        assertEquals(anyOld.config, core.currentNodeConfig())
+        stateRef.set(stateRef.get().copy(nodes = listOf(anyNew)))
+        assertEquals(anyNew.config, core.currentNodeConfig())
+    }
+
+    private fun runtimeCore(
+        stateRef: AtomicReference<GatewaySubscriptionState>,
+        slotRef: AtomicReference<GatewayNodeConfig?>,
+        dropped: java.util.concurrent.atomic.AtomicInteger,
+        restarted: MutableList<GatewayNodeConfig>,
+        prober: GatewayLatencyProber,
+    ) = GatewayFailoverRuntimeCore(
+        loadState = { stateRef.get() },
+        saveState = { stateRef.set(it) },
+        saveNodeSlot = { slotRef.set(it) },
+        fallbackNode = { null },
+        prober = prober,
+        dropUpstreams = { dropped.incrementAndGet() },
+        restartCore = { synchronized(restarted) { restarted += it } },
+    )
+
+    @Test
+    fun runtimeCoreFailoverPersistsDropsRestartsToB() {
+        val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+        val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+        val (coreA, _) = fakeCoreMulti(resetFirst = true, acceptsA)
+        val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+        val a = entryFor("a", coreA.localPort); val b = entryFor("b", coreB.localPort)
+        val stateRef = AtomicReference(
+            GatewaySubscriptionState("https://example.com/sub", listOf(a, b),
+                manualId = a.id, currentId = a.id))
+        val slotRef = AtomicReference<GatewayNodeConfig?>(null)
+        val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+        val restarted = mutableListOf<GatewayNodeConfig>()
+        val core = runtimeCore(stateRef, slotRef, dropped, restarted,
+            GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id,
+                if (e.id == b.id) 42L else null, null, System.currentTimeMillis()) })
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { core.currentNodeConfig() },
+            onNodeFailure = { core.handleNodeFailure(it) },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+            }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (core.currentId() != b.id && System.currentTimeMillis() < deadline)
+                Thread.sleep(20)
+            assertEquals(b.id, core.currentId())
+            assertEquals(a.id, core.manualId())
+            assertEquals(a.id, stateRef.get().manualId)
+            assertEquals(b.id, stateRef.get().currentId)
+            assertEquals(b.config.server, slotRef.get()?.server)
+            assertTrue(dropped.get() >= 1)
+            assertEquals(listOf(b.config.server),
+                synchronized(restarted) { restarted.map { it.server } })
+            connectTunnel(port, proxy.credential).use { }
+            assertTrue(acceptsB.get() >= 1)
+            assertEquals(0, proxy.directCount.get())
+        } finally {
+            proxy.stop()
+            runCatching { coreA.close() }; runCatching { coreB.close() }
+        }
+    }
+
+    @Test
+    fun runtimeCoreAllFailAndNormalEofNoDirectNoSwitch() {
+        // 全部失败：保持 A、不持久化切换、不重启、不 DIRECT。
+        run {
+            val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+            val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+            val (coreA, _) = fakeCoreMulti(resetFirst = true, acceptsA)
+            val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+            val a = entryFor("a", coreA.localPort); val b = entryFor("b", coreB.localPort)
+            val stateRef = AtomicReference(GatewaySubscriptionState(
+                "https://example.com/sub", listOf(a, b), manualId = a.id, currentId = a.id))
+            val slotRef = AtomicReference<GatewayNodeConfig?>(null)
+            val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+            val restarted = mutableListOf<GatewayNodeConfig>()
+            val core = runtimeCore(stateRef, slotRef, dropped, restarted,
+                GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id, null,
+                    "不可达", System.currentTimeMillis()) })
+            val proxy = GatewayB2Proxy(nodeProvider = { core.currentNodeConfig() },
+                onNodeFailure = { core.handleNodeFailure(it) })
+            try {
+                val port = proxy.start()
+                connectTunnel(port, proxy.credential).use { client ->
+                    val buf = ByteArray(1024)
+                    runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                }
+                Thread.sleep(700)
+                assertEquals(a.id, core.currentId())
+                assertEquals(a.id, stateRef.get().currentId)
+                assertNull(slotRef.get()); assertTrue(restarted.isEmpty())
+                assertEquals(0, proxy.directCount.get())
+            } finally { proxy.stop()
+                runCatching { coreA.close() }; runCatching { coreB.close() } }
+        }
+        // 正常 EOF：不切换、不重启。
+        run {
+            val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+            val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+            val (coreA, _) = fakeCoreMulti(resetFirst = false, acceptsA)
+            val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+            val a = entryFor("a", coreA.localPort); val b = entryFor("b", coreB.localPort)
+            val stateRef = AtomicReference(GatewaySubscriptionState(
+                "https://example.com/sub", listOf(a, b), manualId = a.id, currentId = a.id))
+            val slotRef = AtomicReference<GatewayNodeConfig?>(null)
+            val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+            val restarted = mutableListOf<GatewayNodeConfig>()
+            val core = runtimeCore(stateRef, slotRef, dropped, restarted,
+                GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id, 10L,
+                    null, System.currentTimeMillis()) })
+            val proxy = GatewayB2Proxy(nodeProvider = { core.currentNodeConfig() },
+                onNodeFailure = { core.handleNodeFailure(it) })
+            try {
+                val port = proxy.start()
+                connectTunnel(port, proxy.credential).use { client ->
+                    val buf = ByteArray(1024)
+                    runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                }
+                Thread.sleep(700)
+                assertEquals(a.id, core.currentId())
+                assertEquals(0, acceptsB.get()); assertTrue(restarted.isEmpty())
+            } finally { proxy.stop()
+                runCatching { coreA.close() }; runCatching { coreB.close() } }
         }
     }
 
