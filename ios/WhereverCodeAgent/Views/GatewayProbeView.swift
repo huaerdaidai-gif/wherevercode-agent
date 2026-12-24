@@ -18,6 +18,11 @@ final class GatewayProbeModel: ObservableObject {
     let token = GatewayProbeToken.make()
 
     private var proxy: GatewayLoopbackProxy?
+    /// 内容进程终止 delegate（WKWebView 弱引用，须强持有）
+    /// 与自动 reload 时间窗（同 WebSeat 策略上限）。
+    private var terminationDelegate:
+        WebContentProcessTerminationDelegate?
+    private var contentProcessReloads: [Date] = []
 
     func append(_ text: String) {
         guard !text.isEmpty else { return }
@@ -116,10 +121,39 @@ final class GatewayProbeModel: ObservableObject {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
         let view = WKWebView(frame: .zero, configuration: configuration)
+        // 内容进程隔离：终止只 reload 探针本腿（同一视图/
+        // 独立数据仓），不碰四腿；超限停自动 reload 待手动
+        // 重跑，防崩溃循环。
+        contentProcessReloads.removeAll()
+        let delegate = WebContentProcessTerminationDelegate {
+            [weak self] terminated in
+            self?.handleContentProcessTerminated(terminated)
+        }
+        terminationDelegate = delegate
+        view.navigationDelegate = delegate
         webView = view
         let url = GatewayProbeToken.echoURL(token: token)
         append("WebView 探针：proxyConfigurations 已设（127.0.0.1:\(port)，allowFailover=false）→ 创建 WKWebView → load \(url.absoluteString)")
         view.load(URLRequest(url: url))
+    }
+
+    private func handleContentProcessTerminated(
+        _ terminated: WKWebView
+    ) {
+        guard terminated === webView else { return }
+        let now = Date()
+        guard WebContentProcessTerminationPolicy.shouldAutoReload(
+            previousReloads: contentProcessReloads, now: now)
+        else {
+            append("探针 WebView 内容进程反复终止：已停自动 reload（防崩溃循环），App 与四腿不受影响；点「WebView 探针」可手动重跑")
+            return
+        }
+        contentProcessReloads = contentProcessReloads.filter {
+            now.timeIntervalSince($0)
+                < WebContentProcessTerminationPolicy.windowSeconds
+        } + [now]
+        append("探针 WebView 内容进程已终止：只 reload 探针本腿，App 与四腿不受影响")
+        terminated.reload()
     }
 
     func runWebSocketProbe() {
