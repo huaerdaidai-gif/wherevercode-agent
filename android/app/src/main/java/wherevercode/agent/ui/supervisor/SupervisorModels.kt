@@ -522,10 +522,11 @@ enum class SupervisorSummaryItem(
     val targetFilter: SupervisorFilter,
 ) {
     TOTAL_SEATS("总席位", SupervisorFilter.ALL),
-    WORKING("执行中", SupervisorFilter.WORKING),
-    REVIEWING("待审", SupervisorFilter.REVIEWING),
-    NEEDS_DECISION("待决", SupervisorFilter.NEEDS_DECISION),
     QUEUED("排队", SupervisorFilter.WAITING),
+    REVIEWING("待审", SupervisorFilter.REVIEWING),
+    ZOMBIE("僵尸", SupervisorFilter.WAITING),
+    WORKING("在办", SupervisorFilter.WORKING),
+    NEEDS_DECISION("待决", SupervisorFilter.NEEDS_DECISION),
     STALLED("停摆", SupervisorFilter.ABNORMAL);
 
     fun count(summary: SupervisorSummary): Int = when (this) {
@@ -534,10 +535,12 @@ enum class SupervisorSummaryItem(
         REVIEWING -> summary.reviewingTasks
         NEEDS_DECISION -> summary.needsDecisionTasks
         QUEUED -> summary.queuedTasks
+        ZOMBIE -> summary.zombieTasks
         STALLED -> summary.stalledSeats
     }
 
-    fun isSelected(activeFilter: SupervisorFilter): Boolean = activeFilter == targetFilter
+    fun isSelected(activeFilter: SupervisorFilter): Boolean =
+        this != ZOMBIE && activeFilter == targetFilter
 
     companion object {
         fun forFilter(filter: SupervisorFilter): SupervisorSummaryItem = when (filter) {
@@ -564,8 +567,13 @@ data class SupervisorSummary(
     val reviewingTasks: Int = 0,
     val needsDecisionTasks: Int = 0,
     val queuedTasks: Int = 0,
+    val zombieTasks: Int = 0,
     val stalledSeats: Int = 0,
-)
+    val hasTaskCounts: Boolean = false,
+) {
+    val taskCounts: SupervisorTaskCounts get() = SupervisorTaskCounts(
+        queuedTasks, reviewingTasks, zombieTasks, workingTasks, needsDecisionTasks)
+}
 
 /** 监督数据源模式：如实区分平台连接（云端/自托管/局域网平台）与纯本地模式。 */
 enum class SupervisorSourceMode(val label: String) {
