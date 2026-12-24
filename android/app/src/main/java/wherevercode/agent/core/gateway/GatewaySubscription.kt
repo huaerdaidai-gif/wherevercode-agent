@@ -12,12 +12,17 @@
 
 package wherevercode.agent.core.gateway
 
+import java.io.IOException
+import java.io.InputStream
 import java.net.URI
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.Callable
 import java.util.concurrent.Executors
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SNIServerName
+import javax.net.ssl.SSLParameters
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -32,6 +37,13 @@ data class GatewayNodeEntry(
             "server=${config.server}, port=${config.port})"
 
     companion object {
+        /**
+         * 基础 id 只由非凭据字段派生：绝不把 password/UUID 等
+         * 凭据（哪怕哈希）编进会出现在日志/切换记录里的 id，
+         * 避免弱凭据被离线猜测。同名同端点不同凭据的基础 id
+         * 会碰撞，靠 [disambiguate] 后缀消歧，并经编解码持久化
+         * 与订阅更新时按完整 config 复用旧 id 保持跨更新稳定。
+         */
         fun of(name: String, config: GatewayNodeConfig): GatewayNodeEntry {
             val raw = "${config.type}|${config.server.lowercase()}|${config.port}|" +
                 "${config.sni.lowercase()}|$name"
@@ -39,6 +51,28 @@ data class GatewayNodeEntry(
                 .digest(raw.toByteArray(Charsets.UTF_8))
             val id = digest.take(8).joinToString("") { "%02x".format(it) }
             return GatewayNodeEntry(id, name.ifBlank { config.server }, config)
+        }
+
+        /**
+         * 保证同一节点集内 id 唯一：首个保留基础 id，后续碰撞者
+         * 依次加 -2/-3 后缀（跳过已被占用的候选）。顺序只决定
+         * 首次导入的后缀分配；落盘后 id 随状态持久化，订阅更新
+         * 时按完整 config 复用旧 id，重排不换 id。
+         */
+        fun disambiguate(
+            entries: List<GatewayNodeEntry>,
+        ): List<GatewayNodeEntry> {
+            val used = mutableSetOf<String>()
+            return entries.map { entry ->
+                var candidate = entry.id
+                var suffix = 2
+                while (candidate in used) {
+                    candidate = "${entry.id}-${suffix++}"
+                }
+                used += candidate
+                if (candidate == entry.id) entry
+                else entry.copy(id = candidate)
+            }
         }
     }
 }
