@@ -79,6 +79,42 @@ class TestSupersededNeedsDecision(unittest.TestCase):
                 supersedes_task_id="0" * 32)
         self.assertEqual(ctx.exception.code, "superseded_task_not_found")
 
+    def test_idempotent_retry_returns_same_carrier(self):
+        old_id = self._old_needs_decision()
+        kwargs = dict(reviewer_id="rev", reviewer_name="rev",
+                      created_by="owner", idempotency_key="carrier-key-1",
+                      supersedes_task_id=old_id)
+        carrier = self.store.create_task("proj-x", "carrier goal",
+                                         "dev", "dev", **kwargs)
+        # Lost-response retry: old task is already cancelled, but the
+        # same key + same content must replay the original carrier.
+        retry = self.store.create_task("proj-x", "carrier goal",
+                                       "dev", "dev", **kwargs)
+        self.assertEqual(retry["task_id"], carrier["task_id"])
+        old = self.store.get_task(old_id)
+        self.assertEqual(old["state"], "cancelled")
+        self.assertEqual(old["superseded_by_task_id"], carrier["task_id"])
+        kinds = [e["kind"] for e in self.store.task_events(old_id, limit=10)]
+        self.assertEqual(kinds.count("superseded"), 1)
+        count = self.store._conn.execute(
+            "SELECT COUNT(*) c FROM tasks").fetchone()["c"]
+        self.assertEqual(count, 2)
+
+    def test_same_key_different_supersedes_conflicts(self):
+        old_id = self._old_needs_decision()
+        other_id = self._old_needs_decision()
+        self.store.create_task(
+            "proj-x", "carrier goal", "dev", "dev", created_by="owner",
+            idempotency_key="carrier-key-2", supersedes_task_id=old_id)
+        with self.assertRaises(PlatformError) as ctx:
+            self.store.create_task(
+                "proj-x", "carrier goal", "dev", "dev", created_by="owner",
+                idempotency_key="carrier-key-2",
+                supersedes_task_id=other_id)
+        self.assertEqual(ctx.exception.code, "idempotency_conflict")
+        self.assertEqual(self.store.get_task(other_id)["state"],
+                         "needs_decision")
+
 
 if __name__ == "__main__":
     unittest.main()

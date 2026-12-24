@@ -3777,18 +3777,6 @@ class Store:
                 raise PlatformError("supersedes_task_id 无效", 400,
                                     "invalid_supersedes_task_id")
             supersedes_task_id = supersedes_task_id.strip()
-            superseded = self._row(supersedes_task_id)
-            if superseded is None or superseded["kind"] != "work":
-                raise PlatformError("被承接的旧任务不存在或不是开发任务",
-                                    404, "superseded_task_not_found")
-            if superseded["project_id"] != project_id:
-                raise PlatformError("被承接的旧任务不属于同一项目",
-                                    409, "superseded_project_mismatch")
-            if superseded["state"] != NEEDS_DECISION:
-                raise PlatformError(
-                    "只有待决（needs_decision）任务能被承接关闭"
-                    f"（state={superseded['state']}）",
-                    409, "superseded_not_needs_decision")
         # F6: a named source message must exist and belong to the named
         # channel; a cross-channel backlink is rejected, never stored.
         if source_message_id and not channel_id:
@@ -3820,6 +3808,47 @@ class Store:
                  "created_by": created_by, "pool_binding": pool_binding,
                  "supersedes_task_id": supersedes_task_id},
                 sort_keys=True).encode("utf-8")).hexdigest()
+        # Idempotent replay precedes the supersedes state check: a
+        # successful first create already cancelled the old task, so
+        # a same-key same-content retry (lost response) must return
+        # the original carrier instead of failing
+        # superseded_not_needs_decision. Same key + different
+        # content (including a different supersedes_task_id, which
+        # the request hash covers) still conflicts. Authorization
+        # already ran in create_task_coordinated before this call.
+        if idempotency_key:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT task_id, request_hash FROM task_idempotency"
+                    " WHERE created_by=? AND idempotency_key=?",
+                    (created_by, idempotency_key)).fetchone()
+                if row is not None:
+                    if row["request_hash"] != request_hash:
+                        raise PlatformError(
+                            "idempotency_key 已用于不同内容的请求",
+                            409, "idempotency_conflict")
+                    return self._row(row["task_id"])
+                legacy = self._conn.execute(
+                    "SELECT task_id FROM tasks WHERE created_by=?"
+                    " AND task_id IN"
+                    " (SELECT task_id FROM idempotency"
+                    " WHERE action='start_task' AND attempt_id=?)",
+                    (created_by, idempotency_key)).fetchone()
+                if legacy is not None:
+                    return self._row(legacy["task_id"])
+        if supersedes_task_id is not None:
+            superseded = self._row(supersedes_task_id)
+            if superseded is None or superseded["kind"] != "work":
+                raise PlatformError("被承接的旧任务不存在或不是开发任务",
+                                    404, "superseded_task_not_found")
+            if superseded["project_id"] != project_id:
+                raise PlatformError("被承接的旧任务不属于同一项目",
+                                    409, "superseded_project_mismatch")
+            if superseded["state"] != NEEDS_DECISION:
+                raise PlatformError(
+                    "只有待决（needs_decision）任务能被承接关闭"
+                    f"（state={superseded['state']}）",
+                    409, "superseded_not_needs_decision")
         task_id = _new_id()
         now = _now()
         attempts = 0
