@@ -1920,6 +1920,20 @@ public enum GatewayB2SubscriptionSchedule {
     }
 }
 
+/// 订阅自动更新接线判定（E 单）：有已存订阅链接且到期才自动拉取；
+/// 无链接 / 间隔关 / 未到期一律不拉。拉取失败保留旧节点由
+/// 调用方 importFromURL 的既有失败路径保证，本判定不清空状态。
+public enum GatewayB2SubscriptionAutoUpdate {
+    public static func shouldUpdate(
+        subscription: GatewayB2SubscriptionState, nowMs: Int64
+    ) -> Bool {
+        let url = subscription.url.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard !url.isEmpty else { return false }
+        return subscription.isUpdateDue(nowMs: nowMs)
+    }
+}
+
 /// 网关总状态：开关默认关、广告拦截默认关（与安卓同口径）。
 public struct GatewayB2State: Codable, Equatable, Sendable {
     public var enabled: Bool
