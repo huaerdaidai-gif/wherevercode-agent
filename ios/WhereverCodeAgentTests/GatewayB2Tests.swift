@@ -536,6 +536,33 @@ final class GatewayB2Tests: XCTestCase {
             nowMs: 50 * hour))
     }
 
+    func testSubscriptionAutoUpdateDecision() {
+        let hour: Int64 = 60 * 60 * 1000
+        var sub = GatewayB2SubscriptionState(
+            url: "https://example.com/sub", intervalHours: 24,
+            lastUpdatedAtMs: 100 * hour)
+        // 到期 + 有链接 -> 自动更新。
+        XCTAssertTrue(GatewayB2SubscriptionAutoUpdate.shouldUpdate(
+            subscription: sub, nowMs: 124 * hour))
+        // 未到期不拉。
+        XCTAssertFalse(GatewayB2SubscriptionAutoUpdate.shouldUpdate(
+            subscription: sub, nowMs: 110 * hour))
+        // 无链接（空/纯空白）到期也不拉，不猜地址。
+        sub.url = "   "
+        XCTAssertFalse(GatewayB2SubscriptionAutoUpdate.shouldUpdate(
+            subscription: sub, nowMs: 999 * hour))
+        // 间隔关（0）不自动更新。
+        sub.url = "https://example.com/sub"
+        sub.intervalHours = 0
+        XCTAssertFalse(GatewayB2SubscriptionAutoUpdate.shouldUpdate(
+            subscription: sub, nowMs: 999 * hour))
+        // 从未更新 + 有链接 -> 到期自动拉。
+        sub.intervalHours = 24
+        sub.lastUpdatedAtMs = 0
+        XCTAssertTrue(GatewayB2SubscriptionAutoUpdate.shouldUpdate(
+            subscription: sub, nowMs: 1))
+    }
+
     func testDoubaoDirectPolicyNegatives() {
         XCTAssertTrue(GatewayB2DoubaoDirectPolicy.isDirect(
             host: "api.doubao.com:443"))
