@@ -20,6 +20,9 @@
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Notification permission (API 33+); harmless on targetSdk 28. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Local model resident judge: restart after reboot only when the
+         user switch is on (LocalModelBootReceiver checks prefs). -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Camera permission for the "+" menu photo capture (requested at runtime). -->
     <uses-permission android:name="android.permission.CAMERA" />
 
@@ -88,6 +91,12 @@
             android:exported="false"
             android:screenOrientation="portrait"
             android:theme="@style/Theme.WhereverCode" />
+        <!-- 本地模型席 B 设置页：开关默认关、状态如实显示、电池/自启动引导。 -->
+        <activity
+            android:name=".ui.LocalModelActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.WhereverCode" />
         <activity
             android:name=".ui.GatewayProbeActivity"
             android:process=":gatewayprobe"
@@ -106,6 +115,25 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled web seat duty standby with screen-off ask window" />
         </service>
+
+        <!-- 本地模型席 B 常驻判断：用户开关开才跑，权重加载闲置，
+             判断时临时 WakeLock；关开关销毁释放。真机 NOT_RUN。 -->
+        <service
+            android:name=".LocalModelService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled on-device local model resident judge service" />
+        </service>
+
+        <receiver
+            android:name=".core.localmodel.LocalModelBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".HandHostService"
