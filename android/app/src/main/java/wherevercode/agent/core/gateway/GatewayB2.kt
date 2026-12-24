@@ -817,6 +817,32 @@ object GatewayB2Store {
 }
 
 /**
+ * WebView 重建回调注册表（纯逻辑可单测）：每席位 session 持一个
+ * 稳定回调实例注册，生命周期结束注销。重复注册/注销幂等；
+ * 通知走快照，回调内注销自身（destroyWebView）不影响本轮其余
+ * 回调；注销后不再被通知、不再持有 session 引用，防注册泄漏。
+ */
+class GatewayRebuildCallbackRegistry {
+    private val callbacks = mutableSetOf<() -> Unit>()
+
+    /** @return true=新注册；同一实例重复注册 false（幂等，不重复通知）。 */
+    fun register(callback: () -> Unit): Boolean =
+        synchronized(callbacks) { callbacks.add(callback) }
+
+    /** @return true=已移除；未注册/重复注销 false（幂等）。 */
+    fun unregister(callback: () -> Unit): Boolean =
+        synchronized(callbacks) { callbacks.remove(callback) }
+
+    fun size(): Int = synchronized(callbacks) { callbacks.size }
+
+    /** 快照通知：单个回调抛错不阻断其余回调。 */
+    fun notifyAll() {
+        val snapshot = synchronized(callbacks) { callbacks.toList() }
+        snapshot.forEach { runCatching { it() } }
+    }
+}
+
+/**
  * B2 主进程运行时：由 AgentService（specialUse FGS）同进程托管。
  * 开关开才启动代理+锁+切网监听并设置 ProxyController 覆盖；
  * 设置成功前 [loadDecision] fail-closed。关开关清覆盖、停代理、
@@ -844,8 +870,21 @@ object GatewayB2Runtime {
     private val coreExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gateway-b2-core").apply { isDaemon = true }
     }
-    /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
-    @Volatile var onRebuildWebViews: (() -> Unit)? = null
+    /** 关开关/切网后 WebView 重建回调注册表（每席位 session 注册一个
+     *  稳定实例，destroyWebView 时注销，防 session 泄漏/重复通知）。 */
+    private val rebuildCallbacks = GatewayRebuildCallbackRegistry()
+
+    /** 注册重建回调：同一实例重复注册幂等。 */
+    fun registerRebuildCallback(callback: () -> Unit) {
+        rebuildCallbacks.register(callback)
+    }
+
+    /** 注销重建回调：未注册/重复注销幂等，注销后不再通知。 */
+    fun unregisterRebuildCallback(callback: () -> Unit) {
+        rebuildCallbacks.unregister(callback)
+    }
+
+    private fun rebuildAllWebViews() = rebuildCallbacks.notifyAll()
     private val events = mutableListOf<String>()
 
     fun events(): List<String> = synchronized(events) { events.toList() }
@@ -915,7 +954,7 @@ object GatewayB2Runtime {
         GatewayB2Store.setEnabled(context, enabled)
         if (!enabled) {
             stopLocked()
-            onRebuildWebViews?.invoke()
+            rebuildAllWebViews()
             onResult(null)
             return
         }
