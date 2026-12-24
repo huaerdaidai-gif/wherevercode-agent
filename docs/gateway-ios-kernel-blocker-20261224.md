@@ -193,3 +193,20 @@ ETIMEDOUT 致 SPM job 与 Gate failure，属基础设施故障
   不冒充已下载、不猜 FFI 符号。FFI 接通前
   GatewayShoesKernel 恒不可用、节点路由 fail-closed，
   不报可用。真机/真实订阅/真实节点 NOT_RUN，未合 main。
+
+## 内核单 79db48d3 落地（2026-12-24）
+
+Funk 批准方案 A 后：CI `shoes-kernel` job 按钉版 v0.3.8
+（与安卓同版）下载源码包并校验 sha256、应用仓内补丁
+`ios/tools/shoes-ffi-server-only.patch`（上游 FFI 原生强制
+TUN device_fd，补丁使 TUN 可选、server-only SOCKS 入站
+可跑），Rust 编 aarch64-apple-ios / aarch64+x86_64
+apple-ios-sim static lib，`xcodebuild -create-xcframework`
+打包 `Shoes.xcframework`（不入库），gate-run/package-ipa
+下载校验后链接 App target。Swift `GatewayShoesKernel`
+接 shoes.h FFI（init/start/stop/version 钉版判定），
+`GatewayB2Runtime` 开关开时起内核、节点路由经
+`GatewaySocks5Client` SOCKS5 上游出站（域名透传远端
+解析）；内核缺失/版本不符/启动失败一律 fail-closed
+明说，绝不直连兜底。真机/真实订阅/真实节点出口
+NOT_RUN。
