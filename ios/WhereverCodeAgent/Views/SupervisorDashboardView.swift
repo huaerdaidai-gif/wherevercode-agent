@@ -625,6 +625,7 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .working: return state == .working || state == .leaseExpiring
         case .waiting: return state == .reviewing || state == .needsDecision || state == .queued
         case .reviewing: return state == .reviewing
+        case .zombie: return false
         case .needsDecision: return state == .needsDecision
         }
     }
