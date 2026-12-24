@@ -385,6 +385,8 @@ class GatewayTunForwarderTest {
     /** 假 SOCKS5 UDP relay：记录封装包并回封装 echo。返回 (control 端口, 记录队列)。 */
     private fun fakeSocksUdpRelay(
         associateReplyRep: Int = 0x00,
+        prefixReplies: List<ByteArray> = emptyList(),
+        spoofFromOtherSocket: Boolean = false,
     ): Triple<Int, LinkedBlockingQueue<ByteArray>, LinkedBlockingQueue<Int>> {
         val relay = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
         val recorded = LinkedBlockingQueue<ByteArray>()
@@ -393,6 +395,21 @@ class GatewayTunForwarderTest {
             val pkt = DatagramPacket(buf, buf.size)
             relay.receive(pkt)
             recorded.put(buf.copyOf(pkt.length))
+            for (bad in prefixReplies) {
+                relay.send(DatagramPacket(bad, bad.size, pkt.socketAddress))
+            }
+            if (spoofFromOtherSocket) {
+                // 非 relay 端点伪造合法封装包，必须被丢弃。
+                val spoof = DatagramSocket(
+                    0, InetAddress.getByName("127.0.0.1"),
+                )
+                val d = "example.com".toByteArray(Charsets.UTF_8)
+                val fake = byteArrayOf(0, 0, 0, 0x03, d.size.toByte()) +
+                    d + byteArrayOf(0x01, 0xbb.toByte()) +
+                    "spoofed".toByteArray(Charsets.UTF_8)
+                spoof.send(DatagramPacket(fake, fake.size, pkt.socketAddress))
+                spoof.close()
+            }
             val domain = "example.com".toByteArray(Charsets.UTF_8)
             val reply = byteArrayOf(0, 0, 0, 0x03, domain.size.toByte()) +
                 domain + byteArrayOf(0x01, 0xbb.toByte()) +
@@ -472,6 +489,125 @@ class GatewayTunForwarderTest {
             )
         } finally {
             transport.close()
+        }
+    }
+
+    @Test
+    fun socksUdpReplyRejectsRsvFragAndWrongSource() {
+        fun enc(
+            rsv0: Int = 0, rsv1: Int = 0, frag: Int = 0,
+            host: String = "example.com", port: Int = 443,
+            payload: String = "ok",
+        ): ByteArray {
+            val d = host.toByteArray(Charsets.UTF_8)
+            return byteArrayOf(
+                rsv0.toByte(), rsv1.toByte(), frag.toByte(),
+                0x03, d.size.toByte(),
+            ) + d + byteArrayOf(
+                (port shr 8).toByte(), port.toByte(),
+            ) + payload.toByteArray(Charsets.UTF_8)
+        }
+        assertEquals(
+            "ok",
+            String(
+                GatewaySocksUdpReply.parse(enc(), "example.com", 443)!!,
+                Charsets.UTF_8,
+            ),
+        )
+        // RSV 非 0、FRAG 非 0、来源域名/端口不符、截断：全丢。
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            enc(rsv0 = 1), "example.com", 443))
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            enc(rsv1 = 1), "example.com", 443))
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            enc(frag = 1), "example.com", 443))
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            enc(host = "evil.example"), "example.com", 443))
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            enc(port = 53), "example.com", 443))
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            enc().copyOf(6), "example.com", 443))
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            byteArrayOf(0, 0, 0, 0x03), "example.com", 443))
+        // IPv4 来源：目标 IP 字面须相等；目标域名回 IP 只核端口。
+        val v4 = byteArrayOf(0, 0, 0, 0x01, 203.toByte(), 0, 113, 9) +
+            byteArrayOf(0x01, 0xbb.toByte()) +
+            "ok".toByteArray(Charsets.UTF_8)
+        assertEquals(null, GatewaySocksUdpReply.parse(
+            v4, "203.0.113.10", 443))
+        assertEquals(
+            "ok",
+            String(
+                GatewaySocksUdpReply.parse(v4, "203.0.113.9", 443)!!,
+                Charsets.UTF_8,
+            ),
+        )
+        assertEquals(
+            "ok",
+            String(
+                GatewaySocksUdpReply.parse(v4, "example.com", 443)!!,
+                Charsets.UTF_8,
+            ),
+        )
+    }
+
+    @Test
+    fun udpNodeSocks5DropsBadRepliesThenAcceptsGood() {
+        val d = "example.com".toByteArray(Charsets.UTF_8)
+        fun enc(rsv: Int, frag: Int, port: Int, payload: String) =
+            byteArrayOf(rsv.toByte(), 0, frag.toByte(), 0x03,
+                d.size.toByte()) + d +
+                byteArrayOf((port shr 8).toByte(), port.toByte()) +
+                payload.toByteArray(Charsets.UTF_8)
+        val (corePort, _, _) = fakeSocksUdpRelay(
+            prefixReplies = listOf(
+                enc(1, 0, 443, "bad-rsv"),
+                enc(0, 1, 443, "bad-frag"),
+                enc(0, 0, 53, "bad-port"),
+            ),
+            spoofFromOtherSocket = true,
+        )
+        val transport = GatewayTunDialers.udp(
+            corePortProvider = { corePort },
+            protectDatagram = { true },
+        )(GatewayRoute.NODE, "example.com", 443)
+        try {
+            transport.send("hello-udp".toByteArray(Charsets.UTF_8))
+            assertEquals(
+                "echo-udp",
+                String(transport.receive()!!, Charsets.UTF_8),
+            )
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun udpDirectDropsWrongSourceThenAcceptsGood() {
+        val server = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val transport = GatewayTunDialers.udp(
+            corePortProvider = { null },
+            protectDatagram = { true },
+        )(GatewayRoute.DIRECT, "127.0.0.1", server.localPort)
+        try {
+            transport.send("ping".toByteArray(Charsets.UTF_8))
+            val buf = ByteArray(2048)
+            val pkt = DatagramPacket(buf, buf.size)
+            server.soTimeout = 5_000
+            server.receive(pkt)
+            val spoof = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+            val fake = "spoofed".toByteArray(Charsets.UTF_8)
+            spoof.send(DatagramPacket(fake, fake.size, pkt.socketAddress))
+            spoof.close()
+            val good = "pong".toByteArray(Charsets.UTF_8)
+            server.send(DatagramPacket(good, good.size, pkt.socketAddress))
+            assertEquals(
+                "pong",
+                String(transport.receive()!!, Charsets.UTF_8),
+            )
+        } finally {
+            transport.close()
+            server.close()
         }
     }
 

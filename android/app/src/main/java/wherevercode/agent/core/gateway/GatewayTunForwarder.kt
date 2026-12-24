@@ -855,6 +855,85 @@ class GatewayTunForwarder(
     }
 }
 
+/**
+ * SOCKS5 UDP 回包校验（RFC 1928 §7）：RSV 两字节必须为 0，
+ * FRAG 必须为 0（不支持分片重组，非 0 一律丢弃），封装来源
+ * 端口必须等于目标端口；来源主机可判定时（域名对域名、IP
+ * 字面对 IP）必须相等。目标为域名而 relay 回已解析 IP 时
+ * 无法核对主机，只核端口——外层 relay 来源端点另行校验。
+ * 任一不合返回 null（调用方丢弃并继续等下一包）。
+ */
+object GatewaySocksUdpReply {
+    fun parse(data: ByteArray, expectedHost: String, expectedPort: Int): ByteArray? {
+        if (data.size < 4) return null
+        if (data[0].toInt() != 0 || data[1].toInt() != 0) return null // RSV
+        if (data[2].toInt() != 0) return null // FRAG：不重组，丢弃
+        var off = 3
+        val srcHost: String
+        when (data[off].toInt() and 0xff) {
+            0x01 -> {
+                if (data.size < off + 1 + 4 + 2) return null
+                srcHost = InetAddress.getByAddress(
+                    data.copyOfRange(off + 1, off + 5),
+                ).hostAddress ?: return null
+                off += 1 + 4
+            }
+            0x03 -> {
+                if (data.size < off + 2) return null
+                val len = data[off + 1].toInt() and 0xff
+                if (len == 0 || data.size < off + 2 + len + 2) return null
+                srcHost = String(
+                    data.copyOfRange(off + 2, off + 2 + len),
+                    Charsets.UTF_8,
+                )
+                off += 2 + len
+            }
+            0x04 -> {
+                if (data.size < off + 1 + 16 + 2) return null
+                srcHost = InetAddress.getByAddress(
+                    data.copyOfRange(off + 1, off + 17),
+                ).hostAddress ?: return null
+                off += 1 + 16
+            }
+            else -> return null
+        }
+        val srcPort = GatewayTunIp.u16(data, off)
+        off += 2
+        if (srcPort != expectedPort) return null
+        if (!hostMatches(srcHost, expectedHost)) return null
+        return data.copyOfRange(off, data.size)
+    }
+
+    /** 只认 IP 字面，不做 DNS 解析（校验路径禁止出网查询）。 */
+    private fun ipLiteralBytes(host: String): ByteArray? {
+        if (host.contains(':')) {
+            return runCatching {
+                InetAddress.getByName(host).address
+            }.getOrNull()?.takeIf { it.size == 16 }
+        }
+        val parts = host.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for (i in 0 until 4) {
+            val v = parts[i].toIntOrNull() ?: return null
+            if (v !in 0..255 || parts[i].isEmpty()) return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+
+    private fun hostMatches(src: String, expected: String): Boolean {
+        if (src.equals(expected, ignoreCase = true)) return true
+        val srcIp = ipLiteralBytes(src)
+        val expIp = ipLiteralBytes(expected)
+        // 两边都是 IP 字面：字节相等才算同源；目标域名+回包 IP
+        // 无法核对（relay 已解析），放行靠端口+relay 来源校验。
+        if (srcIp != null && expIp != null) return srcIp.contentEquals(expIp)
+        if (srcIp == null && expIp == null) return false // 域名对域名已比过
+        return expIp == null
+    }
+}
+
 /** 默认出站拨号：NODE 经内核 SOCKS5，其余直连（先 protect 防环）。 */
 object GatewayTunDialers {
     fun tcp(
@@ -997,10 +1076,21 @@ object GatewayTunDialers {
         }
 
         override fun receive(): ByteArray? {
-            val buf = ByteArray(65_535)
-            val packet = DatagramPacket(buf, buf.size)
-            socket.receive(packet)
-            return buf.copyOf(packet.length)
+            // 来源端点必须等于目标端点；伪造/串话包丢弃继续等，
+            // 不结束流。address 未解析时先解析再比 IP+端口。
+            val expected = InetSocketAddress(
+                InetAddress.getByName(address.hostString), address.port,
+            )
+            while (true) {
+                val buf = ByteArray(65_535)
+                val packet = DatagramPacket(buf, buf.size)
+                socket.receive(packet)
+                if (packet.port == expected.port &&
+                    packet.address == expected.address
+                ) {
+                    return buf.copyOf(packet.length)
+                }
+            }
         }
 
         override fun close() {
@@ -1051,20 +1141,25 @@ object GatewayTunDialers {
         }
 
         override fun receive(): ByteArray? {
-            val buf = ByteArray(65_535)
-            val packet = DatagramPacket(buf, buf.size)
-            socket.receive(packet)
-            val data = buf.copyOf(packet.length)
-            if (data.size < 4) return null
-            var off = 3
-            when (data[off].toInt() and 0xff) {
-                0x01 -> off += 1 + 4 + 2
-                0x03 -> off += 1 + 1 + (data[off + 1].toInt() and 0xff) + 2
-                0x04 -> off += 1 + 16 + 2
-                else -> return null
+            // 外层来源必须是 ASSOCIATE 给的 relay 端点；内层
+            // RSV/FRAG/来源端点经 GatewaySocksUdpReply 校验。
+            // 不合包一律丢弃继续等，不结束流、不回 TUN。
+            val expectedRelay = InetSocketAddress(
+                InetAddress.getByName(relay.hostString), relay.port,
+            )
+            while (true) {
+                val buf = ByteArray(65_535)
+                val packet = DatagramPacket(buf, buf.size)
+                socket.receive(packet)
+                if (packet.port != expectedRelay.port ||
+                    packet.address != expectedRelay.address
+                ) {
+                    continue
+                }
+                val data = buf.copyOf(packet.length)
+                val payload = GatewaySocksUdpReply.parse(data, host, port)
+                if (payload != null) return payload
             }
-            if (off > data.size) return null
-            return data.copyOfRange(off, data.size)
         }
 
         override fun close() {
