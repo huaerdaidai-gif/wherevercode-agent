@@ -1,0 +1,419 @@
+// WhereverCode Agent — Android
+//
+// 网关一包模块 B（2026-12-24）：规则引擎 + 自定义规则。
+// 主流规则集（国内直连 / 国外走节点 / 广告拦截）可开关；
+// 自定义规则 DOMAIN / DOMAIN-SUFFIX / DOMAIN-KEYWORD / IP-CIDR，
+// 动作 DIRECT（直连）/ NODE（走节点，Clash 的 PROXY 别名）/
+// REJECT（拒绝，Clash 的 REJECT/DROP 别名），粘贴导入 Clash /
+// sing-box 常见写法逐条报错，自定义优先级最高；诊断显示命中
+// 规则。豆包字节系域名直连补全 + 负例防误伤；未知域名默认
+// NODE fail-closed，绝不直连兜底。
+//
+// 内置规则数据为本项目自维护精选后缀表（离线、零第三方数据
+// 拷贝，无额外许可负担），体积数 KB 级；不是全量 geosite，
+// 覆盖不到的国内域名走 NODE（安全侧），用户可用自定义规则补。
+// iOS 无 B2 网关（TUN 需付费 NE），本模块仅安卓，如实标注。
+
+package wherevercode.agent.core.gateway
+
+enum class GatewayRuleAction { DIRECT, NODE, REJECT }
+
+enum class GatewayRuleType { DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR }
+
+data class GatewayCustomRule(
+    val type: GatewayRuleType,
+    /** 归一化后的值：域名小写去尾点；IP-CIDR 为 "a.b.c.d/n"。 */
+    val value: String,
+    val action: GatewayRuleAction,
+) {
+    /** Clash 风格 canonical 文本（存储/诊断/回显用）。 */
+    fun canonical(): String =
+        "${type.name.replace('_', '-')},$value,${action.name}"
+
+    fun matches(host: String): Boolean {
+        val h = GatewayRules.normalizeHost(host)
+        if (h.isEmpty()) return false
+        return when (type) {
+            GatewayRuleType.DOMAIN -> h == value
+            GatewayRuleType.DOMAIN_SUFFIX ->
+                h == value || h.endsWith(".$value")
+            GatewayRuleType.DOMAIN_KEYWORD -> h.contains(value)
+            GatewayRuleType.IP_CIDR -> GatewayRules.ipInCidr(h, value)
+        }
+    }
+}
+
+/** 规则集开关 + 自定义规则（自定义按列表顺序首命中）。 */
+data class GatewayRuleSettings(
+    val cnDirect: Boolean = true,
+    val foreignNode: Boolean = true,
+    val adBlock: Boolean = false,
+    val customRules: List<GatewayCustomRule> = emptyList(),
+) {
+    fun summary(): String =
+        "国内直连=${if (cnDirect) "开" else "关"} " +
+            "国外节点=${if (foreignNode) "开" else "关"} " +
+            "广告拦截=${if (adBlock) "开" else "关"} " +
+            "自定义=${customRules.size}条"
+
+    /** 纯文本编码落盘：首行开关，其后每行一条 canonical 规则。 */
+    fun encode(): String = buildString {
+        append("cnDirect=").append(if (cnDirect) "1" else "0")
+        append(" foreignNode=").append(if (foreignNode) "1" else "0")
+        append(" adBlock=").append(if (adBlock) "1" else "0")
+        customRules.forEach { append('\n').append(it.canonical()) }
+    }
+
+    companion object {
+        /** 解码失败行跳过不崩（存储损坏时退回默认开关 + 可用规则）。 */
+        fun decode(text: String?): GatewayRuleSettings {
+            if (text.isNullOrBlank()) return GatewayRuleSettings()
+            val lines = text.lines()
+            var cn = true
+            var foreign = true
+            var ad = false
+            var ruleLines = lines
+            val head = lines.firstOrNull().orEmpty()
+            if (head.startsWith("cnDirect=")) {
+                val kv = head.split(' ').mapNotNull {
+                    val p = it.split('=', limit = 2)
+                    if (p.size == 2) p[0] to p[1] else null
+                }.toMap()
+                cn = kv["cnDirect"] != "0"
+                foreign = kv["foreignNode"] != "0"
+                ad = kv["adBlock"] == "1"
+                ruleLines = lines.drop(1)
+            }
+            val parsed = GatewayRules.parseImport(ruleLines.joinToString("\n"))
+            return GatewayRuleSettings(cn, foreign, ad, parsed.rules)
+        }
+    }
+}
+
+/** 一次路由判定：动作 + 命中的规则说明（诊断显示）。 */
+data class GatewayRuleHit(
+    val action: GatewayRuleAction,
+    /** 如 custom:DOMAIN-SUFFIX,example.com,DIRECT / builtin:cn-direct:baidu.com / final:NODE */
+    val rule: String,
+)
+
+object GatewayRules {
+
+    fun normalizeHost(host: String): String =
+        host.trim().lowercase()
+            .removePrefix("[").removeSuffix("]")
+            .removeSuffix(".")
+
+    // ---- 内置后缀表（自维护精选，离线数 KB；后缀匹配精确或点界） ----
+
+    /** 豆包/字节系直连（模块 B item5 补全）。 */
+    val byteDanceDirectSuffixes = listOf(
+        "doubao.com", "doubao.cn",
+        "byteimg.com", "zijieapi.com", "bytedance.com",
+        "bytedance.net", "bytecdn.cn", "pstatp.com",
+        "snssdk.com", "volces.com", "volcengine.com",
+        "toutiao.com", "douyin.com", "iesdouyin.com",
+    )
+
+    /** 国内直连精选（另含 .cn 后缀规则）。 */
+    val cnDirectSuffixes = listOf(
+        "baidu.com", "bdstatic.com", "qq.com", "tencent.com",
+        "weixin.qq.com", "taobao.com", "tmall.com", "alipay.com",
+        "aliyun.com", "alicdn.com", "jd.com", "163.com",
+        "126.com", "bilibili.com", "bilivideo.com", "zhihu.com",
+        "weibo.com", "sina.com", "sohu.com", "csdn.net",
+        "gitee.com", "kuaishou.com", "xiaohongshu.com",
+        "meituan.com", "dianping.com", "didichuxing.com",
+        "12306.cn", "gov.cn", "edu.cn", "mi.com", "huawei.com",
+        "oppo.com", "vivo.com", "netease.com", "youdao.com",
+        "amap.com", "map.baidu.com", "sogou.com", "360.cn",
+        "pinduoduo.com", "yangkeduo.com", "ctrip.com",
+        "qunar.com", "lagou.com", "zhipin.com",
+    )
+
+    /** 国外走节点精选（四腿常用 + 主流）。 */
+    val foreignNodeSuffixes = listOf(
+        "google.com", "googleapis.com", "gstatic.com",
+        "youtube.com", "ytimg.com", "github.com",
+        "githubusercontent.com", "openai.com", "chatgpt.com",
+        "anthropic.com", "claude.ai", "x.com", "twitter.com",
+        "facebook.com", "instagram.com", "telegram.org",
+        "wikipedia.org", "wikimedia.org", "cloudflare.com",
+        "microsoft.com", "live.com", "apple.com", "icloud.com",
+        "amazon.com", "netflix.com", "spotify.com",
+        "reddit.com", "discord.com", "twitch.tv",
+        "stackoverflow.com", "docker.com", "npmjs.com",
+        "pypi.org", "huggingface.co", "gemini.google.com",
+        "generativelanguage.googleapis.com",
+    )
+
+    /** 广告/追踪拦截精选（开关默认关，用户显式开）。 */
+    val adBlockSuffixes = listOf(
+        "doubleclick.net", "googlesyndication.com",
+        "googleadservices.com", "google-analytics.com",
+        "googletagmanager.com", "adservice.google.com",
+        "ads.yahoo.com", "advertising.com", "adnxs.com",
+        "criteo.com", "taboola.com", "outbrain.com",
+        "scorecardresearch.com", "quantserve.com",
+        "amazon-adsystem.com", "adsrvr.org", "moatads.com",
+    )
+
+    private fun suffixHit(host: String, suffixes: List<String>): String? =
+        suffixes.firstOrNull { host == it || host.endsWith(".$it") }
+
+    /**
+     * 路由判定顺序（自定义最高）：
+     * 1 自定义（列表序首命中） 2 字节系直连 3 广告拦截（开时）
+     * 4 国内直连（开时；关时国内域名走 NODE）
+     * 5 国外节点（开时 NODE；关时已知国外域名按用户显式选择直连，
+     *   未知域名仍 final NODE fail-closed，不直连兜底）
+     * 6 final NODE。
+     * 私网/回环 bypass 由调用方（GatewayB2RoutePolicy）在本判定
+     * 之前处理，自定义规则不劫持本机/私网目的地。
+     */
+    fun decide(host: String, settings: GatewayRuleSettings): GatewayRuleHit {
+        val h = normalizeHost(host)
+        if (h.isEmpty()) return GatewayRuleHit(GatewayRuleAction.NODE, "final:NODE(empty-host)")
+        settings.customRules.firstOrNull { it.matches(h) }?.let {
+            return GatewayRuleHit(it.action, "custom:${it.canonical()}")
+        }
+        suffixHit(h, byteDanceDirectSuffixes)?.let {
+            return GatewayRuleHit(GatewayRuleAction.DIRECT, "builtin:bytedance-direct:$it")
+        }
+        if (settings.adBlock) {
+            suffixHit(h, adBlockSuffixes)?.let {
+                return GatewayRuleHit(GatewayRuleAction.REJECT, "builtin:ad-block:$it")
+            }
+        }
+        val cnHit = suffixHit(h, cnDirectSuffixes)
+            ?: if (h.endsWith(".cn")) ".cn" else null
+        if (cnHit != null) {
+            return if (settings.cnDirect) {
+                GatewayRuleHit(GatewayRuleAction.DIRECT, "builtin:cn-direct:$cnHit")
+            } else {
+                GatewayRuleHit(GatewayRuleAction.NODE, "builtin:cn-direct-off:$cnHit")
+            }
+        }
+        suffixHit(h, foreignNodeSuffixes)?.let {
+            return if (settings.foreignNode) {
+                GatewayRuleHit(GatewayRuleAction.NODE, "builtin:foreign-node:$it")
+            } else {
+                GatewayRuleHit(GatewayRuleAction.DIRECT, "builtin:foreign-node-off:$it")
+            }
+        }
+        return GatewayRuleHit(GatewayRuleAction.NODE, "final:NODE")
+    }
+
+    // ---- 粘贴导入解析（Clash / sing-box 常见写法，逐条报错） ----
+
+    data class ImportResult(
+        val rules: List<GatewayCustomRule>,
+        /** 逐条错误："第N行: 原因（原文截断）"。 */
+        val errors: List<String>,
+    )
+
+    /**
+     * 支持写法（每行一条，# 注释与空行跳过）：
+     * - Clash: DOMAIN,example.com,DIRECT / DOMAIN-SUFFIX,example.com,PROXY
+     *   DOMAIN-KEYWORD,ads,REJECT / IP-CIDR,1.2.3.0/24,DIRECT[,no-resolve]
+     *   动作别名 PROXY->NODE、DROP->REJECT；策略组名不认识逐条报错。
+     * - sing-box JSON 片段行：{"domain_suffix":["example.com"],"outbound":"direct"}
+     *   domain/domain_suffix/domain_keyword/ip_cidr 数组 + outbound
+     *   direct/proxy(node)/block(reject)；一行可展开多条。
+     * - 裸域名行 example.com,DIRECT 或 example.com（默认 DOMAIN-SUFFIX,DIRECT？
+     *   不猜：裸域名无动作逐条报错，要求写明动作）。
+     * MATCH/FINAL/GEOIP/GEOSITE/RULE-SET 等不支持类型逐条报错不静默吞。
+     */
+    fun parseImport(text: String): ImportResult {
+        val rules = mutableListOf<GatewayCustomRule>()
+        val errors = mutableListOf<String>()
+        text.lines().forEachIndexed { idx, raw ->
+            val lineNo = idx + 1
+            val line = raw.trim().removePrefix("- ").trim()
+            if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) {
+                return@forEachIndexed
+            }
+            fun err(reason: String) {
+                errors += "第${lineNo}行: $reason（${line.take(60)}）"
+            }
+            if (line.startsWith("{")) {
+                parseSingBoxLine(line, rules) { err(it) }
+                return@forEachIndexed
+            }
+            val parts = line.split(',').map { it.trim() }
+            if (parts.size < 2) {
+                err("格式应为 类型,值,动作")
+                return@forEachIndexed
+            }
+            val typeName = parts[0].uppercase().replace('_', '-')
+            val type = when (typeName) {
+                "DOMAIN" -> GatewayRuleType.DOMAIN
+                "DOMAIN-SUFFIX" -> GatewayRuleType.DOMAIN_SUFFIX
+                "DOMAIN-KEYWORD" -> GatewayRuleType.DOMAIN_KEYWORD
+                "IP-CIDR", "IP-CIDR6" -> GatewayRuleType.IP_CIDR
+                else -> {
+                    err("不支持的规则类型 ${parts[0]}（仅 DOMAIN/DOMAIN-SUFFIX/DOMAIN-KEYWORD/IP-CIDR）")
+                    return@forEachIndexed
+                }
+            }
+            if (parts.size < 3) {
+                err("缺动作（DIRECT/NODE/REJECT）")
+                return@forEachIndexed
+            }
+            val action = parseAction(parts[2])
+            if (action == null) {
+                err("不认识的动作/策略组 ${parts[2]}（用 DIRECT/NODE/REJECT，PROXY=NODE）")
+                return@forEachIndexed
+            }
+            // Clash 尾随选项 no-resolve 等忽略；其余多余段报错防误读。
+            val extra = parts.drop(3).filter { it.isNotEmpty() }
+            if (extra.any { it.lowercase() !in setOf("no-resolve") }) {
+                err("多余字段 ${extra.joinToString(",")}")
+                return@forEachIndexed
+            }
+            val rule = makeRule(type, parts[1], action)
+            if (rule == null) {
+                err("值无效 ${parts[1]}")
+            } else {
+                rules += rule
+            }
+        }
+        return ImportResult(rules, errors)
+    }
+
+    private fun parseAction(raw: String): GatewayRuleAction? =
+        when (raw.trim().uppercase()) {
+            "DIRECT" -> GatewayRuleAction.DIRECT
+            "NODE", "PROXY" -> GatewayRuleAction.NODE
+            "REJECT", "DROP", "BLOCK" -> GatewayRuleAction.REJECT
+            else -> null
+        }
+
+    private fun makeRule(
+        type: GatewayRuleType,
+        rawValue: String,
+        action: GatewayRuleAction,
+    ): GatewayCustomRule? {
+        val v = rawValue.trim()
+        return when (type) {
+            GatewayRuleType.DOMAIN, GatewayRuleType.DOMAIN_SUFFIX -> {
+                val d = normalizeHost(v).removePrefix(".")
+                if (isValidDomain(d)) GatewayCustomRule(type, d, action) else null
+            }
+            GatewayRuleType.DOMAIN_KEYWORD -> {
+                val k = v.lowercase()
+                if (k.isNotEmpty() && k.none { it.isWhitespace() || it == ',' }) {
+                    GatewayCustomRule(type, k, action)
+                } else {
+                    null
+                }
+            }
+            GatewayRuleType.IP_CIDR -> {
+                val cidr = normalizeCidr(v)
+                if (cidr != null) GatewayCustomRule(type, cidr, action) else null
+            }
+        }
+    }
+
+    fun isValidDomain(d: String): Boolean {
+        if (d.isEmpty() || d.length > 253) return false
+        if (d.contains("..") || d.startsWith("-") || d.endsWith("-")) return false
+        if (!d.all { it in 'a'..'z' || it in '0'..'9' || it == '-' || it == '.' }) {
+            return false
+        }
+        val labels = d.split('.')
+        return labels.size >= 2 && labels.all { it.isNotEmpty() && it.length <= 63 }
+    }
+
+    /** 校验并归一化 IPv4 CIDR（主机位清零）；IPv6 CIDR 暂不支持返回 null。 */
+    fun normalizeCidr(raw: String): String? {
+        val parts = raw.trim().split('/')
+        if (parts.size != 2) return null
+        val ip = parseIpv4(parts[0]) ?: return null
+        val prefix = parts[1].toIntOrNull() ?: return null
+        if (prefix !in 0..32) return null
+        val masked = maskIpv4(ip, prefix)
+        return "${masked.joinToString(".") { (it.toInt() and 0xff).toString() }}/$prefix"
+    }
+
+    fun ipInCidr(host: String, cidr: String): Boolean {
+        val ip = parseIpv4(normalizeHost(host)) ?: return false
+        val parts = cidr.split('/')
+        if (parts.size != 2) return false
+        val net = parseIpv4(parts[0]) ?: return false
+        val prefix = parts[1].toIntOrNull() ?: return false
+        if (prefix !in 0..32) return false
+        return maskIpv4(ip, prefix).contentEquals(maskIpv4(net, prefix))
+    }
+
+    private fun maskIpv4(ip: ByteArray, prefix: Int): ByteArray {
+        val out = ByteArray(4)
+        for (i in 0..3) {
+            val bits = (prefix - i * 8).coerceIn(0, 8)
+            val mask = if (bits == 0) 0 else (0xff shl (8 - bits)) and 0xff
+            out[i] = ((ip[i].toInt() and 0xff) and mask).toByte()
+        }
+        return out
+    }
+
+    fun parseIpv4(h: String): ByteArray? {
+        val parts = h.split('.')
+        if (parts.size != 4) return null
+        val out = ByteArray(4)
+        for ((i, p) in parts.withIndex()) {
+            val v = p.toIntOrNull() ?: return null
+            if (v !in 0..255 || (p.length > 1 && p.startsWith("0"))) return null
+            out[i] = v.toByte()
+        }
+        return out
+    }
+
+    /**
+     * sing-box 规则 JSON 行（不用 JSONObject，纯逻辑可单测）：
+     * {"domain_suffix":["a.com","b.com"],"outbound":"direct"}
+     * 键 domain/domain_suffix/domain_keyword/ip_cidr，值字符串或数组；
+     * outbound direct/proxy/node/block/reject。未知键/缺 outbound 报错。
+     */
+    private fun parseSingBoxLine(
+        line: String,
+        rules: MutableList<GatewayCustomRule>,
+        err: (String) -> Unit,
+    ) {
+        val outbound = Regex(""""outbound"\s*:\s*"([^"]+)"""")
+            .find(line)?.groupValues?.get(1)
+        if (outbound == null) {
+            err("sing-box 规则缺 outbound")
+            return
+        }
+        val action = parseAction(outbound)
+        if (action == null) {
+            err("sing-box outbound 不认识 $outbound（direct/proxy/block）")
+            return
+        }
+        val keyTypes = mapOf(
+            "domain" to GatewayRuleType.DOMAIN,
+            "domain_suffix" to GatewayRuleType.DOMAIN_SUFFIX,
+            "domain_keyword" to GatewayRuleType.DOMAIN_KEYWORD,
+            "ip_cidr" to GatewayRuleType.IP_CIDR,
+        )
+        var found = false
+        for ((key, type) in keyTypes) {
+            val arr = Regex(""""$key"\s*:\s*\[([^\]]*)]""").find(line)
+            val single = Regex(""""$key"\s*:\s*"([^"]+)"""").find(line)
+            val values = when {
+                arr != null -> Regex(""""([^"]+)"""")
+                    .findAll(arr.groupValues[1]).map { it.groupValues[1] }.toList()
+                single != null -> listOf(single.groupValues[1])
+                else -> emptyList()
+            }
+            for (v in values) {
+                found = true
+                val rule = makeRule(type, v, action)
+                if (rule == null) err("sing-box $key 值无效 $v") else rules += rule
+            }
+        }
+        if (!found) {
+            err("sing-box 规则无 domain/domain_suffix/domain_keyword/ip_cidr")
+        }
+    }
+}
