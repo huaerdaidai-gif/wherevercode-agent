@@ -174,3 +174,4 @@ class SupervisorSummaryFilterTest {
     }
 }
 // iOS CI 排队取消后同SHA双端重跑
+// SPM排队取消后双端重跑
