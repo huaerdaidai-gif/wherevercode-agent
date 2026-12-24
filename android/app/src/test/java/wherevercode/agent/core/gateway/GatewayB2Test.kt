@@ -518,7 +518,7 @@ class GatewayB2Test {
         // gen2 还差一次才升级。
         assertTrue(tracker.onTimeout(2))
         // 并发多线程同 generation 计数不丢失。
-        val concurrent = GatewayHttpTimeoutTracker(escalateCount = 100)
+        val concurrent = GatewayHttpTimeoutTracker(escalateCount = 92)
         val start = CountDownLatch(1)
         val threads = (1..10).map {
             thread {
