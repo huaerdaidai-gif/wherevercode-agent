@@ -499,22 +499,158 @@ class GatewaySubscriptionTest {
 
     @Test
     fun tlsProbePlanHostnameVerification() {
+        // server 为 IP、SNI 为证书域名：peerHost 采用 SNI。
         val verify = GatewayTlsProbeParameters.plan(
-            "jp.example.com", tlsVerify = true,
+            "203.0.113.7", "jp.example.com", tlsVerify = true,
         )
         assertEquals("jp.example.com", verify.sniHostName)
+        assertEquals("jp.example.com", verify.peerHost)
         assertEquals("HTTPS", verify.endpointIdentificationAlgorithm)
         // 显式 skip-cert-verify：明确例外，不设主机名验证。
         val skip = GatewayTlsProbeParameters.plan(
-            "jp.example.com", tlsVerify = false,
+            "203.0.113.7", "jp.example.com", tlsVerify = false,
         )
         assertEquals("jp.example.com", skip.sniHostName)
+        assertEquals("jp.example.com", skip.peerHost)
         assertNull(skip.endpointIdentificationAlgorithm)
-        // IP 字面量不写 SNI，但主机名验证仍按 tlsVerify。
-        val ip = GatewayTlsProbeParameters.plan(
-            "203.0.113.7", tlsVerify = true,
+        // SNI 为 IP/空/非法：不写 SNI，peerHost 回退 server。
+        for (badSni in listOf("203.0.113.7", "", "bad host!")) {
+            val ip = GatewayTlsProbeParameters.plan(
+                "jp.example.com", badSni, tlsVerify = true,
+            )
+            assertNull(ip.sniHostName)
+            assertEquals("jp.example.com", ip.peerHost)
+            assertEquals("HTTPS", ip.endpointIdentificationAlgorithm)
+        }
+    }
+
+    /**
+     * 本地假证书 TLS 握手：server=127.0.0.1、SNI=jp.example.com
+     * （证书 SAN），tlsVerify=true 应成功（peerHost=SNI）；SNI
+     * 不匹配应失败；skip-cert-verify 明确例外应成功。假证书
+     * PKCS12（口令 fake-test-pass）仅单测用，非真实凭据。
+     */
+    @Test
+    fun tlsProbeHandshakePeerHostUsesSni() {
+        val keyStore = java.security.KeyStore.getInstance("PKCS12")
+        keyStore.load(
+            ByteArrayInputStream(
+                Base64.getDecoder().decode(FAKE_TLS_P12_B64),
+            ),
+            "fake-test-pass".toCharArray(),
         )
-        assertNull(ip.sniHostName)
-        assertEquals("HTTPS", ip.endpointIdentificationAlgorithm)
+        val kmf = javax.net.ssl.KeyManagerFactory.getInstance(
+            javax.net.ssl.KeyManagerFactory.getDefaultAlgorithm(),
+        ).apply { init(keyStore, "fake-test-pass".toCharArray()) }
+        val tmf = javax.net.ssl.TrustManagerFactory.getInstance(
+            javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm(),
+        ).apply { init(keyStore) }
+        val serverCtx = javax.net.ssl.SSLContext.getInstance("TLS")
+            .apply { init(kmf.keyManagers, null, null) }
+        val clientCtx = javax.net.ssl.SSLContext.getInstance("TLS")
+            .apply { init(null, tmf.trustManagers, null) }
+        val prober = GatewayTcpTlsLatencyProber(
+            socketFactory = { clientCtx.socketFactory },
+        )
+
+        fun probeOnce(sni: String, tlsVerify: Boolean): GatewayNodeLatency {
+            val listener = java.net.ServerSocket(
+                0, 1, java.net.InetAddress.getByName("127.0.0.1"),
+            )
+            val serverThread = Thread {
+                runCatching {
+                    listener.accept().use { raw ->
+                        val ssl = serverCtx.socketFactory.createSocket(
+                            raw, raw.inetAddress.hostAddress,
+                            raw.port, true,
+                        ) as javax.net.ssl.SSLSocket
+                        ssl.use { it.startHandshake() }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            try {
+                val entry = GatewayNodeEntry.of(
+                    "fake",
+                    GatewayNodeConfig(
+                        server = "127.0.0.1",
+                        port = listener.localPort,
+                        sni = sni,
+                        type = GatewayNodeType.ANYTLS,
+                        password = "fake-pass",
+                        tlsVerify = tlsVerify,
+                    ),
+                )
+                return prober.probe(entry, 5_000)
+            } finally {
+                runCatching { listener.close() }
+                serverThread.join(2_000)
+            }
+        }
+
+        // server 与 SNI 不同 + 校验开：按 SNI 校验证书成功。
+        assertNotNull(probeOnce("jp.example.com", true).latencyMs)
+        // 主机名不匹配 + 校验开：判不可达。
+        assertNull(probeOnce("other.example.com", true).latencyMs)
+        // skip-cert-verify 明确例外：不匹配也放行握手。
+        assertNotNull(probeOnce("other.example.com", false).latencyMs)
+    }
+
+    private companion object {
+        const val FAKE_TLS_P12_B64 =
+            "MIIKOAIBAzCCCe4GCSqGSIb3DQEHAaCCCd8EggnbMIIJ1zCCBDIGCSqGSIb3DQEH" +
+            "BqCCBCMwggQfAgEAMIIEGAYJKoZIhvcNAQcBMFcGCSqGSIb3DQEFDTBKMCkGCSqG" +
+            "SIb3DQEFDDAcBAhrLoa+dkG/jwICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQME" +
+            "ASoEENGk5rVEqLdzqoOC0e4EtQ2AggOweppTLAWWwaBwGXDQnowcWvrUV8Uzgr/m" +
+            "pxgHOYe9rg4TcXhNg4kEbKYaISok55Rh3+hhCpboICpjrNqdr8KIP8cgWcMJGAmT" +
+            "r3SoKRMuiaJ20KuaYn4c7e3hebMOR3WG/zTTdhSOgOP2ugK2T7zpKPyX/r26Z23U" +
+            "jIyDEaj0fPnTOZgFReCLVVyKmJVb+hCU4Il/KVUqgyQOHs2/bHHT/C1hxh6F0SVP" +
+            "9bGccrF7Tu0PIVdXmKVF+P5d97PIClhG66oVzwPzHNnF+YPODehO34qbE7u0MnmX" +
+            "g6IC56XhFnLnuwm7P2RiLVA8tvKQei8m7YABSZjHYFpzMgxsN/2ZKw2sW0lXBe6Z" +
+            "8xhc3eV2rMuSEn0v3lK/xGUHXcZ9ksd2Th8wIx7+D3Ea8YzubcguJhASehNd76FG" +
+            "TnuiXtpmptF2A/tl1CejVwwLk/6CLo9/wz0ldje6soI3Gt/pt/65vTehwj+35RsB" +
+            "ZyvWU4h+CeImiG8mpGgBl5ge3ymJF6tUUToLsx8lD4nlrlghjvJYbhrPVRTyu9L6" +
+            "Se4Ds+8V8ZhzAnSkqZY9rmOmqUbCr/geweERoKb2ZynfsN3xM0IYqSvF3V4OsNQk" +
+            "svuHHm7yy0MYXHkXHlGDblXgdeeam31caPhu1uIfGr3l4B9bp7QN8N3hgdiykM7C" +
+            "fAwcsHDq3oSPRb3VpVGpjDu0kY92L+vI3oNQQ9yU2LxLDQA27T2cTnr8a0/aQU+F" +
+            "DJ2LZbGSldzTO7EFOxfz2CLNKzdo3M5zZ8uF907Ls1SsY7kE2GhaBLFkZ93lpCmO" +
+            "er6R6IyyyMASKxIkPuaBfCqpU6NMajJxYxMYetie3QYF92rRObUEa4AQNRhz9OF6" +
+            "3oCVmAlHLMrO8eQ4hSQb7P2sSUU/gaqYlfntTSdBxgkddn8VHQjTtJmOmMMS2U31" +
+            "6oTpgJ91ljbJ3yOsaAnGIWpuYLPvoCDLzUaqLwmcRjS/9oUo4kXkLU+4FLhhV5TQ" +
+            "mqWoCHEQA1oZeyVsbOf00d2gNUXhwO/7sqmBGez2P1zyAdvyE+XnnU/B1WN+MvIt" +
+            "33cR3Q03hiODFaSNOxP24BuzOsye/iQmEfuRJrb9CU9eJCPwtPgI0/l92ma39JYU" +
+            "YedE8VDW6L+z3I3iRq0iYP4EabPrbw2SczEPtedgkw4RjOzK4eNXqslAWZJsk6uf" +
+            "zZCIEJ2TggloXKLHzMhdXGqADQeTtZtGabEacVLJlPgIoIEjXOSytZA9fzLk95CQ" +
+            "b5w8dQHXZa8wggWdBgkqhkiG9w0BBwGgggWOBIIFijCCBYYwggWCBgsqhkiG9w0B" +
+            "DAoBAqCCBTEwggUtMFcGCSqGSIb3DQEFDTBKMCkGCSqGSIb3DQEFDDAcBAhv+udt" +
+            "TKwp4QICCAAwDAYIKoZIhvcNAgkFADAdBglghkgBZQMEASoEEGxEIuXdA6J5m8g6" +
+            "/6rXNx4EggTQhz4O2jRF2zK8z+ImeY08y/vxZ9NAPw/mKLvnNPBwrUvfRfB3N8Dh" +
+            "N4bGkakBSpoBlwDfOzOkJOODrBNmvdvLymL12TlcV7g29qEwRaBcyyUJxcshMHVw" +
+            "PdbIQ86RnIoSVXsIOu1nz4DPxRZjwBdSw0dgqRz93p3wCvl4dllrSk/8bMfcY/Jo" +
+            "Z9e0tpk4tHXfJNKbcZybjmpGFgQLruKfuZ2z6VIBNrsaksKekIZx0iuCEWEXuqWe" +
+            "w4gLS4Hpmkg6SpOb704zx84Jpc8EB2G5ZHJtiF2rZAfAai2MQ+ZdO0sacXp0qBjO" +
+            "y000dmGqqiXk1r0i44XDoq+KzU8+0g5MggAbfPRlDk/pB4G96bEMm9H9YDJBkArY" +
+            "ShoWYvC6G56lXC6JRYEHPUHCC7xmsTU80WeR+Ow//2SU/BJMPcdSaPJ3XPu70kp/" +
+            "sdZuG0V1+QCwzEBaLUvJQLi+43kMldQLkcbYPLYqSu7miGeLD+9N/pbaPflBeg6E" +
+            "WLCkQHuH7af0GsNmiuBGtmyvn/pONJ+UQzWkZ0XSeVrQD9/w/AVkjPtoS/zYjhGF" +
+            "IIoXGh3fpRFMZV81hwhzP2gX3EIYxzjQlD2RslKDBKjOM5rsLQu1BKP/vE2SXuQl" +
+            "8h9nr4CCxVberO0mRaWCvrTlecIOcmyiRkiHEYQ85V0q+F7BQYEyapy2o3GZJ3S6" +
+            "ZBjEqw3rqFT/VV3GgP/dReMglqpya/Yo/rTel7KcGwKwz7Jcs9ygYtpYagm7Tv1t" +
+            "t9Ye3SdH2bdgi+o88g8g0pdhBJpGbHi1S8SYH+wQsIQmQQ8g1lhh3WIZ/mGfPGjy" +
+            "nJyshtZoH9fWQSPbPsJrXgjWKWVr2R5aalSAGmLNPQ/EFQ9odvMefa8oKIWGjA6j" +
+            "VVvi4ykGlaPWzpPnOIkhiSXRhWa+nlvdENWOpTs5/W6KKJZOB5OnghryHVcFB5d2" +
+            "sWnxU1n73zW+9k1kV07BgDwG4fplK/G1/0IefrDbCJY4VUlKA6B9k9qAyQq6rTFT" +
+            "NxBn2rCn+6HdU+MIft4hCUh18MNcpp6F1QXSu8YpxC9hfaE6Ij7IjoMZPDYC09iW" +
+            "AynQ2LqHHeGE8wlEd4yAxUzsNa2YHtSAbcuau7obWmQ6DgRyn3GRvbbp0/32IG87" +
+            "9PESQPlGriHQke+rcgse86LMArEoUlRg+uDtohalPfrh/GY9WS7OKkFtT2zroup0" +
+            "2nNRv+XmUELs+Lt3K2zOTdUrXUsS+/Vjz2YzWg+Sq0QwxexX23tbwYHi/nHz7UTK" +
+            "zEFJ+2xAXmKiMS3JGFY07qpvP/O4LO2KrG+v/BjL+UbR4LQ99DfAPYvM+64SjJ76" +
+            "2yiPgFevc0ydnmi+tb1uTBk0UsIokLK2zu4iRJze26hWuitkTJ+O4fxA4Ydp4o0u" +
+            "2IsQij8dCWx5iCx6ZVK308XCVk5fFtl2qV2tqkyDgWH8cjN8QkbkkmdpYmdb4Bwm" +
+            "vZWdQ/Q2h95TDWRtWkY2fVv9gURTKYEua56b1ZKKq1EV+5RD7kBH2n1CqvW5vaFk" +
+            "YKztbwDD6Eh+jc7TLFWvJheOE0KA+3WVYx50aJowU0Mw8+M57W4Kn81Pu0/IqCT+" +
+            "qV34WARUt8NTQnhWhiksSAun6dYkjDvmbf1orXdQ8K47f5YupdmbYs8xPjAXBgkq" +
+            "hkiG9w0BCRQxCh4IAGYAYQBrAGUwIwYJKoZIhvcNAQkVMRYEFDBsY6j5GG3IPQQY" +
+            "rktCJpUcawSDMEEwMTANBglghkgBZQMEAgEFAAQgTAYZWpjS28ua1HARnZUjGx+o" +
+            "4ML+i5+MZjgx/pDuMToECKCh6FJAlCgwAgIIAA=="
     }
 }
