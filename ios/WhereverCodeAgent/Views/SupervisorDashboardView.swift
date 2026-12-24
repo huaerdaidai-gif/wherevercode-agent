@@ -167,7 +167,19 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         self.lastSeq = SupervisorSnapshotCache.lastSeq
         self.lastToolSeq = SupervisorSnapshotCache.lastToolSeq
         self.liveFeed = SupervisorSnapshotCache.lastLiveFeed
-        self.isLoading = false
+        // 仅有缓存快照时非 loading 种子启动；无缓存保留首次加载态。
+        self.isLoading = SupervisorSnapshotCache.lastSnapshot == nil
+    }
+
+    /// 把当前有效快照与已推进的 seq/toolSeq/liveFeed 同步回进程缓存，
+    /// 离开再进入可按游标续接、不整页重载。失败路径不调用，快照不被错误态覆盖。
+    private func persistSnapshotCache() {
+        if let snapshot {
+            SupervisorSnapshotCache.lastSnapshot = snapshot
+        }
+        SupervisorSnapshotCache.lastSeq = lastSeq
+        SupervisorSnapshotCache.lastToolSeq = lastToolSeq
+        SupervisorSnapshotCache.lastLiveFeed = liveFeed
     }
 
     deinit {
@@ -230,7 +242,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             rateLimitRetryTask?.cancel()
             rateLimitRetryTask = nil
             snapshot = loaded
-            SupervisorSnapshotCache.lastSnapshot = loaded
+            persistSnapshotCache()
             sourceMode = loaded.sourceMode
             errorText = nil
         } catch is CancellationError {
@@ -405,6 +417,8 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 requestRefresh(showLoading: false, debounce: true, force: false)
             }
         }
+        // 事件流推进的 seq/toolSeq（含心跳）与 liveFeed 回写缓存，重建后按游标续接。
+        persistSnapshotCache()
     }
 
     private func mergeLiveFeed(_ incoming: [SupervisionLiveFeedItem]) {
@@ -430,6 +444,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         let all = orderedIDs.compactMap { byID[$0] }
         liveFeed = all.count > maxLiveFeedItems ? Array(all.suffix(maxLiveFeedItems)) : all
         seatLiveActivity = updatedSeatMap
+        persistSnapshotCache()
     }
 
     private func handleStreamClosed(_ reason: SupervisionStreamCloseReason) {
@@ -578,7 +593,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                     self.rateLimitRetryTask?.cancel()
                     self.rateLimitRetryTask = nil
                     self.snapshot = loaded
-                    SupervisorSnapshotCache.lastSnapshot = loaded
+                    self.persistSnapshotCache()
                     self.sourceMode = loaded.sourceMode
                     self.errorText = nil
                 } catch is CancellationError {
