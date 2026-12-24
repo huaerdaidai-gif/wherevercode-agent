@@ -724,6 +724,12 @@ class GatewayB2Proxy(
                 host, ruleSettingsProvider(),
             )
             lastHost = host; lastRoute = route; lastRule = rule
+            // 一包 C 诊断：ProxyController 覆盖的 CONNECT 按内嵌
+            // WebView 来源计数（网页腿与通用内嵌在 CONNECT 层不可分）。
+            GatewayTrafficDiag.counters.record(
+                GatewayTrafficSource.EMBEDDED_WEBVIEW,
+                GatewayCoverage.VIA_EMBEDDED_PROXY,
+            )
             if (route == GatewayRoute.REJECT) {
                 rejectCount.incrementAndGet()
                 reject(client, "403 Forbidden", "规则拒绝 $host（$rule）")
@@ -1372,6 +1378,13 @@ object GatewayB2Runtime {
         log("规则设置已更新：${settings.summary()}")
     }
 
+    /** 一包 C TUN 用：本地代理/内核 SOCKS 端口与事件日志入口。 */
+    fun proxyPort(): Int? = proxy?.port
+
+    fun coreSocksPort(): Int? = core.readyPort
+
+    fun logTunEvent(text: String) = log(text)
+
     fun loadDecision(): GatewayB2LoadGate.Decision =
         GatewayB2LoadGate.decision(isEnabled(), proxy?.port, proxyApplied)
 
@@ -1472,11 +1485,14 @@ object GatewayB2Runtime {
         appContext = context.applicationContext
         GatewayB2Store.setEnabled(context, enabled)
         if (!enabled) {
+            // 一包 C：全关先停 TUN（回 OFF），不留无上游 TUN 黑洞。
+            GatewayTunRuntime.stop(context, returnToEmbedded = false)
             stopLocked()
             rebuildAllWebViews()
             onResult(null)
             return
         }
+        GatewayTunRuntime.syncEmbedded(true)
         val error = startLocked()
         if (error != null) {
             // 启动失败保持开关开但 fail-closed，不降级直连。

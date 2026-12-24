@@ -8,8 +8,10 @@
 
 package wherevercode.agent.ui
 
+import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -38,23 +40,71 @@ import wherevercode.agent.core.gateway.GatewayB2Runtime
 import wherevercode.agent.core.gateway.GatewayLocalProxy
 import wherevercode.agent.core.gateway.GatewayB2Store
 import wherevercode.agent.core.gateway.GatewayNodeConfig
+import wherevercode.agent.core.gateway.GatewayMode
 import wherevercode.agent.core.gateway.GatewayNodeType
 import wherevercode.agent.core.gateway.GatewayRuleSettings
 import wherevercode.agent.core.gateway.GatewayRules
+import wherevercode.agent.core.gateway.GatewayTunPolicy
+import wherevercode.agent.core.gateway.GatewayTunRuntime
+import wherevercode.agent.core.gateway.GatewayTunState
 
 class GatewayB2Activity : ComponentActivity() {
+    // 一包 C：VPN 授权 ActivityResult（无 activity-compose 依赖，
+    // launcher 注册在 Activity，状态经 mutableState 传入 Compose）。
+    private val tunUiState = mutableStateOf("")
+    private val vpnPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult(),
+    ) { result ->
+        val granted = result.resultCode == Activity.RESULT_OK
+        GatewayTunRuntime.onPermissionResult(this, granted)
+        tunUiState.value = if (granted) {
+            "VPN 授权已通过：TUN 启动中（覆盖边界见下）"
+        } else {
+            "VPN 授权被拒绝：TUN 未开启，保持形态一（内嵌 WebView 仍走网关，" +
+                "打开链接/下载/其他 App 不被覆盖）"
+        }
+    }
+
+    /** TUN 开关打开：先决策（就绪/授权），需授权时拉系统授权页。 */
+    fun requestTunStart() {
+        val prepareIntent = GatewayTunRuntime.requestStart(this)
+        if (prepareIntent != null) {
+            tunUiState.value = "等待系统 VPN 授权…授权前保持形态一"
+            vpnPermissionLauncher.launch(prepareIntent)
+        } else {
+            tunUiState.value = GatewayTunRuntime.lastError
+                ?: "TUN 启动中：${GatewayTunRuntime.state}"
+        }
+    }
+
+    fun requestTunStop() {
+        GatewayTunRuntime.stop(this, returnToEmbedded = true)
+        tunUiState.value = "TUN 已关：回形态一（内嵌 WebView 经本地代理走网关）"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val composeView = ComposeView(this)
         composeView.setContent {
-            MaterialTheme { GatewayB2Screen() }
+            MaterialTheme {
+                GatewayB2Screen(
+                    tunStatus = tunUiState.value,
+                    onTunStart = { requestTunStart() },
+                    onTunStop = { requestTunStop() },
+                )
+            }
         }
         setContentView(composeView)
     }
 }
 
 @Composable
-fun GatewayB2Screen(modifier: Modifier = Modifier) {
+fun GatewayB2Screen(
+    modifier: Modifier = Modifier,
+    tunStatus: String = "",
+    onTunStart: () -> Unit = {},
+    onTunStop: () -> Unit = {},
+) {
     val context = LocalContext.current
     var enabled by remember { mutableStateOf(GatewayB2Store.isEnabled(context)) }
     var status by remember { mutableStateOf("") }
@@ -142,6 +192,39 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
                 },
             )
         }
+        // 一包 C TUN 全局：与形态一互斥的用户模式。网关关时不可开
+        // TUN（须先形态一就绪）；关 TUN 回形态一；关网关全关（含 TUN）。
+        var tunOn by remember(enabled, tunStatus) {
+            mutableStateOf(GatewayTunRuntime.mode == GatewayMode.TUN_GLOBAL)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("TUN 全局模式（其他 App/外部浏览器/下载）",
+                modifier = Modifier.weight(1f))
+            Switch(
+                checked = tunOn,
+                enabled = enabled,
+                onCheckedChange = { on ->
+                    if (on) {
+                        onTunStart()
+                        tunOn = GatewayTunRuntime.mode == GatewayMode.TUN_GLOBAL ||
+                            GatewayTunRuntime.state ==
+                            GatewayTunState.AWAITING_PERMISSION
+                    } else {
+                        onTunStop()
+                        tunOn = false
+                    }
+                    refreshDiag()
+                },
+            )
+        }
+        if (!enabled) {
+            Text("TUN 须先开启上方网关开关（形态一）并等节点/内核就绪；" +
+                "形态一下打开链接/下载/其他 App 不走网关（诊断按来源计数）。")
+        }
+        // 覆盖边界 + 单 VPN 冲突用户可见提示（不得宣称全局全覆盖）。
+        GatewayTunPolicy.coverageLines().forEach { Text(it) }
+        if (tunStatus.isNotEmpty()) Text(tunStatus)
+        GatewayTunRuntime.diagnosticsLines().forEach { Text(it) }
         Text(if (existing != null) "节点已配置（密钥不回显，重新保存需重填密钥字段）" else "节点未配置")
         OutlinedTextField(server, { server = it }, label = { Text("server") },
             modifier = Modifier.fillMaxWidth())
