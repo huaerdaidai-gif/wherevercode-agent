@@ -782,6 +782,42 @@ class GatewaySubscriptionTest {
                 .endpointIdentificationAlgorithm,
         )
 
+        // 非法 IPv6 SNI（::: / 2001:::1）不得误分类为 IP：
+        // 回退域名 server 为验证主机并发送 server SNI。
+        for (badV6 in listOf(":::", "2001:::1", "12345::1")) {
+            val fallbackDomain = node("origin.example.net", badV6)
+            assertEquals(
+                "origin.example.net",
+                prober.peerHostFor(fallbackDomain),
+            )
+            assertEquals(
+                "origin.example.net",
+                sniSent(fallbackDomain),
+            )
+        }
+
+        // 非法 IPv6 SNI 回退 IP server：peerHost 为该 IP 按
+        // IP SAN 校验、不发送 SNI，HTTPS 校验不降级。
+        val fallbackIp = node("203.0.113.10", ":::")
+        assertEquals("203.0.113.10", prober.peerHostFor(fallbackIp))
+        assertNull(sniSent(fallbackIp))
+        assertEquals(
+            "HTTPS",
+            prober.sslParametersFor(fallbackIp, SSLParameters())
+                .endpointIdentificationAlgorithm,
+        )
+
+        // 合法展开/内嵌 v4 IPv6 仍为 IP：peerHost 为该 IP、
+        // 不发送 SNI（保留压缩形态覆盖见上 v6Sni）。
+        for (validV6 in listOf(
+            "2001:0db8:0000:0000:0000:ff00:0042:8329",
+            "::ffff:192.0.2.1",
+        )) {
+            val validNode = node("origin.example.net", validV6)
+            assertEquals(validV6, prober.peerHostFor(validNode))
+            assertNull(sniSent(validNode))
+        }
+
         // AnyTLS tlsVerify=false：不设 endpoint identification，
         // 但 peerHost/SNI 口径不变，不冒充校验通过。
         val unverified = node(
