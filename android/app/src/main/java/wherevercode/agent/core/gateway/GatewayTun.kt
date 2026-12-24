@@ -6,16 +6,12 @@
 // SOCKS5 上游；本文件加形态二（TUN 全局）= VpnService 建 TUN 捕获
 // 其他 App / 外部浏览器 / DownloadManager 系统进程流量。
 //
-// 【缺口如实标注，不得假装全流量已通】仓库无 tun2socks / hev 类
-// IP 包级转发组件（github_search_code 查 tun2socks、hev-socks5-tunnel
-// 均 0 结果；shoes notices 提及的 GotaTun 是 WireGuard 构建的传递
-// 依赖，本阶段不用 WireGuard、无 TUN 入站配置）。因此 TUN 建立后
-// 读到的 IP 包一律 fail-closed 丢弃并计数，绝不直连泄漏、也绝不
-// 声称已转发。真实做实的部分：VpnService 授权（prepare）/建立/
-// 撤销（onRevoke）/与形态一互斥切换/关闭回形态一/豆包直连规则在
-// 决策层生效（would-be 路由计数）/诊断按来源区分。补齐 tun2socks
-// 后只需把 [GatewayTunService] 读包线程换成转发器并翻
-// [GatewayTunPolicy.FORWARDER_AVAILABLE]，状态机与分流决策不变。
+// round2：已集成纯 Kotlin 用户态转发器 [GatewayTunForwarder]
+// （tun2socks 等价，无 native 组件）：TCP 终止重组后 NODE 经
+// 内核 SOCKS5、DIRECT/BYPASS/豆包直连经 protect() 直连、
+// REJECT 回 RST；UDP 经 SOCKS5 UDP ASSOCIATE 或直连；
+// DNS fake-IP 使域名规则在 TUN 层命中。失败 fail-closed，
+// NODE 绝不改直连兜底。真机验证仍 NOT_RUN，不得声称真机已通。
 //
 // 防环：shoes 内核是子进程，其出站 socket 无法由本进程
 // VpnService.protect()（protect 只作用于本进程 socket），故 Builder
@@ -39,6 +35,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -89,10 +86,10 @@ enum class GatewayTunAction {
 
 object GatewayTunPolicy {
     /**
-     * IP 包级转发组件（tun2socks/hev）是否已集成。当前 false：
-     * TUN 流量 fail-closed 丢弃 + 计数，UI 必须明示警告。
+     * IP 包级转发是否已集成。round2 起 true：用户态转发器
+     * [GatewayTunForwarder] 做 TCP/UDP 转发（真机 NOT_RUN）。
      */
-    const val FORWARDER_AVAILABLE = false
+    const val FORWARDER_AVAILABLE = true
 
     data class SwitchDecision(
         val allowed: Boolean,
@@ -265,14 +262,37 @@ object GatewayTunPolicy {
      * 就直连。转发组件缺失时实际动作一律 DROP_FAIL_CLOSED，
      * would-be 路由由调用方计数。
      */
-    fun tunRoute(host: String): GatewayRoute = GatewayB2RoutePolicy.decide(host)
+    fun tunRoute(host: String): GatewayRoute {
+        val h = host.lowercase()
+        // IPv6 私网/链路本地/回环 bypass；公网 v6 一律 NODE。
+        if (h == "::1" || h.startsWith("fe8") || h.startsWith("fe9") ||
+            h.startsWith("fea") || h.startsWith("feb") ||
+            h.startsWith("fc") || h.startsWith("fd")
+        ) return GatewayRoute.BYPASS
+        return GatewayB2RoutePolicy.decide(host)
+    }
+
+    /** 覆盖边界用户可见清单（设置页/诊断共用，不得宣称全局全覆盖）。 */
+    fun coverageLines(): List<String> = listOf(
+        "覆盖：其他 App/外部浏览器/DownloadManager 经 TUN 转发分流" +
+            "（NODE 走节点、豆包/DIRECT 直连、REJECT 阻断）",
+        "覆盖：本 App 内嵌 WebView 经本地代理走同一分流（防环）",
+        "不覆盖：本 App 非 WebView 网络（HttpURLConnection/API 腿）" +
+            "因防环排除本 uid 不进 TUN，也不经本地代理，如实明示",
+        "形态一下不覆盖：打开链接/CustomTabs/下载/其他 App 直连" +
+            "（诊断计数）；开 TUN 后被捕获转发",
+        "DNS：fake-IP 应答使域名规则命中；DoH 绕过时公网 IP 一律 NODE",
+        "冲突警告：系统 VPN 同时只能一个，开 TUN 会顶掉 Tailscale；" +
+            "小米 12 作 7x24 Tailscale host 时请先确认再开",
+    )
 
     fun tunAction(route: GatewayRoute): GatewayTunAction {
         if (!FORWARDER_AVAILABLE) return GatewayTunAction.DROP_FAIL_CLOSED
         return when (route) {
-            GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
-                GatewayTunAction.DIRECT_PROTECTED
+            GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT,
+            GatewayRoute.DIRECT -> GatewayTunAction.DIRECT_PROTECTED
             GatewayRoute.NODE -> GatewayTunAction.VIA_CORE_SOCKS
+            GatewayRoute.REJECT -> GatewayTunAction.DROP_FAIL_CLOSED
         }
     }
 }
@@ -412,6 +432,7 @@ object GatewayTunRuntime {
     val wouldDoubaoDirectCount = AtomicLong(0)
     val wouldNodeCount = AtomicLong(0)
     val permissionDeniedCount = AtomicLong(0)
+    @Volatile var forwarder: GatewayTunForwarder? = null
 
     /** 与形态一同步：网关开关开=APP_EMBEDDED（TUN 运行中不覆盖）。 */
     @Synchronized
@@ -529,7 +550,7 @@ object GatewayTunRuntime {
         mode = GatewayMode.TUN_GLOBAL
         state = GatewayTunState.RUNNING
         lastError = if (GatewayTunPolicy.FORWARDER_AVAILABLE) null else {
-            "TUN 已建立但转发组件缺失：流量 fail-closed 丢弃（见文档缺口）"
+            "TUN 已建立但转发器缺失：流量 fail-closed 丢弃"
         }
         GatewayB2Runtime.logTunEvent("TUN 已建立（VpnService establish 成功，真机 NOT_RUN）")
     }
@@ -563,29 +584,34 @@ object GatewayTunRuntime {
             GatewayRoute.BYPASS -> wouldBypassCount.incrementAndGet()
             GatewayRoute.DOUBAO_DIRECT -> wouldDoubaoDirectCount.incrementAndGet()
             GatewayRoute.NODE -> wouldNodeCount.incrementAndGet()
+            GatewayRoute.DIRECT -> wouldBypassCount.incrementAndGet()
+            GatewayRoute.REJECT -> droppedCount.incrementAndGet()
         }
-        if (GatewayTunPolicy.tunAction(route) == GatewayTunAction.DROP_FAIL_CLOSED) {
-            droppedCount.incrementAndGet()
-            GatewayTrafficDiag.counters.record(
-                GatewayTrafficSource.TUN_GLOBAL,
-                GatewayCoverage.FAIL_CLOSED_DROPPED,
-            )
-        }
+        GatewayTrafficDiag.counters.record(
+            GatewayTrafficSource.TUN_GLOBAL,
+            if (route == GatewayRoute.REJECT) {
+                GatewayCoverage.FAIL_CLOSED_DROPPED
+            } else {
+                GatewayCoverage.VIA_TUN
+            },
+        )
     }
 
     fun diagnosticsLines(): List<String> = listOf(
         "模式：$mode（OFF/APP内嵌/TUN全局互斥）；TUN 状态：$state",
-        "转发组件 tun2socks：${if (GatewayTunPolicy.FORWARDER_AVAILABLE) {
-            "已集成"
+        "转发器：${if (GatewayTunPolicy.FORWARDER_AVAILABLE) {
+            "用户态已集成（TCP/UDP+fake-IP，真机 NOT_RUN）"
         } else {
-            "缺失（缺口）：TUN 流量 fail-closed 丢弃，不直连、不声称已转发"
+            "缺失：TUN 流量 fail-closed 丢弃，不直连"
         }}",
         "TUN 包：总=${packetCount.get()} 丢弃=${droppedCount.get()} " +
             "would-be bypass=${wouldBypassCount.get()} " +
             "豆包直连=${wouldDoubaoDirectCount.get()} 节点=${wouldNodeCount.get()}",
         "VPN 授权拒绝次数：${permissionDeniedCount.get()}",
         "TUN 最近错误：${lastError ?: "-"}",
-    ) + GatewayTrafficDiag.counters.lines()
+    ) + (forwarder?.diagnosticsLines() ?: emptyList()) +
+        GatewayTunPolicy.coverageLines() +
+        GatewayTrafficDiag.counters.lines()
 }
 
 /**
@@ -606,6 +632,7 @@ class GatewayTunService : VpnService() {
     private val running = AtomicBoolean(false)
     @Volatile private var tunFd: ParcelFileDescriptor? = null
     private var readerThread: Thread? = null
+    @Volatile private var forwarder: GatewayTunForwarder? = null
 
     /** 出站 socket 防环（转发器接入时每条出站连接必须调用）。 */
     fun protectSocket(socket: Socket): Boolean = protect(socket)
@@ -679,13 +706,26 @@ class GatewayTunService : VpnService() {
     }
 
     /**
-     * 读包循环。转发组件缺失：解析计数后丢弃，绝不写回、绝不
-     * 直连。补 tun2socks 后此处替换为转发器（出站 socket 先
-     * [protectSocket]，分流走 [GatewayTunPolicy.tunRoute]，
-     * NODE 经本地代理/内核 SOCKS5、豆包/bypass 直连）。
+     * 读包循环：包交用户态转发器终止/分流/出站，回包写 TUN。
+     * NODE 经内核 SOCKS5、直连先 protect 防环、REJECT RST；
+     * 拨号失败 fail-closed 不改直连。
      */
     private fun readLoop(fd: ParcelFileDescriptor) {
         val input = FileInputStream(fd.fileDescriptor)
+        val output = FileOutputStream(fd.fileDescriptor)
+        val fwd = GatewayTunForwarder(
+            writePacket = { packet -> output.write(packet); output.flush() },
+            dialTcp = GatewayTunDialers.tcp(
+                corePortProvider = { GatewayB2Runtime.coreSocksPort() },
+                protect = { socket -> protect(socket) },
+            ),
+            dialUdp = GatewayTunDialers.udp(
+                corePortProvider = { GatewayB2Runtime.coreSocksPort() },
+                protectDatagram = { socket -> protect(socket) },
+            ),
+        )
+        forwarder = fwd
+        GatewayTunRuntime.forwarder = fwd
         val buffer = ByteArray(32_767)
         try {
             while (running.get()) {
@@ -694,15 +734,22 @@ class GatewayTunService : VpnService() {
                 GatewayTunRuntime.onPacket(
                     GatewayTunPacket.parse(buffer, length),
                 )
-                // fail-closed 丢弃：不转发、不回包、不直连兜底。
+                fwd.handle(buffer, length)
             }
         } catch (_: Exception) {
             // fd 关闭（stop/revoke）即退出；状态由 stopTun/onRevoke 记。
+        } finally {
+            runCatching { fwd.close() }
+            if (GatewayTunRuntime.forwarder === fwd) {
+                GatewayTunRuntime.forwarder = null
+            }
         }
     }
 
     private fun stopTun() {
         running.set(false)
+        runCatching { forwarder?.close() }
+        forwarder = null
         runCatching { tunFd?.close() }
         tunFd = null
         readerThread = null
@@ -740,7 +787,7 @@ class GatewayTunService : VpnService() {
                 if (GatewayTunPolicy.FORWARDER_AVAILABLE) {
                     "其他 App 流量经网关分流"
                 } else {
-                    "转发组件缺失：TUN 流量 fail-closed 阻断中（不直连）"
+                    "转发器缺失：TUN 流量 fail-closed 阻断中（不直连）"
                 },
             )
             .setOngoing(true)

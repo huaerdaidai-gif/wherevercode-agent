@@ -1,10 +1,45 @@
 # 网关一包 C：安卓 TUN 全局模式 + 全浏览器面走网关
 
-任务 `0e2c806f`，子分支 `feat/gateway-sub-tun-20261224`，
+任务 `0e2c806f` round2 返修，子分支 `feat/gateway-sub-tun-20261224`，
 基线 main `5eae9ff2`（`5eae9ff2c93a0f10742b2392d262c66fa4da46be`）。
 不合 main、不部署、不发版。真机 NOT_RUN。
 
-## 结论先行（缺口如实标注）
+
+## round2 返修（CHANGES_REQUESTED 四阻断逐条）
+
+1. **真实转发**：新增 `GatewayTunForwarder.kt` 纯 Kotlin 用户态
+   转发器（tun2socks 等价，无 native 组件）：TCP 在本进程终止
+   重组（SYN/SYN-ACK/数据/ACK/FIN/RST、校验和、乱序 dup-ACK
+   促重传），NODE 经本地内核 SOCKS5 CONNECT（域名透传）、
+   DIRECT/BYPASS/豆包直连经 `protect()` 后直连、REJECT 回 RST；
+   UDP 经 SOCKS5 UDP ASSOCIATE 或直连 DatagramSocket；
+   任一拨号失败 RST/丢弃 fail-closed，NODE 绝不改直连兜底。
+   `FORWARDER_AVAILABLE=true`，TUN 不再是黑洞。单测
+   `GatewayTunForwarderTest` 以假 TUN sink + 回环上游 + 假
+   SOCKS5 服务器验证全流程（见验证节）。
+2. **覆盖边界**：`GatewayTunPolicy.coverageLines()` 用户可见
+   清单进设置页与诊断：其他 App/外部浏览器/DownloadManager
+   经 TUN 转发；内嵌 WebView 经本地代理；**本 App 非 WebView
+   网络不覆盖**（防环排除本 uid，如实明示，不宣称全局全覆盖）；
+   形态一下打开链接/CustomTabs/下载/其他 App 不覆盖计数。
+   DNS fake-IP（198.18.0.0/15）应答使豆包域名规则在 TUN 层
+   命中（fake IP 反查域名分流）；DoH 绕过时公网 IP 一律 NODE；
+   IPv6 私网/链路本地 bypass、公网 NODE。系统单 VPN 与
+   Tailscale 冲突警告进设置页（小米 12 host 先确认再开）。
+3. **整合分叉**：round1 子分支头 `a0a60e8f` 已是整合分支
+   `feat/gateway-subscription-20261224`（实查头 `f53e46f9`，
+   ahead 16）的祖先，分叉已由协调线整合消解；本轮返修推
+   子分支，协调线合入后以最终整合 SHA 重跑 Android
+   Compile & Unit Tests + Gate（本席只推子分支，不动整合分支）。
+4. **真机证据**：仍 **NOT_RUN**（本席无真机/节点）：小米真机
+   VPN 授权/建立/撤销、TUN 收包转发、DNS、节点出口、切网/
+   熄屏须真机验收后才可称全局已通；CI 绿只证明编译+单测。
+
+转发器边界：无 TCP 重传队列（本地链路丢包靠对端重传+dup-ACK）、
+无窗口缩放（64K）、IPv6 扩展头/分片丢弃、ICMP 丢弃计数、
+UDP 流上限 256、fake-IP 池 4096。
+
+## round1 结论（历史，转发缺口已由 round2 补齐）
 
 仓库**无 tun2socks / hev 类 IP 包级转发组件**：连接器
 `github_search_code`（ref=基线）查 `tun2socks` 0 结果、

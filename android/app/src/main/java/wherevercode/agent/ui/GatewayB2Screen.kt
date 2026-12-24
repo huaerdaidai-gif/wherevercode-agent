@@ -55,7 +55,7 @@ class GatewayB2Activity : ComponentActivity() {
         val granted = result.resultCode == Activity.RESULT_OK
         GatewayTunRuntime.onPermissionResult(this, granted)
         tunUiState.value = if (granted) {
-            "VPN 授权已通过：TUN 启动中（转发组件缺失警告见下）"
+            "VPN 授权已通过：TUN 启动中（覆盖边界见下）"
         } else {
             "VPN 授权被拒绝：TUN 未开启，保持形态一（内嵌 WebView 仍走网关，" +
                 "打开链接/下载/其他 App 不被覆盖）"
@@ -176,12 +176,8 @@ fun GatewayB2Screen(
             Text("TUN 须先开启上方网关开关（形态一）并等节点/内核就绪；" +
                 "形态一下打开链接/下载/其他 App 不走网关（诊断按来源计数）。")
         }
-        if (!GatewayTunPolicy.FORWARDER_AVAILABLE) {
-            Text("警告：转发组件 tun2socks 缺失（缺口）。开启 TUN 后其他 App/" +
-                "外部浏览器/下载流量将被 fail-closed 阻断计数，不会直连泄漏，" +
-                "但也不会通；本 App 内嵌 WebView 仍经本地代理走网关。" +
-                "补齐转发组件前请勿当作全流量已通。")
-        }
+        // 覆盖边界 + 单 VPN 冲突用户可见提示（不得宣称全局全覆盖）。
+        GatewayTunPolicy.coverageLines().forEach { Text(it) }
         if (tunStatus.isNotEmpty()) Text(tunStatus)
         GatewayTunRuntime.diagnosticsLines().forEach { Text(it) }
         Text(if (existing != null) "节点已配置（密钥不回显，重新保存需重填密钥字段）" else "节点未配置")
