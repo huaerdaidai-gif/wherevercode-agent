@@ -172,9 +172,14 @@ class GatewayTcpTlsLatencyProber(
                     // SNI + 主机名验证：tlsVerify=true 时设 HTTPS
                     // endpointIdentificationAlgorithm，证书主机名
                     // 不匹配判不可达；skip-cert-verify 明确例外。
-                    ssl.sslParameters = GatewayTlsProbeParameters.create(
+                    val probeParams = GatewayTlsProbeParameters.create(
                         node.sni, node.tlsVerify,
                     )
+                    ssl.sslParameters = ssl.sslParameters.apply {
+                        serverNames = probeParams.serverNames
+                        endpointIdentificationAlgorithm =
+                            probeParams.endpointIdentificationAlgorithm
+                    }
                     ssl.startHandshake()
                 }
             }
