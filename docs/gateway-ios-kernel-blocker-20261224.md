@@ -96,3 +96,12 @@ iOS 节点路由保持 fail-closed 明说，不出「假通」包；
 是核 shoes 上游有无 library 入口并在 CI 试编
 aarch64-apple-ios static lib（只验编译链接，不接 UI），
 这一步需要 Funk 批准动 CI 后再做，本交付未动。
+
+## E 单补记（2026-12-24）
+
+订阅自动更新已接线：已存链接到期打开网关页自动拉取，
+失败保留旧节点（`GatewayB2SubscriptionAutoUpdate` 判定 +
+单测负例）。同头 iOS CI run 51520638833 的 Xcode
+模拟器 job 两次 wedged rc=124（TEST BUILD SUCCEEDED、
+SPM 纯逻辑 success），属模拟器队列故障非代码失败；
+rerun 被 GitHub 403 拒，故以本补记推新头重触发 CI。
