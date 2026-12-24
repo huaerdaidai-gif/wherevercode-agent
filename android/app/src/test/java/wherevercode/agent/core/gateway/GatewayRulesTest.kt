@@ -200,6 +200,30 @@ class GatewayRulesTest {
     }
 
     @Test
+    fun importSingBoxStrictUnknownAndAndKeys() {
+        // 未知字段 process_name 不静默忽略：整行不导入 + 逐条报错。
+        val unknown = GatewayRules.parseImport(
+            """{"domain_suffix":["example.com"],"process_name":["curl"],"outbound":"direct"}""",
+        )
+        assertEquals(0, unknown.rules.size)
+        assertEquals(1, unknown.errors.size)
+        assertTrue(unknown.errors[0].contains("process_name"))
+        // 多匹配字段是 AND，拆 OR 会扩大命中：整行拒绝。
+        val andKeys = GatewayRules.parseImport(
+            """{"domain_suffix":["example.com"],"domain_keyword":["ads"],"outbound":"block"}""",
+        )
+        assertEquals(0, andKeys.rules.size)
+        assertEquals(1, andKeys.errors.size)
+        assertTrue(andKeys.errors[0].contains("AND"))
+        // 值字符串里的冒号不误判顶层键，单匹配键照常导入。
+        val ok = GatewayRules.parseImport(
+            """{"domain_keyword":["a:b"],"outbound":"direct"}""",
+        )
+        assertEquals(1, ok.rules.size)
+        assertEquals(0, ok.errors.size)
+    }
+
+    @Test
     fun settingsEncodeDecodeRoundTrip() {
         val s = GatewayRuleSettings(
             cnDirect = false, foreignNode = true, adBlock = true,

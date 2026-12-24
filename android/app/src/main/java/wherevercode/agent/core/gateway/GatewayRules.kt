@@ -508,13 +508,47 @@ object GatewayRules {
      * sing-box 规则 JSON 行（不用 JSONObject，纯逻辑可单测）：
      * {"domain_suffix":["a.com","b.com"],"outbound":"direct"}
      * 键 domain/domain_suffix/domain_keyword/ip_cidr，值字符串或数组；
-     * outbound direct/proxy/node/block/reject。未知键/缺 outbound 报错。
+     * outbound direct/proxy/node/block/reject。
+     * 严格口径（审查阻断修复）：顶层键逐个枚举，非
+     * domain/domain_suffix/domain_keyword/ip_cidr/outbound 的未知键
+     * （process_name/port/network 等）逐条报错且整行不导入，绝不
+     * 静默忽略扩大规则范围；一行出现多个匹配键在 sing-box 是 AND
+     * 条件，本引擎只有 OR 列表语义，拆开会扩大命中，故整行报错
+     * 要求用户拆成多行/改写，不静默降级。
      */
     private fun parseSingBoxLine(
         line: String,
         rules: MutableList<GatewayCustomRule>,
         err: (String) -> Unit,
     ) {
+        val keyTypes = mapOf(
+            "domain" to GatewayRuleType.DOMAIN,
+            "domain_suffix" to GatewayRuleType.DOMAIN_SUFFIX,
+            "domain_keyword" to GatewayRuleType.DOMAIN_KEYWORD,
+            "ip_cidr" to GatewayRuleType.IP_CIDR,
+        )
+        val topKeys = topLevelJsonKeys(line)
+        if (topKeys == null) {
+            err("sing-box 规则 JSON 顶层键解析失败")
+            return
+        }
+        val unknown = topKeys.filter { it !in keyTypes && it != "outbound" }
+        if (unknown.isNotEmpty()) {
+            err(
+                "sing-box 未知字段 ${unknown.distinct().joinToString(",")}" +
+                    "（仅 domain/domain_suffix/domain_keyword/ip_cidr/outbound，" +
+                    "未知条件不静默忽略）",
+            )
+            return
+        }
+        val matchKeys = topKeys.filter { it in keyTypes }.distinct()
+        if (matchKeys.size > 1) {
+            err(
+                "sing-box 多匹配字段 ${matchKeys.joinToString("+")} 是 AND 条件，" +
+                    "本引擎不支持组合匹配，整行未导入（拆行会扩大命中）",
+            )
+            return
+        }
         val outbound = Regex(""""outbound"\s*:\s*"([^"]+)"""")
             .find(line)?.groupValues?.get(1)
         if (outbound == null) {
@@ -526,12 +560,6 @@ object GatewayRules {
             err("sing-box outbound 不认识 $outbound（direct/proxy/block）")
             return
         }
-        val keyTypes = mapOf(
-            "domain" to GatewayRuleType.DOMAIN,
-            "domain_suffix" to GatewayRuleType.DOMAIN_SUFFIX,
-            "domain_keyword" to GatewayRuleType.DOMAIN_KEYWORD,
-            "ip_cidr" to GatewayRuleType.IP_CIDR,
-        )
         var found = false
         for ((key, type) in keyTypes) {
             val arr = Regex(""""$key"\s*:\s*\[([^\]]*)]""").find(line)
@@ -551,5 +579,47 @@ object GatewayRules {
         if (!found) {
             err("sing-box 规则无 domain/domain_suffix/domain_keyword/ip_cidr")
         }
+    }
+
+    /**
+     * 枚举 JSON 对象顶层键（深度 1、字符串外）：扫描时跟踪字符串
+     * 与转义、{}[] 深度；顶层字符串后跟冒号即键。结构明显损坏
+     * （引号未闭合/深度为负）返回 null。值字符串里的冒号/括号
+     * 不误判为键。
+     */
+    private fun topLevelJsonKeys(line: String): List<String>? {
+        val keys = mutableListOf<String>()
+        var depth = 0
+        var i = 0
+        while (i < line.length) {
+            when (line[i]) {
+                '{', '[' -> { depth++; i++ }
+                '}', ']' -> { depth--; if (depth < 0) return null; i++ }
+                '"' -> {
+                    val start = i + 1
+                    i = start
+                    val sb = StringBuilder()
+                    var closed = false
+                    while (i < line.length) {
+                        val c = line[i]
+                        if (c == '\\' && i + 1 < line.length) {
+                            sb.append(line[i + 1]); i += 2; continue
+                        }
+                        if (c == '"') { closed = true; i++; break }
+                        sb.append(c); i++
+                    }
+                    if (!closed) return null
+                    if (depth == 1) {
+                        var j = i
+                        while (j < line.length && line[j].isWhitespace()) j++
+                        if (j < line.length && line[j] == ':') {
+                            keys += sb.toString()
+                        }
+                    }
+                }
+                else -> i++
+            }
+        }
+        return if (depth == 0) keys else null
     }
 }

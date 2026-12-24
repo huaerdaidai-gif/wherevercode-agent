@@ -85,6 +85,29 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
 
     fun refreshDiag() { diag = GatewayB2Runtime.diagnostics().lines() }
 
+    // 规则接线（B 返修）：开关一拨即经 updateRuleSettings 落盘，
+    // 代理每次连接读 store 生效，不必再点保存、不重启；自定义
+    // 规则以当前文本框解析结果一并保存，报错行不导入并明说。
+    fun saveRulesNow(
+        cn: Boolean = cnDirect,
+        foreign: Boolean = foreignNode,
+        ad: Boolean = adBlock,
+        text: String = customText,
+    ) {
+        val parsed = GatewayRules.parseImport(text)
+        ruleErrors = parsed.errors
+        GatewayB2Runtime.updateRuleSettings(
+            context,
+            GatewayRuleSettings(cn, foreign, ad, parsed.rules),
+        )
+        status = "规则已保存生效：国内直连=${if (cn) "开" else "关"} " +
+            "国外节点=${if (foreign) "开" else "关"} " +
+            "广告拦截=${if (ad) "开" else "关"} 自定义 ${parsed.rules.size} 条" +
+            if (parsed.errors.isEmpty()) "" else
+                "，${parsed.errors.size} 条报错未导入（见下）"
+        refreshDiag()
+    }
+
     Column(
         modifier = modifier.fillMaxSize().padding(16.dp)
             .verticalScroll(rememberScrollState()),
@@ -186,16 +209,16 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
         Text("规则集（自定义优先级最高，未知域名默认走节点 fail-closed）")
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("国内直连", modifier = Modifier.weight(1f))
-            Switch(checked = cnDirect, onCheckedChange = { cnDirect = it })
+            Switch(checked = cnDirect, onCheckedChange = { cnDirect = it; saveRulesNow(cn = it) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("国外走节点（关=已知国外域名直连，未知仍走节点）",
                 modifier = Modifier.weight(1f))
-            Switch(checked = foreignNode, onCheckedChange = { foreignNode = it })
+            Switch(checked = foreignNode, onCheckedChange = { foreignNode = it; saveRulesNow(foreign = it) })
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("广告拦截", modifier = Modifier.weight(1f))
-            Switch(checked = adBlock, onCheckedChange = { adBlock = it })
+            Switch(checked = adBlock, onCheckedChange = { adBlock = it; saveRulesNow(ad = it) })
         }
         OutlinedTextField(
             customText, { customText = it },
@@ -209,18 +232,12 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth(),
             minLines = 4,
         )
+        Button(onClick = { saveRulesNow() }) { Text("保存规则") }
         Button(onClick = {
-            val parsed = GatewayRules.parseImport(customText)
-            ruleErrors = parsed.errors
-            GatewayB2Runtime.updateRuleSettings(
-                context,
-                GatewayRuleSettings(cnDirect, foreignNode, adBlock, parsed.rules),
-            )
-            status = "规则已保存生效：自定义 ${parsed.rules.size} 条" +
-                if (parsed.errors.isEmpty()) "" else
-                    "，${parsed.errors.size} 条报错未导入（见下）"
-            refreshDiag()
-        }) { Text("保存规则") }
+            customText = ""
+            saveRulesNow(text = "")
+        }) { Text("清空自定义规则") }
+        Text("开关拨动即保存生效；自定义规则编辑/删除后点保存规则生效，诊断显示命中规则。")
         ruleErrors.forEach { Text(it) }
         Button(onClick = { refreshDiag() }) { Text("刷新诊断") }
         if (status.isNotEmpty()) Text(status)
