@@ -34,7 +34,7 @@ enum class GatewayUiSection(val label: String) {
 enum class GatewaySelectionMode { AUTO, MANUAL }
 
 /** 节点列表展示项（不含密钥；真实节点参数由 A/B2 存储持有）。 */
-data class GatewayNodeEntry(
+data class GatewayUiNodeEntry(
     val id: String,
     val name: String,
     val typeLabel: String,
@@ -50,21 +50,21 @@ data class GatewayNodeEntry(
 
 object GatewayNodeSelection {
     /** 测速排序：有延迟的升序在前，未测速在后（保持原序）。 */
-    fun sortedByLatency(entries: List<GatewayNodeEntry>): List<GatewayNodeEntry> =
+    fun sortedByLatency(entries: List<GatewayUiNodeEntry>): List<GatewayUiNodeEntry> =
         entries.sortedWith(
-            compareBy<GatewayNodeEntry> { it.latencyMs == null }
+            compareBy<GatewayUiNodeEntry> { it.latencyMs == null }
                 .thenBy { it.latencyMs ?: Int.MAX_VALUE },
         )
 
     /** 自动选最快：只在已测速节点里选；全未测速返回 null 不编造。 */
-    fun pickAuto(entries: List<GatewayNodeEntry>): GatewayNodeEntry? =
+    fun pickAuto(entries: List<GatewayUiNodeEntry>): GatewayUiNodeEntry? =
         entries.filter { it.latencyMs != null }.minByOrNull { it.latencyMs!! }
 
-    data class Result(val entry: GatewayNodeEntry?, val reason: String)
+    data class Result(val entry: GatewayUiNodeEntry?, val reason: String)
 
     /** 手动优先：手动模式且手动节点存在时绝不被自动覆盖。 */
     fun resolve(
-        entries: List<GatewayNodeEntry>,
+        entries: List<GatewayUiNodeEntry>,
         mode: GatewaySelectionMode,
         manualNodeId: String?,
     ): Result {
@@ -319,7 +319,7 @@ object GatewayRouteExplain {
 }
 
 /** 节点切换记录（自动/手动/故障切换/保存重启都留痕，封顶防无限增长）。 */
-data class GatewaySwitchRecord(
+data class GatewayUiSwitchRecord(
     val atMs: Long,
     val fromLabel: String,
     val toLabel: String,
@@ -331,9 +331,9 @@ data class GatewaySwitchRecord(
 object GatewaySwitchHistory {
     const val CAP = 50
     fun append(
-        history: List<GatewaySwitchRecord>,
-        record: GatewaySwitchRecord,
-    ): List<GatewaySwitchRecord> = (history + record).takeLast(CAP)
+        history: List<GatewayUiSwitchRecord>,
+        record: GatewayUiSwitchRecord,
+    ): List<GatewayUiSwitchRecord> = (history + record).takeLast(CAP)
 }
 
 /** 保存合并：空密钥字段保留已存值（同类型才保留，换类型不串用）。 */
@@ -457,7 +457,7 @@ object GatewaySubIntegration {
     /** 入参订阅 URL，返回错误文案或 null（成功）。 */
     @Volatile var subscriptionImporter: ((String) -> String?)? = null
     /** A 提供的订阅节点列表（不含密钥的展示项）。 */
-    @Volatile var nodeEntriesProvider: (() -> List<GatewayNodeEntry>)? = null
+    @Volatile var nodeEntriesProvider: (() -> List<GatewayUiNodeEntry>)? = null
     /** 入参 TUN 开关，返回错误文案或 null（成功）。 */
     @Volatile var tunApplier: ((Boolean) -> String?)? = null
 }
@@ -470,7 +470,7 @@ data class GatewaySubUiState(
     val customRulesText: String = "",
     val ruleToggles: GatewayRuleToggles = GatewayRuleToggles(),
     val tunEnabled: Boolean = false,
-    val switchHistory: List<GatewaySwitchRecord> = emptyList(),
+    val switchHistory: List<GatewayUiSwitchRecord> = emptyList(),
 ) {
     override fun toString(): String =
         "GatewaySubUiState(mode=$selectionMode, manualNodeId=$manualNodeId, " +
@@ -517,7 +517,7 @@ data class GatewaySubUiState(
             val historyArray = o.optJSONArray("switchHistory") ?: JSONArray()
             val history = (0 until historyArray.length()).map { i ->
                 val h = historyArray.getJSONObject(i)
-                GatewaySwitchRecord(
+                GatewayUiSwitchRecord(
                     atMs = h.optLong("atMs"),
                     fromLabel = h.optString("from"),
                     toLabel = h.optString("to"),
