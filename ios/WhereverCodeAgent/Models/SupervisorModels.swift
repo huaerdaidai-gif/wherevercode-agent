@@ -665,7 +665,8 @@ public struct SupervisorSummary: Equatable, Sendable {
             || flatKeys.contains { dict[$0] != nil || obj?[$0] != nil }
         guard obj != nil || hasCounts || dict["seat_count"] != nil else { return nil }
         let counts: SupervisorTaskCounts?
-        if SupervisorJson.object(dict, keys: ["task_counts"]) != nil {
+        if SupervisorJson.object(dict, keys: ["task_counts"]) != nil
+            || flatKeys.contains(where: { dict[$0] != nil }) {
             counts = SupervisorTaskCounts.parse(dict)
         } else if let obj, SupervisorJson.object(obj, keys: ["task_counts"]) != nil
                     || flatKeys.contains(where: { obj[$0] != nil }) {
