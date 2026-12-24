@@ -434,4 +434,73 @@ class GatewayB2Test {
         assertNull(core.readyPort)
         assertFalse(File(dir, "gateway-b2-core.yaml").exists())
     }
+    @Test
+    fun rebuildCallbackRegisterUnregisterReregister() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        val callback: () -> Unit = { calls++ }
+        assertTrue(registry.register(callback))
+        registry.notifyAll()
+        assertEquals(1, calls)
+        assertTrue(registry.unregister(callback))
+        assertEquals(0, registry.size())
+        registry.notifyAll()
+        assertEquals(1, calls) // 注销后不再通知
+        assertTrue(registry.register(callback)) // 再注册恢复通知
+        registry.notifyAll()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun rebuildCallbackDuplicateRegisterUnregisterIdempotent() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        val callback: () -> Unit = { calls++ }
+        assertTrue(registry.register(callback))
+        assertFalse(registry.register(callback)) // 重复注册幂等
+        assertEquals(1, registry.size())
+        registry.notifyAll()
+        assertEquals(1, calls) // 不重复通知
+        assertTrue(registry.unregister(callback))
+        assertFalse(registry.unregister(callback)) // 重复注销幂等
+        assertFalse(registry.unregister { }) // 未注册注销幂等
+        assertEquals(0, registry.size())
+        registry.notifyAll()
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun rebuildCallbackNoLeakAfterSelfUnregisterDuringNotify() {
+        // 泄漏负例：回调内自注销（destroyWebView 形态）走快照
+        // 不漏其余回调，且自注销后注册不残留、下一轮不再通知，
+        // 注册表不再持有已销毁 session 的回调。
+        val registry = GatewayRebuildCallbackRegistry()
+        var selfCalls = 0
+        var otherCalls = 0
+        lateinit var self: () -> Unit
+        self = {
+            selfCalls++
+            registry.unregister(self)
+        }
+        val other: () -> Unit = { otherCalls++ }
+        registry.register(self)
+        registry.register(other)
+        registry.notifyAll()
+        assertEquals(1, selfCalls)
+        assertEquals(1, otherCalls)
+        assertEquals(1, registry.size())
+        registry.notifyAll()
+        assertEquals(1, selfCalls)
+        assertEquals(2, otherCalls)
+    }
+
+    @Test
+    fun rebuildCallbackThrowingDoesNotBlockOthers() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        registry.register { throw IllegalStateException("boom") }
+        registry.register { calls++ }
+        registry.notifyAll()
+        assertEquals(1, calls)
+    }
 }
