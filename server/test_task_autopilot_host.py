@@ -11,7 +11,8 @@ import tempfile
 import threading
 import unittest
 
-from task_watchdog_host import WatchdogHost, _command_judge
+from task_watchdog_host import (WatchdogHost, _command_judge,
+                                start_task_watchdog)
 
 T0 = 1_000_000.0
 OLD = T0 - 3600
@@ -106,6 +107,7 @@ class _FakeStore:
 
 
 def _host(store, **kw):
+    kw.setdefault("judge", lambda a, s: "go")
     d = tempfile.mkdtemp()
     return WatchdogHost(store, os.path.join(d, "watchdog.db"),
                         clock=lambda: T0, **kw)
@@ -195,6 +197,51 @@ class AutopilotHost(unittest.TestCase):
         self.assertEqual([a for a in done if a.kind == "reassign"], [])
         attempts = [o for o in store.order if o.startswith("reassign:")]
         self.assertEqual(len(attempts), 1)
+
+    def test_production_entry_judge_cmd_wiring(self):
+        # 生产入口：start_task_watchdog 读 V5_AUTOPILOT_JUDGE_CMD
+        # 并把命令 judge 接入扫描路径（go 执行 / wait 等待）。
+        import sys
+        for verdict, expect in (("go", 1), ("wait", 0)):
+            store = _FakeStore()
+            store.add("p", state="reviewing", assignee="muse1")
+            store.add("w", kind="review", parent_id="p",
+                      assignee="chatgpt")
+            d = tempfile.mkdtemp()
+            runner = start_task_watchdog(
+                store, os.path.join(d, "platform.db"),
+                environ={
+                    "V5_WATCHDOG_INTERVAL": "3600",
+                    "V5_AUTOPILOT_JUDGE_CMD":
+                        f"{sys.executable} -c \"print('{verdict}')\"",
+                })
+            try:
+                self.assertIsNotNone(runner.host.judge)
+                runner.host._autopilot_once(T0)
+                self.assertEqual(len(store.reassigns), expect, verdict)
+            finally:
+                runner.stop()
+
+    def test_production_entry_no_judge_fail_closed(self):
+        # 未配置 judge：judge=off，模糊动作 fail-closed 等待，
+        # 事实僵尸清理照跑。
+        store = _FakeStore()
+        store.add("p", state="reviewing", assignee="muse1")
+        store.add("w", kind="review", parent_id="p", assignee="chatgpt")
+        store.add("done-p", state="approved", assignee="muse1")
+        store.add("z", kind="review", parent_id="done-p",
+                  assignee="chatgpt")
+        d = tempfile.mkdtemp()
+        runner = start_task_watchdog(
+            store, os.path.join(d, "platform.db"),
+            environ={"V5_WATCHDOG_INTERVAL": "3600"})
+        try:
+            self.assertIsNone(runner.host.judge)
+            runner.host._autopilot_once(T0)
+            self.assertEqual(store.reassigns, [])
+            self.assertEqual(store.cancels, ["z"])
+        finally:
+            runner.stop()
 
     def test_zombie_cleanup_idempotent(self):
         store = _FakeStore()
