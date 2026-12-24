@@ -312,32 +312,78 @@ class GatewayTcpTlsLatencyProber(
     }
 
     /**
-     * IP 字面量（v4 四段 0..255 / v6 含至少两个冒号的 hex
-     * 形态）；非法返回 null。v6 精确合法性由 endpoint
-     * identification 在握手时 fail-closed 判定，这里只决定
-     * peerHost 取值与不发送 SNI。
+     * IP 字面量（v4 四段 0..255 / v6 严格语法）；非法返回
+     * null，非法 SNI 由 [tlsTargetFor] 回退 node.server。
+     * v6 手写解析不触发 DNS：`::` 压缩至多一次，压缩时
+     * 显式组数 <8、无压缩恰 8 组，每组 1..4 位 hex，末组
+     * 可为内嵌 v4（严格四段、计 2 组）；`:::`、`2001:::1`、
+     * 首尾单冒号、超组/超长组均非法。
      */
     private fun ipLiteralOrNull(raw: String): String? {
         val host = raw.trim().removeSurrounding("[", "]")
         if (host.contains(':')) {
-            val v6Chars = host.all {
-                it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' ||
-                    it == ':' || it == '.'
-            }
-            return if (v6Chars && host.count { it == ':' } >= 2) {
-                host
-            } else {
-                null
-            }
+            return if (isValidIpv6Literal(host)) host else null
         }
+        return if (isValidIpv4Literal(host)) host else null
+    }
+
+    private fun isValidIpv4Literal(host: String): Boolean {
         val parts = host.split('.')
-        if (parts.size != 4) return null
-        val valid = parts.all { part ->
+        if (parts.size != 4) return false
+        return parts.all { part ->
             part.length in 1..3 &&
                 part.all { it in '0'..'9' } &&
                 (part.toIntOrNull() ?: -1) in 0..255
         }
-        return if (valid) host else null
+    }
+
+    private fun isValidIpv6Literal(host: String): Boolean {
+        if (host.isEmpty()) return false
+        val compression = host.indexOf("::")
+        if (compression >= 0 &&
+            host.indexOf("::", compression + 2) >= 0
+        ) {
+            return false
+        }
+        val sides = if (compression >= 0) {
+            listOf(
+                host.substring(0, compression),
+                host.substring(compression + 2),
+            )
+        } else {
+            listOf(host)
+        }
+        var groupCount = 0
+        for ((sideIndex, side) in sides.withIndex()) {
+            if (side.isEmpty()) continue
+            if (side.startsWith(':') || side.endsWith(':')) {
+                return false
+            }
+            val parts = side.split(':')
+            for ((partIndex, part) in parts.withIndex()) {
+                val isLast = sideIndex == sides.lastIndex &&
+                    partIndex == parts.lastIndex
+                if (part.contains('.')) {
+                    if (!isLast || !isValidIpv4Literal(part)) {
+                        return false
+                    }
+                    groupCount += 2
+                } else {
+                    val validGroup = part.length in 1..4 &&
+                        part.all {
+                            it in '0'..'9' || it in 'a'..'f' ||
+                                it in 'A'..'F'
+                        }
+                    if (!validGroup) return false
+                    groupCount += 1
+                }
+            }
+        }
+        return if (compression >= 0) {
+            groupCount < 8
+        } else {
+            groupCount == 8
+        }
     }
 
 >>>>>>> c7db34b6 (fix(gateway): SSLSocket peerHost 取验证主机而非连接 server)
