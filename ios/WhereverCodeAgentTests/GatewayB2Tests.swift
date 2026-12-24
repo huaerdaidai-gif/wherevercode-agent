@@ -661,4 +661,40 @@ final class GatewayB2Tests: XCTestCase {
             XCTFail("proxy start failure must fail closed, never direct")
         }
     }
+
+    func testRuntimePerStoreAppliedGateAndUnregister() async {
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18082,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        let state = GatewayB2State(enabled: true)
+        _ = await runtime.setEnabled(true, state: state)
+        // seat-a 应用成功，seat-b 应用失败：b 不得被 a 放行。
+        runtime.registerStoreApplier(id: "seat-a") { port, _ in port != nil }
+        runtime.registerStoreApplier(id: "seat-b") { _, _ in false }
+        XCTAssertFalse(runtime.snapshot.proxyApplied)
+        XCTAssertEqual(runtime.snapshot.appliedStoreIds, ["seat-a"])
+        XCTAssertEqual(
+            runtime.loadDecision(host: "www.doubao.com", storeId: "seat-a"),
+            .viaProxy(port: 18082))
+        if case .failClosed = runtime.loadDecision(
+            host: "www.doubao.com", storeId: "seat-b") {
+        } else {
+            XCTFail("failed store must stay fail-closed")
+        }
+        // 注销失败的 seat-b 后全局才算全部应用；注销 a 后清空。
+        runtime.unregisterStoreApplier(id: "seat-b")
+        XCTAssertTrue(runtime.snapshot.proxyApplied)
+        runtime.unregisterStoreApplier(id: "seat-a")
+        XCTAssertFalse(runtime.snapshot.proxyApplied)
+        XCTAssertTrue(runtime.snapshot.appliedStoreIds.isEmpty)
+        if case .failClosed = runtime.loadDecision(
+            host: "www.doubao.com", storeId: "seat-a") {
+        } else {
+            XCTFail("unregistered store must fail closed")
+        }
+    }
 }

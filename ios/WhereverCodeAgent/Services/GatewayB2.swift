@@ -2055,8 +2055,9 @@ public struct GatewayB2ProxyHandle: Sendable {
 ///   实时判定：bypass 私网直连、直连类校验公网、REJECT 拒绝、
 ///   节点路由内核缺失 502 明确拒绝），通知已注册的 WebView
 ///   数据仓应用 proxyConfigurations；
-/// - proxyApplied 只在至少一个数据仓确认应用后为 true，
-///   加载门在此之前 fail-closed 不许 load；
+/// - proxyApplied 只在全部已注册数据仓确认应用后为 true；
+///   加载门按数据仓粒度判定，某个数据仓应用失败时只有它
+///   fail-closed，不被其它数据仓的成功放行；
 /// - 关开关/停止：停代理、通知数据仓清除配置（applier 收到 nil
 ///   并重建 WebView）、generation 递增；
 /// - 配置变更经 configure 实时生效于路由判定，不重启代理。
@@ -2069,6 +2070,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         public var enabled = false
         public var proxyPort: UInt16?
         public var proxyApplied = false
+        /// 已确认应用当前代理配置的数据仓 id 集合（按 WebView 粒度）。
+        public var appliedStoreIds: Set<String> = []
         public var lastError: String?
         /// 每次启停递增：WebView 重建与诊断对账用。
         public var generation = 0
@@ -2085,6 +2088,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private var kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
     private var handle: GatewayB2ProxyHandle?
     private var appliers: [String: StoreApplier] = [:]
+    private var appliedStores: Set<String> = []
     private var current = Snapshot()
     private let starter:
         @Sendable (@escaping @Sendable (String, UInt16, Bool)
@@ -2129,6 +2133,13 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// 调用方须持 lock。全局 proxyApplied = 有注册且全部应用成功。
+    private func refreshProxyAppliedLocked() {
+        current.appliedStoreIds = appliedStores
+        current.proxyApplied = !appliers.isEmpty
+            && appliedStores.isSuperset(of: appliers.keys)
+    }
+
     /// 注册 WebView 数据仓 applier；若代理已在跑立刻应用当前配置。
     public func registerStoreApplier(id: String, applier: @escaping StoreApplier) {
         lock.lock()
@@ -2137,15 +2148,22 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         let credential = current.enabled ? handle?.credential : nil
         lock.unlock()
         let applied = applier(port, credential)
-        if port != nil {
-            lock.lock()
-            if applied { current.proxyApplied = true }
-            lock.unlock()
+        lock.lock()
+        if port != nil, applied {
+            appliedStores.insert(id)
+        } else {
+            appliedStores.remove(id)
         }
+        refreshProxyAppliedLocked()
+        lock.unlock()
     }
 
     public func unregisterStoreApplier(id: String) {
-        lock.lock(); appliers.removeValue(forKey: id); lock.unlock()
+        lock.lock()
+        appliers.removeValue(forKey: id)
+        appliedStores.remove(id)
+        refreshProxyAppliedLocked()
+        lock.unlock()
     }
 
     /// 路由判定（代理每条连接实时调用）：节点路由内核缺失
@@ -2176,9 +2194,14 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     }
 
     /// 加载门：所有 WebView load 入口统一经此判定。
-    public func loadDecision(host: String) -> GatewayB2LoadGate.Decision {
+    public func loadDecision(
+        host: String, storeId: String? = nil
+    ) -> GatewayB2LoadGate.Decision {
         lock.lock()
-        let snap = current
+        var snap = current
+        if let storeId {
+            snap.proxyApplied = appliedStores.contains(storeId)
+        }
         let state = config
         let kernelAvailable = kernel.isAvailable
         lock.unlock()
@@ -2210,7 +2233,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             return nil
         }
         current.enabled = true
-        current.proxyApplied = false
+        appliedStores.removeAll()
+        refreshProxyAppliedLocked()
         current.lastError = nil
         lock.unlock()
         do {
@@ -2238,23 +2262,26 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             handle = started
             current.proxyPort = started.port
             current.generation += 1
-            let registered = Array(appliers.values)
+            let registered = appliers
             lock.unlock()
-            var anyApplied = false
-            for applier in registered {
+            var appliedIds: Set<String> = []
+            for (id, applier) in registered {
                 if applier(started.port, started.credential) {
-                    anyApplied = true
+                    appliedIds.insert(id)
                 }
             }
             lock.lock()
-            if anyApplied { current.proxyApplied = true }
+            // 只记仍注册着的数据仓，注销掉的不复活。
+            appliedStores = appliedIds.intersection(appliers.keys)
+            refreshProxyAppliedLocked()
             lock.unlock()
             return nil
         } catch {
             let reason = "loopback 代理启动失败：\(error)（fail-closed，拒绝直连加载）"
             lock.lock()
             current.proxyPort = nil
-            current.proxyApplied = false
+            appliedStores.removeAll()
+            refreshProxyAppliedLocked()
             current.lastError = reason
             lock.unlock()
             return reason
@@ -2273,7 +2300,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         handle = nil
         current.enabled = false
         current.proxyPort = nil
-        current.proxyApplied = false
+        appliedStores.removeAll()
+        refreshProxyAppliedLocked()
         current.lastError = reason
         current.generation += 1
         let registered = Array(appliers.values)

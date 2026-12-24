@@ -3487,6 +3487,11 @@ public final class WebSeatSession {
         gatewayApplierArmed = true
     }
 
+    deinit {
+        // 生命周期结束注销 applier，不留泄漏注册（GPT 阻断）。
+        GatewayB2Runtime.shared.unregisterStoreApplier(id: seat.seatId)
+    }
+
     /// 网关启停回调（任意队列调用，切主线程执行）：设置/清除
     /// 数据仓 proxyConfigurations 并重建 WebView 后按加载门
     /// 重新 load home。返回是否应用成功。
@@ -3532,7 +3537,7 @@ public final class WebSeatSession {
     public func loadHome() {
         // 网关加载门（D 返修）：fail-closed 时绝不 load。
         let decision = GatewayB2Runtime.shared.loadDecision(
-            host: resolved.homeURL.host ?? "")
+            host: resolved.homeURL.host ?? "", storeId: seat.seatId)
         GatewayB2LoadGate.guardLoad(decision) {
             webView.load(URLRequest(url: resolved.homeURL))
         }
@@ -3552,7 +3557,7 @@ public final class WebSeatSession {
     private func load(_ urlString: String) {
         guard let url = URL(string: urlString) else { return }
         let decision = GatewayB2Runtime.shared.loadDecision(
-            host: url.host ?? "")
+            host: url.host ?? "", storeId: seat.seatId)
         GatewayB2LoadGate.guardLoad(decision) {
             webView.load(URLRequest(url: url))
         }
