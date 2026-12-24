@@ -1039,7 +1039,6 @@ final class GatewayB2Tests: XCTestCase {
         _ = await runtime.setEnabled(false, state: state)
     }
 
-
     /// GPT P1 竞态：setEnabled(true) 在 kernel.start await 期间
     /// 并发 setEnabled(false)，start 释放后须停刚启动的内核、
     /// 不得再起 proxy、不得发布端口。
