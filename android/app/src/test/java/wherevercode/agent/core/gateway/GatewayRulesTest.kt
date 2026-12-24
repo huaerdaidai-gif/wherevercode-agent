@@ -361,4 +361,114 @@ class GatewayRulesTest {
         assertEquals(GatewayRuleAction.DIRECT, act("203.0.113.9.", okSettings))
         assertEquals(GatewayRuleAction.NODE, act("198.51.100.9", okSettings))
     }
+
+    @Test
+    fun ipv6PrivateLoopbackBypassNotHijackedByCustom() {
+        // 审查打回项2：IPv6 回环/ULA/link-local bypass 先行，
+        // 自定义规则（哪怕 DOMAIN-KEYWORD/后缀全劫持写法）
+        // 不能把本机/私网 IPv6 目的地改走节点或直连。
+        val hijack = GatewayRuleSettings(
+            customRules = GatewayRules.parseImport(
+                "DOMAIN-KEYWORD,fe80,NODE\n" +
+                    "DOMAIN-KEYWORD,fc,NODE\n" +
+                    "IP-CIDR,0.0.0.0/0,NODE",
+            ).rules,
+        )
+        for (h in listOf(
+            "::1", "[::1]", "::", "fc00::1", "fd12:3456::1",
+            "fe80::1", "fe80::1%wlan0", "febf::ffff",
+            "0:0:0:0:0:0:0:1", "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1", "::ffff:10.0.0.5",
+        )) {
+            assertTrue(h, GatewayRules.isPrivateOrLoopbackIpv6(h))
+            assertEquals(h, GatewayRoute.BYPASS, GatewayB2RoutePolicy.decide(h))
+            assertEquals(
+                h, GatewayRoute.BYPASS,
+                GatewayB2RoutePolicy.decide(h, hijack),
+            )
+        }
+        // 公网 IPv6 不 bypass、不跑域名规则，final NODE；
+        // 非法冒号字面同样 NODE fail-closed，不直连。
+        for (h in listOf(
+            "2606:4700:4700::1111", "2001:4860:4860::8888",
+            "::ffff:8.8.8.8", "fe70::1", "fec0::1", "1::2::3",
+            "gggg::1", "12345::",
+        )) {
+            assertFalse(h, GatewayRules.isPrivateOrLoopbackIpv6(h))
+            assertEquals(h, GatewayRoute.NODE, GatewayB2RoutePolicy.decide(h))
+            assertEquals(
+                h, GatewayRoute.NODE,
+                GatewayB2RoutePolicy.decide(h, hijack),
+            )
+        }
+        // 解析器口径：压缩/全写/内嵌 v4 等价，非法返回 null。
+        assertEquals(
+            GatewayRules.parseIpv6("fe80::1")?.toList(),
+            GatewayRules.parseIpv6("fe80:0:0:0:0:0:0:1")?.toList(),
+        )
+        assertTrue(GatewayRules.parseIpv6("example.com") == null)
+        assertTrue(GatewayRules.parseIpv6("1:2:3") == null)
+    }
+
+    @Test
+    fun offlineDatasetManifestAndAdBlockSubset() {
+        // 审查打回项1：离线开源数据集清单字段齐全（来源/
+        // 版本/许可/抽取/体积），内嵌条目下限钉住防误删，
+        // 且子集条目在 adBlock 开时真命中、关时不拦截。
+        assertEquals("v2fly/domain-list-community", GatewayRuleData.SOURCE)
+        assertEquals("MIT", GatewayRuleData.LICENSE)
+        assertEquals(
+            "2bf8665122405d576138a21d3c7d98858850b3ef",
+            GatewayRuleData.UPSTREAM_COMMIT,
+        )
+        assertTrue(GatewayRuleData.embeddedEntryCount >= 100)
+        assertTrue(GatewayRuleData.embeddedBytes > 1000)
+        assertTrue(
+            GatewayRuleData.manifestSummary().contains("MIT"),
+        )
+        assertTrue(
+            GatewayRules.adBlockSuffixes.containsAll(
+                GatewayRuleData.adBlockSuffixes,
+            ),
+        )
+        assertEquals(
+            GatewayRules.adBlockSuffixes.size,
+            GatewayRules.adBlockSuffixes.distinct().size,
+        )
+        // 上游 category-ads 直接条目抽样（后缀命中）。
+        for (h in listOf(
+            "applovin.com", "x.applvn.com", "decide.mixpanel.com",
+            "static.hotjar.com", "ad.12306.cn", "pub.network",
+        )) {
+            assertEquals(
+                h, GatewayRuleAction.REJECT,
+                act(h, GatewayRuleSettings(adBlock = true)),
+            )
+        }
+        assertEquals(
+            GatewayRuleAction.NODE,
+            act("applovin.com", GatewayRuleSettings(adBlock = false)),
+        )
+        // full: 精确条目未按后缀内嵌，不误杀其子域/父域外。
+        assertFalse(
+            GatewayRuleData.adBlockSuffixes.contains("logs.ads.vungle.com"),
+        )
+    }
+
+    @Test
+    fun ipCidrLiteralOnlySemanticsExplicit() {
+        // 语义边界：IP-CIDR 仅 IPv4 字面命中，域名不解析后
+        // 匹配；IP-CIDR6 导入逐条报错不静默降级。
+        val s = GatewayRuleSettings(
+            customRules = GatewayRules.parseImport(
+                "IP-CIDR,203.0.113.0/24,DIRECT,no-resolve",
+            ).rules,
+        )
+        assertEquals(GatewayRuleAction.DIRECT, act("203.0.113.9", s))
+        assertEquals(GatewayRuleAction.NODE, act("host203.example", s))
+        val v6 = GatewayRules.parseImport("IP-CIDR6,fd00::/8,DIRECT")
+        assertEquals(0, v6.rules.size)
+        assertEquals(1, v6.errors.size)
+        assertTrue(v6.errors[0].contains("IP-CIDR6"))
+    }
 }

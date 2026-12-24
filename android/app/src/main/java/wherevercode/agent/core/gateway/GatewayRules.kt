@@ -9,8 +9,10 @@
 // 规则。豆包字节系域名直连补全 + 负例防误伤；未知域名默认
 // NODE fail-closed，绝不直连兜底。
 //
-// 内置规则数据为本项目自维护精选后缀表（离线、零第三方数据
-// 拷贝，无额外许可负担），体积数 KB 级；不是全量 geosite，
+// 内置规则数据：广告拦截含离线开源数据集子集（v2fly/
+// domain-list-community，MIT，来源/版本/抽取/体积见
+// GatewayRuleData 清单）；国内直连/国外节点为项目种子表 +
+// .cn 后缀规则。全量 geosite 未内嵌（包体积待 Funk 裁定），
 // 覆盖不到的国内域名走 NODE（安全侧），用户可用自定义规则补。
 // iOS 无 B2 网关（TUN 需付费 NE），本模块仅安卓，如实标注。
 
@@ -140,7 +142,8 @@ object GatewayRules {
         "toutiao.com", "douyin.com", "iesdouyin.com",
     )
 
-    /** 国内直连精选（另含 .cn 后缀规则）。 */
+    /** 国内直连种子表（项目维护，另含 .cn 后缀规则；全量
+     *  geosite:cn 未内嵌，见 GatewayRuleData 清单）。 */
     val cnDirectSuffixes = listOf(
         "baidu.com", "bdstatic.com", "qq.com", "tencent.com",
         "weixin.qq.com", "taobao.com", "tmall.com", "alipay.com",
@@ -156,7 +159,8 @@ object GatewayRules {
         "qunar.com", "lagou.com", "zhipin.com",
     )
 
-    /** 国外走节点精选（四腿常用 + 主流）。 */
+    /** 国外走节点种子表（四腿常用 + 主流；全量
+     *  geosite:geolocation-!cn 未内嵌，见 GatewayRuleData）。 */
     val foreignNodeSuffixes = listOf(
         "google.com", "googleapis.com", "gstatic.com",
         "youtube.com", "ytimg.com", "github.com",
@@ -172,16 +176,20 @@ object GatewayRules {
         "generativelanguage.googleapis.com",
     )
 
-    /** 广告/追踪拦截精选（开关默认关，用户显式开）。 */
-    val adBlockSuffixes = listOf(
-        "doubleclick.net", "googlesyndication.com",
-        "googleadservices.com", "google-analytics.com",
-        "googletagmanager.com", "adservice.google.com",
-        "ads.yahoo.com", "advertising.com", "adnxs.com",
-        "criteo.com", "taboola.com", "outbrain.com",
-        "scorecardresearch.com", "quantserve.com",
-        "amazon-adsystem.com", "adsrvr.org", "moatads.com",
-    )
+    /** 广告/追踪拦截：项目种子表 + 离线开源数据集子集
+     *  （GatewayRuleData，v2fly/domain-list-community MIT），
+     *  合并去重；开关默认关，用户显式开。 */
+    val adBlockSuffixes: List<String> = (
+        listOf(
+            "doubleclick.net", "googlesyndication.com",
+            "googleadservices.com", "google-analytics.com",
+            "googletagmanager.com", "adservice.google.com",
+            "ads.yahoo.com", "advertising.com", "adnxs.com",
+            "criteo.com", "taboola.com", "outbrain.com",
+            "scorecardresearch.com", "quantserve.com",
+            "amazon-adsystem.com", "adsrvr.org", "moatads.com",
+        ) + GatewayRuleData.adBlockSuffixes
+        ).distinct()
 
     private fun suffixHit(host: String, suffixes: List<String>): String? =
         suffixes.firstOrNull { host == it || host.endsWith(".$it") }
@@ -252,6 +260,10 @@ object GatewayRules {
      * "*example.com"/空后缀报错。DOMAIN-KEYWORD 只匹配域名，
      * 不命中 IP 字面量。IP-CIDR 值带尾点（如 203.0.113.0/24.）
      * 为非法：导入逐条报错且 matcher 不命中，parser/matcher 同口径。
+     * IP-CIDR 语义边界（明确非完整 Clash 语义）：仅对代理收到
+     * 的 IPv4 字面 host 命中，域名目标不先解析再匹配（等价
+     * no-resolve，尾随 no-resolve 选项接受但不改变语义）；
+     * IP-CIDR6 暂不支持，导入逐条报错不静默降级。
      */
     fun parseImport(text: String): ImportResult {
         val rules = mutableListOf<GatewayCustomRule>()
@@ -279,7 +291,14 @@ object GatewayRules {
                 "DOMAIN" -> GatewayRuleType.DOMAIN
                 "DOMAIN-SUFFIX" -> GatewayRuleType.DOMAIN_SUFFIX
                 "DOMAIN-KEYWORD" -> GatewayRuleType.DOMAIN_KEYWORD
-                "IP-CIDR", "IP-CIDR6" -> GatewayRuleType.IP_CIDR
+                "IP-CIDR" -> GatewayRuleType.IP_CIDR
+                "IP-CIDR6" -> {
+                    err(
+                        "IP-CIDR6 暂不支持（IP-CIDR 仅 IPv4 字面 host " +
+                            "匹配，域名不解析后匹配）",
+                    )
+                    return@forEachIndexed
+                }
                 else -> {
                     err("不支持的规则类型 ${parts[0]}（仅 DOMAIN/DOMAIN-SUFFIX/DOMAIN-KEYWORD/IP-CIDR）")
                     return@forEachIndexed
@@ -410,6 +429,79 @@ object GatewayRules {
             out[i] = v.toByte()
         }
         return out
+    }
+
+
+    /**
+     * 纯逻辑 IPv6 字面解析（8 组 16-bit）：支持 :: 压缩、zone
+     * 后缀（%eth0 剥离）、方括号、尾部内嵌 IPv4
+     * （::ffff:192.168.0.1）。非法返回 null，不做 DNS 解析。
+     */
+    fun parseIpv6(host: String): IntArray? {
+        var h = normalizeHost(host).substringBefore('%')
+        if (!h.contains(':')) return null
+        if (h.contains('.')) {
+            val idx = h.lastIndexOf(':')
+            if (idx < 0) return null
+            val v4 = parseIpv4(h.substring(idx + 1)) ?: return null
+            val hi = ((v4[0].toInt() and 0xff) shl 8) or
+                (v4[1].toInt() and 0xff)
+            val lo = ((v4[2].toInt() and 0xff) shl 8) or
+                (v4[3].toInt() and 0xff)
+            h = h.substring(0, idx + 1) +
+                hi.toString(16) + ":" + lo.toString(16)
+        }
+        val dc = h.indexOf("::")
+        val groups: List<String> = if (dc >= 0) {
+            if (h.indexOf("::", dc + 2) >= 0) return null
+            val left = h.substring(0, dc)
+            val right = h.substring(dc + 2)
+            val l = if (left.isEmpty()) emptyList() else left.split(':')
+            val r = if (right.isEmpty()) emptyList() else right.split(':')
+            if (l.size + r.size > 7) return null
+            l + List(8 - l.size - r.size) { "0" } + r
+        } else {
+            val parts = h.split(':')
+            if (parts.size != 8) return null
+            parts
+        }
+        val out = IntArray(8)
+        for ((i, g) in groups.withIndex()) {
+            if (g.isEmpty() || g.length > 4 ||
+                !g.all { it in '0'..'9' || it in 'a'..'f' }
+            ) {
+                return null
+            }
+            out[i] = g.toInt(16)
+        }
+        return out
+    }
+
+    /**
+     * IPv6 私网/回环判定（bypass 用，自定义规则不可劫持）：
+     * :: 未指定、::1 回环、fc00::/7 ULA、fe80::/10 link-local，
+     * 及 v4-mapped ::ffff:a.b.c.d 中私网/回环段（与 IPv4
+     * bypass 同口径）。公网 IPv6 与非法字面返回 false。
+     */
+    fun isPrivateOrLoopbackIpv6(host: String): Boolean {
+        val g = parseIpv6(host) ?: return false
+        if (g.all { it == 0 }) return true
+        if (g.dropLast(1).all { it == 0 } && g[7] == 1) return true
+        if (g[0] in 0xfc00..0xfdff) return true
+        if (g[0] in 0xfe80..0xfebf) return true
+        if (g[0] == 0 && g[1] == 0 && g[2] == 0 && g[3] == 0 &&
+            g[4] == 0 && g[5] == 0xffff
+        ) {
+            val a = g[6] shr 8
+            val c = g[6] and 0xff
+            if (a == 127 || a == 10 || (a == 172 && c in 16..31) ||
+                (a == 192 && c == 168) || (a == 100 && c in 64..127) ||
+                a == 0 || (a == 169 && c == 254)
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     /**
