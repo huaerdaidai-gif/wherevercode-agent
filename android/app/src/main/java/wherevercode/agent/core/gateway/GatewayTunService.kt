@@ -14,6 +14,7 @@ import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import java.io.File
+import java.io.FileDescriptor
 
 /**
  * 网关形态二（安卓 TUN 全局模式）VpnService 胶水层。
@@ -32,7 +33,7 @@ import java.io.File
  *    notes 提及 TUN，但上游移动端正路是 JNI 嵌入
  *    （aarch64-linux-android `--lib` + ShoesNative.protect 回调），
  *    不是 exec CLI。真机第一步：钉版二进制对渲染配置跑 `check`。
- * 2. fd 继承：[ParcelFileDescriptor.detachFd] 后清 FD_CLOEXEC
+ * 2. fd 继承：持有 [ParcelFileDescriptor] 所有权、清 FD_CLOEXEC
  *    再 ProcessBuilder 启动子进程，是最佳努力实现，未证实。
  *    安卓 libcore 的 fork/exec 路径可能在子进程关闭 stdio 之外
  *    的 fd（同类 App 如 shadowsocks-android 是经 Unix socket
@@ -74,7 +75,8 @@ import java.io.File
  */
 class GatewayTunService : VpnService() {
 
-    private var tunFd: Int = -1
+    /** TUN fd 所有权：持有 PFD 至拆除时 close，fd 整数只作 device_fd 编号。 */
+    private var tunPfd: ParcelFileDescriptor? = null
     private var coreProcess: Process? = null
     private var configFile: File? = null
     @Volatile private var stopping = false
@@ -109,7 +111,7 @@ class GatewayTunService : VpnService() {
 
     @Synchronized
     private fun startTun() {
-        if (tunFd >= 0) return // 已在运行，重复 start 幂等
+        if (tunPfd != null) return // 已在运行，重复 start 幂等
         stopping = false
         val request = GatewayTunRuntime.request
         if (request == null) {
@@ -141,12 +143,14 @@ class GatewayTunService : VpnService() {
                     stopSelf()
                     return
                 }
-            // detachFd 后 fd 所有权归本服务：子进程停止前保持打开
-            // （上游要求 App 保留 device_fd 所有权至原生服务停止），
-            // 拆除时 Os.close。清 CLOEXEC 为最佳努力，未证实继承。
-            val fd = pfd.detachFd()
-            tunFd = fd
-            clearCloseOnExec(fd)
+            // 不 detachFd：本服务持有 PFD 所有权至拆除（上游要求 App
+            // 保留 device_fd 所有权至原生服务停止），拆除时 pfd.close()
+            // 关 fd。fd 整数只写进配置作 device_fd 编号；Os.* 须传
+            // FileDescriptor 对象（pfd.fileDescriptor），传 Int 编译不过。
+            // 清 CLOEXEC 为最佳努力，未证实继承。
+            tunPfd = pfd
+            val fd = pfd.fd
+            clearCloseOnExec(pfd.fileDescriptor)
 
             val binary = File(applicationInfo.nativeLibraryDir, "libshoes.so")
             if (!binary.isFile) {
@@ -185,7 +189,7 @@ class GatewayTunService : VpnService() {
         } catch (e: Exception) {
             // 配置渲染抛错（节点/规则非法）等：若 TUN 已建立则
             // 保持黑洞 fail-closed 并报 Failed；未建立则自停。
-            if (tunFd >= 0) {
+            if (tunPfd != null) {
                 failKeepTun("TUN 内核启动失败：${e.message}，流量黑洞 fail-closed，请关开关恢复")
             } else {
                 setState(GatewayTunState.Failed("TUN 启动失败：${e.message}（fail-closed）"))
@@ -241,7 +245,7 @@ class GatewayTunService : VpnService() {
     }
 
     /** 清 FD_CLOEXEC，使 fd 有机会被 exec 的子进程继承（未证实）。 */
-    private fun clearCloseOnExec(fd: Int) {
+    private fun clearCloseOnExec(fd: FileDescriptor) {
         try {
             val flags = Os.fcntlInt(fd, OsConstants.F_GETFD, 0)
             Os.fcntlInt(fd, OsConstants.F_SETFD, flags and OsConstants.FD_CLOEXEC.inv())
@@ -306,10 +310,8 @@ class GatewayTunService : VpnService() {
         stopping = true
         runCatching { coreProcess?.destroy() }
         coreProcess = null
-        if (tunFd >= 0) {
-            runCatching { Os.close(tunFd) }
-            tunFd = -1
-        }
+        runCatching { tunPfd?.close() }
+        tunPfd = null
         runCatching { configFile?.delete() }
         configFile = null
         @Suppress("DEPRECATION")
@@ -339,12 +341,12 @@ class GatewayTunService : VpnService() {
     }
 
     override fun onDestroy() {
-        if (tunFd >= 0 || coreProcess != null) {
+        if (tunPfd != null || coreProcess != null) {
             stopping = true
             runCatching { coreProcess?.destroy() }
             coreProcess = null
-            if (tunFd >= 0) runCatching { Os.close(tunFd) }
-            tunFd = -1
+            runCatching { tunPfd?.close() }
+            tunPfd = null
             runCatching { configFile?.delete() }
             configFile = null
         }
