@@ -2241,7 +2241,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
 
     private let lock = NSLock()
     private var config = GatewayB2State()
-    private var kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+    private var kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
     /// 注入内核启动后的本地 SOCKS 端口；nil = 未启动/缺失，
     /// 节点路由 502 fail-closed，不报节点可用。
     private var kernelSocksPort: UInt16?
