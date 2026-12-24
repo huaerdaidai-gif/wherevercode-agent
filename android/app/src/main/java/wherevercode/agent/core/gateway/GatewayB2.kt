@@ -1397,8 +1397,6 @@ object GatewayB2Runtime {
         log = { log(it) },
         executor = failoverExecutor,
     )
-    /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
-    @Volatile var onRebuildWebViews: (() -> Unit)? = null
     private val events = mutableListOf<String>()
 
     fun events(): List<String> = synchronized(events) { events.toList() }
@@ -1556,7 +1554,7 @@ object GatewayB2Runtime {
         if (!isEnabled()) return false
         coreExecutor.execute {
             val ctx = appContext ?: return@execute
-            val node = GatewayB2Store.loadNode(ctx)
+            val node = currentNodeConfig(ctx)
             val state = if (core.state is GatewayB2CoreLifecycle.State.Stopped) {
                 core.start(node)
             } else {
@@ -1568,6 +1566,19 @@ object GatewayB2Runtime {
             }
         }
         return true
+    }
+
+    /**
+     * 订阅导入/手动选择后刷新 failover 协调器：重读 A 状态
+     * （coordinator.refresh 在 currentNodeConfig 内），网关开着
+     * 时按当前节点重启内核生效；关着只更新状态待开启流程。
+     * 保留 A 的 onNodeFailure runtime 接线不变。
+     */
+    fun refreshSubscriptionNodes() {
+        val ctx = appContext ?: return
+        val node = currentNodeConfig(ctx)
+        log("订阅节点已刷新：当前=${node?.server ?: "无"}:${node?.port ?: 0}")
+        if (isEnabled()) restartCoreIfEnabled("订阅更新")
     }
 
     /** 代理覆盖未设置时补设置（WebView 首次 load 前调用）。 */

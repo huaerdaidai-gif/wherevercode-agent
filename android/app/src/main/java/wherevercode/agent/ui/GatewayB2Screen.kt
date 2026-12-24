@@ -77,6 +77,15 @@ class GatewayB2Activity : ComponentActivity() {
     ) { result ->
         val granted = result.resultCode == Activity.RESULT_OK
         GatewayTunRuntime.onPermissionResult(this, granted)
+        // 授权结果同步 D 设置：拒绝回滚为关，不冒充已开。
+        val ui = GatewaySubUiStore.load(this)
+        GatewaySubUiStore.save(
+            this,
+            ui.copy(
+                tunEnabled = granted &&
+                    GatewayTunRuntime.mode == GatewayMode.TUN_GLOBAL,
+            ),
+        )
         tunUiState.value = if (granted) {
             "VPN 授权已通过：TUN 启动中（覆盖边界见下）"
         } else {
@@ -105,7 +114,25 @@ class GatewayB2Activity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // 整合接线（A 订阅/C TUN）注册后 D 页钩子才有真实动作。
-        GatewaySubWiring.register(this)
+        // TUN 开：走 requestTunStart（VpnService.prepare 授权
+        // launcher 并入本页）；授权等待中返回 null，授权结果在
+        // launcher 回调同步 tunEnabled 设置（拒绝回滚为关）。
+        GatewaySubWiring.register(
+            this,
+            tunStart = {
+                requestTunStart()
+                when (GatewayTunRuntime.state) {
+                    GatewayTunState.AWAITING_PERMISSION,
+                    GatewayTunState.STARTING,
+                    GatewayTunState.RUNNING -> null
+                    else -> GatewayTunRuntime.lastError ?: "TUN 未能开启"
+                }
+            },
+            tunStop = {
+                requestTunStop()
+                null
+            },
+        )
         val composeView = ComposeView(this)
         composeView.setContent {
             MaterialTheme {
@@ -390,6 +417,7 @@ fun GatewayB2Screen(
                                         selectionMode = GatewaySelectionMode.AUTO,
                                     ),
                                 )
+                                GatewaySubWiring.manualClearer?.invoke()
                                 recordSwitch("手动", "自动最快", "用户切换选择方式")
                             },
                         )
@@ -430,7 +458,15 @@ fun GatewayB2Screen(
                                         ),
                                     )
                                     recordSwitch(from, entry.name, "手动选择节点")
-                                    status = "已手动选择 ${entry.name}（优先于自动）"
+                                    status = if (entry.id == "manual") {
+                                        GatewaySubWiring.manualClearer?.invoke()
+                                        "已手动选择手填节点（优先于自动）"
+                                    } else {
+                                        GatewaySubWiring.manualSelector
+                                            ?.invoke(entry.id)
+                                            ?.let { "手动选择失败：$it" }
+                                            ?: "已手动选择 ${entry.name}（优先于自动）"
+                                    }
                                 },
                             )
                             Text(entry.displayLine())
