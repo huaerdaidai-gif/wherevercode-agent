@@ -53,6 +53,7 @@ import wherevercode.agent.core.gateway.GatewaySubIntegration
 import wherevercode.agent.core.gateway.GatewaySubUiState
 import wherevercode.agent.core.gateway.GatewaySubUiStore
 import wherevercode.agent.core.gateway.GatewaySwitchHistory
+import wherevercode.agent.core.gateway.GatewayTunToggle
 import wherevercode.agent.core.gateway.GatewayUiSwitchRecord
 import wherevercode.agent.core.gateway.GatewayUiCopy
 import wherevercode.agent.core.gateway.GatewayUiSection
@@ -559,20 +560,26 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
                         Switch(
                             checked = uiState.tunEnabled,
                             onCheckedChange = { on ->
-                                persist(uiState.copy(tunEnabled = on))
+                                // 先应用宿主再落盘：失败回滚到切换前状态，
+                                // 界面/存储不冒充已开（GatewayTunToggle 裁定）。
+                                val previous = uiState.tunEnabled
                                 val applier = GatewaySubIntegration.tunApplier
-                                status = when {
-                                    applier == null ->
-                                        "TUN 设置已保存；宿主待 C 模块整合接线，" +
-                                            "当前不冒充已全局生效"
-                                    else -> applier(on)
-                                        ?.let { "TUN ${if (on) "开启" else "关闭"}失败：$it" }
-                                        ?: "TUN 已${if (on) "开启" else "关闭"}"
+                                val applierError = applier?.let {
+                                    runCatching { it(on) }
+                                        .getOrElse { e -> e.message ?: "宿主异常" }
                                 }
+                                val outcome = GatewayTunToggle.resolve(
+                                    previous = previous,
+                                    requested = on,
+                                    applierPresent = applier != null,
+                                    applierError = applierError,
+                                )
+                                persist(uiState.copy(tunEnabled = outcome.tunEnabled))
+                                status = outcome.status
                                 recordSwitch(
-                                    if (on) "TUN 关" else "TUN 开",
-                                    if (on) "TUN 开" else "TUN 关",
-                                    "用户切换 TUN",
+                                    if (previous) "TUN 开" else "TUN 关",
+                                    if (outcome.tunEnabled) "TUN 开" else "TUN 关",
+                                    outcome.recordReason,
                                 )
                             },
                         )
