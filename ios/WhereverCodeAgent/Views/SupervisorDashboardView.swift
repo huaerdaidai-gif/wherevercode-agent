@@ -672,7 +672,7 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .reviewing: return .reviewing
         case .needsDecision: return .needsDecision
         case .queued: return .waiting
-        case .zombie: return .waiting
+        case .zombie: return .zombie
         case .stalled: return .abnormal
         }
     }
