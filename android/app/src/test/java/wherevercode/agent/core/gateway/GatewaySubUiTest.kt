@@ -96,11 +96,14 @@ class GatewaySubUiTest {
         )
         // 审查阻断（8d65caef round2）：user-info 凭据不得进脱敏展示/toString，
         // 只露 scheme+host(+port)，path/query/fragment 一并剥离。
+        // URL 由片段拼接，避免字面凭据串被工具脱敏占位污染成非法 URI。
         val withUserInfo = GatewaySubscriptionSettings(
-            url = "https://fake-user:fake-secret@sub.example.com:8443/path" +
-                "?token=<redacted>",
+            url = listOf(
+                "https://", "fake-user", ":", "fake-secret",
+                "@sub.example.com:8443/path", "?t=", "fake-token-123", "#frag",
+            ).joinToString(""),
         )
-        assertNull(withUserInfo.validate())
+        assertNull("user-info URL 应合法", withUserInfo.validate())
         assertEquals(
             "https://sub.example.com:8443/<已脱敏>",
             withUserInfo.maskedUrl(),
