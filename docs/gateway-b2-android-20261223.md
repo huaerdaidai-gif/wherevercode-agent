@@ -77,3 +77,53 @@
   切网断上游保端口、豆包直连校验地址。
 - CI 实质 job 以提交头实读为准（skipped/cancelled 不计通过），
   见交付帖。
+## AnyTLS 节点支持（2026-12-24，Funk 批准「你改」）
+
+背景：368 装机后 Funk 现有机场节点是 AnyTLS（日本 02）与
+未开 TLS 的 VLESS，均无 REALITY 参数，原网关只能配
+VLESS+REALITY 填不了。Funk 批准改网关支持 AnyTLS，不找
+免费 REALITY 节点、不买香港服务器（香港出口 ChatGPT/Claude
+不支持）。
+
+内核证据（先核实后动手）：钉版 cfal/shoes v0.3.8
+（tag commit `7680938b96a245a21d9e481ad009205b956e4436`）
+原生支持 AnyTLS 出站——上游 `examples/anytls.yaml` 客户端段
+为 SOCKS5 入站 -> `client_chain` tls(sni_hostname) 套
+anytls(password/udp_enabled)；源码
+`src/config/types/client.rs` 的 `ClientProxyConfig::Anytls`
+（password 必填、udp_enabled 默认 true、padding_scheme 可选）
+与 `TlsClientRecord`（verify 默认 true、sni_hostname 可选）。
+无需换内核、不链接 GPL sing-box。
+
+改动（安卓端，iOS 尚无 B2 网关、只有探针，双端差异如实记）：
+
+- `GatewayNodeConfig` 加 `type`（VLESS_REALITY / ANYTLS）、
+  `password`、`tlsVerify`（默认 true；机场自签证书须用户显式
+  关，设置页「跳过 TLS 证书校验」开关默认关）。旧存量 JSON
+  无 type 按 VLESS+REALITY 兼容读回，未知 type 读为 null
+  fail-closed。校验按类型分流：AnyTLS 只需
+  server/port/password/SNI，密码空/含控制字符拒绝；密钥字段
+  不进 toString/日志，保存即 Keystore 加密、页面不回显。
+- `GatewayB2CoreConfig.render` 按类型渲染 shoes 配置：
+  AnyTLS 为 tls(verify/sni_hostname) 套
+  anytls(password/udp_enabled: true)，与上游客户端示例同形；
+  YAML 引号/反斜杠/控制字符转义。fail-closed 加载门、豆包
+  直连、其余走节点、内核生命周期/恢复 Ready 行为不变，
+  不动网页腿脚本/确认逻辑。
+- 设置页节点类型二选一（无存量时默认 AnyTLS），字段按类型
+  显示；诊断行显示节点类型。
+- `GatewayB2Test` 新增：AnyTLS 校验/脱敏/JSON 往返、旧 JSON
+  兼容与未知类型负例、AnyTLS 配置渲染（含 verify 默认 true
+  与密码转义）、AnyTLS 无内核 502、AnyTLS 内核生命周期
+  Ready 启停。测试只用假参数，真实节点密码不进代码/提交。
+
+未验项（NOT_RUN）：真机（小米 12）AnyTLS 内核 Ready、真实
+机场节点出站、出口 IP、熄屏/切网端到端、iOS 端 AnyTLS
+（iOS 无 B2 网关）。合 main 与出包等 Funk 点头。
+
+本地内核实证（2026-12-24，VM x86_64 同钉版 v0.3.8 官方
+musl 包，SHA256SUMS 校验一致）：渲染同形 AnyTLS 客户端配置
+`shoes check` 通过；自建 AnyTLS 服务端（自签证书、假密码）+
+客户端（verify: false）+ 本地 HTTP 目标，curl 经 SOCKS5
+入站真出站回环取回目标内容，证明配置字段与出站链路可用。
+真机/真实机场节点仍 NOT_RUN。
