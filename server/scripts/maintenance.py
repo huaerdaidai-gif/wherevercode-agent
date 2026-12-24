@@ -34,9 +34,9 @@ Safety rules:
   the exit code is non-zero if any job failed, so callers that must
   not break (the watchdog) should append ``|| true``.
 
-Example (production Termux layout, hourly via the watchdog loop):
+Example (production Termux layout, every 10 minutes via the watchdog loop):
     python3 maintenance.py --root "$HOME/v5-platform" --apply \
-        --min-interval-seconds 3600 \
+        --min-interval-seconds 600 \
         --stamp-file "$HOME/v5-platform/logs/.maintenance.stamp" || true
 """
 

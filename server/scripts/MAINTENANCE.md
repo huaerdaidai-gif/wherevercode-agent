@@ -31,12 +31,13 @@ stdlib-only and **dry-run by default** — nothing changes without
 
 Run it from whatever already wakes up periodically. On the
 production phone the watchdog loop runs every minute, so the job
-throttles itself to hourly with a stamp file, and `|| true` keeps a
+throttles itself to every 10 minutes (the dbus leak
+re-accumulates within minutes, and a run only stats a few files) with a stamp file, and `|| true` keeps a
 maintenance failure from ever breaking the watchdog:
 
 ```sh
 python3 "$BASE/bin/maintenance.py" --root "$BASE" --apply \
-    --min-interval-seconds 3600 \
+    --min-interval-seconds 600 \
     --stamp-file "$BASE/logs/.maintenance.stamp" \
     >> "$BASE/logs/maintenance.log" 2>&1 || true
 ```
