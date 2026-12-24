@@ -248,6 +248,11 @@ final class GatewayShoesKernelTests: XCTestCase {
             + Array("a.b".utf8) + [0x00, 0x50])
         XCTAssertEqual(
             GatewaySocks5Client.parseReply(dom)?.consumed, 10)
+        // IPv6 bound（ATYP=0x04）：consumed = 4+16+2。
+        let v6 = Data([0x05, 0x00, 0x00, 0x04]
+            + [UInt8](repeating: 0, count: 15) + [1, 0x01, 0xBB])
+        XCTAssertEqual(GatewaySocks5Client.parseReply(v6)?.ok, true)
+        XCTAssertEqual(GatewaySocks5Client.parseReply(v6)?.consumed, 22)
         // REP 拒绝 / 数据不足 / 版本错。
         XCTAssertEqual(GatewaySocks5Client.parseReply(
             Data([0x05, 0x05, 0x00, 0x01]))?.ok, false)

@@ -1171,7 +1171,7 @@ class GatewayB2Test {
         registry.register { calls++ }
         registry.notifyAllCallbacks()
         assertEquals(1, calls)
-
+    }
 
     private fun readExactlyTest(socket: Socket, n: Int): ByteArray {
         val buf = ByteArray(n)
