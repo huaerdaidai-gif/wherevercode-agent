@@ -1039,6 +1039,96 @@ final class GatewayB2Tests: XCTestCase {
         _ = await runtime.setEnabled(false, state: state)
     }
 
+
+    /// GPT P1 竞态：setEnabled(true) 在 kernel.start await 期间
+    /// 并发 setEnabled(false)，start 释放后须停刚启动的内核、
+    /// 不得再起 proxy、不得发布端口。
+    func testDisableDuringKernelStartStopsKernelAndSkipsProxy() async {
+        final class BlockingKernel: GatewayB2OutboundKernel,
+            @unchecked Sendable {
+            var isAvailable: Bool { true }
+            var unavailableReason: String { "" }
+            private let lock = NSLock()
+            private var continuation: CheckedContinuation<Void, Never>?
+            private var released = false
+            private var enteredFlag = false
+            private var stops = 0
+            var entered: Bool {
+                lock.lock(); defer { lock.unlock() }
+                return enteredFlag
+            }
+            var stopCount: Int {
+                lock.lock(); defer { lock.unlock() }
+                return stops
+            }
+            func start(node: GatewayB2NodeConfig) async throws -> UInt16 {
+                await withCheckedContinuation { cont in
+                    lock.lock()
+                    enteredFlag = true
+                    if released {
+                        lock.unlock()
+                        cont.resume()
+                    } else {
+                        continuation = cont
+                        lock.unlock()
+                    }
+                }
+                return 19091
+            }
+            func releaseStart() {
+                lock.lock()
+                released = true
+                let cont = continuation
+                continuation = nil
+                lock.unlock()
+                cont?.resume()
+            }
+            func stop() {
+                lock.lock()
+                stops += 1
+                lock.unlock()
+            }
+        }
+        final class StarterBox: @unchecked Sendable {
+            var called = false
+        }
+        let kernel = BlockingKernel()
+        let starterBox = StarterBox()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            starterBox.called = true
+            return GatewayB2ProxyHandle(
+                port: 18091,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test-only"),
+                stop: {})
+        })
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser
+            .parse(anyTLSLink()).nodes
+        state.subscription.manualName = "JP-01"
+        runtime.injectKernel(kernel)
+        let enableTask = Task {
+            await runtime.setEnabled(true, state: state)
+        }
+        // 等 kernel.start 真正阻塞中再并发 disable。
+        for _ in 0..<500 where !kernel.entered {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(kernel.entered, "kernel.start must be in flight")
+        _ = await runtime.setEnabled(false, state: state)
+        let stopsAtDisable = kernel.stopCount
+        kernel.releaseStart()
+        _ = await enableTask.value
+        XCTAssertGreaterThan(
+            kernel.stopCount, stopsAtDisable,
+            "stale kernel start must stop the just-started kernel")
+        XCTAssertFalse(
+            starterBox.called,
+            "proxy starter must not run after disable")
+        XCTAssertFalse(runtime.snapshot.enabled)
+        XCTAssertNil(runtime.snapshot.proxyPort)
+    }
+
     func testKeychainSaveUpdateFailureKeepsOldData() throws {
         final class Box: @unchecked Sendable {
             var stored: Data? = Data("old".utf8)
