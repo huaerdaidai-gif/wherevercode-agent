@@ -259,6 +259,72 @@ class GatewaySubUiTest {
     }
 
     @Test
+    fun nullFieldsRoundTripAsNullNotStringNull() {
+        // 审查 P1：manualNodeId/lastError 为 null 时 toJson 写
+        // JSONObject.NULL，fromJson 必须 isNull 判断读回真 null；
+        // AOSP org.json 的 optString 对 NULL 返回字符串 "null"，
+        // 读成 "null" 会丢手动选择并挂假订阅错误。
+        val state = GatewaySubUiState(
+            selectionMode = GatewaySelectionMode.AUTO,
+            manualNodeId = null,
+            subscription = GatewaySubscriptionSettings(lastError = null),
+        )
+        val restored = GatewaySubUiState.fromJson(state.toJson())
+        assertNull(restored?.manualNodeId)
+        assertNull(restored?.subscription?.lastError)
+        // 已落盘的显式 null JSON 同样读回真 null。
+        val raw = GatewaySubUiState.fromJson(
+            "{\"manualNodeId\":null,\"subscription\":{\"lastError\":null}}",
+        )
+        assertNull(raw?.manualNodeId)
+        assertNull(raw?.subscription?.lastError)
+        // 非空值不受影响。
+        val filled = GatewaySubUiState.fromJson(
+            GatewaySubUiState(
+                manualNodeId = "node-1",
+                subscription = GatewaySubscriptionSettings(lastError = "boom"),
+            ).toJson(),
+        )
+        assertEquals("node-1", filled?.manualNodeId)
+        assertEquals("boom", filled?.subscription?.lastError)
+    }
+
+    @Test
+    fun tunToggleFailureRollsBack() {
+        // 审查 P2：宿主开启失败必须回滚，不冒充已开，记录记失败。
+        val failedOn = GatewayTunToggle.resolve(
+            previous = false, requested = true,
+            applierPresent = true, applierError = "VPN 权限被拒",
+        )
+        assertFalse(failedOn.tunEnabled)
+        assertFalse(failedOn.applied)
+        assertTrue(failedOn.status.contains("失败"))
+        assertTrue(failedOn.status.contains("回滚"))
+        assertTrue(failedOn.recordReason.contains("失败"))
+        // 关闭失败同样保持开。
+        val failedOff = GatewayTunToggle.resolve(
+            previous = true, requested = false,
+            applierPresent = true, applierError = "宿主异常",
+        )
+        assertTrue(failedOff.tunEnabled)
+        // 成功才保存新状态。
+        val ok = GatewayTunToggle.resolve(
+            previous = false, requested = true,
+            applierPresent = true, applierError = null,
+        )
+        assertTrue(ok.tunEnabled)
+        assertTrue(ok.applied)
+        // 宿主未接线：只保存设置，明说不冒充生效。
+        val unwired = GatewayTunToggle.resolve(
+            previous = false, requested = true,
+            applierPresent = false, applierError = null,
+        )
+        assertTrue(unwired.tunEnabled)
+        assertFalse(unwired.applied)
+        assertTrue(unwired.status.contains("不冒充"))
+    }
+
+    @Test
     fun riskCopyExplainsSkipCertVerify() {
         assertTrue(GatewayUiCopy.SKIP_CERT_VERIFY_RISK.contains("中间人"))
         assertTrue(GatewayUiCopy.TUN_NOTE.contains("不冒充"))
