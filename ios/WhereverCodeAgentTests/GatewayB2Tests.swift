@@ -671,7 +671,7 @@ final class GatewayB2Tests: XCTestCase {
             GatewayB2Runtime.proxyRoute(
                 host: "chatgpt.com", state: state,
                 kernelAvailable: true, kernelSocksPort: 18089),
-            .socksUpstream(port: 18089))
+            .viaKernelSocks(port: 18089))
         guard case .reject = GatewayB2Runtime.proxyRoute(
             host: "chatgpt.com", state: state,
             kernelAvailable: true, kernelSocksPort: nil)
