@@ -28,6 +28,150 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(vm.lastSeq, 42)
     }
 
+    private final class CacheTestProvider: SupervisorDataProvider, @unchecked Sendable {
+        var calls = 0
+        var snapshotToReturn: SupervisorSnapshot
+        var errorToThrow: Error?
+        var observedAfterSeqs: [Int64] = []
+        var continuation: AsyncStream<SupervisionStreamSignal>.Continuation?
+
+        init(snapshot: SupervisorSnapshot) { snapshotToReturn = snapshot }
+
+        func loadSnapshot() async throws -> SupervisorSnapshot {
+            calls += 1
+            if let errorToThrow { throw errorToThrow }
+            return snapshotToReturn
+        }
+
+        func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>? {
+            observedAfterSeqs.append(afterSeq)
+            return AsyncStream { continuation in self.continuation = continuation }
+        }
+    }
+
+    private func cacheSeatSnapshot() -> SupervisorSnapshot {
+        let seat = SupervisorSeat(id: "agy", name: "AGY", presenceState: "online", lastActionAt: nil, currentTask: nil, queuedCount: 0)
+        return SupervisorSnapshot(seats: [seat], summary: SupervisorSummary(totalSeats: 1, workingTasks: 0, reviewingTasks: 0, needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0))
+    }
+
+    @MainActor
+    func testNoCacheKeepsFirstLoadingAndFailureDoesNotSeedCache() async {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        let provider = CacheTestProvider(snapshot: SupervisorSnapshot(seats: [], summary: .empty))
+        provider.errorToThrow = NSError(domain: "CacheTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
+        let vm = SupervisorDashboardViewModel(provider: provider)
+        // 无缓存：保留首次加载态，构造不触发 load。
+        XCTAssertTrue(vm.isLoading)
+        XCTAssertEqual(provider.calls, 0)
+        await vm.refresh()
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertNil(vm.snapshot)
+        XCTAssertNil(SupervisorSnapshotCache.lastSnapshot)
+    }
+
+    @MainActor
+    func testEmptySnapshotOverwritesCacheAndFailureRetainsIt() async {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        SupervisorSnapshotCache.lastSnapshot = cacheSeatSnapshot()
+        SupervisorSnapshotCache.lastSeq = 42
+        SupervisorSnapshotCache.lastToolSeq = 7
+        SupervisorSnapshotCache.lastLiveFeed = [
+            SupervisionLiveFeedItem(id: "feed-1", type: .taskProgress, seq: 42, summary: "旧流水")
+        ]
+        let provider = CacheTestProvider(snapshot: SupervisorSnapshot(seats: [], summary: .empty))
+        let vm = SupervisorDashboardViewModel(provider: provider)
+        XCTAssertEqual(vm.seats.count, 1)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertEqual(provider.calls, 0)
+
+        // 合法空快照覆盖旧缓存，游标/liveFeed 同步保留。
+        await vm.refresh()
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertEqual(vm.seats.count, 0)
+        XCTAssertEqual(SupervisorSnapshotCache.lastSnapshot?.seats.count, 0)
+        XCTAssertEqual(SupervisorSnapshotCache.lastSeq, 42)
+        XCTAssertEqual(SupervisorSnapshotCache.lastToolSeq, 7)
+        XCTAssertEqual(SupervisorSnapshotCache.lastLiveFeed.count, 1)
+
+        // 增量刷新失败保留上次有效快照与缓存，只报错误。
+        provider.errorToThrow = NSError(domain: "CacheTest", code: 2, userInfo: [NSLocalizedDescriptionKey: "boom"])
+        await vm.refresh()
+        XCTAssertEqual(provider.calls, 2)
+        XCTAssertEqual(vm.seats.count, 0)
+        XCTAssertNotNil(vm.errorText)
+        XCTAssertEqual(SupervisorSnapshotCache.lastSnapshot?.seats.count, 0)
+
+        // 重建以有效空快照种子启动：非 loading、游标/liveFeed 续接、构造不 load。
+        let rebuilt = SupervisorDashboardViewModel(provider: provider)
+        XCTAssertEqual(rebuilt.seats.count, 0)
+        XCTAssertFalse(rebuilt.isLoading)
+        XCTAssertEqual(rebuilt.lastSeq, 42)
+        XCTAssertEqual(rebuilt.lastToolSeq, 7)
+        XCTAssertEqual(rebuilt.liveFeed.count, 1)
+        XCTAssertEqual(provider.calls, 2)
+    }
+
+    @MainActor
+    func testEventStreamPersistsCursorsLiveFeedAndRebuildResumes() async {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        SupervisorSnapshotCache.lastSnapshot = cacheSeatSnapshot()
+        SupervisorSnapshotCache.lastSeq = 10
+        SupervisorSnapshotCache.lastToolSeq = 5
+        let provider = CacheTestProvider(snapshot: cacheSeatSnapshot())
+        let vm = SupervisorDashboardViewModel(provider: provider, eventRefreshDebounceNs: 0)
+        vm.setVisible(true)
+        for _ in 0..<200 {
+            if provider.calls >= 1 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(provider.observedAfterSeqs, [10])
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertNotNil(provider.continuation)
+
+        // 事件流推进 seq/toolSeq 并产生 liveFeed：三者回写缓存，toolCall 不触发快照拉取。
+        provider.continuation?.yield(.event(SupervisionStreamEvent(
+            type: .toolCall, seq: 11, toolSeq: 7, agentID: "agy",
+            summary: "工具推进", nextAfterToolSeq: 9
+        )))
+        for _ in 0..<200 {
+            if SupervisorSnapshotCache.lastSeq == 11 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(SupervisorSnapshotCache.lastSeq, 11)
+        XCTAssertEqual(SupervisorSnapshotCache.lastToolSeq, 9)
+        XCTAssertTrue(SupervisorSnapshotCache.lastLiveFeed.contains { $0.summary == "工具推进" })
+        XCTAssertEqual(provider.calls, 1)
+
+        // 心跳只推进游标：不拉快照，游标仍回写。
+        provider.continuation?.yield(.event(SupervisionStreamEvent(
+            type: .heartbeat, seq: 12, toolSeq: 10
+        )))
+        for _ in 0..<200 {
+            if SupervisorSnapshotCache.lastSeq == 12 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(SupervisorSnapshotCache.lastSeq, 12)
+        XCTAssertEqual(SupervisorSnapshotCache.lastToolSeq, 10)
+        XCTAssertEqual(provider.calls, 1)
+        vm.setVisible(false)
+
+        // 重建：快照/liveFeed/游标续接，构造不 load，可见时以新游标订阅。
+        let rebuilt = SupervisorDashboardViewModel(provider: provider, eventRefreshDebounceNs: 0)
+        XCTAssertEqual(rebuilt.seats.count, 1)
+        XCTAssertFalse(rebuilt.isLoading)
+        XCTAssertEqual(rebuilt.lastSeq, 12)
+        XCTAssertEqual(rebuilt.lastToolSeq, 10)
+        XCTAssertTrue(rebuilt.liveFeed.contains { $0.summary == "工具推进" })
+        XCTAssertEqual(provider.calls, 1)
+        rebuilt.setVisible(true)
+        XCTAssertEqual(provider.observedAfterSeqs.last, 12)
+        rebuilt.setVisible(false)
+    }
+
 
     private struct RecordedMcpCall {
         let token: String
