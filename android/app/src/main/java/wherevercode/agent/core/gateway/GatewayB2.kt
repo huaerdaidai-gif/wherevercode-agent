@@ -331,6 +331,16 @@ class GatewayB2CoreLifecycle(
 
     @Volatile var state: State = State.Stopped
         private set
+
+    /**
+     * 内核最近输出（脱敏后，封顶 20 行）：诊断透出真实错误用，
+     * 不落日志文件、不含节点密钥（已知密钥值先抹掉）。
+     */
+    @Volatile var lastCoreOutput: List<String> = emptyList()
+        private set
+    // 输出代次：每次 start 清空并递增，旧进程排空线程的迟到行按代次
+    // 丢弃，上一轮错误不冒充本轮新错误。读写均在本对象锁内。
+    private var coreOutputGeneration: Long = 0
     private var process: Process? = null
     private var configFile: File? = null
 
@@ -339,6 +349,10 @@ class GatewayB2CoreLifecycle(
     @Synchronized
     fun start(node: GatewayNodeConfig?): State {
         (state as? State.Ready)?.let { return it }
+        // 新一轮启动先清空上一轮内核输出（restart 经此入口同样清空），
+        // 诊断/失败尾行只反映本轮，不张冠李戴旧错误。
+        coreOutputGeneration++
+        lastCoreOutput = emptyList()
         // 注意：validate() 合法时返回 null，不能用 ?: 兜底未配置，
         // 否则合法节点也被判未配置、内核永远起不来（Ready 测试实证）。
         val validNode = node ?: return fail("内核未启动：节点未配置（fail-closed）")
@@ -367,9 +381,27 @@ class GatewayB2CoreLifecycle(
             val proc = launcher(binary, cfg)
             process = proc
             // 排空子进程输出：redirectErrorStream 合并后无人读会堵满管道
-            // 把内核挂死。守护线程只排空不落日志（配置含节点参数）。
+            // 把内核挂死。守护线程排空并保留脱敏尾行供诊断透出真实
+            // 错误（证书校验失败等），不落日志文件、密钥值先抹掉。
+            val secrets = listOf(
+                validNode.password, validNode.uuid,
+                validNode.realityPublicKey, validNode.shortId,
+            )
+            val outputGeneration = coreOutputGeneration
             Thread {
-                runCatching { proc.inputStream.bufferedReader().forEachLine { } }
+                runCatching {
+                    proc.inputStream.bufferedReader().forEachLine { line ->
+                        val clean = GatewayCoreError.sanitize(line, secrets)
+                        if (clean != "-") {
+                            synchronized(this@GatewayB2CoreLifecycle) {
+                                if (outputGeneration == coreOutputGeneration) {
+                                    lastCoreOutput =
+                                        (lastCoreOutput + clean).takeLast(20)
+                                }
+                            }
+                        }
+                    }
+                }
             }.apply { isDaemon = true; name = "gateway-b2-core-drain"; start() }
             val deadline = System.currentTimeMillis() + 10_000
             var ready = false
@@ -379,8 +411,16 @@ class GatewayB2CoreLifecycle(
                 Thread.sleep(100)
             }
             if (!ready) {
+                val exited = !proc.isAlive
+                // 给排空线程一点时间收尾行，真实错误进诊断不只写上游失败。
+                Thread.sleep(200)
+                val tail = lastCoreOutput.lastOrNull()
                 stopLocked()
-                return fail("内核启动后 SOCKS 入站未就绪（fail-closed）")
+                return fail(
+                    (if (exited) "内核进程已退出" else "内核启动后 SOCKS 入站未就绪") +
+                        (tail?.let { "：${GatewayCoreError.display(it)}" } ?: "") +
+                        "（fail-closed）",
+                )
             }
             val childPid = childPidProvider(proc)
             state = State.Ready(socksPort, childPid, hostPid())
@@ -486,6 +526,8 @@ data class GatewayB2Diagnostics(
     val localHttpPort: Int? = null,
     val localSocksPort: Int? = null,
     val localProxyError: String? = null,
+    /** 内核最近输出尾行（已脱敏），诊断透出真实错误。 */
+    val coreOutput: List<String> = emptyList(),
 ) {
     fun lines(): List<String> = listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
@@ -507,7 +549,9 @@ data class GatewayB2Diagnostics(
                 (localProxyError?.let { "；$it" } ?: "")
         },
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
-        "最近错误：${lastError ?: "-"}",
+        "最近错误：${GatewayCoreError.display(lastError)}",
+        "内核最近输出（最近 ${coreOutput.takeLast(5).size} 行）：" +
+            (coreOutput.takeLast(5).joinToString(" | ").ifEmpty { "-" }),
     )
 }
 
@@ -1418,6 +1462,7 @@ object GatewayB2Runtime {
             localHttpPort = p?.localHttpPort,
             localSocksPort = p?.localSocksPort,
             localProxyError = localProxyError ?: p?.localError,
+            coreOutput = core.lastCoreOutput,
         )
     }
 
@@ -1501,6 +1546,28 @@ object GatewayB2Runtime {
             return
         }
         applyProxyOverride(onResult)
+    }
+
+    /**
+     * 保存后自动重启内核生效（D 模块）：网关开着才重启，
+     * 关着返回 false 由开启流程按新配置启动。不降级直连。
+     */
+    fun restartCoreIfEnabled(reason: String): Boolean {
+        if (!isEnabled()) return false
+        coreExecutor.execute {
+            val ctx = appContext ?: return@execute
+            val node = GatewayB2Store.loadNode(ctx)
+            val state = if (core.state is GatewayB2CoreLifecycle.State.Stopped) {
+                core.start(node)
+            } else {
+                core.restart(node)
+            }
+            log("保存自动重启内核（$reason）：$state")
+            if (state is GatewayB2CoreLifecycle.State.Failed) {
+                lastError = state.reason
+            }
+        }
+        return true
     }
 
     /** 代理覆盖未设置时补设置（WebView 首次 load 前调用）。 */

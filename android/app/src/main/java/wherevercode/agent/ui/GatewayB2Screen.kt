@@ -1,10 +1,11 @@
 // WhereverCode Agent — Android
 //
-// 网关阶段 B2 设置页（主进程）：开关默认关、手填一个节点
-// （VLESS+REALITY 或 AnyTLS 二选一）、
-// 诊断出口/走向/错误。节点参数保存即 Keystore 加密落盘，
-// 页面不回显密钥字段原文（只显示已配置）。开关打开后代理
-// 覆盖设置成功才允许四腿 load；失败 fail-closed 明说。
+// 网关设置页（B2 手填节点 + 一包 D UI 整合/诊断，2026-12-24）：
+// 分区页签（总览/订阅/节点/规则/TUN/诊断）一次只显一个分区，
+// 不堆长滚动。保存自动重启内核生效、空密码/空订阅链接保留已存值、
+// 诊断透出内核真实错误（分类+脱敏原文）与命中规则、切换留痕。
+// 订阅拉取（A）/规则引擎（B）/TUN 宿主（C）经 GatewaySubWiring
+// 整合接线；失败如实透出，不伪造成功。密钥字段不回显原文。
 
 package wherevercode.agent.ui
 
@@ -12,6 +13,7 @@ import android.app.Activity
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
@@ -37,16 +40,33 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import wherevercode.agent.core.gateway.GatewayB2Runtime
-import wherevercode.agent.core.gateway.GatewayLocalProxy
 import wherevercode.agent.core.gateway.GatewayB2Store
-import wherevercode.agent.core.gateway.GatewayNodeConfig
+import wherevercode.agent.core.gateway.GatewayLocalProxy
 import wherevercode.agent.core.gateway.GatewayMode
-import wherevercode.agent.core.gateway.GatewayNodeType
 import wherevercode.agent.core.gateway.GatewayRuleSettings
 import wherevercode.agent.core.gateway.GatewayRules
 import wherevercode.agent.core.gateway.GatewayTunPolicy
 import wherevercode.agent.core.gateway.GatewayTunRuntime
 import wherevercode.agent.core.gateway.GatewayTunState
+import wherevercode.agent.core.gateway.GatewayCoreError
+import wherevercode.agent.core.gateway.GatewayCustomRules
+import wherevercode.agent.core.gateway.GatewayNodeConfig
+import wherevercode.agent.core.gateway.GatewayUiNodeEntry
+import wherevercode.agent.core.gateway.GatewayNodeSelection
+import wherevercode.agent.core.gateway.GatewayNodeType
+import wherevercode.agent.core.gateway.GatewayRouteExplain
+import wherevercode.agent.core.gateway.GatewaySaveMerge
+import wherevercode.agent.core.gateway.GatewaySavePlan
+import wherevercode.agent.core.gateway.GatewaySelectionMode
+import wherevercode.agent.core.gateway.GatewaySubIntegration
+import wherevercode.agent.core.gateway.GatewaySubUiState
+import wherevercode.agent.core.gateway.GatewaySubUiStore
+import wherevercode.agent.core.gateway.GatewaySubWiring
+import wherevercode.agent.core.gateway.GatewaySwitchHistory
+import wherevercode.agent.core.gateway.GatewayTunToggle
+import wherevercode.agent.core.gateway.GatewayUiSwitchRecord
+import wherevercode.agent.core.gateway.GatewayUiCopy
+import wherevercode.agent.core.gateway.GatewayUiSection
 
 class GatewayB2Activity : ComponentActivity() {
     // 一包 C：VPN 授权 ActivityResult（无 activity-compose 依赖，
@@ -84,6 +104,8 @@ class GatewayB2Activity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 整合接线（A 订阅/C TUN）注册后 D 页钩子才有真实动作。
+        GatewaySubWiring.register(this)
         val composeView = ComposeView(this)
         composeView.setContent {
             MaterialTheme {
@@ -106,10 +128,14 @@ fun GatewayB2Screen(
     onTunStop: () -> Unit = {},
 ) {
     val context = LocalContext.current
+    var section by remember { mutableStateOf(GatewayUiSection.OVERVIEW) }
     var enabled by remember { mutableStateOf(GatewayB2Store.isEnabled(context)) }
     var status by remember { mutableStateOf("") }
     var diag by remember { mutableStateOf(GatewayB2Runtime.diagnostics().lines()) }
-    val existing = remember { GatewayB2Store.loadNode(context) }
+    var uiState by remember { mutableStateOf(GatewaySubUiStore.load(context)) }
+    var existing by remember { mutableStateOf(GatewayB2Store.loadNode(context)) }
+
+    // 手填节点表单（密钥不回显；留空保存保留已存密钥）
     var server by remember { mutableStateOf(existing?.server ?: "") }
     var port by remember { mutableStateOf(existing?.port?.toString() ?: "") }
     var uuid by remember { mutableStateOf("") }
@@ -123,219 +149,576 @@ fun GatewayB2Screen(
     var skipCertVerify by remember {
         mutableStateOf(existing?.let { !it.tlsVerify } ?: false)
     }
-    val existingRules = remember { GatewayB2Store.loadRuleSettings(context) }
-    var cnDirect by remember { mutableStateOf(existingRules.cnDirect) }
-    var foreignNode by remember { mutableStateOf(existingRules.foreignNode) }
-    var adBlock by remember { mutableStateOf(existingRules.adBlock) }
-    var customText by remember {
-        mutableStateOf(
-            existingRules.customRules.joinToString("\n") { it.canonical() },
-        )
+
+    // 订阅表单（链接不回显；留空保留已存链接）
+    var subUrl by remember { mutableStateOf("") }
+    var subInterval by remember {
+        mutableStateOf(uiState.subscription.intervalHours.toString())
     }
-    var ruleErrors by remember { mutableStateOf<List<String>>(emptyList()) }
+    // 规则编辑（粘贴导入同一文本框）
+    var rulesText by remember { mutableStateOf(uiState.customRulesText) }
+    var rulesFeedback by remember { mutableStateOf("") }
+    // 诊断命中试算
+    var probeHost by remember { mutableStateOf("") }
+    var probeResult by remember { mutableStateOf("") }
 
     fun refreshDiag() { diag = GatewayB2Runtime.diagnostics().lines() }
 
-    // 规则接线（B 返修）：开关一拨即经 updateRuleSettings 落盘，
-    // 代理每次连接读 store 生效，不必再点保存、不重启；自定义
-    // 规则以当前文本框解析结果一并保存，报错行不导入并明说。
+    // 规则接线（B）：开关/自定义规则经 updateRuleSettings 落盘，
+    // 代理每次连接读 store 生效，不重启；报错行不导入并明说。
     fun saveRulesNow(
-        cn: Boolean = cnDirect,
-        foreign: Boolean = foreignNode,
-        ad: Boolean = adBlock,
-        text: String = customText,
-    ) {
+        cn: Boolean = uiState.ruleToggles.cnDirect,
+        foreign: Boolean = uiState.ruleToggles.foreignNode,
+        ad: Boolean = uiState.ruleToggles.adBlock,
+        text: String = rulesText,
+    ): String {
         val parsed = GatewayRules.parseImport(text)
-        ruleErrors = parsed.errors
         GatewayB2Runtime.updateRuleSettings(
             context,
             GatewayRuleSettings(cn, foreign, ad, parsed.rules),
         )
-        status = "规则已保存生效：国内直连=${if (cn) "开" else "关"} " +
+        return "规则已保存生效：国内直连=${if (cn) "开" else "关"} " +
             "国外节点=${if (foreign) "开" else "关"} " +
             "广告拦截=${if (ad) "开" else "关"} 自定义 ${parsed.rules.size} 条" +
             if (parsed.errors.isEmpty()) "" else
-                "，${parsed.errors.size} 条报错未导入（见下）"
-        refreshDiag()
+                "，${parsed.errors.size} 条报错未导入：${parsed.errors.joinToString("；")}"
     }
 
-    Column(
-        modifier = modifier.fillMaxSize().padding(16.dp)
-            .verticalScroll(rememberScrollState()),
-    ) {
-        Text("网关阶段 B2（安卓最小交付）")
-        Text("开关默认关。豆包/字节系直连，规则集与自定义规则见下，未知域名走节点；节点/内核不可用时 fail-closed，绝不直连兜底。真实节点/出口/真机未验（NOT_RUN）。")
+    fun persist(next: GatewaySubUiState) {
+        uiState = next
+        GatewaySubUiStore.save(context, next)
+    }
+
+    fun recordSwitch(from: String, to: String, reason: String) {
+        persist(
+            uiState.copy(
+                switchHistory = GatewaySwitchHistory.append(
+                    uiState.switchHistory,
+                    GatewayUiSwitchRecord(System.currentTimeMillis(), from, to, reason),
+                ),
+            ),
+        )
+    }
+
+    fun nodeEntries(): List<GatewayUiNodeEntry> {
+        val manual = existing?.let {
+            GatewayUiNodeEntry(
+                id = "manual",
+                name = "手填节点",
+                typeLabel = it.type.name,
+                server = it.server,
+                port = it.port,
+                latencyMs = null,
+                source = "手动",
+            )
+        }
+        val fromSubscription =
+            GatewaySubIntegration.nodeEntriesProvider?.invoke().orEmpty()
+        return GatewayNodeSelection.sortedByLatency(
+            listOfNotNull(manual) + fromSubscription,
+        )
+    }
+
+    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
+        Text("网关（安卓）")
         Text(
-            "Termux/沙箱：网关开时本机固定端口 HTTP " +
-                "127.0.0.1:${GatewayLocalProxy.HTTP_PORT} / SOCKS5 " +
-                "127.0.0.1:${GatewayLocalProxy.SOCKS_PORT}（仅回环、无凭证）。" +
-                "Termux 里 export https_proxy=http://127.0.0.1:" +
-                "${GatewayLocalProxy.HTTP_PORT} http_proxy 同值，或 " +
-                "ALL_PROXY=socks5://127.0.0.1:${GatewayLocalProxy.SOCKS_PORT}；" +
-                "沙箱经 p3/proxy-probe.json 自动注入。关网关即关闭端口。",
+            "豆包/字节系直连，其余走节点；节点/内核不可用 fail-closed，" +
+                "绝不直连兜底。真实出口/真机以诊断实测为准。",
         )
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("网关开关", modifier = Modifier.weight(1f))
-            Switch(
-                checked = enabled,
-                onCheckedChange = { on ->
-                    enabled = on
-                    GatewayB2Runtime.setEnabled(context, on) { error ->
-                        status = error ?: if (on) {
-                            "已开：代理覆盖设置成功，四腿可经本地代理 load"
-                        } else {
-                            "已关：代理覆盖已清除，WebView 已重建，不自动降级"
-                        }
-                        if (error != null) enabled = GatewayB2Store.isEnabled(context)
-                        refreshDiag()
+        Row(
+            modifier = Modifier.fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+        ) {
+            GatewayUiSection.values().forEach { item ->
+                if (item == section) {
+                    Button(onClick = { section = item }) { Text(item.label) }
+                } else {
+                    OutlinedButton(onClick = { section = item }) {
+                        Text(item.label)
                     }
-                },
-            )
-        }
-        // 一包 C TUN 全局：与形态一互斥的用户模式。网关关时不可开
-        // TUN（须先形态一就绪）；关 TUN 回形态一；关网关全关（含 TUN）。
-        var tunOn by remember(enabled, tunStatus) {
-            mutableStateOf(GatewayTunRuntime.mode == GatewayMode.TUN_GLOBAL)
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("TUN 全局模式（其他 App/外部浏览器/下载）",
-                modifier = Modifier.weight(1f))
-            Switch(
-                checked = tunOn,
-                enabled = enabled,
-                onCheckedChange = { on ->
-                    if (on) {
-                        onTunStart()
-                        tunOn = GatewayTunRuntime.mode == GatewayMode.TUN_GLOBAL ||
-                            GatewayTunRuntime.state ==
-                            GatewayTunState.AWAITING_PERMISSION
-                    } else {
-                        onTunStop()
-                        tunOn = false
-                    }
-                    refreshDiag()
-                },
-            )
-        }
-        if (!enabled) {
-            Text("TUN 须先开启上方网关开关（形态一）并等节点/内核就绪；" +
-                "形态一下打开链接/下载/其他 App 不走网关（诊断按来源计数）。")
-        }
-        // 覆盖边界 + 单 VPN 冲突用户可见提示（不得宣称全局全覆盖）。
-        GatewayTunPolicy.coverageLines().forEach { Text(it) }
-        if (tunStatus.isNotEmpty()) Text(tunStatus)
-        GatewayTunRuntime.diagnosticsLines().forEach { Text(it) }
-        Text(if (existing != null) "节点已配置（密钥不回显，重新保存需重填密钥字段）" else "节点未配置")
-        OutlinedTextField(server, { server = it }, label = { Text("server") },
-            modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(port, { port = it.filter { c -> c.isDigit() } },
-            label = { Text("port") }, modifier = Modifier.fillMaxWidth())
-        Text("节点类型")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = nodeType == GatewayNodeType.ANYTLS,
-                onClick = { nodeType = GatewayNodeType.ANYTLS },
-            )
-            Text("AnyTLS（机场节点：server/port/密码/SNI）")
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(
-                selected = nodeType == GatewayNodeType.VLESS_REALITY,
-                onClick = { nodeType = GatewayNodeType.VLESS_REALITY },
-            )
-            Text("VLESS+REALITY（UUID/public key/short id/SNI）")
-        }
-        if (nodeType == GatewayNodeType.ANYTLS) {
-            OutlinedTextField(nodePassword, { nodePassword = it },
-                label = { Text("AnyTLS 密码") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth())
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("跳过 TLS 证书校验（机场自签证书才开）",
-                    modifier = Modifier.weight(1f))
-                Switch(checked = skipCertVerify,
-                    onCheckedChange = { skipCertVerify = it })
+                }
             }
-        } else {
-            OutlinedTextField(uuid, { uuid = it }, label = { Text("UUID") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(pubKey, { pubKey = it },
-                label = { Text("REALITY public key") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(shortId, { shortId = it },
-                label = { Text("REALITY short id (hex)") },
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth())
         }
-        OutlinedTextField(sni, { sni = it }, label = { Text("SNI") },
-            modifier = Modifier.fillMaxWidth())
-        Text("本地内核由主进程托管启动（libshoes.so），不手填外部 SOCKS 端口；二进制缺失时诊断明说 fail-closed。")
-        Button(onClick = {
-            val node = GatewayNodeConfig(
-                server = server.trim(),
-                port = port.toIntOrNull() ?: 0,
-                uuid = uuid.trim(),
-                realityPublicKey = pubKey.trim(),
-                shortId = shortId.trim(),
-                sni = sni.trim(),
-                type = nodeType,
-                password = nodePassword,
-                tlsVerify = !skipCertVerify,
-            )
-            val error = node.validate()
-            if (error != null) {
-                status = "保存拒绝：$error"
-            } else {
-                GatewayB2Store.saveNode(context, node)
-                uuid = ""; pubKey = ""; shortId = ""; nodePassword = ""
-                status = "节点已保存（Keystore 加密，不进日志）"
-            }
-            refreshDiag()
-        }) { Text("保存节点") }
-        Button(onClick = {
-            GatewayB2Store.clearNode(context)
-            status = "节点已清除"
-            refreshDiag()
-        }) { Text("清除节点") }
-        Text("规则集（自定义优先级最高，未知域名默认走节点 fail-closed）")
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("国内直连", modifier = Modifier.weight(1f))
-            Switch(checked = cnDirect, onCheckedChange = { cnDirect = it; saveRulesNow(cn = it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("国外走节点（关=已知国外域名直连，未知仍走节点）",
-                modifier = Modifier.weight(1f))
-            Switch(checked = foreignNode, onCheckedChange = { foreignNode = it; saveRulesNow(foreign = it) })
-        }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("广告拦截", modifier = Modifier.weight(1f))
-            Switch(checked = adBlock, onCheckedChange = { adBlock = it; saveRulesNow(ad = it) })
-        }
-        OutlinedTextField(
-            customText, { customText = it },
-            label = {
-                Text("自定义规则（每行一条，Clash/sing-box 写法）")
-            },
-            placeholder = {
-                Text("DOMAIN-SUFFIX,example.com,DIRECT\n" +
-                    "DOMAIN-KEYWORD,ads,REJECT\nIP-CIDR,1.2.3.0/24,NODE")
-            },
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 4,
-        )
-        Button(onClick = { saveRulesNow() }) { Text("保存规则") }
-        Button(onClick = {
-            customText = ""
-            saveRulesNow(text = "")
-        }) { Text("清空自定义规则") }
-        Text("开关拨动即保存生效；自定义规则编辑/删除后点保存规则生效，诊断显示命中规则。")
-        ruleErrors.forEach { Text(it) }
-        Button(onClick = { refreshDiag() }) { Text("刷新诊断") }
         if (status.isNotEmpty()) Text(status)
-        Text("诊断")
-        diag.forEach { Text(it) }
-        GatewayB2Runtime.events().takeLast(20).forEach { Text(it) }
+
+        Column(
+            modifier = Modifier.fillMaxSize()
+                .verticalScroll(rememberScrollState()),
+        ) {
+            when (section) {
+                GatewayUiSection.OVERVIEW -> {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("网关开关", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = enabled,
+                            onCheckedChange = { on ->
+                                enabled = on
+                                GatewayB2Runtime.setEnabled(context, on) { error ->
+                                    status = error ?: if (on) {
+                                        "已开：代理覆盖设置成功，可经本地代理 load"
+                                    } else {
+                                        "已关：代理覆盖已清除，WebView 已重建，不自动降级"
+                                    }
+                                    if (error != null) {
+                                        enabled = GatewayB2Store.isEnabled(context)
+                                    }
+                                    refreshDiag()
+                                }
+                            },
+                        )
+                    }
+                    val selection = GatewayNodeSelection.resolve(
+                        nodeEntries(), uiState.selectionMode, uiState.manualNodeId,
+                    )
+                    Text(
+                        "当前选择：${selection.entry?.displayLine() ?: "未定"}" +
+                            "（${selection.reason}）",
+                    )
+                    Text("订阅：${uiState.subscription.maskedUrl()}")
+                    Text(
+                        "TUN：${if (uiState.tunEnabled) "开（设置）" else "关"}" +
+                            if (GatewaySubIntegration.tunApplier == null) {
+                                "，宿主待 C 模块整合"
+                            } else {
+                                ""
+                            },
+                    )
+                    Text(GatewayUiCopy.IOS_NOTE)
+                    Text(
+                        "Termux/沙箱：网关开时本机固定端口 HTTP " +
+                            "127.0.0.1:${GatewayLocalProxy.HTTP_PORT} / SOCKS5 " +
+                            "127.0.0.1:${GatewayLocalProxy.SOCKS_PORT}（仅回环、无凭证）。" +
+                            "Termux 里 export https_proxy=http://127.0.0.1:" +
+                            "${GatewayLocalProxy.HTTP_PORT} http_proxy 同值，或 " +
+                            "ALL_PROXY=socks5://127.0.0.1:${GatewayLocalProxy.SOCKS_PORT}；" +
+                            "沙箱经 p3/proxy-probe.json 自动注入。关网关即关闭端口。",
+                    )
+                    Button(onClick = { refreshDiag() }) { Text("刷新诊断") }
+                    diag.forEach { Text(it) }
+                }
+
+                GatewayUiSection.SUBSCRIPTION -> {
+                    Text(GatewayUiCopy.SUBSCRIPTION_NOTE)
+                    Text("已存订阅：${uiState.subscription.maskedUrl()}")
+                    OutlinedTextField(
+                        subUrl, { subUrl = it },
+                        label = { Text("订阅链接（留空保留已存）") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("自动更新", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = uiState.subscription.autoUpdate,
+                            onCheckedChange = { on ->
+                                persist(
+                                    uiState.copy(
+                                        subscription = uiState.subscription
+                                            .copy(autoUpdate = on),
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                    OutlinedTextField(
+                        subInterval,
+                        { subInterval = it.filter { c -> c.isDigit() } },
+                        label = { Text("更新间隔（小时）") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(
+                        "上次更新：" +
+                            if (uiState.subscription.lastUpdatedAtMs > 0) {
+                                "已更新（时间戳 ${uiState.subscription.lastUpdatedAtMs}）"
+                            } else {
+                                "尚未成功更新"
+                            },
+                    )
+                    uiState.subscription.lastError?.let {
+                        Text("上次更新错误：${GatewayCoreError.display(it)}")
+                    }
+                    Button(onClick = {
+                        val mergedUrl = GatewaySaveMerge.mergeSubscriptionUrl(
+                            uiState.subscription.url, subUrl,
+                        )
+                        val next = uiState.subscription.copy(
+                            url = mergedUrl,
+                            // 间隔框留空保留已存间隔，不写 0 挡 URL 保存
+                            // （自动更新关时 validate 也不校验间隔）。
+                            intervalHours = subInterval.toIntOrNull()
+                                ?: uiState.subscription.intervalHours,
+                        )
+                        val error = next.validate()
+                        if (error != null) {
+                            status = "订阅保存拒绝：$error"
+                        } else {
+                            persist(uiState.copy(subscription = next))
+                            subUrl = ""
+                            val importer = GatewaySubIntegration.subscriptionImporter
+                            status = if (importer == null) {
+                                "订阅已保存（加密、不回显）；节点拉取/解析待 A 模块" +
+                                    "整合接线，当前未拉取、不编造节点"
+                            } else {
+                                importer(mergedUrl)?.let { "订阅导入失败：$it" }
+                                    ?: "订阅已导入并保存"
+                            }
+                        }
+                        refreshDiag()
+                    }) { Text("保存并导入订阅") }
+                    Button(onClick = {
+                        val importer = GatewaySubIntegration.subscriptionImporter
+                        status = when {
+                            uiState.subscription.url.isBlank() -> "尚无订阅链接"
+                            importer == null ->
+                                "立即更新待 A 模块整合接线，旧节点保留不变"
+                            else -> importer(uiState.subscription.url)
+                                ?.let { "更新失败（保留旧节点）：$it" }
+                                ?: "订阅已更新"
+                        }
+                    }) { Text("立即更新订阅") }
+                }
+
+                GatewayUiSection.NODES -> {
+                    Text("选择方式（手动优先于自动）")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected =
+                                uiState.selectionMode == GatewaySelectionMode.AUTO,
+                            onClick = {
+                                persist(
+                                    uiState.copy(
+                                        selectionMode = GatewaySelectionMode.AUTO,
+                                    ),
+                                )
+                                recordSwitch("手动", "自动最快", "用户切换选择方式")
+                            },
+                        )
+                        Text("自动选最快（故障切换）")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected =
+                                uiState.selectionMode == GatewaySelectionMode.MANUAL,
+                            onClick = {
+                                persist(
+                                    uiState.copy(
+                                        selectionMode = GatewaySelectionMode.MANUAL,
+                                    ),
+                                )
+                                recordSwitch("自动最快", "手动", "用户切换选择方式")
+                            },
+                        )
+                        Text("手动选择")
+                    }
+                    val entries = nodeEntries()
+                    if (entries.isEmpty()) {
+                        Text("暂无节点：导入订阅或在下方手填一个节点")
+                    }
+                    entries.forEach { entry ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            RadioButton(
+                                selected = uiState.manualNodeId == entry.id,
+                                onClick = {
+                                    val from = entries.firstOrNull {
+                                        it.id == uiState.manualNodeId
+                                    }?.name ?: "未选"
+                                    persist(
+                                        uiState.copy(
+                                            manualNodeId = entry.id,
+                                            selectionMode =
+                                                GatewaySelectionMode.MANUAL,
+                                        ),
+                                    )
+                                    recordSwitch(from, entry.name, "手动选择节点")
+                                    status = "已手动选择 ${entry.name}（优先于自动）"
+                                },
+                            )
+                            Text(entry.displayLine())
+                        }
+                    }
+                    Text(
+                        if (existing != null) {
+                            "手填节点已配置（密钥不回显；密钥留空保存保留已存密钥）"
+                        } else {
+                            "手填节点未配置"
+                        },
+                    )
+                    OutlinedTextField(
+                        server, { server = it }, label = { Text("server") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        port, { port = it.filter { c -> c.isDigit() } },
+                        label = { Text("port") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("节点类型")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = nodeType == GatewayNodeType.ANYTLS,
+                            onClick = { nodeType = GatewayNodeType.ANYTLS },
+                        )
+                        Text("AnyTLS（机场节点：server/port/密码/SNI）")
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(
+                            selected = nodeType == GatewayNodeType.VLESS_REALITY,
+                            onClick = { nodeType = GatewayNodeType.VLESS_REALITY },
+                        )
+                        Text("VLESS+REALITY（UUID/public key/short id/SNI）")
+                    }
+                    if (nodeType == GatewayNodeType.ANYTLS) {
+                        OutlinedTextField(
+                            nodePassword, { nodePassword = it },
+                            label = { Text("AnyTLS 密码（留空保留已存）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "跳过 TLS 证书校验（机场自签证书才开）",
+                                modifier = Modifier.weight(1f),
+                            )
+                            Switch(
+                                checked = skipCertVerify,
+                                onCheckedChange = { skipCertVerify = it },
+                            )
+                        }
+                        if (skipCertVerify) Text(GatewayUiCopy.SKIP_CERT_VERIFY_RISK)
+                    } else {
+                        OutlinedTextField(
+                            uuid, { uuid = it },
+                            label = { Text("UUID（留空保留已存）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            pubKey, { pubKey = it },
+                            label = { Text("REALITY public key（留空保留已存）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            shortId, { shortId = it },
+                            label = { Text("REALITY short id hex（留空保留已存）") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    OutlinedTextField(
+                        sni, { sni = it }, label = { Text("SNI") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("本地内核由主进程托管启动（libshoes.so），不手填外部 SOCKS 端口。")
+                    Button(onClick = {
+                        val edited = GatewayNodeConfig(
+                            server = server.trim(),
+                            port = port.toIntOrNull() ?: 0,
+                            uuid = uuid.trim(),
+                            realityPublicKey = pubKey.trim(),
+                            shortId = shortId.trim(),
+                            sni = sni.trim(),
+                            type = nodeType,
+                            password = nodePassword,
+                            tlsVerify = !skipCertVerify,
+                        )
+                        val merged = GatewaySaveMerge.mergeSecrets(existing, edited)
+                        val error = merged.node.validate()
+                        if (error != null) {
+                            status = "保存拒绝：$error"
+                        } else {
+                            GatewayB2Store.saveNode(context, merged.node)
+                            existing = merged.node
+                            uuid = ""; pubKey = ""; shortId = ""; nodePassword = ""
+                            val plan = GatewaySavePlan.plan(enabled)
+                            if (plan.restartCore) {
+                                GatewayB2Runtime.restartCoreIfEnabled("保存节点")
+                            }
+                            recordSwitch(
+                                "旧节点配置", "${merged.node.server}:${merged.node.port}",
+                                "保存自动重启",
+                            )
+                            status = plan.message +
+                                if (merged.preservedFields.isNotEmpty()) {
+                                    "；已保留已存${merged.preservedFields.joinToString("、")}"
+                                } else {
+                                    ""
+                                }
+                        }
+                        refreshDiag()
+                    }) { Text("保存节点并生效") }
+                    Button(onClick = {
+                        GatewayB2Store.clearNode(context)
+                        existing = null
+                        status = "手填节点已清除"
+                        refreshDiag()
+                    }) { Text("清除手填节点") }
+                }
+
+                GatewayUiSection.RULES -> {
+                    val toggles = uiState.ruleToggles
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("国内直连（规则集）", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = toggles.cnDirect,
+                            onCheckedChange = { on ->
+                                persist(
+                                    uiState.copy(
+                                        ruleToggles = toggles.copy(cnDirect = on),
+                                    ),
+                                )
+                                status = saveRulesNow(cn = on)
+                            },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("国外走节点（规则集）", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = toggles.foreignNode,
+                            onCheckedChange = { on ->
+                                persist(
+                                    uiState.copy(
+                                        ruleToggles = toggles.copy(foreignNode = on),
+                                    ),
+                                )
+                                status = saveRulesNow(foreign = on)
+                            },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("广告拦截", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = toggles.adBlock,
+                            onCheckedChange = { on ->
+                                persist(
+                                    uiState.copy(
+                                        ruleToggles = toggles.copy(adBlock = on),
+                                    ),
+                                )
+                                status = saveRulesNow(ad = on)
+                            },
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("豆包/字节系直连（锁定开）", modifier = Modifier.weight(1f))
+                        Switch(checked = true, onCheckedChange = null, enabled = false)
+                    }
+                    Text(
+                        "开关拨动即保存生效（B 规则引擎）；自定义规则" +
+                            "优先级最高，编辑后点校验并保存生效。",
+                    )
+                    Text(
+                        "自定义规则（Clash 文本，每行一条，可粘贴导入）：\n" +
+                            "DOMAIN,example.com,DIRECT\n" +
+                            "DOMAIN-SUFFIX,example.com,PROXY\n" +
+                            "DOMAIN-KEYWORD,ads,REJECT\n" +
+                            "IP-CIDR,203.0.113.0/24,DIRECT",
+                    )
+                    OutlinedTextField(
+                        rulesText, { rulesText = it },
+                        label = { Text("自定义规则编辑/导入") },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 6,
+                    )
+                    if (rulesFeedback.isNotEmpty()) Text(rulesFeedback)
+                    Button(onClick = {
+                        val parsed = GatewayCustomRules.parse(rulesText)
+                        if (parsed.errors.isNotEmpty()) {
+                            rulesFeedback = "规则未保存，${parsed.errors.size} 处错误：\n" +
+                                parsed.errors.joinToString("\n")
+                        } else {
+                            persist(uiState.copy(customRulesText = rulesText))
+                            rulesFeedback = saveRulesNow(text = rulesText)
+                            status = rulesFeedback
+                        }
+                    }) { Text("校验并保存自定义规则") }
+                    Button(onClick = {
+                        val parsed = GatewayCustomRules.parse(rulesText)
+                        rulesFeedback = if (parsed.errors.isNotEmpty()) {
+                            "导出前先修错误：\n" + parsed.errors.joinToString("\n")
+                        } else {
+                            "导出（Clash 文本）：\n" +
+                                GatewayCustomRules.export(parsed.rules)
+                        }
+                    }) { Text("导出自定义规则") }
+                }
+
+                GatewayUiSection.TUN -> {
+                    Text(GatewayUiCopy.TUN_NOTE)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("TUN 全局模式", modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = uiState.tunEnabled,
+                            onCheckedChange = { on ->
+                                // 先应用宿主再落盘：失败回滚到切换前状态，
+                                // 界面/存储不冒充已开（GatewayTunToggle 裁定）。
+                                val previous = uiState.tunEnabled
+                                val applier = GatewaySubIntegration.tunApplier
+                                val applierError = applier?.let {
+                                    runCatching { it(on) }
+                                        .getOrElse { e -> e.message ?: "宿主异常" }
+                                }
+                                val outcome = GatewayTunToggle.resolve(
+                                    previous = previous,
+                                    requested = on,
+                                    applierPresent = applier != null,
+                                    applierError = applierError,
+                                )
+                                persist(uiState.copy(tunEnabled = outcome.tunEnabled))
+                                status = outcome.status
+                                recordSwitch(
+                                    if (previous) "TUN 开" else "TUN 关",
+                                    if (outcome.tunEnabled) "TUN 开" else "TUN 关",
+                                    outcome.recordReason,
+                                )
+                            },
+                        )
+                    }
+                    Text(
+                        "关闭 TUN 后回到 App 内网关（浏览器面经本地代理）；" +
+                            "两种形态都不直连兜底。",
+                    )
+                    if (!enabled) {
+                        Text(
+                            "TUN 须先开启总览的网关开关（形态一）并等节点/" +
+                                "内核就绪；形态一下打开链接/下载/其他 App " +
+                                "不走网关（诊断按来源计数）。",
+                        )
+                    }
+                    // 覆盖边界 + 单 VPN 冲突用户可见提示（不得宣称全局全覆盖）。
+                    GatewayTunPolicy.coverageLines().forEach { Text(it) }
+                    if (tunStatus.isNotEmpty()) Text(tunStatus)
+                    GatewayTunRuntime.diagnosticsLines().forEach { Text(it) }
+                }
+
+                GatewayUiSection.DIAGNOSTICS -> {
+                    Button(onClick = { refreshDiag() }) { Text("刷新诊断") }
+                    diag.forEach { Text(it) }
+                    Text("命中规则试算（自定义规则最高优先）")
+                    OutlinedTextField(
+                        probeHost, { probeHost = it },
+                        label = { Text("域名或 IP") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Button(onClick = {
+                        val rules = GatewayCustomRules
+                            .parse(uiState.customRulesText).rules
+                        probeResult = if (probeHost.isBlank()) {
+                            "请输入域名或 IP"
+                        } else {
+                            GatewayRouteExplain.explain(probeHost, rules).line()
+                        }
+                    }) { Text("试算命中规则") }
+                    if (probeResult.isNotEmpty()) Text(probeResult)
+                    Text("切换记录（最近 ${uiState.switchHistory.size} 条）")
+                    if (uiState.switchHistory.isEmpty()) Text("暂无切换记录")
+                    uiState.switchHistory.takeLast(20).reversed().forEach {
+                        Text(it.line())
+                    }
+                    Text("运行时事件")
+                    GatewayB2Runtime.events().takeLast(20).forEach { Text(it) }
+                }
+            }
+        }
     }
 }

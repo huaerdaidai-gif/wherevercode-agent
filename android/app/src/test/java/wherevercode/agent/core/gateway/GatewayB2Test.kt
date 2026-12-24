@@ -929,6 +929,73 @@ class GatewayB2Test {
     }
 
     @Test
+    fun coreOutputClearedOnRestartNoStaleError() {
+        // 审查 P2：上一轮内核输出不得残留到下一轮冒充新错误。
+        // 第一轮假进程输出一行旧错误，restart 后第二轮无输出，
+        // lastCoreOutput 必须为空（start 清空 + 旧排空线程代次丢弃）。
+        val dir = Files.createTempDirectory("b2core-clear").toFile()
+        val binary = File(dir, "libshoes.so").apply {
+            writeText("fake"); setExecutable(true)
+        }
+        var launches = 0
+        val core = GatewayB2CoreLifecycle(
+            binaryProvider = { binary },
+            configDirProvider = { dir },
+            launcher = { _, cfg ->
+                launches++
+                val port = Regex("127\\.0\\.0\\.1:(\\d+)")
+                    .find(cfg.readText())!!.groupValues[1].toInt()
+                val server = ServerSocket(port, 1, InetAddress.getByName("127.0.0.1"))
+                val output = if (launches == 1) {
+                    "old-core-error-line\n".toByteArray()
+                } else {
+                    ByteArray(0)
+                }
+                object : Process() {
+                    @Volatile private var alive = true
+                    override fun destroy() {
+                        alive = false
+                        runCatching { server.close() }
+                    }
+                    override fun isAlive(): Boolean = alive
+                    override fun exitValue(): Int {
+                        if (alive) throw IllegalThreadStateException()
+                        return 0
+                    }
+                    override fun getErrorStream() =
+                        java.io.ByteArrayInputStream(ByteArray(0))
+                    override fun getInputStream() =
+                        java.io.ByteArrayInputStream(output)
+                    override fun getOutputStream() =
+                        java.io.ByteArrayOutputStream()
+                    override fun waitFor(): Int { destroy(); return 0 }
+                }
+            },
+            hostPid = { 4242 },
+            childPidProvider = { 4243L },
+        )
+        val started = core.start(node())
+        assertTrue("core start failed: $started",
+            started is GatewayB2CoreLifecycle.State.Ready)
+        val deadline = System.currentTimeMillis() + 3_000
+        while (System.currentTimeMillis() < deadline &&
+            core.lastCoreOutput.none { it.contains("old-core-error-line") }
+        ) {
+            Thread.sleep(50)
+        }
+        assertTrue(core.lastCoreOutput.any { it.contains("old-core-error-line") })
+        val restarted = core.restart(node())
+        assertTrue("core restart failed: $restarted",
+            restarted is GatewayB2CoreLifecycle.State.Ready)
+        assertEquals(2, launches)
+        assertTrue(
+            "stale output survived restart: ${core.lastCoreOutput}",
+            core.lastCoreOutput.none { it.contains("old-core-error-line") },
+        )
+        core.stop()
+    }
+
+    @Test
     fun coreLifecycleStartReadyStopRestart() {
         // Ready 路径：假 launcher 按配置里的 SOCKS 端口真开 ServerSocket，
         // 默认 probe 真连探针；childPid 注入（假 Process 无 pid 字段，
