@@ -348,7 +348,7 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         dev = cards[self.dev_id]
         self.assertEqual(dev["task_counts"], {
             "queued_work": 2, "pending_review": 0, "zombie_subtask": 0,
-            "in_progress": 1, "needs_decision": 1})
+            "in_progress": 1, "needs_decision": 1, "blocked": 0})
         self.assertEqual(dev["queued_count"], 2)
         new = cards[new_id]
         self.assertEqual(new["pending_review_count"], 1)
@@ -454,6 +454,61 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
             "SELECT target_id FROM web_seat_aliases WHERE old_id=?",
             (alias_id,)).fetchone()
         self.assertEqual(row[0], self.dev_id)
+
+    def test_blocked_lease_quota_wake_delivery_anomaly_fields(self):
+        current = self._open(self.dev_id, "dev", "在办租约")
+        self._times(current, progress_at=NOW - 10, lease_until=NOW + 300)
+        blocked = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="阻塞单")
+        self.store._update(blocked["task_id"], state="blocked",
+                           feedback="等真机")
+        delivered = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="最近交付")
+        self.store._update(delivered["task_id"], state="approved",
+                           verdict="approve", branch="feat/x",
+                           commit_sha="a" * 40)
+        self.store._conn.execute(
+            "UPDATE tasks SET updated_at=? WHERE task_id=?",
+            (NOW - 60, delivered["task_id"]))
+        self.store._conn.execute(
+            "INSERT INTO agent_status_reports"
+            " (agent_id, quota_text, quota_reset_at, reported_at)"
+            " VALUES (?,?,?,?)",
+            (self.dev_id, "已用42%", NOW + 1000, NOW - 30))
+        self.store._conn.execute(
+            "INSERT INTO seat_instances (agent_id, instance_id, alias,"
+            " platform, state, healthy, accepting, last_seen, created_at,"
+            " updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (self.dev_id, "inst-1", "x", "ios", "online", 1, 1,
+             NOW, NOW, NOW))
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        card = self._by_id(payload)[self.dev_id]
+        self.assertEqual(card["blocked_count"], 1)
+        self.assertEqual(card["task_counts"]["blocked"], 1)
+        self.assertEqual(card["blocked_tasks"][0]["reason"], "等真机")
+        self.assertEqual(card["lease"]["remaining_seconds"], 300)
+        self.assertTrue(card["lease"]["expiring"])
+        self.assertEqual(
+            card["current_task"]["lease_remaining_seconds"], 300)
+        self.assertEqual(card["quota"]["quota_text"], "已用42%")
+        self.assertEqual(card["quota"]["source"], "self_reported")
+        self.assertEqual(card["wake_method"], "instance")
+        self.assertEqual(card["latest_delivery"]["title"], "最近交付")
+        self.assertEqual(card["latest_delivery"]["verdict"], "approve")
+        kinds = {a["type"] for a in card["anomalies"]}
+        self.assertTrue({"blocked", "lease_expiring"} <= kinds)
+        for anomaly in card["anomalies"]:
+            for action in anomaly["actions"]:
+                self.assertTrue(action["requires_permission"])
+        self.assertEqual(payload["blocked_count"], 1)
+        self.assertGreaterEqual(payload["anomaly_count"], 2)
+        idle = self._by_id(payload)[self.idle_id]
+        self.assertIsNone(idle["quota"])
+        self.assertIsNone(idle["wake_method"])
+        self.assertIsNone(idle["latest_delivery"])
+        self.assertEqual(idle["blocked_count"], 0)
 
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
