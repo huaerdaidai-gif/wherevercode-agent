@@ -557,10 +557,15 @@ class GatewayB2Proxy(
                 GatewayTrafficSource.EMBEDDED_WEBVIEW,
                 GatewayCoverage.VIA_EMBEDDED_PROXY,
             )
+            if (route == GatewayRoute.REJECT) {
+                reject(client, "403 Forbidden", "规则拒绝 $host")
+                return
+            }
             target = when (route) {
-                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
-                    dialDirect(client, host, destPort)
+                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT,
+                GatewayRoute.DIRECT -> dialDirect(client, host, destPort)
                 GatewayRoute.NODE -> dialNode(client, host, destPort)
+                GatewayRoute.REJECT -> null
             } ?: return
             connectCount.incrementAndGet()
             if (route == GatewayRoute.NODE) nodeCount.incrementAndGet() else directCount.incrementAndGet()
