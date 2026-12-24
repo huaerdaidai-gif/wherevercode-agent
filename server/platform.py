@@ -19654,7 +19654,9 @@ class LeaseSweeper:
 
     def __init__(self, store, interval=60.0):
         self.store = store
-        self.interval = max(5.0, float(interval))
+        # Floor only guards against a busy loop on a bogus
+        # interval; short intervals stay usable in tests.
+        self.interval = max(0.05, float(interval))
         self._stop = threading.Event()
         self._thread = None
 
@@ -19674,8 +19676,20 @@ class LeaseSweeper:
         self._thread.start()
         return self
 
-    def stop(self):
+    def stop(self, timeout=5.0):
+        """Stop and bounded-join the sweep thread.
+
+        Returns True once the thread has exited (no further
+        Store access after a True return, so the caller may
+        safely close the Store/adapter); False if a sweep is
+        still running past the timeout.
+        """
         self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
 
 
 def start_lease_sweeper(store, environ=None):
