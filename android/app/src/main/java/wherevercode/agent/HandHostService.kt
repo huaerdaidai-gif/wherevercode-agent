@@ -21,6 +21,7 @@ import wherevercode.agent.core.hand.HandDiagnostics
 import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.hand.NativeHandServer
 import wherevercode.agent.core.hand.P3Native
+import wherevercode.agent.core.hand.SandboxDns
 import wherevercode.agent.core.screenleg.ScreenLegHost
 import wherevercode.agent.brain.BrainConfigValidator
 import wherevercode.agent.brain.BrainKeyStore
@@ -196,6 +197,9 @@ class HandHostService : Service() {
             try {
                 val shimDir = ensureShim(this)
                 val stateDir = File(filesDir, "hand-host").apply { mkdirs() }
+                // App 沙盒 DNS：127.0.0.1:53 转发器 + resolv.conf，
+                // 失败只记 diag 不拖死 Hand（见 SandboxDns）。
+                SandboxDns.ensure(this, stateDir)
                 val server = NativeHandServer(stateDir, screenHandler = { action, args -> ScreenLegHost.handle(action, args) }, onRelayConfig = { addr, secret ->
                     getSharedPreferences(PREFS, MODE_PRIVATE).edit()
                         .putString("relay_addr", addr)
@@ -420,6 +424,7 @@ class HandHostService : Service() {
                     val shimDir = ensureShim(context)
                     val stateDir = File(context.filesDir, "hand-host")
                         .apply { mkdirs() }
+                    SandboxDns.ensure(context, stateDir)
                     val importFile = File(context.filesDir, "p3-import.tar.gz")
                     P3Native.prepare(
                         stateDir, shimDir,

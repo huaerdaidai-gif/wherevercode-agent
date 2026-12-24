@@ -191,6 +191,37 @@ class GatewayB2Test {
     }
 
     @Test
+    fun ruleSettingsActOnProxyRequests() {
+        // B 接线集成证据：保存的规则设置经 provider 作用于真实
+        // CONNECT 请求——自定义 REJECT 与广告拦截开关都回 403，
+        // 关广告拦截后同一域名不再被广告规则拒绝（走 node 502）。
+        var settings = GatewayRuleSettings(
+            adBlock = true,
+            customRules = GatewayRules.parseImport(
+                "DOMAIN-SUFFIX,blocked.example,REJECT").rules,
+        )
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = 0) },
+            ruleSettingsProvider = { settings },
+        )
+        try {
+            val port = proxy.start()
+            val custom = connectViaProxy(
+                port, proxy.credential, "www.blocked.example:443")
+            assertTrue(custom.contains("403"))
+            assertEquals(GatewayRoute.REJECT, proxy.lastRoute)
+            val ad = connectViaProxy(
+                port, proxy.credential, "pagead2.googlesyndication.com:443")
+            assertTrue(ad.contains("403"))
+            settings = settings.copy(adBlock = false)
+            val adOff = connectViaProxy(
+                port, proxy.credential, "pagead2.googlesyndication.com:443")
+            assertTrue(adOff.contains("502"))
+            assertEquals(2, proxy.rejectCount.get())
+        } finally { proxy.stop() }
+    }
+
+    @Test
     fun missingCredential407() {
         val proxy = GatewayB2Proxy(nodeProvider = { node() })
         try {
@@ -433,5 +464,74 @@ class GatewayB2Test {
         core.stop()
         assertNull(core.readyPort)
         assertFalse(File(dir, "gateway-b2-core.yaml").exists())
+    }
+    @Test
+    fun rebuildCallbackRegisterUnregisterReregister() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        val callback: () -> Unit = { calls++ }
+        assertTrue(registry.register(callback))
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls)
+        assertTrue(registry.unregister(callback))
+        assertEquals(0, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls) // 注销后不再通知
+        assertTrue(registry.register(callback)) // 再注册恢复通知
+        registry.notifyAllCallbacks()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun rebuildCallbackDuplicateRegisterUnregisterIdempotent() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        val callback: () -> Unit = { calls++ }
+        assertTrue(registry.register(callback))
+        assertFalse(registry.register(callback)) // 重复注册幂等
+        assertEquals(1, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls) // 不重复通知
+        assertTrue(registry.unregister(callback))
+        assertFalse(registry.unregister(callback)) // 重复注销幂等
+        assertFalse(registry.unregister { }) // 未注册注销幂等
+        assertEquals(0, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun rebuildCallbackNoLeakAfterSelfUnregisterDuringNotify() {
+        // 泄漏负例：回调内自注销（destroyWebView 形态）走快照
+        // 不漏其余回调，且自注销后注册不残留、下一轮不再通知，
+        // 注册表不再持有已销毁 session 的回调。
+        val registry = GatewayRebuildCallbackRegistry()
+        var selfCalls = 0
+        var otherCalls = 0
+        lateinit var self: () -> Unit
+        self = {
+            selfCalls++
+            registry.unregister(self)
+        }
+        val other: () -> Unit = { otherCalls++ }
+        registry.register(self)
+        registry.register(other)
+        registry.notifyAllCallbacks()
+        assertEquals(1, selfCalls)
+        assertEquals(1, otherCalls)
+        assertEquals(1, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, selfCalls)
+        assertEquals(2, otherCalls)
+    }
+
+    @Test
+    fun rebuildCallbackThrowingDoesNotBlockOthers() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        registry.register { throw IllegalStateException("boom") }
+        registry.register { calls++ }
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls)
     }
 }

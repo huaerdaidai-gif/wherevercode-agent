@@ -146,43 +146,65 @@ data class GatewayNodeConfig(
     }
 }
 
-enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, NODE }
+enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, DIRECT, NODE, REJECT }
 
-/** B2 路由（与 B1 RoutePolicy 同口径，纯逻辑可单测）。 */
+/** B2 路由（纯逻辑可单测）：私网/回环 bypass 先行不被自定义劫持，
+ * 其余经规则引擎（自定义最高、字节系直连、规则集开关、final NODE）。 */
 object GatewayB2RoutePolicy {
-    fun decide(host: String): GatewayRoute {
+    fun decide(host: String): GatewayRoute =
+        decideWithHit(host, GatewayRuleSettings()).first
+
+    fun decide(host: String, settings: GatewayRuleSettings): GatewayRoute =
+        decideWithHit(host, settings).first
+
+    /** 返回路由 + 命中规则说明（诊断显示；bypass 时为 builtin:bypass）。 */
+    fun decideWithHit(
+        host: String,
+        settings: GatewayRuleSettings,
+    ): Pair<GatewayRoute, String> {
         val h = GatewayDestinationPolicy.normalizeHost(host)
-        if (h.isEmpty()) return GatewayRoute.NODE
+        if (h.isEmpty()) return GatewayRoute.NODE to "final:NODE(empty-host)"
         if (h == "localhost" || h.endsWith(".local") || h.endsWith(".ts.net") ||
             h == "cococolo.xyz" || h.endsWith(".cococolo.xyz")
-        ) return GatewayRoute.BYPASS
+        ) return GatewayRoute.BYPASS to "builtin:bypass:$h"
         parseIpv4(h)?.let { b ->
             val a = b[0].toInt() and 0xff
             val c = b[1].toInt() and 0xff
             if (a == 127 || a == 10 || (a == 172 && c in 16..31) ||
                 (a == 192 && c == 168) || (a == 100 && c in 64..127) ||
                 a == 0 || (a == 169 && c == 254)
-            ) return GatewayRoute.BYPASS
-            return GatewayRoute.NODE
+            ) return GatewayRoute.BYPASS to "builtin:bypass:$h"
+            // 公网 IP 字面量：自定义 IP-CIDR 可命中，否则 final NODE。
+            val hit = GatewayRules.decide(h, settings)
+            return routeOf(hit) to hit.rule
         }
-        if (h.contains(':')) return GatewayRoute.NODE // IPv6 字面量走节点，不直连兜底
-        if (h == "doubao.com" || h.endsWith(".doubao.com") ||
-            h == "doubao.cn" || h.endsWith(".doubao.cn")
-        ) return GatewayRoute.DOUBAO_DIRECT
-        return GatewayRoute.NODE
+        if (h.contains(':')) {
+            // IPv6 私网/回环 bypass 先行（::1、fc00::/7 ULA、
+            // fe80::/10 link-local、v4-mapped 私网），自定义
+            // 规则不可劫持；公网/非法 IPv6 不跑域名规则
+            // （IP-CIDR 仅 IPv4 字面语义），final NODE。
+            return if (GatewayRules.isPrivateOrLoopbackIpv6(h)) {
+                GatewayRoute.BYPASS to "builtin:bypass:$h"
+            } else {
+                GatewayRoute.NODE to "final:NODE(ipv6)"
+            }
+        }
+        val hit = GatewayRules.decide(h, settings)
+        return routeOf(hit) to hit.rule
     }
 
-    private fun parseIpv4(h: String): ByteArray? {
-        val parts = h.split('.')
-        if (parts.size != 4) return null
-        val out = ByteArray(4)
-        for ((i, p) in parts.withIndex()) {
-            val v = p.toIntOrNull() ?: return null
-            if (v !in 0..255 || (p.length > 1 && p.startsWith("0"))) return null
-            out[i] = v.toByte()
-        }
-        return out
+    private fun routeOf(hit: GatewayRuleHit): GatewayRoute = when (hit.action) {
+        GatewayRuleAction.DIRECT ->
+            if (hit.rule.startsWith("builtin:bytedance-direct")) {
+                GatewayRoute.DOUBAO_DIRECT
+            } else {
+                GatewayRoute.DIRECT
+            }
+        GatewayRuleAction.NODE -> GatewayRoute.NODE
+        GatewayRuleAction.REJECT -> GatewayRoute.REJECT
     }
+
+    private fun parseIpv4(h: String): ByteArray? = GatewayRules.parseIpv4(h)
 }
 
 /** 加载门：开关关=正常直连四腿；开关开=代理设置成功前不许 load。 */
@@ -416,13 +438,18 @@ data class GatewayB2Diagnostics(
     val nodeCount: Int = 0,
     val directCount: Int = 0,
     val exitIp: String? = null,
+    val lastRule: String? = null,
+    val rejectCount: Int = 0,
+    val ruleSummary: String? = null,
 ) {
     fun lines(): List<String> = listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
             "节点：${if (nodeConfigured) "已手填 ${nodeType ?: ""}（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
         "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
-        "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
+        "命中规则：${lastRule ?: "-"}",
+        "规则集：${ruleSummary ?: "-"}",
+        "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount reject=$rejectCount",
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
         "最近错误：${lastError ?: "-"}",
     )
@@ -440,6 +467,8 @@ class GatewayB2Proxy(
     private val onEvent: (String) -> Unit = {},
     private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
         { host, port -> GatewayDestinationPolicy.resolve(host, port) },
+    private val ruleSettingsProvider: () -> GatewayRuleSettings =
+        { GatewayRuleSettings() },
 ) {
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
@@ -455,9 +484,12 @@ class GatewayB2Proxy(
     val connectCount = AtomicInteger(0)
     val nodeCount = AtomicInteger(0)
     val directCount = AtomicInteger(0)
+    val rejectCount = AtomicInteger(0)
     @Volatile var lastHost: String? = null
         private set
     @Volatile var lastRoute: GatewayRoute? = null
+        private set
+    @Volatile var lastRule: String? = null
         private set
     @Volatile var lastError: String? = null
         private set
@@ -549,16 +581,25 @@ class GatewayB2Proxy(
                     return
                 }
             }
-            val route = GatewayB2RoutePolicy.decide(host)
-            lastHost = host; lastRoute = route
+            val (route, rule) = GatewayB2RoutePolicy.decideWithHit(
+                host, ruleSettingsProvider(),
+            )
+            lastHost = host; lastRoute = route; lastRule = rule
+            if (route == GatewayRoute.REJECT) {
+                rejectCount.incrementAndGet()
+                reject(client, "403 Forbidden", "规则拒绝 $host（$rule）")
+                return
+            }
             target = when (route) {
-                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
+                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT,
+                GatewayRoute.DIRECT ->
                     dialDirect(client, host, destPort)
                 GatewayRoute.NODE -> dialNode(client, host, destPort)
+                GatewayRoute.REJECT -> null
             } ?: return
             connectCount.incrementAndGet()
             if (route == GatewayRoute.NODE) nodeCount.incrementAndGet() else directCount.incrementAndGet()
-            onEvent("B2 ${route.name} $host:$destPort")
+            onEvent("B2 ${route.name} $host:$destPort rule=$rule")
             val out = client.getOutputStream()
             if (plainHead == null) {
                 out.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
@@ -716,6 +757,7 @@ object GatewayB2Store {
     private const val PREFS = "gateway_b2"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_NODE = "node_enc"
+    private const val KEY_RULES = "rule_settings"
     private const val KEY_ALIAS = "wherevercode-gateway-b2"
 
     fun isEnabled(context: Context): Boolean =
@@ -750,6 +792,17 @@ object GatewayB2Store {
         }.getOrNull()
     }
 
+    fun loadRuleSettings(context: Context): GatewayRuleSettings =
+        GatewayRuleSettings.decode(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_RULES, null),
+        )
+
+    fun saveRuleSettings(context: Context, settings: GatewayRuleSettings) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_RULES, settings.encode()).apply()
+    }
+
     fun clearNode(context: Context) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(KEY_NODE).apply()
@@ -770,6 +823,32 @@ object GatewayB2Store {
                 .build(),
         )
         return gen.generateKey()
+    }
+}
+
+/**
+ * WebView 重建回调注册表（纯逻辑可单测）：每席位 session 持一个
+ * 稳定回调实例注册，生命周期结束注销。重复注册/注销幂等；
+ * 通知走快照，回调内注销自身（destroyWebView）不影响本轮其余
+ * 回调；注销后不再被通知、不再持有 session 引用，防注册泄漏。
+ */
+class GatewayRebuildCallbackRegistry {
+    private val callbacks = mutableSetOf<() -> Unit>()
+
+    /** @return true=新注册；同一实例重复注册 false（幂等，不重复通知）。 */
+    fun register(callback: () -> Unit): Boolean =
+        synchronized(callbacks) { callbacks.add(callback) }
+
+    /** @return true=已移除；未注册/重复注销 false（幂等）。 */
+    fun unregister(callback: () -> Unit): Boolean =
+        synchronized(callbacks) { callbacks.remove(callback) }
+
+    fun size(): Int = synchronized(callbacks) { callbacks.size }
+
+    /** 快照通知：单个回调抛错不阻断其余回调。 */
+    fun notifyAllCallbacks() {
+        val snapshot = synchronized(callbacks) { callbacks.toList() }
+        snapshot.forEach { runCatching { it() } }
     }
 }
 
@@ -801,8 +880,21 @@ object GatewayB2Runtime {
     private val coreExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gateway-b2-core").apply { isDaemon = true }
     }
-    /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
-    @Volatile var onRebuildWebViews: (() -> Unit)? = null
+    /** 关开关/切网后 WebView 重建回调注册表（每席位 session 注册一个
+     *  稳定实例，destroyWebView 时注销，防 session 泄漏/重复通知）。 */
+    private val rebuildCallbacks = GatewayRebuildCallbackRegistry()
+
+    /** 注册重建回调：同一实例重复注册幂等。 */
+    fun registerRebuildCallback(callback: () -> Unit) {
+        rebuildCallbacks.register(callback)
+    }
+
+    /** 注销重建回调：未注册/重复注销幂等，注销后不再通知。 */
+    fun unregisterRebuildCallback(callback: () -> Unit) {
+        rebuildCallbacks.unregister(callback)
+    }
+
+    private fun rebuildAllWebViews() = rebuildCallbacks.notifyAllCallbacks()
     private val events = mutableListOf<String>()
 
     fun events(): List<String> = synchronized(events) { events.toList() }
@@ -818,6 +910,13 @@ object GatewayB2Runtime {
         appContext?.let { GatewayB2Store.isEnabled(it) } ?: false
 
     fun credential(): GatewayCallerCredential? = proxy?.credential
+
+    /** 规则设置保存即生效（代理每次连接读 provider），无需重启。 */
+    fun updateRuleSettings(context: Context, settings: GatewayRuleSettings) {
+        appContext = context.applicationContext
+        GatewayB2Store.saveRuleSettings(context, settings)
+        log("规则设置已更新：${settings.summary()}")
+    }
 
     fun loadDecision(): GatewayB2LoadGate.Decision =
         GatewayB2LoadGate.decision(isEnabled(), proxy?.port, proxyApplied)
@@ -846,6 +945,9 @@ object GatewayB2Runtime {
             nodeCount = p?.nodeCount?.get() ?: 0,
             directCount = p?.directCount?.get() ?: 0,
             exitIp = null,
+            lastRule = p?.lastRule,
+            rejectCount = p?.rejectCount?.get() ?: 0,
+            ruleSummary = ctx?.let { GatewayB2Store.loadRuleSettings(it).summary() },
         )
     }
 
@@ -862,7 +964,7 @@ object GatewayB2Runtime {
         GatewayB2Store.setEnabled(context, enabled)
         if (!enabled) {
             stopLocked()
-            onRebuildWebViews?.invoke()
+            rebuildAllWebViews()
             onResult(null)
             return
         }
@@ -912,6 +1014,7 @@ object GatewayB2Runtime {
                 nodeProvider = { GatewayB2Store.loadNode(ctx) },
                 corePortProvider = { core.readyPort },
                 onEvent = { log(it) },
+                ruleSettingsProvider = { GatewayB2Store.loadRuleSettings(ctx) },
             )
             started.start()
             proxy = started
