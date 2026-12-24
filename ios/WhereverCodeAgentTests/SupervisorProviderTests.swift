@@ -13,11 +13,6 @@ import XCTest
 @testable import WhereverCodeAgent
 
 final class SupervisorProviderTests: XCTestCase {
-    override func tearDown() {
-        SupervisorSnapshotCache.clearForTest()
-        super.tearDown()
-    }
-
     @MainActor
     func testViewModelSeedsFromCacheWithoutFullReload() {
         SupervisorSnapshotCache.clearForTest()
