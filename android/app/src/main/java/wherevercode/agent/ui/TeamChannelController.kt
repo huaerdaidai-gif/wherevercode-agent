@@ -155,6 +155,15 @@ internal fun topicThreadDrawerMap(threads: List<TeamThread>): Map<String, TeamTh
     return out
 }
 
+/**
+ * @ 候选匹配（与 iOS mentionMatches 同口径）：只打 @ 时列频道全部席位，
+ * 不截断——21 席靠横向滚动看全；输入名字时按包含过滤，同样不设上限。
+ */
+internal fun mentionCandidateMatches(names: List<String>, token: String): List<String> =
+    names.filter {
+        it.contains(token, ignoreCase = true) && !it.equals(token, ignoreCase = true)
+    }
+
 class TeamChannelController(
     private val context: Context,
     private val onOpenChatWithAgent: (agentId: String) -> Unit,
@@ -1901,7 +1910,7 @@ class TeamChannelController(
 
     private fun smallChip(label: String, first: Boolean = false, onClick: () -> Unit): TextView =
         UiKit.text(context, label, 11f, CommonTokens.link).apply {
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(14), dp(9), dp(14), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -2052,9 +2061,7 @@ class TeamChannelController(
         val token = text.substring(at + 1, caret)
         val names = snapshot?.members?.map { it.displayName }
             ?.filter { it.isNotBlank() }?.distinct().orEmpty()
-        val matches = names.filter {
-            it.contains(token, ignoreCase = true) && !it.equals(token, ignoreCase = true)
-        }.take(8)
+        val matches = mentionCandidateMatches(names, token)
         if (matches.isEmpty()) {
             mentionScroller.visibility = View.GONE
             return
@@ -2064,7 +2071,7 @@ class TeamChannelController(
         mentionBar.removeAllViews()
         matches.forEachIndexed { index, name ->
             mentionBar.addView(
-                UiKit.text(context, "@$name", 12f, CommonTokens.link, bold = true).apply {
+                UiKit.text(context, "@$name", 16f, CommonTokens.link, bold = true).apply {
                     setBackgroundResource(R.drawable.bg_chip)
                     setPadding(dp(10), dp(5), dp(10), dp(5))
                     layoutParams = LinearLayout.LayoutParams(

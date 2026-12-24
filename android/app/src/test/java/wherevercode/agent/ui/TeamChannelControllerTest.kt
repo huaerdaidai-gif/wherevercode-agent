@@ -35,6 +35,13 @@ class TeamChannelControllerTest {
     }
 
     @Test
+    fun `mention candidates list every channel seat without truncation`() {
+        val seats = (1..21).map { "seat$it" }
+        assertEquals(seats, mentionCandidateMatches(seats, ""))
+        assertEquals(10, mentionCandidateMatches(seats, "seat1").size)
+    }
+
+    @Test
     fun `unconfigured channel hides dialog chrome and shows only guidance and agent management`() {
         var openedAgents = 0
         val controller = TeamChannelController(

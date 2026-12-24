@@ -6266,7 +6266,7 @@ public struct ChannelDetailWorkspaceView: View {
                             composerText = applyingMention(name, to: composerText)
                         } label: {
                             Text("@\(name)")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(Color(red: 0.82, green: 0.49, blue: 0.35))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)

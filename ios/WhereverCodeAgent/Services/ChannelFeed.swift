@@ -407,14 +407,12 @@ public func mentionMatches(in text: String, memberNames: [String]) -> [String] {
     // 只打了「@」还没输名字时列全员（与安卓 updateMentionBar 同口径；
     // localizedCaseInsensitiveContains("") 恒为 false，必须特判）。
     if token.isEmpty {
-        return Array(memberNames.filter { !$0.isEmpty }.prefix(8))
+        return memberNames.filter { !$0.isEmpty }
     }
-    return Array(
-        memberNames.filter {
-            $0.localizedCaseInsensitiveContains(token) &&
-                $0.caseInsensitiveCompare(token) != .orderedSame
-        }.prefix(8)
-    )
+    return memberNames.filter {
+        $0.localizedCaseInsensitiveContains(token) &&
+            $0.caseInsensitiveCompare(token) != .orderedSame
+    }
 }
 
 /// Replace the trailing @token with `@<name> `.

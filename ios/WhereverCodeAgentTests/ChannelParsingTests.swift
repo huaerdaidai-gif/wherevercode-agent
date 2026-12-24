@@ -356,6 +356,10 @@ final class ChannelParsingTests: XCTestCase {
             mentionMatches(in: "hi @al", memberNames: ["Alice", "Bob", "alina"]),
             ["Alice", "alina"])
         XCTAssertEqual(mentionMatches(in: "hi @Bob", memberNames: ["Bob"]), [])
+        // 全员可见：21 席只打 @ 全部列出，不再截断到 8 个。
+        let seats = (1...21).map { "seat\($0)" }
+        XCTAssertEqual(mentionMatches(in: "@", memberNames: seats), seats)
+        XCTAssertEqual(mentionMatches(in: "@seat1", memberNames: seats).count, 10)
         XCTAssertEqual(applyingMention("Alice", to: "hi @Al"), "hi @Alice ")
         XCTAssertEqual(applyingMention("Alice", to: "no token"), "no token")
     }
