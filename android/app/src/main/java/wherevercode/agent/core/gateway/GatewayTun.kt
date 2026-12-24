@@ -270,9 +270,10 @@ object GatewayTunPolicy {
     fun tunAction(route: GatewayRoute): GatewayTunAction {
         if (!FORWARDER_AVAILABLE) return GatewayTunAction.DROP_FAIL_CLOSED
         return when (route) {
-            GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
+            GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT, GatewayRoute.DIRECT ->
                 GatewayTunAction.DIRECT_PROTECTED
             GatewayRoute.NODE -> GatewayTunAction.VIA_CORE_SOCKS
+            GatewayRoute.REJECT -> GatewayTunAction.DROP_FAIL_CLOSED
         }
     }
 }
@@ -563,6 +564,8 @@ object GatewayTunRuntime {
             GatewayRoute.BYPASS -> wouldBypassCount.incrementAndGet()
             GatewayRoute.DOUBAO_DIRECT -> wouldDoubaoDirectCount.incrementAndGet()
             GatewayRoute.NODE -> wouldNodeCount.incrementAndGet()
+            GatewayRoute.DIRECT -> wouldBypassCount.incrementAndGet()
+            GatewayRoute.REJECT -> droppedCount.incrementAndGet()
         }
         if (GatewayTunPolicy.tunAction(route) == GatewayTunAction.DROP_FAIL_CLOSED) {
             droppedCount.incrementAndGet()

@@ -314,6 +314,10 @@ object GatewayRouteExplain {
                 GatewayMatchedRule(h, GatewayUiRuleAction.DIRECT, "内置直连", "豆包/字节系直连")
             GatewayRoute.NODE ->
                 GatewayMatchedRule(h, GatewayUiRuleAction.NODE, "内置默认", "其余走节点（不直连兜底）")
+            GatewayRoute.DIRECT ->
+                GatewayMatchedRule(h, GatewayUiRuleAction.DIRECT, "规则集直连", "国内/规则集直连")
+            GatewayRoute.REJECT ->
+                GatewayMatchedRule(h, GatewayUiRuleAction.REJECT, "规则集拒绝", "广告/拒绝规则")
         }
     }
 }
