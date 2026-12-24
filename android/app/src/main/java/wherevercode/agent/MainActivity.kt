@@ -14495,6 +14495,17 @@ class MainActivity : AppCompatActivity() {
                 }
             },
         )
+        // 本地模型席 B 常驻判断设置：开关默认关、状态/电池/自启动引导。
+        box.addView(
+            Button(this).apply {
+                text = "本地模型常驻判断（默认关）"
+                setOnClickListener {
+                    startActivity(
+                        Intent(this@MainActivity, wherevercode.agent.ui.LocalModelActivity::class.java),
+                    )
+                }
+            },
+        )
         // 本机当主机开关（P0）：默认关；开则前台服务托管 Hand，
         // 中继配置自动取已配对设备记录里已有的，不让用户手填。
         val hostPrefs = getSharedPreferences(HandHostService.PREFS, MODE_PRIVATE)
