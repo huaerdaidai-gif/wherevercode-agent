@@ -871,6 +871,7 @@ object GatewaySubscriptionCodec {
         for (entry in state.nodes) {
             nodes.put(
                 JSONObject()
+                    .put("id", entry.id)
                     .put("name", entry.name)
                     .put("config", JSONObject(entry.config.toJson())),
             )
@@ -897,11 +898,15 @@ object GatewaySubscriptionCodec {
                 item.getJSONObject("config").toString(),
             ) ?: return null
             if (config.validate() != null) return null
-            nodes += GatewayNodeEntry.of(item.optString("name", ""), config)
+            val base = GatewayNodeEntry.of(item.optString("name", ""), config)
+            // id 随状态持久化（加密落盘）：消歧后缀跨重启稳定；
+            // 旧状态无 id 时用基础 id，再统一消歧防碰撞。
+            val storedId = item.optString("id", "").ifBlank { null }
+            nodes += if (storedId == null) base else base.copy(id = storedId)
         }
         GatewaySubscriptionState(
             url = o.getString("url"),
-            nodes = nodes,
+            nodes = GatewayNodeEntry.disambiguate(nodes),
             intervalHours = o.optInt("intervalHours", 24),
             updatedAtMs = o.optLong("updatedAtMs", 0),
             lastError = o.optNullableString("lastError"),
@@ -950,10 +955,22 @@ class GatewaySubscriptionUpdater(
                 state.copy(lastError = "订阅更新失败，保留旧节点：$reason"),
             )
         }
-        val ids = parsed.nodes.map { it.id }.toSet()
+        // 跨更新稳定 id：新节点与旧节点完整 config 相同则复用
+        // 旧 id（订阅重排/改名不换 id，手动/当前偏好不混淆同
+        // 端点不同凭据节点）；其余保留解析 id，冲突再消歧。
+        val oldIdsByConfig = state.nodes.groupBy({ it.config }, { it.id })
+            .mapValues { ArrayDeque(it.value) }
+        val reconciled = GatewayNodeEntry.disambiguate(
+            parsed.nodes.map { entry ->
+                val reused = oldIdsByConfig[entry.config]
+                    ?.removeFirstOrNull()
+                if (reused == null) entry else entry.copy(id = reused)
+            },
+        )
+        val ids = reconciled.map { it.id }.toSet()
         return Result.Updated(
             state.copy(
-                nodes = parsed.nodes,
+                nodes = reconciled,
                 updatedAtMs = clock(),
                 lastError = null,
                 manualId = state.manualId?.takeIf { it in ids },
