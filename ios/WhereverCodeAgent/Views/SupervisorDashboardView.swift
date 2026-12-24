@@ -600,6 +600,7 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
     case working
     case waiting
     case reviewing
+    case zombie
     case needsDecision
 
     /// 下方筛选片固定展示的 4 个选项，不改页面布局结构。
