@@ -140,7 +140,7 @@ class GatewaySubUiTest {
 
     @Test
     fun customRulesParseImportErrorsAndExport() {
-        val parsed = GatewayCustomRules.parse(
+        val parsed = GatewayUiCustomRules.parse(
             """
             # 注释行
             DOMAIN,exact.example.com,DIRECT
@@ -156,43 +156,43 @@ class GatewaySubUiTest {
         assertEquals(4, parsed.rules.size)
         assertEquals(4, parsed.errors.size)
         assertTrue(parsed.errors.all { it.startsWith("第") })
-        val exported = GatewayCustomRules.export(parsed.rules)
+        val exported = GatewayUiCustomRules.export(parsed.rules)
         assertTrue(exported.contains("DOMAIN-SUFFIX,example.org,PROXY"))
         // 导出再导入往返一致。
-        val reparsed = GatewayCustomRules.parse(exported)
+        val reparsed = GatewayUiCustomRules.parse(exported)
         assertEquals(parsed.rules, reparsed.rules)
         assertTrue(reparsed.errors.isEmpty())
         // 审查建议：DOMAIN-SUFFIX 前导点规范化，存储/导出不带点。
-        val dotted = GatewayCustomRules.parse(
+        val dotted = GatewayUiCustomRules.parse(
             "DOMAIN-SUFFIX,.example.net,PROXY",
         )
         assertTrue(dotted.errors.isEmpty())
         assertEquals("example.net", dotted.rules.single().value)
         assertEquals(
             "DOMAIN-SUFFIX,example.net,PROXY",
-            GatewayCustomRules.export(dotted.rules),
+            GatewayUiCustomRules.export(dotted.rules),
         )
         // 已落盘带点旧规则导出同样去点。
         assertEquals(
             "DOMAIN-SUFFIX,example.net,DIRECT",
-            GatewayCustomRules.export(
+            GatewayUiCustomRules.export(
                 listOf(
-                    GatewayCustomRule(
-                        GatewayCustomRuleKind.DOMAIN_SUFFIX,
-                        ".example.net", GatewayRuleAction.DIRECT,
+                    GatewayUiCustomRule(
+                        GatewayUiCustomRuleKind.DOMAIN_SUFFIX,
+                        ".example.net", GatewayUiRuleAction.DIRECT,
                     ),
                 ),
             ),
         )
         // 审查建议：IP-CIDR6 明确报不支持，不误导为 IPv4 错误。
-        val v6 = GatewayCustomRules.parse("IP-CIDR6,2001:db8::/32,DIRECT")
+        val v6 = GatewayUiCustomRules.parse("IP-CIDR6,2001:db8::/32,DIRECT")
         assertTrue(v6.rules.isEmpty())
         assertTrue(v6.errors.single().contains("IP-CIDR6 暂不支持"))
     }
 
     @Test
     fun customRulesMatchHighestPriority() {
-        val rules = GatewayCustomRules.parse(
+        val rules = GatewayUiCustomRules.parse(
             """
             DOMAIN-SUFFIX,doubao.com,PROXY
             DOMAIN-KEYWORD,ads,REJECT
@@ -201,35 +201,35 @@ class GatewaySubUiTest {
         ).rules
         // 自定义覆盖内置豆包直连（最高优先）。
         val explained = GatewayRouteExplain.explain("www.doubao.com", rules)
-        assertEquals(GatewayRuleAction.NODE, explained.action)
+        assertEquals(GatewayUiRuleAction.NODE, explained.action)
         assertTrue(explained.source.contains("自定义"))
         assertEquals(
-            GatewayRuleAction.REJECT,
+            GatewayUiRuleAction.REJECT,
             GatewayRouteExplain.explain("ads.example.com", rules).action,
         )
         assertEquals(
-            GatewayRuleAction.DIRECT,
+            GatewayUiRuleAction.DIRECT,
             GatewayRouteExplain.explain("203.0.113.9", rules).action,
         )
         assertEquals(
-            GatewayRuleAction.NODE,
+            GatewayUiRuleAction.NODE,
             GatewayRouteExplain.explain("203.0.114.9", rules).action,
         )
         // 无自定义时内置口径：豆包直连、私网绕过、其余节点。
         assertEquals(
-            GatewayRuleAction.DIRECT,
+            GatewayUiRuleAction.DIRECT,
             GatewayRouteExplain.explain("www.doubao.com", emptyList()).action,
         )
         assertEquals(
-            GatewayRuleAction.DIRECT,
+            GatewayUiRuleAction.DIRECT,
             GatewayRouteExplain.explain("127.0.0.1", emptyList()).action,
         )
         assertEquals(
-            GatewayRuleAction.NODE,
+            GatewayUiRuleAction.NODE,
             GatewayRouteExplain.explain("gemini.google.com", emptyList()).action,
         )
         // 仿冒后缀不命中 DOMAIN-SUFFIX。
-        assertNull(GatewayCustomRules.match("doubao.com.evil.example", rules))
+        assertNull(GatewayUiCustomRules.match("doubao.com.evil.example", rules))
     }
 
     private fun anyTls(password: String) = GatewayNodeConfig(

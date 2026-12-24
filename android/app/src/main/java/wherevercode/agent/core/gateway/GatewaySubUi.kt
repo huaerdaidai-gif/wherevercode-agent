@@ -139,29 +139,29 @@ data class GatewaySubscriptionSettings(
     }
 }
 
-enum class GatewayRuleAction { DIRECT, NODE, REJECT }
-enum class GatewayCustomRuleKind { DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR }
+enum class GatewayUiRuleAction { DIRECT, NODE, REJECT }
+enum class GatewayUiCustomRuleKind { DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR }
 
-data class GatewayCustomRule(
-    val kind: GatewayCustomRuleKind,
+data class GatewayUiCustomRule(
+    val kind: GatewayUiCustomRuleKind,
     val value: String,
-    val action: GatewayRuleAction,
+    val action: GatewayUiRuleAction,
 ) {
     fun toClashLine(): String {
         val kindText = when (kind) {
-            GatewayCustomRuleKind.DOMAIN -> "DOMAIN"
-            GatewayCustomRuleKind.DOMAIN_SUFFIX -> "DOMAIN-SUFFIX"
-            GatewayCustomRuleKind.DOMAIN_KEYWORD -> "DOMAIN-KEYWORD"
-            GatewayCustomRuleKind.IP_CIDR -> "IP-CIDR"
+            GatewayUiCustomRuleKind.DOMAIN -> "DOMAIN"
+            GatewayUiCustomRuleKind.DOMAIN_SUFFIX -> "DOMAIN-SUFFIX"
+            GatewayUiCustomRuleKind.DOMAIN_KEYWORD -> "DOMAIN-KEYWORD"
+            GatewayUiCustomRuleKind.IP_CIDR -> "IP-CIDR"
         }
         val actionText = when (action) {
-            GatewayRuleAction.DIRECT -> "DIRECT"
-            GatewayRuleAction.NODE -> "PROXY"
-            GatewayRuleAction.REJECT -> "REJECT"
+            GatewayUiRuleAction.DIRECT -> "DIRECT"
+            GatewayUiRuleAction.NODE -> "PROXY"
+            GatewayUiRuleAction.REJECT -> "REJECT"
         }
         // 导出规范化：DOMAIN-SUFFIX 不带前导点（Clash 标准口径），
         // 已落盘的带点旧规则导出时同样去掉。
-        val exportValue = if (kind == GatewayCustomRuleKind.DOMAIN_SUFFIX) {
+        val exportValue = if (kind == GatewayUiCustomRuleKind.DOMAIN_SUFFIX) {
             value.removePrefix(".")
         } else {
             value
@@ -170,19 +170,19 @@ data class GatewayCustomRule(
     }
 }
 
-data class GatewayRuleParseResult(
-    val rules: List<GatewayCustomRule>,
+data class GatewayUiRuleParseResult(
+    val rules: List<GatewayUiCustomRule>,
     val errors: List<String>,
 )
 
-object GatewayCustomRules {
+object GatewayUiCustomRules {
     /**
      * 解析 Clash 文本规则（每行一条，可带 "- " 前缀与 # 注释）：
      * DOMAIN/DOMAIN-SUFFIX/DOMAIN-KEYWORD/IP-CIDR,值,DIRECT|PROXY|REJECT。
      * PROXY 映射为走节点。坏行逐行报错，不静默吞、不整单丢弃好行。
      */
-    fun parse(text: String): GatewayRuleParseResult {
-        val rules = mutableListOf<GatewayCustomRule>()
+    fun parse(text: String): GatewayUiRuleParseResult {
+        val rules = mutableListOf<GatewayUiCustomRule>()
         val errors = mutableListOf<String>()
         text.lines().forEachIndexed { index, rawLine ->
             val lineNo = index + 1
@@ -201,10 +201,10 @@ object GatewayCustomRules {
                 return@forEachIndexed
             }
             val kind = when (parts[0].uppercase()) {
-                "DOMAIN" -> GatewayCustomRuleKind.DOMAIN
-                "DOMAIN-SUFFIX", "SUFFIX" -> GatewayCustomRuleKind.DOMAIN_SUFFIX
-                "DOMAIN-KEYWORD", "KEYWORD" -> GatewayCustomRuleKind.DOMAIN_KEYWORD
-                "IP-CIDR" -> GatewayCustomRuleKind.IP_CIDR
+                "DOMAIN" -> GatewayUiCustomRuleKind.DOMAIN
+                "DOMAIN-SUFFIX", "SUFFIX" -> GatewayUiCustomRuleKind.DOMAIN_SUFFIX
+                "DOMAIN-KEYWORD", "KEYWORD" -> GatewayUiCustomRuleKind.DOMAIN_KEYWORD
+                "IP-CIDR" -> GatewayUiCustomRuleKind.IP_CIDR
                 else -> {
                     errors += "第${lineNo}行：未知规则类型 ${parts[0]}"
                     return@forEachIndexed
@@ -212,7 +212,7 @@ object GatewayCustomRules {
             }
             // DOMAIN-SUFFIX 前导点规范化去掉，存储/导出均为标准口径。
             val value = parts[1].lowercase().let {
-                if (kind == GatewayCustomRuleKind.DOMAIN_SUFFIX) {
+                if (kind == GatewayUiCustomRuleKind.DOMAIN_SUFFIX) {
                     it.removePrefix(".")
                 } else {
                     it
@@ -224,33 +224,33 @@ object GatewayCustomRules {
                 return@forEachIndexed
             }
             val action = when (parts[2].uppercase()) {
-                "DIRECT" -> GatewayRuleAction.DIRECT
-                "PROXY", "NODE" -> GatewayRuleAction.NODE
-                "REJECT" -> GatewayRuleAction.REJECT
+                "DIRECT" -> GatewayUiRuleAction.DIRECT
+                "PROXY", "NODE" -> GatewayUiRuleAction.NODE
+                "REJECT" -> GatewayUiRuleAction.REJECT
                 else -> {
                     errors += "第${lineNo}行：未知动作 ${parts[2]}（DIRECT/PROXY/REJECT）"
                     return@forEachIndexed
                 }
             }
-            rules += GatewayCustomRule(kind, value, action)
+            rules += GatewayUiCustomRule(kind, value, action)
         }
-        return GatewayRuleParseResult(rules, errors)
+        return GatewayUiRuleParseResult(rules, errors)
     }
 
-    private fun validateValue(kind: GatewayCustomRuleKind, value: String): String? {
+    private fun validateValue(kind: GatewayUiCustomRuleKind, value: String): String? {
         if (value.isBlank() || value.any { it.isWhitespace() || it.isISOControl() }) {
             return "规则值为空或含空白"
         }
         return when (kind) {
-            GatewayCustomRuleKind.DOMAIN, GatewayCustomRuleKind.DOMAIN_SUFFIX -> {
+            GatewayUiCustomRuleKind.DOMAIN, GatewayUiCustomRuleKind.DOMAIN_SUFFIX -> {
                 val v = value.removePrefix(".")
                 if (!v.contains('.') || v.startsWith(".") || v.endsWith(".") ||
                     v.contains('/') || v.contains('*')
                 ) "域名无效" else null
             }
-            GatewayCustomRuleKind.DOMAIN_KEYWORD ->
+            GatewayUiCustomRuleKind.DOMAIN_KEYWORD ->
                 if (value.contains('/')) "关键词不能含 /" else null
-            GatewayCustomRuleKind.IP_CIDR -> {
+            GatewayUiCustomRuleKind.IP_CIDR -> {
                 val seg = value.split('/')
                 if (seg.size != 2) return "IP-CIDR 须为 地址/前缀长度"
                 val prefix = seg[1].toIntOrNull() ?: return "IP-CIDR 前缀长度无效"
@@ -260,22 +260,22 @@ object GatewayCustomRules {
         }
     }
 
-    fun export(rules: List<GatewayCustomRule>): String =
+    fun export(rules: List<GatewayUiCustomRule>): String =
         rules.joinToString("\n") { it.toClashLine() }
 
     /** 自定义规则优先级最高：按列表顺序首个命中即生效。 */
-    fun match(hostOrIp: String, rules: List<GatewayCustomRule>): GatewayCustomRule? {
+    fun match(hostOrIp: String, rules: List<GatewayUiCustomRule>): GatewayUiCustomRule? {
         val host = hostOrIp.trim().lowercase().removeSuffix(".")
         if (host.isEmpty()) return null
         return rules.firstOrNull { rule ->
             when (rule.kind) {
-                GatewayCustomRuleKind.DOMAIN -> host == rule.value
-                GatewayCustomRuleKind.DOMAIN_SUFFIX -> {
+                GatewayUiCustomRuleKind.DOMAIN -> host == rule.value
+                GatewayUiCustomRuleKind.DOMAIN_SUFFIX -> {
                     val suffix = rule.value.removePrefix(".")
                     host == suffix || host.endsWith(".$suffix")
                 }
-                GatewayCustomRuleKind.DOMAIN_KEYWORD -> host.contains(rule.value)
-                GatewayCustomRuleKind.IP_CIDR -> ipv4InCidr(host, rule.value)
+                GatewayUiCustomRuleKind.DOMAIN_KEYWORD -> host.contains(rule.value)
+                GatewayUiCustomRuleKind.IP_CIDR -> ipv4InCidr(host, rule.value)
             }
         }
     }
@@ -316,9 +316,9 @@ data class GatewayRuleToggles(
     val doubaoDirect: Boolean = true,
 )
 
-data class GatewayMatchedRule(
+data class GatewayUiMatchedRule(
     val host: String,
-    val action: GatewayRuleAction,
+    val action: GatewayUiRuleAction,
     val source: String,
     val ruleText: String,
 ) {
@@ -333,23 +333,23 @@ object GatewayRouteExplain {
      */
     fun explain(
         host: String,
-        customRules: List<GatewayCustomRule>,
-    ): GatewayMatchedRule {
+        customRules: List<GatewayUiCustomRule>,
+    ): GatewayUiMatchedRule {
         val h = host.trim().lowercase().removeSuffix(".")
-        GatewayCustomRules.match(h, customRules)?.let {
-            return GatewayMatchedRule(h, it.action, "自定义规则（最高优先）", it.toClashLine())
+        GatewayUiCustomRules.match(h, customRules)?.let {
+            return GatewayUiMatchedRule(h, it.action, "自定义规则（最高优先）", it.toClashLine())
         }
         return when (GatewayB2RoutePolicy.decide(h)) {
             GatewayRoute.BYPASS ->
-                GatewayMatchedRule(h, GatewayRuleAction.DIRECT, "内置绕过", "私网/回环/平台直连")
+                GatewayUiMatchedRule(h, GatewayUiRuleAction.DIRECT, "内置绕过", "私网/回环/平台直连")
             GatewayRoute.DOUBAO_DIRECT ->
-                GatewayMatchedRule(h, GatewayRuleAction.DIRECT, "内置直连", "豆包/字节系直连")
+                GatewayUiMatchedRule(h, GatewayUiRuleAction.DIRECT, "内置直连", "豆包/字节系直连")
             GatewayRoute.NODE ->
-                GatewayMatchedRule(h, GatewayRuleAction.NODE, "内置默认", "其余走节点（不直连兜底）")
+                GatewayUiMatchedRule(h, GatewayUiRuleAction.NODE, "内置默认", "其余走节点（不直连兜底）")
             GatewayRoute.DIRECT ->
-                GatewayMatchedRule(h, GatewayRuleAction.DIRECT, "规则集直连", "国内/规则集直连")
+                GatewayUiMatchedRule(h, GatewayUiRuleAction.DIRECT, "规则集直连", "国内/规则集直连")
             GatewayRoute.REJECT ->
-                GatewayMatchedRule(h, GatewayRuleAction.REJECT, "规则集拒绝", "广告/拒绝规则")
+                GatewayUiMatchedRule(h, GatewayUiRuleAction.REJECT, "规则集拒绝", "广告/拒绝规则")
         }
     }
 }

@@ -49,7 +49,7 @@ import wherevercode.agent.core.gateway.GatewayTunPolicy
 import wherevercode.agent.core.gateway.GatewayTunRuntime
 import wherevercode.agent.core.gateway.GatewayTunState
 import wherevercode.agent.core.gateway.GatewayCoreError
-import wherevercode.agent.core.gateway.GatewayCustomRules
+import wherevercode.agent.core.gateway.GatewayUiCustomRules
 import wherevercode.agent.core.gateway.GatewayNodeConfig
 import wherevercode.agent.core.gateway.GatewayUiNodeEntry
 import wherevercode.agent.core.gateway.GatewayNodeSelection
@@ -658,7 +658,7 @@ fun GatewayB2Screen(
                     )
                     if (rulesFeedback.isNotEmpty()) Text(rulesFeedback)
                     Button(onClick = {
-                        val parsed = GatewayCustomRules.parse(rulesText)
+                        val parsed = GatewayUiCustomRules.parse(rulesText)
                         if (parsed.errors.isNotEmpty()) {
                             rulesFeedback = "规则未保存，${parsed.errors.size} 处错误：\n" +
                                 parsed.errors.joinToString("\n")
@@ -669,12 +669,12 @@ fun GatewayB2Screen(
                         }
                     }) { Text("校验并保存自定义规则") }
                     Button(onClick = {
-                        val parsed = GatewayCustomRules.parse(rulesText)
+                        val parsed = GatewayUiCustomRules.parse(rulesText)
                         rulesFeedback = if (parsed.errors.isNotEmpty()) {
                             "导出前先修错误：\n" + parsed.errors.joinToString("\n")
                         } else {
                             "导出（Clash 文本）：\n" +
-                                GatewayCustomRules.export(parsed.rules)
+                                GatewayUiCustomRules.export(parsed.rules)
                         }
                     }) { Text("导出自定义规则") }
                 }
@@ -737,7 +737,7 @@ fun GatewayB2Screen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(onClick = {
-                        val rules = GatewayCustomRules
+                        val rules = GatewayUiCustomRules
                             .parse(uiState.customRulesText).rules
                         probeResult = if (probeHost.isBlank()) {
                             "请输入域名或 IP"

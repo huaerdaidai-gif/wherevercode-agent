@@ -895,7 +895,7 @@ class GatewayB2Proxy(
                 ),
             )
             client.getOutputStream().flush()
-            relayBoth(client, input, target)
+            relayBoth(client, input, target, route)
         } catch (e: Exception) {
             if (running.get()) {
                 lastError = e.message
