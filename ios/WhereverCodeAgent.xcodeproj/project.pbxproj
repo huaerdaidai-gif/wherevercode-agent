@@ -17,6 +17,8 @@
 		DA0000000000000000006B04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006B03; };
 		DA0000000000000000006B05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayB2Tests.swift; sourceTree = "<group>"; };
 		DA0000000000000000006B06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006B05; };
+		DA0000000000000000006C01 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayAttachmentPreview.swift; sourceTree = "<group>"; };
+		DA0000000000000000006C02 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C01; };
 		00600EE2EA71EC2F6623B155 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsKeychainTests.swift; sourceTree = "<group>"; };
 		0762E029FB342CB47C96D83A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		09B55E412B3CD3EA22477AB8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 			DA0000000000000000006A04,
 			DA0000000000000000006B02,
 			DA0000000000000000006B04,
+			DA0000000000000000006C02,
 			A3F100000000000000000002,
 			A3F100000000000000000004,
 			A3F100000000000000000006,
@@ -525,6 +528,7 @@
 		C3E649AE6FBC41A1C5956252 = {isa = PBXGroup; children = (
 			DA0000000000000000006A03,
 			DA0000000000000000006B03,
+			DA0000000000000000006C01,
 			DC0D1A100000000000000001,
 			DA000000000000000000F607,
 			DA000000000000000000F60B,
