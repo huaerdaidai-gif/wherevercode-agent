@@ -24,6 +24,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -172,13 +174,15 @@ class GatewayTcpTlsLatencyProber(
                     // SNI + 主机名验证：tlsVerify=true 时设 HTTPS
                     // endpointIdentificationAlgorithm，证书主机名
                     // 不匹配判不可达；skip-cert-verify 明确例外。
-                    val probeParams = GatewayTlsProbeParameters.create(
+                    val plan = GatewayTlsProbeParameters.plan(
                         node.sni, node.tlsVerify,
                     )
                     ssl.sslParameters = ssl.sslParameters.apply {
-                        serverNames = probeParams.serverNames
+                        serverNames = plan.sniHostName?.let { host ->
+                            listOf<SNIServerName>(SNIHostName(host))
+                        }
                         endpointIdentificationAlgorithm =
-                            probeParams.endpointIdentificationAlgorithm
+                            plan.endpointIdentificationAlgorithm
                     }
                     ssl.startHandshake()
                 }
