@@ -4,6 +4,7 @@
 # is disabled (V5_WATCHDOG_OFF=1).
 import os
 import tempfile
+import threading
 import time
 import unittest
 
@@ -144,6 +145,52 @@ class TestLeaseAutoRelease(unittest.TestCase):
         calls_after_stop = counting.calls
         time.sleep(0.25)  # several intervals
         self.assertEqual(counting.calls, calls_after_stop)
+
+    def test_shutdown_waits_for_blocked_sweep_before_closing_store(self):
+        # stop(timeout) returning False must not let shutdown close
+        # adapter/Store while expire_leases is still running.
+        order = []
+        entered = threading.Event()
+        release = threading.Event()
+
+        class BlockingStore:
+            def expire_leases(self):
+                entered.set()
+                release.wait(timeout=5.0)
+                order.append("sweep_exit")
+
+        class Recorder:
+            def __init__(self, label):
+                self.label = label
+
+            def stop(self):
+                order.append(self.label)
+
+            def close(self):
+                order.append(self.label)
+
+        runner = platform.LeaseSweeper(
+            BlockingStore(), interval=0.05).start()
+        shutdown = threading.Thread(
+            target=platform.shutdown_lease_sweeper_and_close,
+            args=(runner, Recorder("discovery_stop"),
+                  Recorder("adapter_close"), Recorder("store_close")),
+            kwargs={"timeout": 0.1})
+        try:
+            self.assertTrue(entered.wait(timeout=2.0))
+            shutdown.start()
+            shutdown.join(timeout=0.5)
+            # Initial join timed out (stop=False): discovery may
+            # stop, but adapter/Store must stay open until the
+            # blocked sweep exits.
+            self.assertTrue(shutdown.is_alive())
+            self.assertEqual(order, ["discovery_stop"])
+        finally:
+            release.set()
+        shutdown.join(timeout=2.0)
+        self.assertFalse(shutdown.is_alive())
+        self.assertEqual(order, ["discovery_stop", "sweep_exit",
+                                 "adapter_close", "store_close"])
 
 
 if __name__ == "__main__":
