@@ -101,11 +101,15 @@ data class GatewaySubscriptionSettings(
         if (url.isBlank()) return "订阅链接为空"
         if (url.any { it.isWhitespace() || it.isISOControl() }) return "订阅链接含空白/控制字符"
         // 订阅链接常带令牌：https-only，明文 http 会让加密落盘失效。
-        if (!url.startsWith("https://")) {
+        // 用 URI 解析校验 authority：字符串截取会把 user-info 当主机，
+        // 既误判合法性，也会让脱敏展示泄露 user/secret。
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        if (uri == null || uri.scheme != "https") {
             return "订阅链接须以 https:// 开头（明文 http 会泄露链接中的令牌）"
         }
-        val host = url.substringAfter("://").substringBefore('/').substringBefore('?')
-        if (host.isBlank() || !host.contains('.')) return "订阅链接主机无效"
+        val host = uri.host
+        if (host.isNullOrBlank() || !host.contains('.')) return "订阅链接主机无效"
+        if (uri.port != -1 && uri.port !in 1..65535) return "订阅链接端口无效"
         // 间隔只在自动更新开启时校验：关着时留空/旧值不挡 URL 保存。
         if (autoUpdate && intervalHours !in 1..24 * 30) {
             return "自动更新间隔须在 1 小时到 30 天之间"
@@ -113,13 +117,19 @@ data class GatewaySubscriptionSettings(
         return null
     }
 
-    /** 只露协议+主机，路径/查询（常含令牌）不展示。 */
+    /**
+     * 只露协议+主机（+端口），user-info/路径/查询/片段（常含令牌）不展示。
+     * URI 解析失败或无主机时只报已设置，绝不回显原文任何片段。
+     */
     fun maskedUrl(): String {
         if (url.isBlank()) return "未设置"
-        val scheme = url.substringBefore("://", "")
-        val host = url.substringAfter("://", "").substringBefore('/').substringBefore('?')
-        return if (scheme.isEmpty() || host.isEmpty()) "<已设置·已脱敏>"
-        else "$scheme://$host/<已脱敏>"
+        val uri = runCatching { java.net.URI(url) }.getOrNull()
+        val scheme = uri?.scheme
+        val host = uri?.host
+        if (scheme.isNullOrEmpty() || host.isNullOrEmpty()) return "<已设置·已脱敏>"
+        val hostText = if (host.contains(':')) "[$host]" else host
+        val portText = if (uri.port != -1) ":${uri.port}" else ""
+        return "$scheme://$hostText$portText/<已脱敏>"
     }
 
     fun isDue(nowMs: Long): Boolean {
