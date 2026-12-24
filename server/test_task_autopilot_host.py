@@ -126,12 +126,15 @@ class AutopilotHost(unittest.TestCase):
         for judge in (lambda a, s: "wait",
                       lambda a, s: (_ for _ in ()).throw(ValueError())):
             store = _FakeStore()
-            store.add("w", assignee="muse1")
+            store.add("p", state="reviewing", assignee="muse1")
+            store.add("w", kind="review", parent_id="p",
+                      assignee="chatgpt")
             done = _host(store, judge=judge)._autopilot_once(T0)
             self.assertEqual(store.reassigns, [])
             self.assertEqual([a.kind for a in done], [])
         store = _FakeStore()
-        store.add("w", assignee="muse1")
+        store.add("p", state="reviewing", assignee="muse1")
+        store.add("w", kind="review", parent_id="p", assignee="chatgpt")
         _host(store, judge=lambda a, s: "go")._autopilot_once(T0)
         self.assertEqual(len(store.reassigns), 1)
 
@@ -176,7 +179,9 @@ class AutopilotHost(unittest.TestCase):
 
     def test_cas_conflict_stops_without_fallback(self):
         store = _FakeStore()
-        store.add("w", assignee="muse1", version=5)
+        store.add("p", state="reviewing", assignee="muse1")
+        store.add("w", kind="review", parent_id="p",
+                  assignee="chatgpt", version=5)
         host = _host(store)
         orig = store.coordinator_reassign_task
         def racing(*args, **kw):

@@ -266,20 +266,24 @@ class WatchdogHost:
             _log.exception("autopilot expire_leases failed")
         conn = self.store._conn
         with self.store._lock:
+            # Older DBs/test fakes may lack kind/parent/lease columns;
+            # select NULL defaults for those instead of crashing scan.
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(tasks)")}
+            def col(name):
+                return name if name in cols else f"NULL AS {name}"
+            select = ("SELECT task_id,title,state," + col("kind") +
+                      ",assignee_id,claimed_by_id," + col("parent_id") +
+                      ",version,updated_at," + col("lease_until") +
+                      ",channel_id,project_id FROM tasks")
             rows = [dict(r) for r in conn.execute(
-                "SELECT task_id,title,state,kind,assignee_id,claimed_by_id,"
-                "parent_id,version,updated_at,lease_until,channel_id,"
-                "project_id FROM tasks WHERE state NOT IN"
+                select + " WHERE state NOT IN"
                 " ('done','cancelled','approved')")]
             parents = {r["parent_id"] for r in rows
                        if r.get("parent_id")}
             extra = []
             for pid in parents:
-                r = conn.execute(
-                    "SELECT task_id,title,state,kind,assignee_id,"
-                    "claimed_by_id,parent_id,version,updated_at,"
-                    "lease_until,channel_id,project_id FROM tasks"
-                    " WHERE task_id=?", (pid,)).fetchone()
+                r = conn.execute(select + " WHERE task_id=?",
+                                 (pid,)).fetchone()
                 if r:
                     extra.append(dict(r))
         snaps = []
@@ -304,6 +308,11 @@ class WatchdogHost:
                 idle_review=lambda snap: self._idle_seats(snap),
                 chair=CHAIR_SEAT, judge=self.judge):
             try:
+                if a.cause in ("queued_stale", "no_idle_seat"):
+                    # Queued-work reassign/escalate stays with the
+                    # watchdog below (queued anchor + dedup); running
+                    # it here too would reassign twice per scan.
+                    continue
                 if a.kind == "cancel_zombie":
                     self.store.coordinator_cancel_task(
                         CHAIR_SEAT, a.task_id, a.text or a.cause,
