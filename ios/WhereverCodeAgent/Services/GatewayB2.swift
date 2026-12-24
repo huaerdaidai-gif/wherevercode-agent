@@ -1842,9 +1842,10 @@ public enum GatewayB2LoadGate {
 /// 生产代码只有两个 WKWebView 创建点——网页腿席位与网关
 /// 探针页；无通用内嵌浏览器、无打开链接 WebView、无
 /// SafariServices。WebSeatViews 只包装席位已有 WebView，
-/// 不新建。附件 URL 预览走 UIApplication.shared.open 离开
-/// App 到系统浏览器，不在 App 内、无法被 proxyConfigurations
-/// 覆盖，如实登记为 externalOpen，不冒充已覆盖。
+/// 不新建。附件 URL 预览改 App 内浏览器
+/// (GatewayAttachmentPreview，统一 WKWebView 创建入口，
+/// 同接线+加载门)，不再 UIApplication.shared.open 交
+/// 系统浏览器绕过网关。
 /// 新增 WKWebView 创建点必须先登记到这里并接入同一
 /// GatewayB2WebViewWiring + GatewayB2LoadGate，否则
 /// testWebViewCoverageRegistry 失败提醒补登记。
@@ -1856,8 +1857,8 @@ public enum GatewayWebViewCoverage {
         /// 网关阶段 A 探针页（开发者选项，独立 nonPersistent
         /// 数据仓 + 自有 loopback 代理）。
         case gatewayProbe
-        /// 附件 URL 预览：系统打开，离开 App。
-        case externalOpen
+        /// 附件 URL 预览：App 内浏览器（统一创建入口）。
+        case attachmentPreview
     }
 
     public struct Entry: Equatable, Sendable {
@@ -1900,10 +1901,10 @@ public enum GatewayWebViewCoverage {
             isInAppWebView: true,
             usesGatewayWiring: true, usesLoadGate: true),
         Entry(
-            surface: .externalOpen,
-            creationSite: "FlagshipRouteDestinations.swift:previewChannelFile",
-            isInAppWebView: false,
-            usesGatewayWiring: false, usesLoadGate: false),
+            surface: .attachmentPreview,
+            creationSite: "GatewayAttachmentPreview.swift:GatewayAttachmentPreviewViewController",
+            isInAppWebView: true,
+            usesGatewayWiring: true, usesLoadGate: true),
     ]
 
     /// 未覆盖的 App 内入口（应恒为空；非空即覆盖缺口）。
@@ -2100,20 +2101,60 @@ public enum GatewayB2KeychainStore {
         try delete(account: stateAccount)
     }
 
-    public static func save(data: Data, account: String) throws {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-        SecItemDelete(query as CFDictionary)
-        var attributes = query
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] =
-            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        let status = SecItemAdd(attributes as CFDictionary, nil)
-        guard status == errSecSuccess else {
-            throw GatewayB2KeychainError.operationFailed(status: status)
+    /// 可注入的 Keychain 后端（测试更新失败时旧数据可读）。
+    public struct Backend: Sendable {
+        public var update: @Sendable (Data, String) -> Int32
+        public var add: @Sendable (Data, String) -> Int32
+        public init(
+            update: @escaping @Sendable (Data, String) -> Int32,
+            add: @escaping @Sendable (Data, String) -> Int32
+        ) {
+            self.update = update
+            self.add = add
+        }
+    }
+
+    public static let systemBackend = Backend(
+        update: { data, account in
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+            ]
+            let attributes: [String: Any] = [
+                kSecValueData as String: data,
+                kSecAttrAccessible as String:
+                    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+            return SecItemUpdate(
+                query as CFDictionary, attributes as CFDictionary)
+        },
+        add: { data, account in
+            let attributes: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: account,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String:
+                    kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+            return SecItemAdd(attributes as CFDictionary, nil)
+        })
+
+    /// 先 SecItemUpdate、不存在再 Add：更新失败时旧数据
+    /// 原样可读，绝不先删后加把旧凭据删没（GPT 阻断）。
+    public static func save(
+        data: Data, account: String, backend: Backend = systemBackend
+    ) throws {
+        let updateStatus = backend.update(data, account)
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else {
+            throw GatewayB2KeychainError.operationFailed(
+                status: updateStatus)
+        }
+        let addStatus = backend.add(data, account)
+        guard addStatus == errSecSuccess else {
+            throw GatewayB2KeychainError.operationFailed(status: addStatus)
         }
     }
 
@@ -2201,6 +2242,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private let lock = NSLock()
     private var config = GatewayB2State()
     private var kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+    /// 注入内核启动后的本地 SOCKS 端口；nil = 未启动/缺失，
+    /// 节点路由 502 fail-closed，不报节点可用。
+    private var kernelSocksPort: UInt16?
     private var handle: GatewayB2ProxyHandle?
     /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
     /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
@@ -2251,14 +2295,29 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     }
 
     /// 配置实时更新（开关状态以 setEnabled 为准，此处只换路由配置）。
+    /// kernel 为 nil 时保留已注入内核：setEnabled/configure 的
+    /// 默认路径不得用 MissingKernel 覆盖真实注入（GPT 阻断）。
     public func configure(
         state: GatewayB2State,
-        kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+        kernel: GatewayB2OutboundKernel? = nil
     ) {
         lock.lock()
         config = state
+        if let kernel { self.kernel = kernel }
+        lock.unlock()
+    }
+
+    /// 注入真实出站内核（arm64 内核接线点）；注入后 enable
+    /// 时启动并把节点路由转发到其 SOCKS 端口。
+    public func injectKernel(_ kernel: GatewayB2OutboundKernel) {
+        lock.lock()
         self.kernel = kernel
         lock.unlock()
+    }
+
+    public var kernelAvailable: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return kernel.isAvailable
     }
 
     /// 调用方须持 lock。全局 proxyApplied = 有注册且全部应用成功。
@@ -2348,7 +2407,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 路由判定（代理每条连接实时调用）：节点路由内核缺失
     /// 明确 502 拒绝，绝不改直连。
     public static func proxyRoute(
-        host: String, state: GatewayB2State, kernelAvailable: Bool
+        host: String, state: GatewayB2State, kernelAvailable: Bool,
+        kernelSocksPort: UInt16? = nil
     ) -> GatewayProxyRouteDecision {
         let decision = GatewayB2RoutePolicy.resolve(
             host: host, userRules: state.userRules,
@@ -2365,6 +2425,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 status: "403 Forbidden",
                 reason: "命中 REJECT 规则，拒绝连接：\(host)")
         case .node:
+            if kernelAvailable, let kernelSocksPort, kernelSocksPort > 0 {
+                return .viaKernelSocks(port: kernelSocksPort)
+            }
             return .reject(
                 status: "502 Bad Gateway",
                 reason: decision.failClosedReason
@@ -2417,7 +2480,26 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         appliedStores.removeAll()
         refreshProxyAppliedLocked()
         current.lastError = nil
+        let kernelToStart = kernel
+        let selectedNode = state.subscription.activeNode()?.config
         lock.unlock()
+        // 注入内核可用且有选中节点时先起内核 SOCKS 入站；
+        // 缺失/无节点不启动，节点路由保持 502 fail-closed。
+        if kernelToStart.isAvailable, let selectedNode {
+            do {
+                let socksPort = try await kernelToStart.start(
+                    node: selectedNode)
+                lock.lock()
+                kernelSocksPort = socksPort
+                lock.unlock()
+            } catch {
+                lock.lock()
+                kernelSocksPort = nil
+                current.lastError =
+                    "出站内核启动失败：\(error)（节点路由 502 fail-closed）"
+                lock.unlock()
+            }
+        }
         do {
             let started = try await starter { [weak self] host, _, _ in
                 guard let self else {
@@ -2428,10 +2510,12 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 self.lock.lock()
                 let state = self.config
                 let kernelAvailable = self.kernel.isAvailable
+                let kernelSocksPort = self.kernelSocksPort
                 self.lock.unlock()
                 return Self.proxyRoute(
                     host: host, state: state,
-                    kernelAvailable: kernelAvailable)
+                    kernelAvailable: kernelAvailable,
+                    kernelSocksPort: kernelSocksPort)
             }
             lock.lock()
             // 启动期间被关掉：立刻停掉刚起的代理，不留幽灵监听。
@@ -2489,6 +2573,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
 
     private func stopLocked(reason: String?) {
         lock.lock()
+        let kernelToStop = kernel
+        kernelSocksPort = nil
         let old = handle
         handle = nil
         current.enabled = false
@@ -2501,6 +2587,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         let generation = current.generation
         lock.unlock()
         old?.stop()
+        kernelToStop.stop()
         for applier in registered {
             _ = applier(nil, nil, generation)
         }
