@@ -4898,6 +4898,105 @@ final class ContentProcessTerminationTests: XCTestCase {
     }
 }
 
+/// 渲染内存守卫会话级集成回归（审查 daf896c6 第 4 项）：
+/// 真实 WebSeatSession + WKWebView，覆盖闲置回收调用、
+/// 回收后心跳拍不重建、真实需求恢复原站点、提问中
+/// 永不回收。beatOnce 本身只发平台心跳不 probe/导航
+/// （引擎代码），此处以连续 recycleIdlePage 拍模拟。
+final class RendererMemoryLifecycleTests: XCTestCase {
+    @MainActor
+    private func makeSession(
+        seatId: String, home: String = "https://example.com/"
+    ) -> WebSeatSession {
+        let record = WebSeatRecord(
+            seatId: seatId, site: .claude,
+            dataStoreId: UUID().uuidString)
+        let resolved = WebSeatResolvedSite(
+            driverId: "claude-web", displayName: "Claude",
+            homeURL: URL(string: home)!,
+            loginURL: URL(string: home)!,
+            mentionHandles: ["@Claude"],
+            platformAgentId: "claude", isCustom: false)
+        return WebSeatSession(seat: record, resolved: resolved)
+    }
+
+    @MainActor
+    func testIdleRecycleAndHeartbeatBeatsDoNotRebuild() {
+        let session = makeSession(seatId: "claude-web-mem-a")
+        // 创建加载主页即闲置基线：从未提问也回收。
+        let base = session.lastUseAt
+        XCTAssertNotNil(base)
+        let idle = WebSeatRendererMemoryPolicy
+            .idleRecycleSeconds
+        XCTAssertFalse(session.recycleIdlePage(
+            now: base!.addingTimeInterval(idle - 1)))
+        XCTAssertEqual(session.memoryRecycleCount, 0)
+        XCTAssertFalse(session.memoryRecycled)
+        // 超限回收：卸页标记 + 计数 + 计时清零。
+        XCTAssertTrue(session.recycleIdlePage(
+            now: base!.addingTimeInterval(idle)))
+        XCTAssertEqual(session.memoryRecycleCount, 1)
+        XCTAssertTrue(session.memoryRecycled)
+        XCTAssertNil(session.lastUseAt)
+        // 后续心跳拍不重建、不重复回收，页面保持卸页。
+        for multiple in [2.0, 3.0, 10.0] {
+            XCTAssertFalse(session.recycleIdlePage(
+                now: base!.addingTimeInterval(idle * multiple)))
+        }
+        XCTAssertEqual(session.memoryRecycleCount, 1)
+        XCTAssertTrue(session.memoryRecycled)
+    }
+
+    @MainActor
+    func testRestoreAfterRecycleOnlyWhenRecycled() {
+        let session = makeSession(seatId: "claude-web-mem-b")
+        // 非回收状态绝不导航（不打断对话页）。
+        XCTAssertFalse(
+            session.restoreAfterMemoryRecycleIfNeeded())
+        let base = session.lastUseAt!
+        let idle = WebSeatRendererMemoryPolicy
+            .idleRecycleSeconds
+        XCTAssertTrue(session.recycleIdlePage(
+            now: base.addingTimeInterval(idle)))
+        // 真实需求恢复原站点：清标记、重置闲置计时，
+        // 防恢复后被下一拍心跳立刻再回收。
+        XCTAssertTrue(
+            session.restoreAfterMemoryRecycleIfNeeded())
+        XCTAssertFalse(session.memoryRecycled)
+        XCTAssertNotNil(session.lastUseAt)
+        XCTAssertFalse(session.recycleIdlePage(
+            now: session.lastUseAt!
+                .addingTimeInterval(idle - 1)))
+        // 已恢复再调恢复不重复导航。
+        XCTAssertFalse(
+            session.restoreAfterMemoryRecycleIfNeeded())
+    }
+
+    @MainActor
+    func testAskingNeverRecycles() async {
+        let session = makeSession(
+            seatId: "claude-web-mem-c", home: "about:blank")
+        let idle = WebSeatRendererMemoryPolicy
+            .idleRecycleSeconds
+        let ask = Task {
+            try? await session.askGeneric(
+                question: "hi", target: "new")
+        }
+        // 等提问真正进入 askingNow（有界轮询）。
+        for _ in 0..<100 where !session.askingNow {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(session.askingNow)
+        XCTAssertFalse(session.recycleIdlePage(
+            now: Date().addingTimeInterval(idle * 3)))
+        XCTAssertEqual(session.memoryRecycleCount, 0)
+        XCTAssertFalse(session.memoryRecycled)
+        ask.cancel()
+        _ = await ask.value
+        XCTAssertFalse(session.askingNow)
+    }
+}
+
 // MARK: - 322: dedicated site flow + canonical display names
 
 final class WebSeat322Tests: XCTestCase {

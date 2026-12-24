@@ -211,8 +211,9 @@ class WebSeatSession(
     }
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
-    /** 内存守卫单调戳：WebView 创建/最近真实使用（提问/探测；
-     * 心跳唤醒不算使用，否则闲置回收永不触发）。 */
+    /** 内存守卫单调戳：WebView 创建/最近真实使用（只有
+     * 提问算使用；后台 probe/心跳唤醒不算，否则闲置
+     * 回收永不触发）。 */
     @Volatile var webViewCreatedAtMs: Long = 0L
         private set
     @Volatile var lastUseAtMs: Long = 0L
@@ -362,6 +363,9 @@ class WebSeatSession(
         val view = webViewRef ?: return
         webViewRef = null
         webViewCreatedAtMs = 0L
+        // 冻结态随实例销毁清掉：重建的新 WebView 不能被
+        // 旧冻结标记挡住心跳唤醒（解冻计数只记真实恢复）。
+        memoryFrozen = false
         try { host.detach(view) } catch (_: Throwable) {}
         try { view.destroy() } catch (_: Throwable) {}
     }
@@ -803,9 +807,17 @@ class WebSeatSession(
      * the page itself; it is best-effort and never throws.
      */
     suspend fun wakeWebView() {
+        // 内存冻结期间心跳/探测前唤醒不解冻：否则 MODERATE
+        // 冻结 15 秒后就被心跳唤醒撤销，冻结形同虚设。
+        // 真实使用（提问/健康探测的 evalString）经
+        // wakeOnMain 明确恢复 IMPORTANT+onResume+
+        // resumeTimers；提问中（askingNow）唤醒照常。
+        if (memoryFrozen && !askingNow) return
         withContext(Dispatchers.Main) {
             // Existing WebView only: waking must never create
             // one (that would pull a resting seat back up).
+            // 闲置回收后心跳唤醒不重建，懒重建只在下次
+            // 提问/探测（evalString 取用时）。
             val view = existingWebView() ?: return@withContext
             wakeOnMain(view)
         }
@@ -2828,6 +2840,9 @@ class WebSeatEngine(
             previous.supersede()
         }
         running = true
+        // 回前台清 UI_HIDDEN 闲置回收豁免（与 onForeground
+        // 同口径，覆盖非 MainActivity 宿主的 start 路径）。
+        sessions.values.forEach { it.uiHidden = false }
         dutyLifecycle.onHostForeground()
         dutyEngine = this
         if (engineId > highestDutyEngineId) {
@@ -2892,6 +2907,11 @@ class WebSeatEngine(
         // never grants duty to a non-owner or never-started
         // instance. Claiming duty is start() only.
         if (dutyEngine !== this) return
+        // 渲染内存守卫：退后台/熄屏锁存 UI_HIDDEN 豁免，
+        // 不依赖 onTrimMemory(UI_HIDDEN) 是否投递——值班腿
+        // 熄屏要答话，闲置回收不得在后台扫掉它。回前台
+        // （start/onForeground）或提问清除。
+        sessions.values.forEach { it.uiHidden = true }
         dutyLifecycle.onHostBackground()
         if (dutyLifecycle.pollShouldRun) {
             running = true

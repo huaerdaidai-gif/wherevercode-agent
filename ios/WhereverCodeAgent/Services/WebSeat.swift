@@ -3450,23 +3450,52 @@ public final class WebSeatSession {
     public private(set) var contentProcessTerminationCount = 0
     /// 已执行的自动 reload 次数（超限后不再增长）。
     public private(set) var contentProcessReloadCount = 0
-    /// 内存守卫：最近真实使用（提问）与提问中标记、回收计数。
+    /// 内存守卫：最近真实使用（提问；创建加载主页为基线，
+    /// 与 Android webViewCreatedAtMs=lastUse 同口径，否则
+    /// 从未提问的腿永不回收）与提问中标记、回收计数。
+    /// 后台 probe/心跳不刷新 lastUseAt。
     public private(set) var lastUseAt: Date?
     public private(set) var askingNow = false
     public private(set) var memoryRecycleCount = 0
+    /// 已被内存守卫卸到 about:blank：心跳不重建（beatOnce
+    /// 只发平台心跳、不 probe/不导航），真实需求
+    /// （healthGate/probeLogin/提问）才恢复原站点。
+    public private(set) var memoryRecycled = false
 
     /// 闲置回收本腿页面（about:blank 释放内容进程内存）；
-    /// 登录态在数据仓不丢，下次提问导航重载。返回是否回收。
+    /// 登录态在数据仓不丢，下次真实需求恢复原站点。
+    /// 正在提问永不回收。返回是否回收。
     @discardableResult
     public func recycleIdlePage(now: Date = Date()) -> Bool {
         guard WebSeatRendererMemoryPolicy.shouldRecycleIdle(
             now: now, lastUseAt: lastUseAt, asking: askingNow)
         else { return false }
         memoryRecycleCount += 1
+        memoryRecycled = true
         webView.stopLoading()
         webView.load(URLRequest(
             url: URL(string: "about:blank")!))
         lastUseAt = nil
+        return true
+    }
+
+    /// 内存回收后真实需求恢复：确为内存回收卸页时加载
+    /// 原站点主页（登录态在数据仓），并重置闲置计时防
+    /// 恢复后被心跳立刻再回收。以 memoryRecycled 标记
+    /// 为准、不看 webView.url——about:blank 导航提交前
+    /// url 仍是旧站点，按 url 判定会漏恢复。非回收状态
+    /// 绝不导航（不打断用户对话页；loadHome/提问/内容
+    /// 进程终止 reload 都会清标记）。返回是否触发恢复
+    /// 加载；页面就绪由调用方 probe 轮询判定。
+    @discardableResult
+    public func restoreAfterMemoryRecycleIfNeeded() -> Bool {
+        guard memoryRecycled else { return false }
+        memoryRecycled = false
+        lastUseAt = Date()
+        NSLog("WebSeatEngine: renderer memory restore "
+            + "driverId=\(resolved.driverId) "
+            + "count=\(memoryRecycleCount)")
+        webView.load(URLRequest(url: resolved.homeURL))
         return true
     }
     private var contentProcessReloads: [Date] = []
@@ -3522,11 +3551,16 @@ public final class WebSeatSession {
         if Self.needsInitialLoad(url: webView.url?.absoluteString) {
             webView.load(URLRequest(url: self.resolved.homeURL))
         }
+        // 内存守卫闲置基线：创建即加载主页算最近使用，
+        // 从未提问的腿闲置超限同样回收（Android 同口径）。
+        lastUseAt = Date()
     }
 
     public func loadHome() {
         // 显式导航重新武装自动 reload 上限。
         contentProcessReloads.removeAll()
+        memoryRecycled = false
+        lastUseAt = Date()
         webView.load(URLRequest(url: resolved.homeURL))
     }
 
@@ -3547,6 +3581,10 @@ public final class WebSeatSession {
                 < WebContentProcessTerminationPolicy.windowSeconds
         } + [now]
         contentProcessReloadCount += 1
+        // 终止 reload 已把页面带回站点，清内存回收标记，
+        // 防后续真实需求重复导航主页打断对话。
+        memoryRecycled = false
+        lastUseAt = Date()
         if let url = webView.url,
            url.absoluteString != "about:blank" {
             webView.reload()
@@ -3803,6 +3841,10 @@ public final class WebSeatSession {
     }
 
     public func probeLogin() async -> Bool {
+        // 内存回收卸页后登录探测先恢复原站点（blank 页
+        // 无对话可打断；本函数自带 20 轮 poll 等加载），
+        // 否则回收过的腿恒报未登录。非回收状态不导航。
+        restoreAfterMemoryRecycleIfNeeded()
         await clearResidualDraft()
         var polls = 0
         func finish(_ ok: Bool) -> Bool {
@@ -4053,6 +4095,22 @@ public final class WebSeatSession {
         // B1: diagnostics after this gate must describe THIS
         // gate's probe, never an older snapshot.
         lastProbe = nil
+        // 内存回收后真实需求恢复原站点：about:blank 上
+        // probe 恒 soft、席位永不认领（Android 靠 probe
+        // 懒重建 WebView 恢复，iOS 须显式导航）。恢复后
+        // 有界等页面到站再判定，防 SPA 加载中误判 soft
+        // 把消息让给别的席位；心跳路径不恢复，闲置仍卸页。
+        if restoreAfterMemoryRecycleIfNeeded() {
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if Task.isCancelled { break }
+                if let st = await probe(),
+                   WebSeatHostPolicy.isSameSite(
+                       homeURL: resolved.homeURL, href: st.href) {
+                    break
+                }
+            }
+        }
         await clearResidualDraft()
         if !resolved.usesClaudeDriver { return await genericHealthGate() }
         guard var st = await probe() else { return .soft }
@@ -4279,6 +4337,9 @@ public final class WebSeatSession {
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
         askingNow = true
+        // 提问即真实需求：清内存回收标记，NAV 步
+        // navigateForAsk 从 about:blank 导航回原站点。
+        memoryRecycled = false
         lastUseAt = Date()
         defer { askingNow = false; lastUseAt = Date() }
         return try await askGate.run {
@@ -4507,6 +4568,9 @@ public final class WebSeatSession {
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
         askingNow = true
+        // 提问即真实需求：清内存回收标记，NAV 步
+        // navigateForAsk 从 about:blank 导航回原站点。
+        memoryRecycled = false
         lastUseAt = Date()
         defer { askingNow = false; lastUseAt = Date() }
         return try await askGate.run {

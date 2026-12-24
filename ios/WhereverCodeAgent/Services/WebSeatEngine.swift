@@ -813,7 +813,10 @@ public final class WebSeatEngine: ObservableObject {
         // 渲染内存守卫调度（审查 daf896c6：回收方法此前
         // 无调用路径）：15 秒心跳顺带扫本腿闲置，超限
         // 卸页释放内容进程；正在提问永不回收，登录态
-        // 在数据仓不丢，下次提问导航重载。
+        // 在数据仓不丢。本拍只发平台心跳、不 probe/
+        // 不导航，回收后页面保持 about:blank 不被心跳
+        // 立刻重建；真实需求（healthGate/probeLogin/
+        // 提问）才恢复原站点。
         if sessions[seat.seatId]?.recycleIdlePage() == true {
             NSLog("WebSeatEngine: renderer memory recycle seat=%@ count=%d",
                   seat.seatId,
