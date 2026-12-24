@@ -2229,6 +2229,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         public var lastError: String?
         /// 每次启停递增：WebView 重建与诊断对账用。
         public var generation = 0
+        /// shoes 内核本地 SOCKS 入站端口（nil = 内核未就绪，
+        /// 节点路由 fail-closed）。
+        public var kernelSocksPort: UInt16?
     }
 
     /// 数据仓应用回调：port/credential 非 nil = 设置
@@ -2435,7 +2438,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             return .reject(
                 status: "502 Bad Gateway",
                 reason: decision.failClosedReason
-                    ?? GatewayB2RoutePolicy.kernelMissingReason)
+                    ?? "shoes 内核未启动（无 SOCKS 入站端口），节点路由 fail-closed，拒绝直连兜底")
         }
     }
 
@@ -2451,7 +2454,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             } ?? false
         }
         let state = config
-        let kernelAvailable = kernel.isAvailable
+        let kernelAvailable = kernel.isAvailable && kernelSocksPort != nil
         lock.unlock()
         let route = GatewayB2RoutePolicy.decideWithRules(
             host: host, userRules: state.userRules,
@@ -2507,6 +2510,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                     return nil
                 }
                 kernelSocksPort = socksPort
+                current.kernelSocksPort = socksPort
                 lock.unlock()
             } catch {
                 lock.lock()
@@ -2516,6 +2520,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                     return nil
                 }
                 kernelSocksPort = nil
+                current.kernelSocksPort = nil
                 current.lastError =
                     "出站内核启动失败：\(error)（节点路由 502 fail-closed）"
                 lock.unlock()
@@ -2614,6 +2619,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         lock.lock()
         let kernelToStop = kernel
         kernelSocksPort = nil
+        current.kernelSocksPort = nil
         let old = handle
         handle = nil
         current.enabled = false
