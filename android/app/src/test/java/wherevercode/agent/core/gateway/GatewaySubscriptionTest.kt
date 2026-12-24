@@ -7,6 +7,8 @@
 
 package wherevercode.agent.core.gateway
 
+import java.io.ByteArrayInputStream
+import java.io.IOException
 import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -406,5 +408,113 @@ class GatewaySubscriptionTest {
         assertFalse(state.toString().contains("fake-token"))
         assertNull(GatewaySubscriptionCodec.decode("not json"))
         assertNull(GatewaySubscriptionCodec.decode("{}"))
+    }
+
+    // ---- 返工 ede8b0cf：ID 碰撞 / 字节上限 / 主机名验证 ----
+
+    @Test
+    fun sameEndpointDifferentCredentialsGetUniqueStableIds() {
+        val line1 = "anytls://fake-pass-1@jp.example.com:443" +
+            "?sni=jp.example.com#JP%2001"
+        val line2 = "anytls://fake-pass-2@jp.example.com:443" +
+            "?sni=jp.example.com#JP%2001"
+        val parsed = GatewaySubscriptionParser.parse("$line1\n$line2")
+        assertEquals(2, parsed.nodes.size)
+        assertTrue(parsed.nodes[0].id != parsed.nodes[1].id)
+        // id 不含凭据原文。
+        assertFalse(parsed.nodes.any { it.id.contains("fake-pass") })
+        // VLESS 同端点不同 UUID 同样消歧。
+        val vless2 = vlessLine.replace(
+            "123e4567-e89b-12d3-a456-426614174000",
+            "123e4567-e89b-12d3-a456-426614174001",
+        )
+        val vlessParsed =
+            GatewaySubscriptionParser.parse("$vlessLine\n$vless2")
+        assertEquals(2, vlessParsed.nodes.size)
+        assertTrue(vlessParsed.nodes[0].id != vlessParsed.nodes[1].id)
+        // 编解码持久化 id：消歧后缀跨重启不变。
+        val state = GatewaySubscriptionState(
+            url = "https://sub.example.com/fake-token",
+            nodes = parsed.nodes,
+            manualId = parsed.nodes[1].id,
+            currentId = parsed.nodes[1].id,
+        )
+        val decoded = GatewaySubscriptionCodec.decode(
+            GatewaySubscriptionCodec.encode(state),
+        )!!
+        assertEquals(
+            parsed.nodes.map { it.id }, decoded.nodes.map { it.id },
+        )
+        // 订阅更新重排：按完整 config 复用旧 id，手动偏好仍
+        // 指向 fake-pass-2 那个节点，不被同端点节点混淆。
+        val updater = GatewaySubscriptionUpdater(
+            { "$line2\n$line1" }, clock = { 999L },
+        )
+        val updated = (updater.update(state)
+            as GatewaySubscriptionUpdater.Result.Updated).state
+        assertEquals(state.manualId, updated.manualId)
+        assertEquals(
+            "fake-pass-2",
+            updated.nodes.first { it.id == updated.manualId }
+                .config.password,
+        )
+        assertEquals(2, updated.nodes.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun limitedReaderCountsBytesNotChars() {
+        // 10 个三字节字符 = 30 字节：上限 30 放行、29 拒绝。
+        val text = "界".repeat(10)
+        assertEquals(
+            text,
+            GatewayLimitedUtf8Reader.read(
+                ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)),
+                30,
+            ),
+        )
+        var rejected = false
+        try {
+            GatewayLimitedUtf8Reader.read(
+                ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)),
+                29,
+            )
+        } catch (_: IOException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+        // 字符数远低于 2,000,000 但字节数超限，同样拒绝。
+        val big = "界".repeat(700_000)
+        assertTrue(big.length < 2_000_000)
+        rejected = false
+        try {
+            GatewayLimitedUtf8Reader.read(
+                ByteArrayInputStream(big.toByteArray(Charsets.UTF_8)),
+                2_000_000,
+            )
+        } catch (_: IOException) {
+            rejected = true
+        }
+        assertTrue(rejected)
+    }
+
+    @Test
+    fun tlsProbePlanHostnameVerification() {
+        val verify = GatewayTlsProbeParameters.plan(
+            "jp.example.com", tlsVerify = true,
+        )
+        assertEquals("jp.example.com", verify.sniHostName)
+        assertEquals("HTTPS", verify.endpointIdentificationAlgorithm)
+        // 显式 skip-cert-verify：明确例外，不设主机名验证。
+        val skip = GatewayTlsProbeParameters.plan(
+            "jp.example.com", tlsVerify = false,
+        )
+        assertEquals("jp.example.com", skip.sniHostName)
+        assertNull(skip.endpointIdentificationAlgorithm)
+        // IP 字面量不写 SNI，但主机名验证仍按 tlsVerify。
+        val ip = GatewayTlsProbeParameters.plan(
+            "203.0.113.7", tlsVerify = true,
+        )
+        assertNull(ip.sniHostName)
+        assertEquals("HTTPS", ip.endpointIdentificationAlgorithm)
     }
 }
