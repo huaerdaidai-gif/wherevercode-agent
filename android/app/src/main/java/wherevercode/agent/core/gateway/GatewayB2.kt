@@ -316,6 +316,9 @@ class GatewayB2CoreLifecycle(
      */
     @Volatile var lastCoreOutput: List<String> = emptyList()
         private set
+    // 输出代次：每次 start 清空并递增，旧进程排空线程的迟到行按代次
+    // 丢弃，上一轮错误不冒充本轮新错误。读写均在本对象锁内。
+    private var coreOutputGeneration: Long = 0
     private var process: Process? = null
     private var configFile: File? = null
 
@@ -324,6 +327,10 @@ class GatewayB2CoreLifecycle(
     @Synchronized
     fun start(node: GatewayNodeConfig?): State {
         (state as? State.Ready)?.let { return it }
+        // 新一轮启动先清空上一轮内核输出（restart 经此入口同样清空），
+        // 诊断/失败尾行只反映本轮，不张冠李戴旧错误。
+        coreOutputGeneration++
+        lastCoreOutput = emptyList()
         // 注意：validate() 合法时返回 null，不能用 ?: 兜底未配置，
         // 否则合法节点也被判未配置、内核永远起不来（Ready 测试实证）。
         val validNode = node ?: return fail("内核未启动：节点未配置（fail-closed）")
@@ -358,13 +365,17 @@ class GatewayB2CoreLifecycle(
                 validNode.password, validNode.uuid,
                 validNode.realityPublicKey, validNode.shortId,
             )
+            val outputGeneration = coreOutputGeneration
             Thread {
                 runCatching {
                     proc.inputStream.bufferedReader().forEachLine { line ->
                         val clean = GatewayCoreError.sanitize(line, secrets)
                         if (clean != "-") {
                             synchronized(this@GatewayB2CoreLifecycle) {
-                                lastCoreOutput = (lastCoreOutput + clean).takeLast(20)
+                                if (outputGeneration == coreOutputGeneration) {
+                                    lastCoreOutput =
+                                        (lastCoreOutput + clean).takeLast(20)
+                                }
                             }
                         }
                     }
@@ -456,7 +467,8 @@ data class GatewayB2Diagnostics(
         "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
         "最近错误：${GatewayCoreError.display(lastError)}",
-        "内核最近输出：${coreOutput.lastOrNull() ?: "-"}",
+        "内核最近输出（最近 ${coreOutput.takeLast(5).size} 行）：" +
+            (coreOutput.takeLast(5).joinToString(" | ").ifEmpty { "-" }),
     )
 }
 
