@@ -191,6 +191,37 @@ class GatewayB2Test {
     }
 
     @Test
+    fun ruleSettingsActOnProxyRequests() {
+        // B 接线集成证据：保存的规则设置经 provider 作用于真实
+        // CONNECT 请求——自定义 REJECT 与广告拦截开关都回 403，
+        // 关广告拦截后同一域名不再被广告规则拒绝（走 node 502）。
+        var settings = GatewayRuleSettings(
+            adBlock = true,
+            customRules = GatewayRules.parseImport(
+                "DOMAIN-SUFFIX,blocked.example,REJECT").rules,
+        )
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = 0) },
+            ruleSettingsProvider = { settings },
+        )
+        try {
+            val port = proxy.start()
+            val custom = connectViaProxy(
+                port, proxy.credential, "www.blocked.example:443")
+            assertTrue(custom.contains("403"))
+            assertEquals(GatewayRoute.REJECT, proxy.lastRoute)
+            val ad = connectViaProxy(
+                port, proxy.credential, "pagead2.googlesyndication.com:443")
+            assertTrue(ad.contains("403"))
+            settings = settings.copy(adBlock = false)
+            val adOff = connectViaProxy(
+                port, proxy.credential, "pagead2.googlesyndication.com:443")
+            assertTrue(adOff.contains("502"))
+            assertEquals(2, proxy.rejectCount.get())
+        } finally { proxy.stop() }
+    }
+
+    @Test
     fun missingCredential407() {
         val proxy = GatewayB2Proxy(nodeProvider = { node() })
         try {
