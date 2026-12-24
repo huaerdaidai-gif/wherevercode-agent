@@ -836,7 +836,7 @@ class GatewayRebuildCallbackRegistry {
     fun size(): Int = synchronized(callbacks) { callbacks.size }
 
     /** 快照通知：单个回调抛错不阻断其余回调。 */
-    fun notifyAll() {
+    fun notifyAllCallbacks() {
         val snapshot = synchronized(callbacks) { callbacks.toList() }
         snapshot.forEach { runCatching { it() } }
     }
@@ -884,7 +884,7 @@ object GatewayB2Runtime {
         rebuildCallbacks.unregister(callback)
     }
 
-    private fun rebuildAllWebViews() = rebuildCallbacks.notifyAll()
+    private fun rebuildAllWebViews() = rebuildCallbacks.notifyAllCallbacks()
     private val events = mutableListOf<String>()
 
     fun events(): List<String> = synchronized(events) { events.toList() }
