@@ -389,6 +389,41 @@ class GatewayB2Test {
         }
     }
 
+    @Test
+    fun plainHttpReadTimeoutClosesOnlyConnection() {
+        // 注入 200ms HTTP 读超时：上游静默时本连接被关、
+        // 不调 onNodeFailure。旧头无此参数且 relay 120s/0
+        // 超时，连接 3s 内不会关，本测试在旧头会红。
+        val (holdCore, holdThread) = fakeCore(reset = false, holdMs = 5_000)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = holdCore.localPort) },
+            onNodeFailure = { latch.countDown() },
+            httpReadTimeoutMs = 200,
+        )
+        try {
+            val port = proxy.start()
+            Socket("127.0.0.1", port).use { client ->
+                client.soTimeout = 3_000
+                val auth = proxy.credential?.let {
+                    "Proxy-Authorization: ${it.headerValue}\r\n"
+                } ?: ""
+                client.getOutputStream().write(
+                    ("GET http://gemini.google.com/ HTTP/1.1\r\n" +
+                        "Host: gemini.google.com\r\n$auth\r\n").toByteArray(),
+                )
+                client.getOutputStream().flush()
+                // 超时后代理关本连接：读到 EOF(-1)，而非挂满 3s。
+                val n = client.getInputStream().read(ByteArray(1024))
+                assertEquals(-1, n)
+                assertFalse(latch.await(500, TimeUnit.MILLISECONDS))
+            }
+            holdThread.join(6_000)
+        } finally {
+            proxy.stop(); runCatching { holdCore.close() }
+        }
+    }
+
     // ---- 运行时 failover 集成：代理 + 协调器 + selector 端到端 ----
 
     /** 可多次 accept 的假 SOCKS5 内核，记录连接数。 */
