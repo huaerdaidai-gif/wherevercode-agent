@@ -1213,7 +1213,7 @@ public enum GatewayB2BuiltinRules {
 
     public static let chinaDirectSuffixes: [String] = [
         "doubao.com", "doubao.cn", "byteimg.com", "zijieapi.com",
-        "bytedance.com", "builtin", "cn", "gov.cn",
+        "bytedance.com", "cn", "gov.cn",
         "edu.cn", "12306.cn", "qq.com", "weixin.qq.com",
         "tencent.com", "tencentcloud.com", "qcloud.com", "myqcloud.com",
         "taobao.com", "tmall.com", "alibaba.com", "alipay.com",
