@@ -10,8 +10,12 @@
 // NODE 以域名透传 SOCKS5、直连以域名解析）。任一出站失败一律
 // RST/丢弃 fail-closed，绝不把 NODE 流量改直连兜底。
 //
-// 边界如实：无 TCP 重传队列（TUN 本地链路丢包由对端内核重传
-// 触发 dup-ACK 恢复）、无窗口缩放（通告 64K）、IPv6 扩展头/
+// round3（GPT 终审返修）：protect() 返回值必查（false 即关
+// socket fail-closed，防直连回环）；TCP 下行最小重传队列
+// （未确认段保留、ACK 回收、RTO 重传最老段、3 dup-ACK 快重传、
+// 超重试上限 RST 收敛、未确认字节上限反压上游读）。
+// 边界如实：重传为最小实现（无 SACK/拥塞控制/窗口缩放，
+// 通告 64K）、IPv6 扩展头/
 // 分片丢弃、ICMP 丢弃计数、DoH 绕过 fake-IP 时按公网 IP 一律
 // NODE。真机授权/捕获/出口验证 NOT_RUN（见 docs）。
 
@@ -26,6 +30,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -362,6 +367,8 @@ class GatewayTunForwarder(
     private val routeDecide: (String) -> GatewayRoute =
         { GatewayTunPolicy.tunRoute(it) },
     val fakeIpPool: GatewayFakeIpPool = GatewayFakeIpPool(),
+    private val retransmitRtoMs: Long = 1_000,
+    private val maxRetransmits: Int = 8,
 ) {
     val tcpOpened = AtomicLong(0)
     val tcpRejected = AtomicLong(0)
@@ -371,6 +378,8 @@ class GatewayTunForwarder(
     val dropped = AtomicLong(0)
     val bytesToUpstream = AtomicLong(0)
     val bytesToTun = AtomicLong(0)
+    val tcpRetransmits = AtomicLong(0)
+    val tcpRetransmitTimeouts = AtomicLong(0)
 
     private val running = AtomicBoolean(true)
     private val writeLock = Any()
@@ -381,6 +390,18 @@ class GatewayTunForwarder(
     private val tcpPending = ConcurrentHashMap.newKeySet<String>()
     private val udpFlows = ConcurrentHashMap<String, UdpFlow>()
     private val isnCounter = AtomicInteger(0x10000000)
+    private val retransmitScheduler =
+        Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "gateway-tun-retransmit").apply { isDaemon = true }
+        }
+
+    init {
+        val interval = (retransmitRtoMs / 2).coerceIn(20, 250)
+        retransmitScheduler.scheduleWithFixedDelay(
+            { runCatching { retransmitScan() } },
+            interval, interval, TimeUnit.MILLISECONDS,
+        )
+    }
 
     private class TcpFlow(
         val key: String,
@@ -394,6 +415,22 @@ class GatewayTunForwarder(
         @Volatile var clientFin = false
         @Volatile var serverFin = false
         val lock = Any()
+        // 下行未确认段（flow.lock 内访问）：ACK 回收、RTO 重传。
+        val unacked = ArrayDeque<UnackedSegment>()
+        @Volatile var unackedBytes: Long = 0
+        var lastClientAck: Long = serverIsn + 1
+        var dupAckCount: Int = 0
+    }
+
+    private class UnackedSegment(
+        var seq: Long,
+        var payload: ByteArray,
+        val fin: Boolean,
+    ) {
+        var lastSentMs: Long = System.currentTimeMillis()
+        var retries: Int = 0
+        val endSeq: Long
+            get() = seq + payload.size + if (fin) 1 else 0
     }
 
     private class UdpFlow(
@@ -450,6 +487,9 @@ class GatewayTunForwarder(
             return
         }
         synchronized(flow.lock) {
+            if (p.tcpFlags and GatewayTunIp.TCP_ACK != 0) {
+                processClientAck(flow, p.tcpAck)
+            }
             var seq = p.tcpSeq
             var payload = p.payload
             if (payload.isNotEmpty()) {
@@ -481,7 +521,93 @@ class GatewayTunForwarder(
             }
             sendTcp(flow, GatewayTunIp.TCP_ACK, flow.serverNext,
                 flow.clientNext, ByteArray(0))
-            if (flow.clientFin && flow.serverFin) closeTcp(flow)
+            if (flow.clientFin && flow.serverFin &&
+                flow.unacked.isEmpty()
+            ) {
+                closeTcp(flow)
+            }
+        }
+    }
+
+    /** 客户端 ACK 回收未确认段；3 dup-ACK 快重传最老段。须持 flow.lock。 */
+    private fun processClientAck(flow: TcpFlow, ack: Long) {
+        if (ack > flow.serverNext) return // 未来 ACK 不可信，忽略
+        if (ack <= flow.lastClientAck) {
+            if (ack == flow.lastClientAck && flow.unacked.isNotEmpty()) {
+                flow.dupAckCount++
+                if (flow.dupAckCount >= 3) {
+                    flow.dupAckCount = 0
+                    retransmitSegment(flow, flow.unacked.first())
+                }
+            }
+            return
+        }
+        flow.lastClientAck = ack
+        flow.dupAckCount = 0
+        while (flow.unacked.isNotEmpty()) {
+            val seg = flow.unacked.first()
+            when {
+                seg.endSeq <= ack -> {
+                    flow.unacked.removeFirst()
+                    flow.unackedBytes -= seg.payload.size
+                }
+                ack > seg.seq -> {
+                    // 部分确认：裁掉已确认前缀，余段保留待重传。
+                    val trim = (ack - seg.seq).toInt()
+                        .coerceAtMost(seg.payload.size)
+                    seg.payload = seg.payload.copyOfRange(
+                        trim, seg.payload.size,
+                    )
+                    seg.seq = ack
+                    flow.unackedBytes -= trim
+                    break
+                }
+                else -> break
+            }
+        }
+        if (flow.clientFin && flow.serverFin && flow.unacked.isEmpty()) {
+            closeTcp(flow)
+        }
+    }
+
+    /** 重传一段未确认数据/FIN。须持 flow.lock。 */
+    private fun retransmitSegment(flow: TcpFlow, seg: UnackedSegment) {
+        seg.retries++
+        seg.lastSentMs = System.currentTimeMillis()
+        tcpRetransmits.incrementAndGet()
+        var flags = GatewayTunIp.TCP_ACK
+        if (seg.payload.isNotEmpty()) flags = flags or GatewayTunIp.TCP_PSH
+        if (seg.fin) flags = flags or GatewayTunIp.TCP_FIN
+        sendTcp(flow, flags, seg.seq, flow.clientNext, seg.payload)
+    }
+
+    /** RTO 扫描：最老未确认段超时重传，超上限 RST 收敛关流。 */
+    private fun retransmitScan() {
+        if (!running.get()) return
+        val now = System.currentTimeMillis()
+        for (flow in tcpFlows.values) {
+            var timedOut = false
+            synchronized(flow.lock) {
+                val seg = flow.unacked.firstOrNull()
+                if (seg != null &&
+                    now - seg.lastSentMs >= retransmitRtoMs
+                ) {
+                    if (seg.retries >= maxRetransmits) {
+                        timedOut = true
+                    } else {
+                        retransmitSegment(flow, seg)
+                    }
+                }
+            }
+            if (timedOut) {
+                tcpRetransmitTimeouts.incrementAndGet()
+                synchronized(flow.lock) {
+                    sendTcp(flow,
+                        GatewayTunIp.TCP_RST or GatewayTunIp.TCP_ACK,
+                        flow.serverNext, flow.clientNext, ByteArray(0))
+                }
+                closeTcp(flow)
+            }
         }
     }
 
@@ -540,11 +666,20 @@ class GatewayTunForwarder(
         val buf = ByteArray(1200)
         try {
             while (running.get()) {
+                // 未确认字节达上限先反压：停读上游，等 ACK 回收。
+                if (flow.unackedBytes > MAX_UNACKED_BYTES) {
+                    Thread.sleep(20)
+                    continue
+                }
                 val n = input.read(buf)
                 if (n < 0) break
                 if (n == 0) continue
                 val data = buf.copyOf(n)
                 synchronized(flow.lock) {
+                    flow.unacked.addLast(
+                        UnackedSegment(flow.serverNext, data, fin = false),
+                    )
+                    flow.unackedBytes += n
                     sendTcp(flow,
                         GatewayTunIp.TCP_PSH or GatewayTunIp.TCP_ACK,
                         flow.serverNext, flow.clientNext, data)
@@ -558,11 +693,14 @@ class GatewayTunForwarder(
         synchronized(flow.lock) {
             if (!flow.serverFin && tcpFlows.containsKey(flow.key)) {
                 flow.serverFin = true
+                flow.unacked.addLast(
+                    UnackedSegment(flow.serverNext, ByteArray(0), fin = true),
+                )
                 sendTcp(flow, GatewayTunIp.TCP_FIN or GatewayTunIp.TCP_ACK,
                     flow.serverNext, flow.clientNext, ByteArray(0))
                 flow.serverNext += 1
             }
-            if (flow.clientFin) closeTcp(flow)
+            if (flow.clientFin && flow.unacked.isEmpty()) closeTcp(flow)
         }
     }
 
@@ -697,7 +835,9 @@ class GatewayTunForwarder(
             "拨号失败=${tcpDialFailed.get()} 丢弃=${dropped.get()}",
         "fake-IP DNS：查询=${dnsQueries.get()} 池=${fakeIpPool.size()}；" +
             "上行字节=${bytesToUpstream.get()} 下行字节=${bytesToTun.get()}",
-        "活动流：TCP=${tcpFlows.size} UDP=${udpFlows.size}",
+        "活动流：TCP=${tcpFlows.size} UDP=${udpFlows.size}；" +
+            "TCP 重传=${tcpRetransmits.get()} " +
+            "重传超时关流=${tcpRetransmitTimeouts.get()}",
     )
 
     fun close() {
@@ -706,7 +846,12 @@ class GatewayTunForwarder(
         tcpFlows.clear()
         udpFlows.values.forEach { runCatching { it.transport.close() } }
         udpFlows.clear()
+        retransmitScheduler.shutdownNow()
         pool.shutdownNow()
+    }
+
+    private companion object {
+        const val MAX_UNACKED_BYTES: Long = 256L * 1024
     }
 }
 
@@ -730,8 +875,14 @@ object GatewayTunDialers {
             }
         } else {
             val socket = Socket()
-            protect(socket)
             try {
+                // protect 返回 false 仍直连会回环进 TUN：关 socket
+                // 抛错 fail-closed，绝不 connect 未保护 socket。
+                if (!protect(socket)) {
+                    throw IOException(
+                        "protect(socket) 返回 false，直连防环失败 fail-closed",
+                    )
+                }
                 socket.connect(InetSocketAddress(host, port), 10_000)
                 socket
             } catch (e: Exception) {
@@ -827,8 +978,18 @@ object GatewayTunDialers {
         private val address = InetSocketAddress(host, port)
 
         init {
-            protectDatagram(socket)
-            socket.soTimeout = 120_000
+            try {
+                if (!protectDatagram(socket)) {
+                    throw IOException(
+                        "protect(DatagramSocket) 返回 false，" +
+                            "直连防环失败 fail-closed",
+                    )
+                }
+                socket.soTimeout = 120_000
+            } catch (e: Exception) {
+                runCatching { socket.close() }
+                throw e
+            }
         }
 
         override fun send(payload: ByteArray) {
@@ -855,10 +1016,15 @@ object GatewayTunDialers {
     ) : GatewayUdpTransport {
         private val control = Socket()
         private val socket = DatagramSocket()
-        private val relay: InetSocketAddress
-
-        init {
-            protectDatagram(socket)
+        // 初始化任一步失败（protect=false/握手/ASSOCIATE 异常回复）
+        // 都关 control + DatagramSocket 再抛，防资源泄漏与未保护发送。
+        private val relay: InetSocketAddress = try {
+            if (!protectDatagram(socket)) {
+                throw IOException(
+                    "protect(DatagramSocket) 返回 false，" +
+                        "UDP 防环失败 fail-closed",
+                )
+            }
             socket.soTimeout = 120_000
             control.connect(InetSocketAddress("127.0.0.1", corePort), 10_000)
             socks5Greeting(control)
@@ -872,7 +1038,11 @@ object GatewayTunDialers {
             } else {
                 relayHost
             }
-            relay = InetSocketAddress(effective, relayPort)
+            InetSocketAddress(effective, relayPort)
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+            runCatching { control.close() }
+            throw e
         }
 
         override fun send(payload: ByteArray) {
