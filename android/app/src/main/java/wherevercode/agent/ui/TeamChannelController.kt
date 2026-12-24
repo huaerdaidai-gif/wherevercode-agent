@@ -165,7 +165,8 @@ internal const val MENTION_CHIP_PADDING_V_DP = 10
 
 internal fun mentionCandidateMatches(names: List<String>, token: String): List<String> =
     names.filter {
-        it.contains(token, ignoreCase = true) && !it.equals(token, ignoreCase = true)
+        it.isNotEmpty() && it.contains(token, ignoreCase = true) &&
+            !it.equals(token, ignoreCase = true)
     }
 
 class TeamChannelController(
