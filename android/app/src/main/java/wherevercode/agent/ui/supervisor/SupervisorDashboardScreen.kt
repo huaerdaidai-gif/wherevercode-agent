@@ -508,6 +508,7 @@ private fun SupervisorSummaryItem.accentColor(): Color = when (this) {
     SupervisorSummaryItem.REVIEWING -> SupervisorSeatState.REVIEWING.color()
     SupervisorSummaryItem.NEEDS_DECISION -> SupervisorSeatState.NEEDS_DECISION.color()
     SupervisorSummaryItem.QUEUED -> SupervisorSeatState.QUEUED.color()
+    SupervisorSummaryItem.ZOMBIE -> Color(0xFF7A4A21)
     SupervisorSummaryItem.STALLED -> SupervisorSeatState.STALLED.color()
 }
 
@@ -918,7 +919,7 @@ private fun SupervisorSeatCard(
                     Text("在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}", fontSize = 11.sp, color = TextSecondary)
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "排队 ${seat.queuedCount} · 待审 ${seat.reviewingCount}",
+                        "排队 ${seat.taskCounts.queuedWork} · 待审 ${seat.taskCounts.pendingReview} · 僵尸 ${seat.taskCounts.zombieSubtask} · 在办 ${seat.taskCounts.inProgress} · 待决 ${seat.taskCounts.needsDecision}",
                         fontSize = 11.sp,
                         color = TextSecondary,
                         modifier = Modifier
@@ -1269,7 +1270,10 @@ fun SupervisorSeatDetailScreen(
                     seat.currentTask?.leaseExpiresAt?.let { supervisorCountdown(it - now) } ?: "—",
                 )
                 DataRow("排队数", "${seat.queuedCount}")
-                DataRow("待审数", "${seat.reviewingCount}")
+                DataRow("待审数", "${seat.taskCounts.pendingReview}")
+                DataRow("僵尸数", "${seat.taskCounts.zombieSubtask}")
+                DataRow("在办数", "${seat.taskCounts.inProgress}")
+                DataRow("待决数", "${seat.taskCounts.needsDecision}")
                 seat.reviewingTasks.forEach { DataRow("待审", it.title.ifBlank { it.id }) }
             }
         }
