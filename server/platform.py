@@ -3465,15 +3465,26 @@ class Store:
         """A claim whose lease ran out goes back to the queue."""
         now = _now()
         with self._lock:
+            # Auto-release (2026-12-24): a claimed task returns to the
+            # queue when its lease lapses OR when no nonce-authenticated
+            # progress/submit/release has landed for a full lease window,
+            # even if heartbeats kept renewing lease_until. Heartbeat is
+            # liveness only; it must not pin a stuck task (and its seat,
+            # via agent_busy) forever. Legacy rows with no activity
+            # anchor are released by lease lapse only.
             rows = self._conn.execute(
-                "SELECT task_id, assignee_name, claimed_by_name FROM tasks"
-                " WHERE state=? AND lease_until<?", (CLAIMED, now)).fetchall()
+                "SELECT task_id, assignee_name, claimed_by_name,"
+                " lease_until, last_nonce_activity_at FROM tasks"
+                " WHERE state=? AND (lease_until<? OR"
+                " (last_nonce_activity_at IS NOT NULL"
+                " AND last_nonce_activity_at<?))",
+                (CLAIMED, now, now - self.lease_seconds)).fetchall()
             for row in rows:
                 self._update(row["task_id"], state=QUEUED, lease_until=None,
                              claimed_by_id=None, claimed_by_name=None)
                 self._event(row["task_id"], "平台", "lease_expired",
                             f"{row['claimed_by_name'] or row['assignee_name']}"
-                            " 超过 2 小时没有进展，任务回到等待接手")
+                            " 超过 2 小时没有进展，任务自动释放回等待接手")
             self._conn.execute(
                 "UPDATE tasks SET reserved_for_id=NULL, reserved_until=NULL"
                 " WHERE reserved_until IS NOT NULL AND reserved_until<?", (now,))
@@ -5613,10 +5624,18 @@ class Store:
                     execution_generation, execution_nonce, agent_id, None)
                 if stored is None:
                     # Heartbeats are not nonce activity. Do not touch
-                    # last_nonce_activity_at.
+                    # last_nonce_activity_at, and never renew past the
+                    # progress deadline (anchor + lease window): a seat
+                    # that only heartbeats cannot hold a stuck task
+                    # forever; expire_leases auto-releases it.
+                    _now_ts = _now()
+                    _until = _now_ts + self.lease_seconds
+                    _anchor = row.get("last_nonce_activity_at")
+                    if isinstance(_anchor, (int, float)):
+                        _until = min(_until, _anchor + self.lease_seconds)
                     self._update(
                         task_id, expected_version=row["version"],
-                        lease_until=_now() + self.lease_seconds)
+                        lease_until=_until)
                     result = {"ok": True, "lease_seconds": self.lease_seconds}
                     self._record_attempt(
                         task_id, "heartbeat", attempt_id, result)
@@ -19625,6 +19644,86 @@ def start_webhook_listener(service, store, hub, host, port):
     return server
 
 
+class LeaseSweeper:
+    """Deterministic background lease sweep, independent of the task
+    watchdog. The watchdog (nudge/reassign judgement) may be disabled
+    by the owner (V5_WATCHDOG_OFF=1); expired/stuck claims must still
+    auto-release without waiting for the next list/claim call. This
+    thread only runs expire_leases: no nudges, no reassign choices.
+    V5_LEASE_SWEEP_OFF=1 disables; V5_LEASE_SWEEP_INTERVAL seconds."""
+
+    def __init__(self, store, interval=60.0):
+        self.store = store
+        # Floor only guards against a busy loop on a bogus
+        # interval; short intervals stay usable in tests.
+        self.interval = max(0.05, float(interval))
+        self._stop = threading.Event()
+        self._thread = None
+
+    def sweep_once(self):
+        self.store.expire_leases()
+
+    def _loop(self):
+        while not self._stop.wait(self.interval):
+            try:
+                self.sweep_once()
+            except Exception:
+                _log.exception("lease sweep failed")
+
+    def start(self):
+        self._thread = threading.Thread(
+            target=self._loop, name="lease-sweeper", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self, timeout=5.0):
+        """Stop and bounded-join the sweep thread.
+
+        Returns True once the thread has exited (no further
+        Store access after a True return, so the caller may
+        safely close the Store/adapter); False if a sweep is
+        still running past the timeout.
+        """
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
+
+def start_lease_sweeper(store, environ=None):
+    env = os.environ if environ is None else environ
+    if env.get("V5_LEASE_SWEEP_OFF") == "1":
+        _log.info("lease sweeper disabled by V5_LEASE_SWEEP_OFF=1")
+        return None
+    interval = float(env.get("V5_LEASE_SWEEP_INTERVAL") or 60)
+    runner = LeaseSweeper(store, interval).start()
+    _log.info("lease sweeper resident interval=%ss", interval)
+    return runner
+
+
+def shutdown_lease_sweeper_and_close(lease_sweeper, discovery, adapter,
+                                     store, timeout=5.0):
+    """Stop the lease sweeper, then close adapter/Store.
+
+    LeaseSweeper.stop(timeout) may return False while a sweep is
+    still accessing the Store; in that case wait for the sweeper
+    thread to exit before closing anything it may touch.
+    """
+    stopped = (lease_sweeper is None
+               or lease_sweeper.stop(timeout=timeout))
+    if discovery is not None:
+        discovery.stop()
+    if not stopped:
+        _log.warning(
+            "lease sweeper still running after %ss; waiting for it "
+            "to exit before closing adapter/store", timeout)
+        lease_sweeper.stop(timeout=None)
+    adapter.close()
+    store.close()
+
+
 def main():
     import argparse
 
@@ -19706,6 +19805,11 @@ def main():
         watchdog_runner = start_task_watchdog(store, args.db)
     except Exception:
         _log.exception("task watchdog failed to start; serving without it")
+    lease_sweeper = None
+    try:
+        lease_sweeper = start_lease_sweeper(store)
+    except Exception:
+        _log.exception("lease sweeper failed to start; serving without it")
     # r4 (ChatGPT review): drain leftover claim-resolution intents once
     # at startup, so intents orphaned by a previous crash are delivered
     # without waiting for the next claim or pump round.
@@ -19770,10 +19874,8 @@ def main():
                 watchdog_runner.stop()
             except Exception:
                 _log.exception("task watchdog stop failed")
-        if discovery is not None:
-            discovery.stop()
-        adapter.close()
-        store.close()
+        shutdown_lease_sweeper_and_close(lease_sweeper, discovery,
+                                         adapter, store)
 
 
 if __name__ == "__main__":
