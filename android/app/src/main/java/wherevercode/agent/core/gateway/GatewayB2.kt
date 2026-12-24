@@ -178,7 +178,17 @@ object GatewayB2RoutePolicy {
             val hit = GatewayRules.decide(h, settings)
             return routeOf(hit) to hit.rule
         }
-        if (h.contains(':')) return GatewayRoute.NODE to "final:NODE(ipv6)"
+        if (h.contains(':')) {
+            // IPv6 私网/回环 bypass 先行（::1、fc00::/7 ULA、
+            // fe80::/10 link-local、v4-mapped 私网），自定义
+            // 规则不可劫持；公网/非法 IPv6 不跑域名规则
+            // （IP-CIDR 仅 IPv4 字面语义），final NODE。
+            return if (GatewayRules.isPrivateOrLoopbackIpv6(h)) {
+                GatewayRoute.BYPASS to "builtin:bypass:$h"
+            } else {
+                GatewayRoute.NODE to "final:NODE(ipv6)"
+            }
+        }
         val hit = GatewayRules.decide(h, settings)
         return routeOf(hit) to hit.rule
     }
