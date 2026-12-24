@@ -47,6 +47,20 @@ data class SupervisorCurrentTask(
         }
 }
 
+/** 服务端五类任务计数：排队/待审/僵尸/在办/待决，互不串算。 */
+data class SupervisorTaskCounts(
+    val queuedWork: Int = 0,
+    val pendingReview: Int = 0,
+    val zombieSubtask: Int = 0,
+    val inProgress: Int = 0,
+    val needsDecision: Int = 0,
+) {
+    operator fun plus(o: SupervisorTaskCounts) = SupervisorTaskCounts(
+        queuedWork + o.queuedWork, pendingReview + o.pendingReview,
+        zombieSubtask + o.zombieSubtask, inProgress + o.inProgress,
+        needsDecision + o.needsDecision)
+}
+
 data class SupervisorSeat(
     val id: String,
     val name: String,
@@ -77,6 +91,8 @@ data class SupervisorSeat(
     val lastToolName: String? = null,
     val activitySummary: String? = null,
     val reportStatus: String? = null,
+    val taskCounts: SupervisorTaskCounts = SupervisorTaskCounts(
+        queuedWork = queuedCount, pendingReview = reviewingCount),
 ) {
     /** 实时展示该席位当前在干什么；无任何汇报时返回 null（绝不编造）。 */
     fun liveDoingText(liveItem: SupervisionLiveFeedItem? = null): String? {
@@ -165,9 +181,9 @@ object SupervisorSeatJson {
                 .takeIf { !it.isNullOrBlank() } ?: turnOnline?.let { if (it) "online" else "offline" },
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
-            queuedCount = firstInt(obj, listOf("queued_count", "queued")),
-            reviewingCount = firstInt(obj, listOf("reviewing_count")).takeIf { it > 0 }
-                ?: (obj.optJSONArray("reviewing_tasks")?.length() ?: 0),
+            queuedCount = parseTaskCounts(obj, task).queuedWork,
+            reviewingCount = parseTaskCounts(obj, task).pendingReview,
+            taskCounts = parseTaskCounts(obj, task),
             reviewingTasks = obj.optJSONArray("reviewing_tasks")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseTask) }
             } ?: emptyList(),
