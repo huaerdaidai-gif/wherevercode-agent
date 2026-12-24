@@ -211,6 +211,17 @@ class WebSeatSession(
     }
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
+    /** 内存守卫单调戳：WebView 创建/最近真实使用（提问/探测；
+     * 心跳唤醒不算使用，否则闲置回收永不触发）。 */
+    @Volatile var webViewCreatedAtMs: Long = 0L
+        private set
+    @Volatile var lastUseAtMs: Long = 0L
+        private set
+    @Volatile var askingNow: Boolean = false
+        private set
+    /** 内存守卫回收次数（诊断/真机验收计数）。 */
+    @Volatile var memoryRecycleCount: Int = 0
+        private set
     /** 本腿渲染进程终止次数（隔离证据/诊断计数）。 */
     var renderProcessGoneCount: Int = 0
         private set
@@ -314,6 +325,8 @@ class WebSeatSession(
             }
         }
         webViewRef = created
+        webViewCreatedAtMs = monotonicMs()
+        lastUseAtMs = webViewCreatedAtMs
         host.attachBackground(created)
         // B2 关开关重建：清覆盖后销毁本 WebView，下次取用重建，
         // 不自动降级直连复用旧页面。
@@ -338,6 +351,7 @@ class WebSeatSession(
         GatewayB2Runtime.unregisterRebuildCallback(rebuildCallback)
         val view = webViewRef ?: return
         webViewRef = null
+        webViewCreatedAtMs = 0L
         try { host.detach(view) } catch (_: Throwable) {}
         try { view.destroy() } catch (_: Throwable) {}
     }
@@ -410,6 +424,10 @@ class WebSeatSession(
                 "${e.javaClass.simpleName}: ${e.message}")
         }
         try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                view.setRendererPriorityPolicy(
+                    WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
             view.onResume()
             view.resumeTimers()
             view.setNetworkAvailable(true)
@@ -442,7 +460,11 @@ class WebSeatSession(
      */
     private suspend fun <T> withAskKeepAlive(
         block: suspend () -> T,
-    ): T = runAskKeepAliveWindow(
+    ): T {
+        askingNow = true
+        lastUseAtMs = monotonicMs()
+        try {
+            return runAskKeepAliveWindow(
         gate = askKeepAliveGate,
         acquireLock = askWindowLock,
         hasExistingWebView = { existingWebView() != null },
@@ -496,7 +518,88 @@ class WebSeatSession(
         },
         onDiagnostic = { Log.w(TAG, it) },
         block = block,
-    )
+            )
+        } finally {
+            askingNow = false
+            lastUseAtMs = monotonicMs()
+            // 提问后超龄主动回收：下一问用新鲜渲染进程，
+            // 不让长驻重型页 RSS 一路涨到 SIGTRAP。
+            if (WebSeatRendererMemoryPolicy.shouldRecycleAfterAsk(
+                    lastUseAtMs, webViewCreatedAtMs)
+            ) {
+                // WebView 销毁必须主线程；取消路径也须完成回收。
+                withContext(
+                    kotlinx.coroutines.NonCancellable +
+                        Dispatchers.Main
+                ) { recycleForMemory("after_ask_age") }
+            }
+        }
+    }
+
+    /**
+     * 内存守卫动作（主线程外也可调，内部切主线程销毁/冻结）。
+     * RECYCLE 只销毁本腿 WebView，下次提问/探测懒重建，
+     * 登录态在系统 Cookie 仓不丢；FREEZE 暂停本页并降
+     * 渲染优先级，唤醒时 wakeOnMain 恢复。正在提问永不动。
+     */
+    suspend fun applyMemoryAction(
+        action: WebSeatRendererMemoryPolicy.Action,
+        reason: String,
+    ) {
+        if (action == WebSeatRendererMemoryPolicy.Action.NONE ||
+            askingNow || existingWebView() == null
+        ) return
+        withContext(Dispatchers.Main) {
+            if (askingNow) return@withContext
+            when (action) {
+                WebSeatRendererMemoryPolicy.Action.RECYCLE ->
+                    recycleForMemory(reason)
+                WebSeatRendererMemoryPolicy.Action.FREEZE -> {
+                    val view = existingWebView() ?: return@withContext
+                    try {
+                        if (Build.VERSION.SDK_INT >=
+                            Build.VERSION_CODES.O
+                        ) {
+                            view.setRendererPriorityPolicy(
+                                WebView.RENDERER_PRIORITY_WAIVED, true)
+                        }
+                        view.onPause()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "memory freeze failed " +
+                            "driverId=${resolved.driverId}: " +
+                            "${e.javaClass.simpleName}: ${e.message}")
+                    }
+                }
+                WebSeatRendererMemoryPolicy.Action.NONE -> Unit
+            }
+        }
+    }
+
+    /** 主线程回收本腿（调用方保证主线程或经 applyMemoryAction）。 */
+    private fun recycleForMemory(reason: String) {
+        if (existingWebView() == null || askingNow) return
+        memoryRecycleCount += 1
+        Log.w(TAG, "renderer memory recycle " +
+            "driverId=${resolved.driverId} reason=$reason " +
+            "count=$memoryRecycleCount; rebuild on next use")
+        destroyWebView()
+    }
+
+    /** 心跳扫闲置：超限回收并返回 true（本拍不再唤醒，
+     * 否则刚回收又被唤醒逻辑误判）。 */
+    suspend fun recycleIfIdle(): Boolean {
+        val action = WebSeatRendererMemoryPolicy.decide(
+            nowMs = monotonicMs(),
+            webViewCreatedAtMs = webViewCreatedAtMs,
+            lastUseAtMs = lastUseAtMs,
+            asking = askingNow,
+        )
+        if (action != WebSeatRendererMemoryPolicy.Action.RECYCLE) {
+            return false
+        }
+        applyMemoryAction(action, "idle")
+        return existingWebView() == null
+    }
 
     private suspend fun evalString(script: String): String? {
         // 后台 WebView 渲染进程被冻结时 evaluateJavascript 的回调可能
@@ -694,6 +797,7 @@ class WebSeatSession(
     @Volatile var lastLoginReasonCode: Int = -1
 
     suspend fun probe(): Probe? {
+        lastUseAtMs = monotonicMs()
         wakeWebView()
         val parsed = parseProbe(evalString(scripts.probe))
         lastProbe = parsed
@@ -2847,6 +2951,32 @@ class WebSeatEngine(
         notifyChanged()
     }
 
+    /**
+     * 系统内存压力（MainActivity.onTrimMemory 转发）：闲置腿
+     * 按策略冻结/回收，正在提问的腿永不动；UI_HIDDEN 不回收
+     * 值班腿。异步执行不堵宿主回调。
+     */
+    fun onMemoryPressure(level: Int) {
+        val now = SystemClock.elapsedRealtime()
+        sessions.values.forEach { session ->
+            val action = WebSeatRendererMemoryPolicy.decide(
+                nowMs = now,
+                webViewCreatedAtMs = session.webViewCreatedAtMs,
+                lastUseAtMs = session.lastUseAtMs,
+                asking = session.askingNow,
+                trimLevel = level,
+            )
+            if (action != WebSeatRendererMemoryPolicy.Action.NONE) {
+                scope.launch {
+                    runCatching {
+                        session.applyMemoryAction(
+                            action, "trim_$level")
+                    }
+                }
+            }
+        }
+    }
+
     fun shutdown() {
         haltDuty(reportResting = true)
         scope.cancel()
@@ -3271,7 +3401,14 @@ class WebSeatEngine(
         // seat WebView renderer (all seats, Gemini included),
         // so a frozen page is revived within one heartbeat
         // instead of failing the next pre-claim health probe.
-        runCatching { sessionFor(seat).wakeWebView() }
+        // 内存守卫：闲置超限先回收本拍不唤醒（懒重建在
+        // 下次提问/探测）；未回收才走原心跳唤醒已通路径。
+        val recycled = runCatching {
+            sessionFor(seat).recycleIfIdle()
+        }.getOrDefault(false)
+        if (!recycled) {
+            runCatching { sessionFor(seat).wakeWebView() }
+        }
         val fresh = freshSeat(seat)
         val healthy = DirectDmPolicy.heartbeatHealthy(
             loggedInSeats.contains(seat.seatId))

@@ -4821,6 +4821,26 @@ final class ContentProcessTerminationTests: XCTestCase {
                 now: now.addingTimeInterval(61)))
     }
 
+    func testRendererMemoryIdlePolicy() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        let idle = WebSeatRendererMemoryPolicy.idleRecycleSeconds
+        XCTAssertFalse(WebSeatRendererMemoryPolicy.shouldRecycleIdle(
+            now: now, lastUseAt: nil, asking: false))
+        XCTAssertFalse(WebSeatRendererMemoryPolicy.shouldRecycleIdle(
+            now: now,
+            lastUseAt: now.addingTimeInterval(-idle + 1),
+            asking: false))
+        XCTAssertTrue(WebSeatRendererMemoryPolicy.shouldRecycleIdle(
+            now: now,
+            lastUseAt: now.addingTimeInterval(-idle),
+            asking: false))
+        // 正在提问永不回收。
+        XCTAssertFalse(WebSeatRendererMemoryPolicy.shouldRecycleIdle(
+            now: now,
+            lastUseAt: now.addingTimeInterval(-idle * 3),
+            asking: true))
+    }
+
     @MainActor
     private func makeSession(seatId: String) -> WebSeatSession {
         let record = WebSeatRecord(

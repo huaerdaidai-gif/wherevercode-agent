@@ -3342,6 +3342,20 @@ public enum WebContentProcessTerminationPolicy {
     }
 }
 
+/// 渲染内存守卫（与 Android WebSeatRendererMemoryPolicy
+/// 同口径）：WKWebView 每视图独立内容进程，闲置超限把本腿
+/// 页面卸到 about:blank 释放内容进程内存，数据仓/登录态
+/// 不变，下次提问导航重载；正在提问永不回收。
+public enum WebSeatRendererMemoryPolicy {
+    public static let idleRecycleSeconds: TimeInterval = 20 * 60
+    public static func shouldRecycleIdle(
+        now: Date, lastUseAt: Date?, asking: Bool
+    ) -> Bool {
+        guard !asking, let lastUseAt else { return false }
+        return now.timeIntervalSince(lastUseAt) >= idleRecycleSeconds
+    }
+}
+
 /// WKNavigationDelegate 只接内容进程终止一件事；其余导航
 /// 行为保持系统默认（不设 delegate 时的原行为不变）。
 /// WebKit 在主线程回调 navigation delegate，故
@@ -3436,6 +3450,25 @@ public final class WebSeatSession {
     public private(set) var contentProcessTerminationCount = 0
     /// 已执行的自动 reload 次数（超限后不再增长）。
     public private(set) var contentProcessReloadCount = 0
+    /// 内存守卫：最近真实使用（提问）与提问中标记、回收计数。
+    public private(set) var lastUseAt: Date?
+    public private(set) var askingNow = false
+    public private(set) var memoryRecycleCount = 0
+
+    /// 闲置回收本腿页面（about:blank 释放内容进程内存）；
+    /// 登录态在数据仓不丢，下次提问导航重载。返回是否回收。
+    @discardableResult
+    public func recycleIdlePage(now: Date = Date()) -> Bool {
+        guard WebSeatRendererMemoryPolicy.shouldRecycleIdle(
+            now: now, lastUseAt: lastUseAt, asking: askingNow)
+        else { return false }
+        memoryRecycleCount += 1
+        webView.stopLoading()
+        webView.load(URLRequest(
+            url: URL(string: "about:blank")!))
+        lastUseAt = nil
+        return true
+    }
     private var contentProcessReloads: [Date] = []
     /// The site this session points at (built-in or custom).
     public let resolved: WebSeatResolvedSite
@@ -4245,7 +4278,10 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
-        try await askGate.run {
+        askingNow = true
+        lastUseAt = Date()
+        defer { askingNow = false; lastUseAt = Date() }
+        return try await askGate.run {
             do {
                 return try await self.askLocked(
                     question: question, target: target,
@@ -4470,7 +4506,10 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
-        try await askGate.run {
+        askingNow = true
+        lastUseAt = Date()
+        defer { askingNow = false; lastUseAt = Date() }
+        return try await askGate.run {
             do {
                 return try await self.askSiteLocked(
                     question: question, target: target,

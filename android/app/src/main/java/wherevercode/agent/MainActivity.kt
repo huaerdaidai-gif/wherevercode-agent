@@ -19836,6 +19836,15 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // 渲染进程内存守卫：系统压力时回收/冻结闲置网页腿，
+        // 正在提问的腿不动（策略在 WebSeatRendererMemoryPolicy）。
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.onMemoryPressure(level) }
+        }
+    }
+
     override fun onDestroy() {
         // The turn lives in ChatViewModel, not the Activity: detaching the
         // gate must not stop an in-flight turn during a theme/config change.
