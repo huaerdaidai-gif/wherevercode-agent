@@ -224,6 +224,48 @@ class GatewayRulesTest {
     }
 
     @Test
+    fun importSingBoxStrictJsonSyntax() {
+        // 严格 JSON：尾随垃圾/第二个对象、重复键、缺逗号、畸形
+        // JSON、错误类型一律整行不导入 + 逐行报错，不部分接受。
+        val badLines = listOf(
+            // 尾随垃圾与第二个根对象
+            """{"domain_suffix":["example.com"],"outbound":"direct"} garbage""",
+            """{"domain_suffix":["example.com"],"outbound":"direct"}{"domain_suffix":["example.org"],"outbound":"direct"}""",
+            // 重复匹配键 / 重复 outbound（parser putOnce 拒绝）
+            """{"domain_suffix":["example.com"],"domain_suffix":["example.org"],"outbound":"direct"}""",
+            """{"domain_suffix":["example.com"],"outbound":"direct","outbound":"block"}""",
+            // 缺逗号 / 缺冒号 / 未闭合
+            """{"domain_suffix":["example.com"] "outbound":"direct"}""",
+            """{"domain_suffix" ["example.com"],"outbound":"direct"}""",
+            """{"domain_suffix":["example.com"],"outbound":"direct"""",
+            """{"domain_suffix":["example.com",],"outbound":"direct"}""",
+            // 错误类型：outbound 数字、匹配值数字、数组含数字/混合
+            """{"domain_suffix":["example.com"],"outbound":123}""",
+            """{"domain_suffix":123,"outbound":"direct"}""",
+            """{"domain_suffix":[123],"outbound":"direct"}""",
+            """{"domain_suffix":["example.com",123],"outbound":"direct"}""",
+            """{"domain_suffix":[],"outbound":"direct"}""",
+            // 非标准 JSON 写法：单引号、未加引号、尾随逗号
+            """{'domain_suffix':['example.com'],'outbound':'direct'}""",
+            """{"domain_suffix":["example.com"],"outbound":direct}""",
+            """{"domain_suffix":["example.com"],"outbound":"direct",}""",
+            // 数组内一值无效整行原子拒绝，不部分导入
+            """{"domain_suffix":["example.com","bad_domain!"],"outbound":"direct"}""",
+        )
+        for (line in badLines) {
+            val r = GatewayRules.parseImport(line)
+            assertEquals("应整行拒绝: $line", 0, r.rules.size)
+            assertEquals("应逐行报错: $line", 1, r.errors.size)
+        }
+        // 合法严格 JSON（含转义冒号值）照常导入。
+        val ok = GatewayRules.parseImport(
+            """{"domain_keyword":["a:b"],"outbound":"direct"}""",
+        )
+        assertEquals(1, ok.rules.size)
+        assertEquals(0, ok.errors.size)
+    }
+
+    @Test
     fun settingsEncodeDecodeRoundTrip() {
         val s = GatewayRuleSettings(
             cnDirect = false, foreignNode = true, adBlock = true,

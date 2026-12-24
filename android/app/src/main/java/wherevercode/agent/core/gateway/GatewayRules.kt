@@ -18,6 +18,10 @@
 
 package wherevercode.agent.core.gateway
 
+import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+
 enum class GatewayRuleAction { DIRECT, NODE, REJECT }
 
 enum class GatewayRuleType { DOMAIN, DOMAIN_SUFFIX, DOMAIN_KEYWORD, IP_CIDR }
@@ -505,16 +509,23 @@ object GatewayRules {
     }
 
     /**
-     * sing-box 规则 JSON 行（不用 JSONObject，纯逻辑可单测）：
+     * sing-box 规则 JSON 行（严格 JSON 解析）：
      * {"domain_suffix":["a.com","b.com"],"outbound":"direct"}
-     * 键 domain/domain_suffix/domain_keyword/ip_cidr，值字符串或数组；
-     * outbound direct/proxy/node/block/reject。
-     * 严格口径（审查阻断修复）：顶层键逐个枚举，非
-     * domain/domain_suffix/domain_keyword/ip_cidr/outbound 的未知键
-     * （process_name/port/network 等）逐条报错且整行不导入，绝不
-     * 静默忽略扩大规则范围；一行出现多个匹配键在 sing-box 是 AND
-     * 条件，本引擎只有 OR 列表语义，拆开会扩大命中，故整行报错
-     * 要求用户拆成多行/改写，不静默降级。
+     * 键 domain/domain_suffix/domain_keyword/ip_cidr，值字符串或
+     * 字符串数组；outbound direct/proxy/node/block/reject。
+     * 严格口径（审查阻断修复）：用 org.json JSONObject +
+     * JSONTokener 验证整行是完整 JSON object 且根对象后无尾随
+     * 内容；重复键由 parser 的 putOnce 拒绝；再枚举全部键，
+     * 未知键（process_name/port/network 等）整行报错不导入，
+     * 绝不静默忽略扩大规则范围；多匹配键在 sing-box 是 AND
+     * 条件，本引擎只有 OR 列表语义，拆开会扩大命中，整行报错。
+     * 值按已验证类型读取（不再 Regex 二次解析）：outbound 须
+     * 字符串，匹配值须字符串或非空字符串数组，类型错误/值
+     * 无效整行不导入（原子性，不部分接受）。
+     * org.json 本身宽松接受的非标准写法（单引号、未加引号的
+     * 字面量、注释、尾随逗号、分号分隔、非法转义）由
+     * hasNonStrictJsonToken 只拒绝不接受地堵住，接受仍须
+     * org.json 完整解析通过。
      */
     private fun parseSingBoxLine(
         line: String,
@@ -527,11 +538,25 @@ object GatewayRules {
             "domain_keyword" to GatewayRuleType.DOMAIN_KEYWORD,
             "ip_cidr" to GatewayRuleType.IP_CIDR,
         )
-        val topKeys = topLevelJsonKeys(line)
-        if (topKeys == null) {
-            err("sing-box 规则 JSON 顶层键解析失败")
+        if (hasNonStrictJsonToken(line)) {
+            err("sing-box 规则不是严格 JSON（单引号/未加引号/注释/尾随逗号等），整行未导入")
             return
         }
+        val obj: JSONObject = try {
+            val tokener = JSONTokener(line)
+            val parsed = JSONObject(tokener)
+            // 根对象之后只许空白：尾随垃圾/第二个对象整行拒绝。
+            if (tokener.nextClean().code != 0) {
+                err("sing-box 规则 JSON 根对象后有尾随内容，整行未导入")
+                return
+            }
+            parsed
+        } catch (e: Exception) {
+            // 含重复键（putOnce）、缺逗号/冒号、畸形数组/成员。
+            err("sing-box 规则 JSON 无效（${e.message?.take(80)}），整行未导入")
+            return
+        }
+        val topKeys = obj.keys().asSequence().toList()
         val unknown = topKeys.filter { it !in keyTypes && it != "outbound" }
         if (unknown.isNotEmpty()) {
             err(
@@ -541,7 +566,7 @@ object GatewayRules {
             )
             return
         }
-        val matchKeys = topKeys.filter { it in keyTypes }.distinct()
+        val matchKeys = topKeys.filter { it in keyTypes }
         if (matchKeys.size > 1) {
             err(
                 "sing-box 多匹配字段 ${matchKeys.joinToString("+")} 是 AND 条件，" +
@@ -549,10 +574,17 @@ object GatewayRules {
             )
             return
         }
-        val outbound = Regex(""""outbound"\s*:\s*"([^"]+)"""")
-            .find(line)?.groupValues?.get(1)
-        if (outbound == null) {
+        if (matchKeys.isEmpty()) {
+            err("sing-box 规则无 domain/domain_suffix/domain_keyword/ip_cidr")
+            return
+        }
+        if (!obj.has("outbound")) {
             err("sing-box 规则缺 outbound")
+            return
+        }
+        val outbound = obj.get("outbound") as? String
+        if (outbound == null) {
+            err("sing-box outbound 须是字符串，整行未导入")
             return
         }
         val action = parseAction(outbound)
@@ -560,66 +592,108 @@ object GatewayRules {
             err("sing-box outbound 不认识 $outbound（direct/proxy/block）")
             return
         }
-        var found = false
-        for ((key, type) in keyTypes) {
-            val arr = Regex(""""$key"\s*:\s*\[([^\]]*)]""").find(line)
-            val single = Regex(""""$key"\s*:\s*"([^"]+)"""").find(line)
-            val values = when {
-                arr != null -> Regex(""""([^"]+)"""")
-                    .findAll(arr.groupValues[1]).map { it.groupValues[1] }.toList()
-                single != null -> listOf(single.groupValues[1])
-                else -> emptyList()
+        val key = matchKeys.single()
+        val type = keyTypes.getValue(key)
+        val rawValues: List<String> = when (val v = obj.get(key)) {
+            is String -> listOf(v)
+            is JSONArray -> {
+                if (v.length() == 0) {
+                    err("sing-box $key 数组为空，整行未导入")
+                    return
+                }
+                val out = mutableListOf<String>()
+                for (i in 0 until v.length()) {
+                    val item = v.get(i) as? String
+                    if (item == null) {
+                        err("sing-box $key 数组元素须是字符串，整行未导入")
+                        return
+                    }
+                    out += item
+                }
+                out
             }
-            for (v in values) {
-                found = true
-                val rule = makeRule(type, v, action)
-                if (rule == null) err("sing-box $key 值无效 $v") else rules += rule
+            else -> {
+                err("sing-box $key 须是字符串或字符串数组，整行未导入")
+                return
             }
         }
-        if (!found) {
-            err("sing-box 规则无 domain/domain_suffix/domain_keyword/ip_cidr")
+        // 原子性：任一值无效整行不导入，不部分接受。
+        val parsedRules = mutableListOf<GatewayCustomRule>()
+        for (v in rawValues) {
+            val rule = makeRule(type, v, action)
+            if (rule == null) {
+                err("sing-box $key 值无效 $v，整行未导入")
+                return
+            }
+            parsedRules += rule
         }
+        rules += parsedRules
     }
 
     /**
-     * 枚举 JSON 对象顶层键（深度 1、字符串外）：扫描时跟踪字符串
-     * 与转义、{}[] 深度；顶层字符串后跟冒号即键。结构明显损坏
-     * （引号未闭合/深度为负）返回 null。值字符串里的冒号/括号
-     * 不误判为键。
+     * 只拒绝不接受的严格 JSON 守卫：堵 org.json 宽松接受的
+     * 非标准写法——单引号字符串、未加引号字面量（true/false/
+     * null 与数字除外，其类型随后被字段校验拒绝）、注释、
+     * 尾随逗号、分号分隔、字符串内非法转义/控制字符。
+     * 本函数不做语法接受判定，接受仍须 org.json 完整解析。
      */
-    private fun topLevelJsonKeys(line: String): List<String>? {
-        val keys = mutableListOf<String>()
-        var depth = 0
+    private fun hasNonStrictJsonToken(line: String): Boolean {
         var i = 0
         while (i < line.length) {
-            when (line[i]) {
-                '{', '[' -> { depth++; i++ }
-                '}', ']' -> { depth--; if (depth < 0) return null; i++ }
-                '"' -> {
-                    val start = i + 1
-                    i = start
-                    val sb = StringBuilder()
+            val c = line[i]
+            when {
+                c == '"' -> {
+                    i++
                     var closed = false
                     while (i < line.length) {
-                        val c = line[i]
-                        if (c == '\\' && i + 1 < line.length) {
-                            sb.append(line[i + 1]); i += 2; continue
+                        val ch = line[i]
+                        if (ch == '"') { closed = true; i++; break }
+                        if (ch < ' ') return true
+                        if (ch == '\\') {
+                            if (i + 1 >= line.length) return true
+                            val esc = line[i + 1]
+                            if (esc == 'u') {
+                                if (i + 5 >= line.length) return true
+                                val hex = line.substring(i + 2, i + 6)
+                                if (!hex.all {
+                                        it in '0'..'9' || it in 'a'..'f' ||
+                                            it in 'A'..'F'
+                                    }
+                                ) return true
+                                i += 6
+                            } else if (esc in "\"\\/bfnrt") {
+                                i += 2
+                            } else {
+                                return true
+                            }
+                            continue
                         }
-                        if (c == '"') { closed = true; i++; break }
-                        sb.append(c); i++
+                        i++
                     }
-                    if (!closed) return null
-                    if (depth == 1) {
-                        var j = i
-                        while (j < line.length && line[j].isWhitespace()) j++
-                        if (j < line.length && line[j] == ':') {
-                            keys += sb.toString()
-                        }
-                    }
+                    if (!closed) return true
                 }
-                else -> i++
+                c.isWhitespace() || c in "{}[]:," -> {
+                    if (c == ',') {
+                        var j = i + 1
+                        while (j < line.length && line[j].isWhitespace()) j++
+                        if (j < line.length && (line[j] == '}' || line[j] == ']')) {
+                            return true
+                        }
+                    }
+                    i++
+                }
+                c.isLetter() -> {
+                    var j = i
+                    while (j < line.length && line[j].isLetter()) j++
+                    if (line.substring(i, j) !in setOf("true", "false", "null")) {
+                        return true
+                    }
+                    i = j
+                }
+                c.isDigit() || c in "-+.eE" -> i++
+                else -> return true
             }
         }
-        return if (depth == 0) keys else null
+        return false
     }
 }
