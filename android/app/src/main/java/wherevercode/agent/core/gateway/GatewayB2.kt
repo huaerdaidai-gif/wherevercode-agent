@@ -428,6 +428,29 @@ data class GatewayB2Diagnostics(
     )
 }
 
+/** 故障事件：建连开始时捕获的原节点 id + generation，过期事件由协调器拒绝。 */
+data class GatewayNodeFailureEvent(
+    val reason: String,
+    val nodeId: String?,
+    val generation: Long,
+)
+
+/** HTTP 连续读超时计数按 generation 隔离：不同节点时代的超时/成功互不累计清零。 */
+internal class GatewayHttpTimeoutTracker(private val escalateCount: Int) {
+    private val counts = ConcurrentHashMap<Long, AtomicInteger>()
+    /** 记一次超时；达阈值返回 true 并清零本 generation 计数。 */
+    fun onTimeout(generation: Long): Boolean {
+        counts.keys.removeAll { it < generation }
+        val counter = counts.computeIfAbsent(generation) { AtomicInteger(0) }
+        if (counter.incrementAndGet() >= escalateCount) {
+            counter.set(0); return true
+        }
+        return false
+    }
+    fun onSuccess(generation: Long) { counts[generation]?.set(0) }
+    fun reset(generation: Long) { counts[generation]?.set(0) }
+}
+
 /**
  * B2 loopback CONNECT 代理。调用方 407 认证在转发前；
  * node 路由经本地内核 SOCKS5（域名透传），内核缺失/失败
@@ -438,15 +461,23 @@ class GatewayB2Proxy(
     private val nodeProvider: () -> GatewayNodeConfig?,
     private val corePortProvider: () -> Int? = { nodeProvider()?.coreSocksPort?.takeIf { it > 0 } },
     private val onEvent: (String) -> Unit = {},
-    private val onNodeFailure: (String) -> Unit = {},
+    private val onNodeFailure: (GatewayNodeFailureEvent) -> Unit = {},
     private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
         { host, port -> GatewayDestinationPolicy.resolve(host, port) },
     // 非 CONNECT 绝对 URI HTTP 的上游读超时（可注入，测试短值）；
     // CONNECT 隧道不设空闲超时。连续超时升级阈值同可注入。
     private val httpReadTimeoutMs: Int = 60_000,
     private val httpTimeoutEscalateCount: Int = 3,
+    // 建连开始时捕获当前节点 id，与 generation 一同绑定故障事件。
+    private val nodeIdProvider: () -> String? = { null },
+    // 测试钩子：故障上报进临界区前暂停，确定性复现 drop 竞态。
+    private val failureReportHookForTest: (String) -> Unit = {},
 ) {
-    private val consecutiveHttpTimeouts = AtomicInteger(0)
+    private val httpTimeouts = GatewayHttpTimeoutTracker(httpTimeoutEscalateCount)
+    // drop 推进 generation/标记本地关闭与故障上报共用同一临界区：
+    // 上报在锁内复验 generation 与本地关闭标记，drop 先发生则旧事件
+    // 必被拒绝，消除 check-then-callback 的 TOCTOU 窗口。
+    private val failureGate = Any()
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
     @Volatile var port: Int? = null
@@ -501,15 +532,45 @@ class GatewayB2Proxy(
         onEvent("B2 loopback 代理已停止")
     }
 
+    /** 当前节点 generation（drop/切换推进），协调器校验故障事件新鲜度。 */
+    fun currentGeneration(): Long = nodeEpoch.get()
+
+    /**
+     * 故障上报唯一入口：钩子暂停后进 [failureGate] 临界区复验
+     * generation 未被 drop 推进、socket 未被本地关闭，才回调。
+     * 返回是否真正上报。
+     */
+    private fun reportNodeFailure(
+        path: String,
+        event: GatewayNodeFailureEvent,
+        client: Socket,
+        target: Socket? = null,
+    ): Boolean {
+        failureReportHookForTest(path)
+        return synchronized(failureGate) {
+            if (!running.get() || event.generation != nodeEpoch.get() ||
+                client in locallyClosed ||
+                (target != null && target in locallyClosed)
+            ) {
+                false
+            } else {
+                onNodeFailure(event); true
+            }
+        }
+    }
+
     /** 切网：断旧上游/活动隧道，保留本地监听端口，按需重连。 */
     fun dropUpstreams() {
-        nodeEpoch.incrementAndGet()
-        val active = synchronized(activeLock) {
-            val copy = activeSockets.toList(); activeSockets.clear(); copy
+        val active = synchronized(failureGate) {
+            nodeEpoch.incrementAndGet()
+            val copy = synchronized(activeLock) {
+                val list = activeSockets.toList(); activeSockets.clear(); list
+            }
+            // 先标记本地关闭、后关 socket：顺序反了 relay 线程会先
+            // 读到 Socket closed 并误报上游故障。
+            locallyClosed.addAll(copy)
+            copy
         }
-        // 先标记本地关闭、后关 socket：顺序反了 relay 线程会先
-        // 读到 Socket closed 并误报上游故障。
-        locallyClosed.addAll(active)
         active.forEach { runCatching { it.close() } }
         if (active.isNotEmpty()) onEvent("切网/停止：已断 ${active.size} 条活动连接，本地端口保留=${port ?: "-"}")
     }
@@ -567,10 +628,14 @@ class GatewayB2Proxy(
             }
             val route = GatewayB2RoutePolicy.decide(host)
             lastHost = host; lastRoute = route
+            // 建连开始即捕获原节点身份，后续故障事件绑定此身份。
+            val nodeIdAtStart = if (route == GatewayRoute.NODE) nodeIdProvider() else null
+            val generationAtStart = nodeEpoch.get()
             target = when (route) {
                 GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
                     dialDirect(client, host, destPort)
-                GatewayRoute.NODE -> dialNode(client, host, destPort)
+                GatewayRoute.NODE -> dialNode(
+                    client, host, destPort, nodeIdAtStart, generationAtStart)
             } ?: return
             connectCount.incrementAndGet()
             if (route == GatewayRoute.NODE) nodeCount.incrementAndGet() else directCount.incrementAndGet()
@@ -583,7 +648,8 @@ class GatewayB2Proxy(
                 target.getOutputStream().write(plainHead)
                 target.getOutputStream().flush()
             }
-            relayBoth(client, input, target, route, plainHttp = plainHead != null)
+            relayBoth(client, input, target, route, plainHttp = plainHead != null,
+                nodeId = nodeIdAtStart, generation = generationAtStart)
         } catch (e: Exception) {
             if (running.get()) {
                 lastError = e.message
@@ -623,7 +689,10 @@ class GatewayB2Proxy(
         return socket
     }
 
-    private fun dialNode(client: Socket, host: String, destPort: Int): Socket? {
+    private fun dialNode(
+        client: Socket, host: String, destPort: Int,
+        nodeId: String?, generation: Long,
+    ): Socket? {
         val node = nodeProvider()
         if (node == null || node.validate() != null) {
             reject(client, "502 Bad Gateway",
@@ -642,14 +711,16 @@ class GatewayB2Proxy(
             socket.connect(InetSocketAddress("127.0.0.1", corePort), 10_000)
             socks5Connect(socket, host, destPort)
         } catch (e: Exception) {
-            val locallyDropped =
-                socket in locallyClosed || client in locallyClosed
-            unregister(socket); runCatching { socket.close() }
             reject(client, "502 Bad Gateway",
                 "本地内核上游失败 $host:$destPort：${e.message}（不直连兜底）")
-            if (!locallyDropped) {
-                onNodeFailure(e.message ?: "上游失败")
-            }
+            // 上报在 unregister 前：临界区内复验 generation/本地关闭，
+            // drop 若已推进 generation，旧事件被拒绝不误切。
+            reportNodeFailure(
+                "dial",
+                GatewayNodeFailureEvent(e.message ?: "上游失败", nodeId, generation),
+                client, socket,
+            )
+            unregister(socket); runCatching { socket.close() }
             return null
         }
         return socket
@@ -719,6 +790,8 @@ class GatewayB2Proxy(
         target: Socket,
         route: GatewayRoute,
         plainHttp: Boolean = false,
+        nodeId: String? = null,
+        generation: Long = nodeEpoch.get(),
     ) {
         // 分路口径（审查 round2）：CONNECT 隧道静默长连接
         // (WebSocket/SSE)可长期无数据，空闲不是隧道中断，
@@ -735,16 +808,14 @@ class GatewayB2Proxy(
             .onFailure { onEvent("B2 keepAlive 设置失败：${it.message}") }
         runCatching { client.keepAlive = true }
             .onFailure { onEvent("B2 keepAlive 设置失败：${it.message}") }
-        val epochAtStart = nodeEpoch.get()
+        val epochAtStart = generation
         val closing = AtomicBoolean(false)
         val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         fun noteUpstreamFailure(e: Exception) {
             if (e is java.net.SocketTimeoutException) {
                 // HTTP 读超时：只关本连接；连续达阈值才升级。
                 if (route == GatewayRoute.NODE &&
-                    consecutiveHttpTimeouts.incrementAndGet() >=
-                    httpTimeoutEscalateCount) {
-                    consecutiveHttpTimeouts.set(0)
+                    httpTimeouts.onTimeout(epochAtStart)) {
                     if (running.get() && !closing.get() &&
                         epochAtStart == nodeEpoch.get() &&
                         target !in locallyClosed &&
@@ -755,7 +826,7 @@ class GatewayB2Proxy(
                 }
                 return
             }
-            consecutiveHttpTimeouts.set(0)
+            httpTimeouts.reset(epochAtStart)
             if (route == GatewayRoute.NODE && running.get() && !closing.get() &&
                 epochAtStart == nodeEpoch.get() &&
                 target !in locallyClosed && client !in locallyClosed) {
@@ -780,17 +851,24 @@ class GatewayB2Proxy(
             BufferedInputStream(target.getInputStream()),
             client.getOutputStream(),
             onReadFailure = { noteUpstreamFailure(it) },
-            onReadSuccess = { consecutiveHttpTimeouts.set(0) },
+            onReadSuccess = { httpTimeouts.onSuccess(epochAtStart) },
         )
         closing.set(true)
         runCatching { client.close() }
         runCatching { target.close() }
         up.join(1_000)
-        upstreamFailure.get()?.takeIf { epochAtStart == nodeEpoch.get() }
-            ?.let { reason ->
-            lastError = "已建立隧道中断：$reason"
-            onEvent("B2 已建立隧道中断，触发节点 failover（不直连）：$reason")
-            onNodeFailure(reason)
+        upstreamFailure.get()?.let { reason ->
+            // 临界区内复验 generation：epoch 检查与回调间并发 drop
+            // 推进 generation 后，旧事件在此被拒绝。
+            val reported = reportNodeFailure(
+                "relay",
+                GatewayNodeFailureEvent(reason, nodeId, epochAtStart),
+                client, target,
+            )
+            if (reported) {
+                lastError = "已建立隧道中断：$reason"
+                onEvent("B2 已建立隧道中断，触发节点 failover（不直连）：$reason")
+            }
         }
     }
 
@@ -906,6 +984,8 @@ class GatewayFailoverRuntimeCore(
     private val log: (String) -> Unit = {},
     private val executor: java.util.concurrent.Executor =
         java.util.concurrent.Executor { it.run() },
+    // 代理当前 generation 来源；null=无来源（单测直调）不校验代次。
+    private val generationProvider: () -> Long? = { null },
 ) {
     @Volatile private var coordinator: GatewayNodeFailoverCoordinator? = null
     private val lock = Any()
@@ -956,19 +1036,39 @@ class GatewayFailoverRuntimeCore(
         log("failover 内核重启走新节点 ${entry.id}（手动偏好=${manualId ?: "-"} 保留）")
     }
 
-    fun handleNodeFailure(reason: String) {
-        val failedId = coordinator?.currentId() ?: run {
-            currentNodeConfig(); coordinator?.currentId()
-        }
+    fun handleNodeFailure(reason: String) = handleNodeFailure(
+        GatewayNodeFailureEvent(
+            reason, coordinator?.currentId(),
+            generationProvider() ?: Long.MIN_VALUE,
+        ),
+    )
+
+    /**
+     * 故障事件入口：generation 与当前节点身份在同一状态锁临界区内
+     * 验证后才切换（协调器内部再以其锁复验 failedId=当前）。
+     * drop 已推进 generation 的旧事件直接拒绝，不误切新节点。
+     */
+    fun handleNodeFailure(event: GatewayNodeFailureEvent) {
         executor.execute {
-            val coord = synchronized(lock) {
-                currentNodeConfig(); coordinator
+            synchronized(lock) {
+                val currentGeneration = generationProvider()
+                if (currentGeneration != null &&
+                    event.generation != currentGeneration
+                ) {
+                    log("failover 忽略过期故障事件 generation=" +
+                        "${event.generation} current=$currentGeneration " +
+                        "node=${event.nodeId ?: "-"}")
+                    return@execute
+                }
+                currentNodeConfig()
+                val coord = coordinator
+                if (coord == null) {
+                    log("节点故障但无订阅备选节点，保持当前 fail-closed " +
+                        "不直连：${event.reason}")
+                    return@execute
+                }
+                coord.handleNodeFailure(event.reason, event.nodeId)
             }
-            if (coord == null) {
-                log("节点故障但无订阅备选节点，保持当前 fail-closed 不直连：$reason")
-                return@execute
-            }
-            coord.handleNodeFailure(reason, failedId)
         }
     }
 }
@@ -1009,6 +1109,7 @@ object GatewayB2Runtime {
         restartCore = { cfg -> coreExecutor.execute { core.restart(cfg) } },
         log = { log(it) },
         executor = failoverExecutor,
+        generationProvider = { proxy?.currentGeneration() },
     )
     /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
     @Volatile var onRebuildWebViews: (() -> Unit)? = null
@@ -1063,8 +1164,8 @@ object GatewayB2Runtime {
         failoverCore.currentNodeConfig()
 
     /** 代理 NODE 故障入口经运行时核心串行处理。 */
-    private fun handleNodeFailure(reason: String) =
-        failoverCore.handleNodeFailure(reason)
+    private fun handleNodeFailure(event: GatewayNodeFailureEvent) =
+        failoverCore.handleNodeFailure(event)
 
     /** AgentService onCreate 调用：恢复开关状态（默认关则什么都不启动）。 */
     @Synchronized
@@ -1129,7 +1230,8 @@ object GatewayB2Runtime {
                 nodeProvider = { currentNodeConfig(ctx) },
                 corePortProvider = { core.readyPort },
                 onEvent = { log(it) },
-                onNodeFailure = { reason -> handleNodeFailure(reason) },
+                onNodeFailure = { event -> handleNodeFailure(event) },
+                nodeIdProvider = { failoverCore.currentId() },
             )
             started.start()
             proxy = started
