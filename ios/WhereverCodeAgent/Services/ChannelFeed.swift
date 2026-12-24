@@ -401,7 +401,7 @@ public func mentionToken(in text: String) -> String? {
     return String(token)
 }
 
-/// Members matching the trailing @token (at most 8).
+/// Members matching the trailing @token (all seats, no truncation).
 /// @ 候选 chip 布局（渲染处引用同一常量，测试可验证）。
 public let mentionChipFontSize: Double = 16
 public let mentionChipPaddingHorizontal: Double = 16
