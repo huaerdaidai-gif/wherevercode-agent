@@ -13,6 +13,11 @@ import XCTest
 @testable import WhereverCodeAgent
 
 final class SupervisorProviderTests: XCTestCase {
+    override func tearDown() {
+        SupervisorSnapshotCache.clearForTest()
+        super.tearDown()
+    }
+
     @MainActor
     func testViewModelSeedsFromCacheWithoutFullReload() {
         SupervisorSnapshotCache.clearForTest()
@@ -446,6 +451,9 @@ final class SupervisorProviderTests: XCTestCase {
             XCTAssertFalse(err.message.contains(agentToken))
         }
 
+        // 隔离无缓存拒绝场景：前段成功刷新已写进程缓存，有缓存时失败保留快照
+        // 由增量缓存用例覆盖；此处验证无缓存拒绝不伪造空快照。
+        SupervisorSnapshotCache.clearForTest()
         let vm = SupervisorDashboardViewModel(provider: agentProvider)
         await vm.refresh()
         XCTAssertNil(vm.snapshot, "Rejected refresh must not fabricate an empty snapshot")

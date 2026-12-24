@@ -13,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import wherevercode.agent.core.agent.PlatformHttpException
@@ -21,6 +22,7 @@ import wherevercode.agent.core.agent.PlatformHttpException
 @OptIn(ExperimentalCoroutinesApi::class)
 class SupervisionEventStreamTest {
     @Before fun clearCache() { SupervisorSnapshotCache.clearForTest() }
+    @After fun clearCacheAfter() { SupervisorSnapshotCache.clearForTest() }
 
     @Test
     fun controllerSeedsFromCacheWithoutFullReload() = runTest {
@@ -527,7 +529,8 @@ class SupervisionEventStreamTest {
         shouldThrow = true
         controller.manualRefresh()
         runCurrent()
-        assertEquals(SupervisorSourceMode.PLATFORM, controller.currentState.sourceMode)
+        // 合法空快照是有效快照：增量失败保留上次快照（含 sourceMode），只报错误不清空。
+        assertEquals(SupervisorSourceMode.LOCAL, controller.currentState.sourceMode)
         assertEquals("network down", controller.currentState.errorText)
         controller.dispose()
     }
