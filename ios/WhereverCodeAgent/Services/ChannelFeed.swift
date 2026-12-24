@@ -402,7 +402,7 @@ public func mentionToken(in text: String) -> String? {
 }
 
 /// Members matching the trailing @token (all seats, no truncation).
-/// @ 候选 chip 布局（渲染处引用同一常量，测试可验证）。
+/// @ 候选 chip 布局：字号16、内边距16/10（渲染处引用同一常量，测试可验证）。
 public let mentionChipFontSize: Double = 16
 public let mentionChipPaddingHorizontal: Double = 16
 public let mentionChipPaddingVertical: Double = 10
