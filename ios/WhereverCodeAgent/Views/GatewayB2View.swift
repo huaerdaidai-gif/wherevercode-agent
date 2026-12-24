@@ -57,6 +57,15 @@ final class GatewayB2Model: ObservableObject {
         if state.enabled {
             Task { await applyRuntime(enabled: true) }
         }
+        // 订阅自动更新接线（E 单）：已存链接到期即自动拉取，
+        // 失败保留旧节点（importFromURL 失败路径不清空）。
+        // 链接输入框为空时 importFromURL 回退已存链接。
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        if GatewayB2SubscriptionAutoUpdate.shouldUpdate(
+            subscription: state.subscription, nowMs: nowMs) {
+            appendStatus("订阅已到期，自动更新中（失败保留旧节点）。")
+            importFromURL()
+        }
     }
 
     /// 启停运行时并把真实结果写进状态（代理端口/应用确认/错误）。
@@ -123,6 +132,7 @@ final class GatewayB2Model: ObservableObject {
     // MARK: 订阅导入 / 更新
 
     func importFromURL() {
+        guard !isBusy else { return }
         let text = subscriptionURLText.trimmingCharacters(
             in: .whitespacesAndNewlines)
         let fallback = state.subscription.url
@@ -468,7 +478,7 @@ final class GatewayB2Model: ObservableObject {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         if state.subscription.url.isEmpty { return "无订阅链接" }
         return state.subscription.isUpdateDue(nowMs: nowMs)
-            ? "已到期（打开本页手动更新；后台自动更新未接线，不宣称）"
+            ? "已到期（打开本页自动更新，失败保留旧节点）"
             : "未到期（间隔 \(state.subscription.intervalHours) 小时）"
     }
 }
