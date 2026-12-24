@@ -85,15 +85,20 @@ class PlatformSupervisorProvider(
         val serverSummary = SupervisorSeatJson.parseSummary(result)
         val preservedNeedsDecisionCount = serverSummary?.needsDecisionTasks ?: pendingDecisions.size
         val needsDecisionCount = if (listComplete) pendingDecisions.size else preservedNeedsDecisionCount
+        val seatCounts = seats.fold(SupervisorTaskCounts()) { acc, s -> acc + s.taskCounts }
         val parsedSummary = serverSummary?.copy(
-            needsDecisionTasks = needsDecisionCount,
+            // 有五类计数时待决以 task_counts 为准，与卡片同口径不覆盖。
+            needsDecisionTasks = if (serverSummary.hasTaskCounts)
+                serverSummary.needsDecisionTasks else needsDecisionCount,
         ) ?: SupervisorSummary(
             totalSeats = seats.size,
-            workingTasks = seats.count { it.currentTask?.status == "claimed" || it.displayTurnState == "running" },
-            reviewingTasks = seats.count { it.currentTask?.status == "reviewing" || it.displayTurnState == "reviewing" },
-            needsDecisionTasks = needsDecisionCount,
-            queuedTasks = seats.sumOf { it.queuedCount },
+            workingTasks = seatCounts.inProgress,
+            reviewingTasks = seatCounts.pendingReview,
+            needsDecisionTasks = seatCounts.needsDecision,
+            queuedTasks = seatCounts.queuedWork,
+            zombieTasks = seatCounts.zombieSubtask,
             stalledSeats = seats.count { it.isStalled(now) },
+            hasTaskCounts = true,
         )
         val sourceMode = SupervisorSeatJson.parseSourceMode(result, fallbackLocal = isLocalSource)
         SupervisorSnapshot(
