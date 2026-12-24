@@ -9,14 +9,14 @@
 // ios/Frameworks 后校验存在、缺失 fail-closed；本文件与
 // project.pbxproj 把该 xcframework 链进 App target。
 //
-// 但 v0.3.8 的 C FFI 头（include/shoes.h）本地尚未核实：
-// github.com 下载 cfal/shoes 的审批卡仍待 wesly 批（2026-12-24
-// 17:25 申请），未批不冒充已下载、不猜 FFI 符号与签名。因此
-// GatewayShoesKernel.isAvailable 在 FFI 接通前恒为 false、
-// start 恒抛 kernelMissing，节点路由继续 fail-closed，绝不
-// 直连兜底、绝不报可用。审批通过并核对 shoes.h 后，只需在本
-// 文件内把 start/stop 接到真实 FFI（配置渲染与清单校验已就绪），
-// 纯逻辑与 UI 不动。
+// v0.3.8 的 C FFI 头（include/shoes.h）已核实：shoes_init /
+// shoes_start(config_yaml, protect_callback) / shoes_stop /
+// shoes_is_running / shoes_get_version。上游 FFI 原生强制 TUN
+// device_fd，App 内网关无 Network Extension，故 CI 构建时对
+// 钉版源码应用 ios/tools/shoes-ffi-server-only.patch 使 TUN
+// 可选（server-only：本地 SOCKS5 入站 -> 节点出站）。
+// isAvailable = xcframework 链入且 shoes_get_version 与钉版
+// 0.3.8 一致；任一不符 fail-closed，绝不直连兜底。
 //
 // 本文件只依赖 Foundation，可进 SPM 纯逻辑 target（macOS
 // swift test 无 xcframework 也能编）与 Xcode App target 双端
@@ -25,6 +25,7 @@
 // 不进 description / 错误信息 / 日志。
 
 import Foundation
+import Network
 
 #if canImport(Shoes)
 import Shoes
@@ -230,10 +231,15 @@ public enum GatewayShoesKernelAvailability {
         case unavailable(reason: String)
     }
 
+    /// frameworkLinked = Shoes 模块可 import；ffiVersion =
+    /// shoes_get_version() 实测值（未链入为 nil）；manifest
+    /// 为 CI 清单（随包时校验，不随包为 nil 不单独否决——
+    /// 运行时钉版以 FFI version 为准，源码哈希在 CI 构建时
+    /// 校验，见 workflow shoes-kernel job）。
     public static func decide(
         frameworkLinked: Bool,
-        manifest: GatewayShoesKernelManifest?,
-        ffiWired: Bool,
+        ffiVersion: String?,
+        manifest: GatewayShoesKernelManifest? = nil,
         expectedHashes: [String: String] = [:]
     ) -> Decision {
         guard frameworkLinked else {
@@ -241,39 +247,30 @@ public enum GatewayShoesKernelAvailability {
                 reason: "iOS 出站内核 xcframework 未链入"
                     + "（Shoes.xcframework 缺失），节点路由 fail-closed")
         }
-        guard let manifest else {
+        guard ffiVersion == GatewayShoesKernelManifest.pinnedVersion
+        else {
             return .unavailable(
-                reason: "iOS 出站内核清单缺失"
-                    + "（shoes-kernel-manifest.txt 未随包），"
-                    + "节点路由 fail-closed")
+                reason: "shoes 内核版本不符（期望 "
+                    + "\(GatewayShoesKernelManifest.pinnedVersion)，实测 "
+                    + "\(ffiVersion ?? "无")），拒绝加载（fail-closed）")
         }
-        if let reason = manifest.rejectionReason(
+        if let manifest,
+           let reason = manifest.rejectionReason(
             expectedHashes: expectedHashes) {
             return .unavailable(reason: reason)
-        }
-        guard ffiWired else {
-            return .unavailable(
-                reason: "shoes 内核已打包但 Swift FFI 尚未接通"
-                    + "（v0.3.8 shoes.h 待核实），节点路由 fail-closed，"
-                    + "不冒充可用")
         }
         return .available
     }
 }
 
-// MARK: - 内核实现（FFI 未接通前恒 fail-closed）
+// MARK: - 内核实现（shoes FFI）
 
-/// shoes xcframework 内核实现。当前阶段：xcframework 已由 CI
-/// 构建并链入 App target（project.pbxproj Frameworks 阶段），
-/// 配置渲染与清单校验已就绪；但 v0.3.8 C FFI 头本地未核实
-/// （下载审批待 wesly 批），start/stop 尚未接真实 FFI，故
-/// isAvailable 恒 false、start 恒抛 kernelMissing。核对
-/// shoes.h 后在此接 FFI 并把 ffiWired 置真，判定逻辑不变。
+/// shoes xcframework 内核实现：start 渲染 server-only 配置
+/// （本地 SOCKS5 入站 -> 节点出站）调 shoes_start，SOCKS
+/// 握手探针就绪才返回端口；探针超时/FFI 失败即 stop 并抛
+/// startFailed，节点路由 fail-closed。stop 幂等。
 public final class GatewayShoesKernel: GatewayB2OutboundKernel,
     @unchecked Sendable {
-    /// FFI 是否已接通真实 shoes.h 符号。未核实前恒 false。
-    public static let ffiWired = false
-
     /// 本构建是否链入了 Shoes 模块（Xcode + xcframework 在场
     /// 时为 true；SPM 纯逻辑构建为 false）。
     public static var frameworkLinked: Bool {
@@ -284,9 +281,20 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
         #endif
     }
 
+    /// shoes_get_version() 实测版本；未链入为 nil。
+    public static var ffiVersion: String? {
+        #if canImport(Shoes)
+        guard let ptr = shoes_get_version() else { return nil }
+        return String(cString: ptr)
+        #else
+        return nil
+        #endif
+    }
+
     private let manifest: GatewayShoesKernelManifest?
     private let lock = NSLock()
     private var runningPort: UInt16?
+    private var handle: Int = 0
 
     public init(manifest: GatewayShoesKernelManifest? = nil) {
         self.manifest = manifest
@@ -295,8 +303,8 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
     public var availability: GatewayShoesKernelAvailability.Decision {
         GatewayShoesKernelAvailability.decide(
             frameworkLinked: Self.frameworkLinked,
-            manifest: manifest,
-            ffiWired: Self.ffiWired)
+            ffiVersion: Self.ffiVersion,
+            manifest: manifest)
     }
 
     public var isAvailable: Bool {
@@ -312,9 +320,6 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
     }
 
     public func start(node: GatewayB2NodeConfig) async throws -> UInt16 {
-        // 先校验节点与配置渲染，参数无效即 fail-closed 明说，
-        // 不把半成品配置交给内核。端口 0 仅作渲染校验占位，
-        // 真实 SOCKS 端口在 FFI 接通后由内核回填。
         if let reason = node.validate() {
             throw GatewayB2KernelError.startFailed(
                 reason: "节点参数无效，内核未启动（fail-closed）：\(reason)")
@@ -323,18 +328,112 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
             throw GatewayB2KernelError.kernelMissing(
                 reason: unavailableReason)
         }
-        // FFI 接通后在此：渲染配置落私有目录 0600、调 shoes
-        // FFI 起本地 SOCKS5 入站、探针就绪后回填端口。当前
-        // isAvailable 恒 false，此分支不可达，保留 fail-closed。
+        lock.lock()
+        if let runningPort {
+            lock.unlock()
+            return runningPort
+        }
+        lock.unlock()
+        #if canImport(Shoes)
+        // 候选 SOCKS 端口：节点手填优先，其后固定段逐个试，
+        // 探针握手成功才算就绪（端口被占/配置被拒都换下一个，
+        // 全失败抛错 fail-closed）。
+        var candidates: [Int] = []
+        if node.coreSocksPort > 0 { candidates.append(node.coreSocksPort) }
+        candidates += [18089, 18090, 18091, 18092, 18093]
+        var lastReason = "未知"
+        for port in candidates {
+            let yaml: String
+            do {
+                yaml = try GatewayShoesCoreConfig.render(
+                    node: node, socksPort: port)
+            } catch {
+                throw GatewayB2KernelError.startFailed(
+                    reason: "shoes 配置渲染失败（fail-closed）：\(error)")
+            }
+            _ = shoes_init("warn")
+            let started = yaml.withCString { configPtr in
+                shoes_start(configPtr) { _ in true }
+            }
+            guard started > 0 else {
+                lastReason = "shoes_start 返回 \(started)"
+                continue
+            }
+            if await Self.probeSocks(port: UInt16(port)) {
+                lock.lock()
+                handle = Int(started)
+                runningPort = UInt16(port)
+                lock.unlock()
+                return UInt16(port)
+            }
+            lastReason = "SOCKS 入站 127.0.0.1:\(port) 握手探针超时"
+            shoes_stop(started)
+        }
+        throw GatewayB2KernelError.startFailed(
+            reason: "shoes 内核启动失败（fail-closed）：\(lastReason)")
+        #else
         throw GatewayB2KernelError.kernelMissing(
             reason: unavailableReason)
+        #endif
+    }
+
+    /// SOCKS5 握手探针：连 127.0.0.1:port 发 greeting，
+    /// 5 秒内收到 [0x05, 0x00] 才算入站就绪。
+    static func probeSocks(port: UInt16) async -> Bool {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            return false
+        }
+        let connection = NWConnection(
+            host: NWEndpoint.Host("127.0.0.1"), port: nwPort, using: .tcp)
+        let queue = DispatchQueue(label: "wherevercode.shoes-probe")
+        return await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var settled = false
+            func finish(_ ok: Bool) {
+                lock.lock()
+                if settled { lock.unlock(); return }
+                settled = true
+                lock.unlock()
+                connection.cancel()
+                continuation.resume(returning: ok)
+            }
+            queue.asyncAfter(deadline: .now() + 5) { finish(false) }
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    connection.send(
+                        content: GatewaySocks5Client.greeting,
+                        completion: .contentProcessed { error in
+                            if error != nil { finish(false); return }
+                            connection.receive(
+                                minimumIncompleteLength: 2,
+                                maximumLength: 16
+                            ) { data, _, _, _ in
+                                finish(data.map(
+                                    GatewaySocks5Client.isGreetingReply)
+                                    ?? false)
+                            }
+                        })
+                case .failed, .cancelled:
+                    finish(false)
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+        }
     }
 
     public func stop() {
         lock.lock()
+        let currentHandle = handle
+        handle = 0
         runningPort = nil
         lock.unlock()
-        // FFI 接通后在此调 shoes FFI 停止并删配置；当前无
-        // 运行中内核，幂等无操作。
+        #if canImport(Shoes)
+        if currentHandle != 0 {
+            shoes_stop(Int(currentHandle))
+        }
+        #endif
     }
 }
