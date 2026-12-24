@@ -144,6 +144,8 @@ object P3Native {
     const val PROC_OUTPUT_MAX_CHARS = 256_000
     const val PROXY_PROBE_ENV = "P3_PROXY_PROBE"
     const val PROXY_URL_ENV = "P3_PROXY_URL"
+    const val PROXY_USER_ENV = "P3_PROXY_USER"
+    const val PROXY_PASS_ENV = "P3_PROXY_PASS"
     /** App-reachable proxy-probe switch: <state>/p3/proxy-probe.json. */
     const val PROXY_PROBE_FILE = "p3/proxy-probe.json"
 
@@ -431,6 +433,12 @@ object P3Native {
             val url = obj.optString("proxy_url")
                 .ifBlank { obj.optString(PROXY_URL_ENV) }
             if (url.isNotBlank()) out[PROXY_URL_ENV] = url
+            val user = obj.optString("proxy_user")
+                .ifBlank { obj.optString(PROXY_USER_ENV) }
+            if (user.isNotBlank()) out[PROXY_USER_ENV] = user
+            val pass = obj.optString("proxy_pass")
+                .ifBlank { obj.optString(PROXY_PASS_ENV) }
+            if (pass.isNotBlank()) out[PROXY_PASS_ENV] = pass
             out
         } catch (_: Exception) {
             emptyMap()
@@ -483,9 +491,26 @@ object P3Native {
                 false, null, "proxy_url_has_fragment")
         }
         val hostPart = if (host.contains(':')) "[$host]" else host
+        // Gateway caller credential (separate fields, never inside
+        // proxy_url): the App gateway proxy rejects unauthenticated
+        // callers, so sandbox opencode needs Proxy-Authorization.
+        // User/pass are restricted to unreserved chars; anything
+        // else rejects loudly instead of building a broken URL.
+        val user = env[PROXY_USER_ENV]?.trim().orEmpty()
+        val pass = env[PROXY_PASS_ENV]?.trim().orEmpty()
+        if (user.isEmpty() && pass.isEmpty()) {
+            return ProxyProbeDecision(
+                true, "http://$hostPart:${parsed.port}",
+                "probe_on_loopback")
+        }
+        val safe = Regex("^[A-Za-z0-9._~-]+$")
+        if (!safe.matches(user) || !safe.matches(pass)) {
+            return ProxyProbeDecision(
+                false, null, "proxy_credential_invalid")
+        }
         return ProxyProbeDecision(
-            true, "http://$hostPart:${parsed.port}",
-            "probe_on_loopback")
+            true, "http://$user:$pass@$hostPart:${parsed.port}",
+            "probe_on_loopback_auth")
     }
 
     /**

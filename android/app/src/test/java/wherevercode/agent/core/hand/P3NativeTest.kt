@@ -1136,6 +1136,45 @@ class P3NativeTest {
     }
 
     @Test
+    fun `proxy probe gateway credential separate fields diag redacted`() {
+        val d = P3Native.proxyProbeDecision(mapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:40443",
+            P3Native.PROXY_USER_ENV to "caller1",
+            P3Native.PROXY_PASS_ENV to "s3cret-value"))
+        assertTrue(d.enabled)
+        assertEquals("probe_on_loopback_auth", d.reason)
+        assertEquals(
+            "http://caller1:s3cret-value@127.0.0.1:40443", d.proxyUrl)
+        // Diag value never carries the credential.
+        assertEquals("http://127.0.0.1:40443",
+            P3Native.proxyDiagValue(d))
+        // Invalid credential chars reject, never build broken URL.
+        val bad = P3Native.proxyProbeDecision(mapOf(
+            P3Native.PROXY_PROBE_ENV to "1",
+            P3Native.PROXY_URL_ENV to "http://127.0.0.1:40443",
+            P3Native.PROXY_USER_ENV to "a@b",
+            P3Native.PROXY_PASS_ENV to "x"))
+        assertFalse(bad.enabled)
+        assertEquals("proxy_credential_invalid", bad.reason)
+        // File switch carries credential fields too.
+        val state = tempDir()
+        val cfg = P3Native.proxyProbeFile(state)
+        cfg.parentFile.mkdirs()
+        cfg.writeText(
+            "{\"enabled\":true," +
+                "\"proxy_url\":\"http://127.0.0.1:40443\"," +
+                "\"proxy_user\":\"caller1\"," +
+                "\"proxy_pass\":\"s3cret-value\"}")
+        val env = P3Native.sandboxEnv(emptyMap(), state)
+        assertEquals(
+            "http://caller1:s3cret-value@127.0.0.1:40443",
+            env["HTTPS_PROXY"])
+        assertFalse(P3Native.diagPath(state).readText()
+            .contains("s3cret-value"))
+    }
+
+    @Test
     fun `round3 persist failure and port alloc failure throw`() {
         // B: p3 is a regular file, so persist cannot mkdir/write.
         val blocked = tempDir()
