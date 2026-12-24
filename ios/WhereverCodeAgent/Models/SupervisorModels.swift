@@ -550,7 +550,7 @@ public enum SupervisorSeatState: String, Equatable, Sendable {
         switch self {
         case .stalled: return "停摆"
         case .leaseExpiring: return "租约将尽"
-        case .working: return "执行中"
+        case .working: return "在办"
         case .reviewing: return "待审"
         case .needsDecision: return "待决"
         case .queued: return "排队"
@@ -629,16 +629,26 @@ public struct SupervisorSummary: Equatable, Sendable {
     public let reviewingTasks: Int
     public let needsDecisionTasks: Int
     public let queuedTasks: Int
+    public let zombieTasks: Int
     public let stalledSeats: Int
+    public let hasTaskCounts: Bool
+    public var taskCounts: SupervisorTaskCounts {
+        SupervisorTaskCounts(queuedWork: queuedTasks, pendingReview: reviewingTasks,
+            zombieSubtask: zombieTasks, inProgress: workingTasks,
+            needsDecision: needsDecisionTasks)
+    }
 
     public init(totalSeats: Int, workingTasks: Int, reviewingTasks: Int,
-                needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int) {
+                needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int,
+                zombieTasks: Int = 0, hasTaskCounts: Bool = false) {
         self.totalSeats = totalSeats
         self.workingTasks = workingTasks
         self.reviewingTasks = reviewingTasks
         self.needsDecisionTasks = needsDecisionTasks
         self.queuedTasks = queuedTasks
+        self.zombieTasks = zombieTasks
         self.stalledSeats = stalledSeats
+        self.hasTaskCounts = hasTaskCounts
     }
 
     public static let empty = SupervisorSummary(
@@ -646,14 +656,30 @@ public struct SupervisorSummary: Equatable, Sendable {
         needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0)
 
     public static func from(dict: [String: Any]) -> SupervisorSummary? {
-        guard let obj = SupervisorJson.object(dict, keys: ["summary"]) else { return nil }
+        let obj = SupervisorJson.object(dict, keys: ["summary"])
+        let flatKeys = ["queued_work_count", "pending_review_count", "zombie_subtask_count",
+                        "in_progress_count", "needs_decision_count"]
+        let hasCounts = SupervisorJson.object(dict, keys: ["task_counts"]) != nil
+            || (obj.flatMap { SupervisorJson.object($0, keys: ["task_counts"]) } != nil)
+            || flatKeys.contains { dict[$0] != nil || obj?[$0] != nil }
+        guard obj != nil || hasCounts || dict["seat_count"] != nil else { return nil }
+        let counts: SupervisorTaskCounts?
+        if SupervisorJson.object(dict, keys: ["task_counts"]) != nil {
+            counts = SupervisorTaskCounts.parse(dict)
+        } else if let obj, SupervisorJson.object(obj, keys: ["task_counts"]) != nil
+                    || flatKeys.contains(where: { obj[$0] != nil }) {
+            counts = SupervisorTaskCounts.parse(obj)
+        } else { counts = nil }
+        let s = obj ?? dict
         return SupervisorSummary(
-            totalSeats: SupervisorJson.int(obj, keys: ["total_seats"]),
-            workingTasks: SupervisorJson.int(obj, keys: ["working_tasks"]),
-            reviewingTasks: SupervisorJson.int(obj, keys: ["reviewing_tasks"]),
-            needsDecisionTasks: SupervisorJson.int(obj, keys: ["needs_decision_tasks"]),
-            queuedTasks: SupervisorJson.int(obj, keys: ["queued_tasks"]),
-            stalledSeats: SupervisorJson.int(obj, keys: ["stalled_seats"])
+            totalSeats: SupervisorJson.int(s, keys: ["total_seats", "seat_count"]),
+            workingTasks: counts?.inProgress ?? SupervisorJson.int(s, keys: ["working_tasks"]),
+            reviewingTasks: counts?.pendingReview ?? SupervisorJson.int(s, keys: ["reviewing_tasks"]),
+            needsDecisionTasks: counts?.needsDecision ?? SupervisorJson.int(s, keys: ["needs_decision_tasks"]),
+            queuedTasks: counts?.queuedWork ?? SupervisorJson.int(s, keys: ["queued_tasks"]),
+            stalledSeats: SupervisorJson.int(s, keys: ["stalled_seats", "stalled_count"]),
+            zombieTasks: counts?.zombieSubtask ?? 0,
+            hasTaskCounts: counts != nil
         )
     }
 }
