@@ -442,7 +442,7 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertFalse(loaded)
     }
 
-    /// E round3：App 内 WKWebView 入口全登记、全覆盖（CI 重触发：Xcode job 队列 cancelled）；
+    /// E round3：App 内 WKWebView 入口全登记、全覆盖（CI 重触发2：Xcode job 队列 cancelled）；
     /// 系统打开（附件预览）明说未覆盖不冒充。
     func testWebViewCoverageRegistry() {
         let entries = GatewayWebViewCoverage.entries
