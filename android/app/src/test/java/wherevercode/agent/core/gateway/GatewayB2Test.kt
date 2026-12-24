@@ -245,7 +245,7 @@ class GatewayB2Test {
     }
 
     /** 假 SOCKS5 内核：握手成功后按 [reset] 决定 RST 中断或正常关闭。 */
-    private fun fakeCore(reset: Boolean): Pair<ServerSocket, Thread> {
+    private fun fakeCore(reset: Boolean, holdMs: Long = 150): Pair<ServerSocket, Thread> {
         val core = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         val t = thread {
             runCatching {
@@ -269,7 +269,7 @@ class GatewayB2Test {
                         byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0),
                     )
                     socket.getOutputStream().flush()
-                    Thread.sleep(150)
+                    Thread.sleep(holdMs)
                     if (reset) socket.setSoLinger(true, 0)
                 }
             }
@@ -339,6 +339,55 @@ class GatewayB2Test {
         }
     }
 
+
+    @Test
+    fun dropUpstreamsDoesNotTriggerNodeFailure() {
+        // 本地主动 drop 关 socket 不得误记上游故障（防 A<->B 反复切换）。
+        val (core, coreThread) = fakeCore(reset = false, holdMs = 3_000)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use {
+                proxy.dropUpstreams()
+                assertFalse(latch.await(900, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun silentTunnelIdleDoesNotTriggerNodeFailure() {
+        // 静默长连接(WS/SSE)空闲无数据不误切：隧道保持打开，
+        // 无故障回调；随后上游正常关闭也不触发。
+        val (core, coreThread) = fakeCore(reset = false, holdMs = 2_500)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                assertFalse(latch.await(1_200, TimeUnit.MILLISECONDS))
+                // 空闲后隧道仍通：读应超时等待而非已关闭(-1)。
+                client.soTimeout = 600
+                val timedOut = try {
+                    client.getInputStream().read(); false
+                } catch (_: java.net.SocketTimeoutException) { true }
+                assertTrue(timedOut)
+                assertFalse(latch.await(300, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
 
     // ---- 运行时 failover 集成：代理 + 协调器 + selector 端到端 ----
 

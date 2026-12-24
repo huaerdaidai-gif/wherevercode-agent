@@ -449,6 +449,11 @@ class GatewayB2Proxy(
     @Volatile var credential: GatewayCallerCredential? = null
         private set
     private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    // 本地主动关闭(dropUpstreams/stop)先标记再关 socket，relay 的
+    // "Socket closed" 不得误记为上游故障；nodeEpoch 绑定故障事件
+    // 所属的节点时代，切换后过期事件丢弃，防 A<->B 反复切换。
+    private val locallyClosed: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
+    private val nodeEpoch = java.util.concurrent.atomic.AtomicLong(0)
     private val activeLock = Any()
     private val pool = Executors.newCachedThreadPool { r ->
         Thread(r, "gateway-b2").apply { isDaemon = true }
@@ -493,9 +498,13 @@ class GatewayB2Proxy(
 
     /** 切网：断旧上游/活动隧道，保留本地监听端口，按需重连。 */
     fun dropUpstreams() {
+        nodeEpoch.incrementAndGet()
         val active = synchronized(activeLock) {
             val copy = activeSockets.toList(); activeSockets.clear(); copy
         }
+        // 先标记本地关闭、后关 socket：顺序反了 relay 线程会先
+        // 读到 Socket closed 并误报上游故障。
+        locallyClosed.addAll(active)
         active.forEach { runCatching { it.close() } }
         if (active.isNotEmpty()) onEvent("切网/停止：已断 ${active.size} 条活动连接，本地端口保留=${port ?: "-"}")
     }
@@ -506,6 +515,7 @@ class GatewayB2Proxy(
 
     private fun unregister(socket: Socket) {
         synchronized(activeLock) { activeSockets.remove(socket) }
+        locallyClosed.remove(socket)
     }
 
     private fun reject(client: Socket, status: String, reason: String, extra: String = "") {
@@ -630,7 +640,9 @@ class GatewayB2Proxy(
             unregister(socket); runCatching { socket.close() }
             reject(client, "502 Bad Gateway",
                 "本地内核上游失败 $host:$destPort：${e.message}（不直连兜底）")
-            onNodeFailure(e.message ?: "上游失败")
+            if (socket !in locallyClosed && client !in locallyClosed) {
+                onNodeFailure(e.message ?: "上游失败")
+            }
             return null
         }
         return socket
@@ -700,11 +712,20 @@ class GatewayB2Proxy(
         target: Socket,
         route: GatewayRoute,
     ) {
-        target.soTimeout = 120_000
+        // 静默长连接(WebSocket/SSE)上游可长期无数据：空闲读超时
+        // 不是隧道中断，不得判节点故障误切。关闭读超时，靠 TCP
+        // keepalive + 写失败/RST 识别真死连接；仅该连接随之关闭。
+        target.soTimeout = 0
+        client.soTimeout = 0
+        runCatching { target.keepAlive = true }
+        runCatching { client.keepAlive = true }
+        val epochAtStart = nodeEpoch.get()
         val closing = AtomicBoolean(false)
         val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         fun noteUpstreamFailure(e: Exception) {
-            if (route == GatewayRoute.NODE && running.get() && !closing.get()) {
+            if (route == GatewayRoute.NODE && running.get() && !closing.get() &&
+                epochAtStart == nodeEpoch.get() &&
+                target !in locallyClosed && client !in locallyClosed) {
                 upstreamFailure.compareAndSet(
                     null, e.message ?: e.javaClass.simpleName,
                 )
@@ -731,7 +752,8 @@ class GatewayB2Proxy(
         runCatching { client.close() }
         runCatching { target.close() }
         up.join(1_000)
-        upstreamFailure.get()?.let { reason ->
+        upstreamFailure.get()?.takeIf { epochAtStart == nodeEpoch.get() }
+            ?.let { reason ->
             lastError = "已建立隧道中断：$reason"
             onEvent("B2 已建立隧道中断，触发节点 failover（不直连）：$reason")
             onNodeFailure(reason)
