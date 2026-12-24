@@ -456,4 +456,75 @@ class GatewaySubscriptionTest {
         )
         assertEquals("HTTPS", ipSni.endpointIdentificationAlgorithm)
     }
+
+    @Test
+    fun peerHostIsVerificationHostNotConnectionServer() {
+        val prober = GatewayTcpTlsLatencyProber()
+        fun node(
+            server: String, sni: String, tlsVerify: Boolean = true,
+        ) = GatewayNodeConfig(
+            server = server, port = 443, sni = sni,
+            type = GatewayNodeType.ANYTLS, password = "fake",
+            tlsVerify = tlsVerify,
+        )
+        fun sniSent(node: GatewayNodeConfig): String? =
+            prober.sslParametersFor(node, SSLParameters())
+                .serverNames?.firstOrNull()
+                ?.let { (it as SNIHostName).asciiName }
+
+        // 审查阻断回归：server 为 IP、sni 为证书域名时，证书
+        // 校验目标/peerHost 必须是 jp.example.com 而非连接 IP，
+        // 发送的 SNI 与之一致。
+        val ipServer = node("203.0.113.10", "jp.example.com")
+        assertEquals("jp.example.com", prober.peerHostFor(ipServer))
+        assertEquals("jp.example.com", sniSent(ipServer))
+        assertEquals(
+            "HTTPS",
+            prober.sslParametersFor(ipServer, SSLParameters())
+                .endpointIdentificationAlgorithm,
+        )
+
+        // server 与 sni 为不同域名：仍以 sni 为验证主机。
+        val diffDomain = node("origin.example.net", "jp.example.com")
+        assertEquals("jp.example.com", prober.peerHostFor(diffDomain))
+        assertEquals("jp.example.com", sniSent(diffDomain))
+
+        // IP 字面 sni：peerHost 为该 IP 按 IP SAN 校验，不发送 SNI。
+        val ipSni = node("origin.example.net", "198.51.100.20")
+        assertEquals("198.51.100.20", prober.peerHostFor(ipSni))
+        assertNull(sniSent(ipSni))
+
+        // IPv6 字面 sni（方括号去除）：peerHost 为该 IP，不发送 SNI。
+        val v6Sni = node("203.0.113.10", "[2001:db8::10]")
+        assertEquals("2001:db8::10", prober.peerHostFor(v6Sni))
+        assertNull(sniSent(v6Sni))
+
+        // sni 为空：回退 server 为验证主机，域名 server 发送其 SNI。
+        val emptySni = node("origin.example.net", "")
+        assertEquals("origin.example.net", prober.peerHostFor(emptySni))
+        assertEquals("origin.example.net", sniSent(emptySni))
+
+        // sni 非法：回退 server；server 为 IP 时 peerHost 为该 IP、
+        // 不发送 SNI，HTTPS 校验不降级。
+        val badSni = node("203.0.113.10", "bad_host!.example")
+        assertEquals("203.0.113.10", prober.peerHostFor(badSni))
+        assertNull(sniSent(badSni))
+        assertEquals(
+            "HTTPS",
+            prober.sslParametersFor(badSni, SSLParameters())
+                .endpointIdentificationAlgorithm,
+        )
+
+        // AnyTLS tlsVerify=false：不设 endpoint identification，
+        // 但 peerHost/SNI 口径不变，不冒充校验通过。
+        val unverified = node(
+            "203.0.113.10", "jp.example.com", tlsVerify = false,
+        )
+        assertEquals("jp.example.com", prober.peerHostFor(unverified))
+        assertEquals("jp.example.com", sniSent(unverified))
+        assertNull(
+            prober.sslParametersFor(unverified, SSLParameters())
+                .endpointIdentificationAlgorithm,
+        )
+    }
 }
