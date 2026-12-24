@@ -278,10 +278,13 @@ object SupervisorSeatJson {
                 root.has(it) || obj?.has(it) == true }
         if (obj == null && !hasCounts && !root.has("seat_count")) return null
         // 顶层 task_counts（服务端 supervision_card）优先于 summary 内嵌。
+        val flatKeys = listOf("queued_work_count", "pending_review_count", "zombie_subtask_count",
+            "in_progress_count", "needs_decision_count")
         val counts = when {
-            root.optJSONObject("task_counts") != null -> parseTaskCounts(root)
+            root.optJSONObject("task_counts") != null || flatKeys.any { root.has(it) } ->
+                parseTaskCounts(root)
             obj != null && (obj.optJSONObject("task_counts") != null ||
-                listOf("queued_work_count", "pending_review_count").any { obj.has(it) }) ->
+                flatKeys.any { obj.has(it) }) ->
                 parseTaskCounts(obj)
             else -> null
         }
