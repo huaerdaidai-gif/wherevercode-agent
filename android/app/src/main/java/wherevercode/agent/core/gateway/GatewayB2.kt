@@ -1000,82 +1000,13 @@ object GatewayB2Runtime {
         )
     }
 
-    /**
-     * 当前生效节点：订阅节点集存在时以 failover 协调器当前节点为准，
-     * 否则回落手填单节点。每次调用刷新协调器，订阅更新/手动选择
-     * 无需重启运行时即可生效（切换已持久化，不会被旧状态覆盖）。
-     */
-    private fun currentNodeConfig(ctx: Context): GatewayNodeConfig? {
-        val state = GatewaySubscriptionStore.load(ctx)
-        if (state == null || state.nodes.isEmpty()) {
-            synchronized(failoverLock) { failoverCoordinator = null }
-            return GatewayB2Store.loadNode(ctx)
-        }
-        val coordinator = synchronized(failoverLock) {
-            val existing = failoverCoordinator
-            if (existing == null) {
-                GatewayNodeFailoverCoordinator(
-                    entries = state.nodes,
-                    manualId = state.manualId,
-                    currentId = state.currentId,
-                    prober = GatewayTcpTlsLatencyProber(),
-                    onApplyNode = { entry, manual, current ->
-                        applyFailoverNode(ctx, state, entry, manual, current)
-                    },
-                    onEvent = { log(it) },
-                ).also { failoverCoordinator = it }
-            } else {
-                existing.refresh(state.nodes, state.manualId, state.currentId)
-                existing
-            }
-        }
-        return coordinator.current()?.config ?: GatewayB2Store.loadNode(ctx)
-    }
+    /** 当前生效节点经可注入运行时核心（与单测同一接线）。 */
+    private fun currentNodeConfig(ctx: Context): GatewayNodeConfig? =
+        failoverCore.currentNodeConfig()
 
-    /** failover 切换成功：持久化当前/手动偏好 + 手填节点槽，重启内核走新节点。 */
-    private fun applyFailoverNode(
-        ctx: Context,
-        stateAtBuild: GatewaySubscriptionState,
-        entry: GatewayNodeEntry,
-        manualId: String?,
-        currentId: String?,
-    ) {
-        runCatching {
-            val latest = GatewaySubscriptionStore.load(ctx) ?: stateAtBuild
-            GatewaySubscriptionStore.save(
-                ctx,
-                latest.copy(manualId = manualId, currentId = currentId),
-            )
-            GatewayB2Store.saveNode(ctx, entry.config)
-        }.onFailure { log("failover 持久化失败（运行时已切换）：${it.message}") }
-        proxy?.dropUpstreams()
-        coreExecutor.execute { core.restart(entry.config) }
-        log("failover 内核重启走新节点 ${entry.id}（手动偏好=${manualId ?: "-"} 保留）")
-    }
-
-    /**
-     * 代理 NODE 隧道/上游故障入口（生产接线）：捕获故障时当前节点，
-     * 串行交给协调器测速切换；无订阅多节点时如实记 fail-closed。
-     */
-    private fun handleNodeFailure(reason: String) {
-        val ctx = appContext ?: return
-        val failedId = failoverCoordinator?.currentId()
-            ?: run {
-                currentNodeConfig(ctx)
-                failoverCoordinator?.currentId()
-            }
-        failoverExecutor.execute {
-            val coordinator = synchronized(failoverLock) {
-                currentNodeConfig(ctx)
-                failoverCoordinator
-            }
-            if (coordinator == null) {
-                log("节点故障但无订阅备选节点，保持当前 fail-closed 不直连：$reason")
-                return@execute
-            }
-            coordinator.handleNodeFailure(reason, failedId)
-        }
-    }
+    /** 代理 NODE 故障入口经运行时核心串行处理。 */
+    private fun handleNodeFailure(reason: String) =
+        failoverCore.handleNodeFailure(reason)
 
     /** AgentService onCreate 调用：恢复开关状态（默认关则什么都不启动）。 */
     @Synchronized
