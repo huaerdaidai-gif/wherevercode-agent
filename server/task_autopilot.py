@@ -18,9 +18,9 @@ Stuck causes handled (not only lease expiry):
 
 Local model judgement: ``judge(action, snapshot) -> "go"|"wait"`` may
 veto ambiguous actions (reassign/escalate/nudge). Zombie cleanup and
-lease expiry are factual, never vetoed. No model / bad output / stale
-state means "wait" for ambiguous actions only when a judge is wired
-and raises; without a judge the deterministic rules run as-is.
+lease expiry are factual, never vetoed. Fail-closed: without a judge,
+or on bad output / stale state, ambiguous actions wait — deterministic
+rules alone never execute an ambiguous action (round3).
 """
 from __future__ import annotations
 
@@ -81,6 +81,8 @@ def plan(snaps, now, *, idle_work=(), idle_review=(), chair="muse",
     actions = []
 
     def emit(action, snap, factual=False):
+        if not factual and judge is None:
+            return  # no judge wired: ambiguous actions fail closed
         if judge is not None and not factual:
             try:
                 if judge(action, snap) != "go":
