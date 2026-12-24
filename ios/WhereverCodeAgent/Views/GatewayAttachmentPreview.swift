@@ -6,7 +6,7 @@
 // GatewayB2WebViewWiring 应用 proxyConfigurations 并注册
 // applier，再经 GatewayB2Runtime.loadDecision 加载门，
 // fail-closed 时明说拒绝、不改直连。登记于
-// GatewayWebViewCoverage.attachmentPreview。
+// GatewayWebViewCoverage.attachmentPreview（CI 队列取消后重触发）。
 
 import UIKit
 import WebKit
