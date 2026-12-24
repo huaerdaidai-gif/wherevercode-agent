@@ -530,6 +530,159 @@ class GatewayB2Test {
         }
     }
 
+
+    @Test
+    fun coordinatorConcurrentRefreshDuringFailoverNoRollback() {
+        val a = entryFor("a", 21001); val b = entryFor("b", 21002)
+        val probing = CountDownLatch(1); val release = CountDownLatch(1)
+        val applied = AtomicReference<GatewayNodeEntry?>(null)
+        val coordinator = GatewayNodeFailoverCoordinator(
+            entries = listOf(a, b), manualId = a.id, currentId = a.id,
+            prober = GatewayLatencyProber { entry, _ ->
+                probing.countDown(); release.await(5, TimeUnit.SECONDS)
+                GatewayNodeLatency(entry.id, 10L, null, System.currentTimeMillis())
+            },
+            onApplyNode = { entry, _, _ -> applied.set(entry) },
+        )
+        val failThread = thread { coordinator.handleNodeFailure("rst", a.id) }
+        assertTrue(probing.await(5, TimeUnit.SECONDS))
+        // 测速/切换临界区内 refresh 与读取被串行化，不回滚状态。
+        val refreshThread = thread {
+            coordinator.refresh(listOf(a, b), manualId = b.id, currentId = a.id)
+        }
+        Thread.sleep(200)
+        release.countDown()
+        failThread.join(5_000); refreshThread.join(5_000)
+        assertEquals(b.id, coordinator.currentId())
+        assertEquals(b.id, applied.get()?.id)
+    }
+
+    private fun runtimeCore(
+        stateRef: AtomicReference<GatewaySubscriptionState>,
+        slotRef: AtomicReference<GatewayNodeConfig?>,
+        dropped: java.util.concurrent.atomic.AtomicInteger,
+        restarted: MutableList<GatewayNodeConfig>,
+        prober: GatewayLatencyProber,
+    ) = GatewayFailoverRuntimeCore(
+        loadState = { stateRef.get() },
+        saveState = { stateRef.set(it) },
+        saveNodeSlot = { slotRef.set(it) },
+        fallbackNode = { null },
+        prober = prober,
+        dropUpstreams = { dropped.incrementAndGet() },
+        restartCore = { synchronized(restarted) { restarted += it } },
+    )
+
+    @Test
+    fun runtimeCoreFailoverPersistsDropsRestartsToB() {
+        val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+        val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+        val (coreA, _) = fakeCoreMulti(resetFirst = true, acceptsA)
+        val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+        val a = entryFor("a", coreA.localPort); val b = entryFor("b", coreB.localPort)
+        val stateRef = AtomicReference(
+            GatewaySubscriptionState("https://example.com/sub", listOf(a, b),
+                manualId = a.id, currentId = a.id))
+        val slotRef = AtomicReference<GatewayNodeConfig?>(null)
+        val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+        val restarted = mutableListOf<GatewayNodeConfig>()
+        val core = runtimeCore(stateRef, slotRef, dropped, restarted,
+            GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id,
+                if (e.id == b.id) 42L else null, null, System.currentTimeMillis()) })
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { core.currentNodeConfig() },
+            onNodeFailure = { core.handleNodeFailure(it) },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+            }
+            val deadline = System.currentTimeMillis() + 5_000
+            while (core.currentId() != b.id && System.currentTimeMillis() < deadline)
+                Thread.sleep(20)
+            assertEquals(b.id, core.currentId())
+            assertEquals(a.id, core.manualId())
+            assertEquals(a.id, stateRef.get().manualId)
+            assertEquals(b.id, stateRef.get().currentId)
+            assertEquals(b.config.server, slotRef.get()?.server)
+            assertTrue(dropped.get() >= 1)
+            assertEquals(listOf(b.config.server),
+                synchronized(restarted) { restarted.map { it.server } })
+            connectTunnel(port, proxy.credential).use { }
+            assertTrue(acceptsB.get() >= 1)
+            assertEquals(0, proxy.directCount.get())
+        } finally {
+            proxy.stop()
+            runCatching { coreA.close() }; runCatching { coreB.close() }
+        }
+    }
+
+    @Test
+    fun runtimeCoreAllFailAndNormalEofNoDirectNoSwitch() {
+        // 全部失败：保持 A、不持久化切换、不重启、不 DIRECT。
+        run {
+            val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+            val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+            val (coreA, _) = fakeCoreMulti(resetFirst = true, acceptsA)
+            val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+            val a = entryFor("a", coreA.localPort); val b = entryFor("b", coreB.localPort)
+            val stateRef = AtomicReference(GatewaySubscriptionState(
+                "https://example.com/sub", listOf(a, b), manualId = a.id, currentId = a.id))
+            val slotRef = AtomicReference<GatewayNodeConfig?>(null)
+            val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+            val restarted = mutableListOf<GatewayNodeConfig>()
+            val core = runtimeCore(stateRef, slotRef, dropped, restarted,
+                GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id, null,
+                    "不可达", System.currentTimeMillis()) })
+            val proxy = GatewayB2Proxy(nodeProvider = { core.currentNodeConfig() },
+                onNodeFailure = { core.handleNodeFailure(it) })
+            try {
+                val port = proxy.start()
+                connectTunnel(port, proxy.credential).use { client ->
+                    val buf = ByteArray(1024)
+                    runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                }
+                Thread.sleep(700)
+                assertEquals(a.id, core.currentId())
+                assertEquals(a.id, stateRef.get().currentId)
+                assertNull(slotRef.get()); assertTrue(restarted.isEmpty())
+                assertEquals(0, proxy.directCount.get())
+            } finally { proxy.stop()
+                runCatching { coreA.close() }; runCatching { coreB.close() } }
+        }
+        // 正常 EOF：不切换、不重启。
+        run {
+            val acceptsA = java.util.concurrent.atomic.AtomicInteger(0)
+            val acceptsB = java.util.concurrent.atomic.AtomicInteger(0)
+            val (coreA, _) = fakeCoreMulti(resetFirst = false, acceptsA)
+            val (coreB, _) = fakeCoreMulti(resetFirst = false, acceptsB)
+            val a = entryFor("a", coreA.localPort); val b = entryFor("b", coreB.localPort)
+            val stateRef = AtomicReference(GatewaySubscriptionState(
+                "https://example.com/sub", listOf(a, b), manualId = a.id, currentId = a.id))
+            val slotRef = AtomicReference<GatewayNodeConfig?>(null)
+            val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+            val restarted = mutableListOf<GatewayNodeConfig>()
+            val core = runtimeCore(stateRef, slotRef, dropped, restarted,
+                GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id, 10L,
+                    null, System.currentTimeMillis()) })
+            val proxy = GatewayB2Proxy(nodeProvider = { core.currentNodeConfig() },
+                onNodeFailure = { core.handleNodeFailure(it) })
+            try {
+                val port = proxy.start()
+                connectTunnel(port, proxy.credential).use { client ->
+                    val buf = ByteArray(1024)
+                    runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                }
+                Thread.sleep(700)
+                assertEquals(a.id, core.currentId())
+                assertEquals(0, acceptsB.get()); assertTrue(restarted.isEmpty())
+            } finally { proxy.stop()
+                runCatching { coreA.close() }; runCatching { coreB.close() } }
+        }
+    }
+
     @Test
     fun dropUpstreamsKeepsPort() {
         val proxy = GatewayB2Proxy(nodeProvider = { node() })
