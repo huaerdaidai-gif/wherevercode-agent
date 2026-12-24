@@ -8,6 +8,8 @@
 package wherevercode.agent.core.gateway
 
 import java.util.Base64
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -406,5 +408,52 @@ class GatewaySubscriptionTest {
         assertFalse(state.toString().contains("fake-token"))
         assertNull(GatewaySubscriptionCodec.decode("not json"))
         assertNull(GatewaySubscriptionCodec.decode("{}"))
+    }
+
+    // ---- SNI / endpoint identification（CI返修A round3）----
+
+    @Test
+    fun sniParametersUseSniHostNameAndHttpsEndpointIdentification() {
+        val prober = GatewayTcpTlsLatencyProber()
+        fun node(sni: String, tlsVerify: Boolean) = GatewayNodeConfig(
+            server = "203.0.113.10", port = 443, sni = sni,
+            type = GatewayNodeType.ANYTLS, password = "fake",
+            tlsVerify = tlsVerify,
+        )
+
+        val params = prober.sslParametersFor(
+            node("jp.example.com", tlsVerify = true), SSLParameters(),
+        )
+        // serverNames 元素须为 SNIHostName（SNIServerName 子类），
+        // ASCII 主机名原样保留，不依赖 encoded。
+        assertEquals(1, params.serverNames.size)
+        val serverName = params.serverNames[0]
+        assertTrue(serverName is SNIHostName)
+        assertEquals(
+            "jp.example.com", (serverName as SNIHostName).asciiName,
+        )
+        // tlsVerify=true：HTTPS endpoint identification 主机名校验。
+        assertEquals("HTTPS", params.endpointIdentificationAlgorithm)
+
+        // AnyTLS 显式关校验：不设算法，与 skip-cert-verify 一致，
+        // 但 SNI 仍发送。
+        val unverified = prober.sslParametersFor(
+            node("jp.example.com", tlsVerify = false), SSLParameters(),
+        )
+        assertNull(unverified.endpointIdentificationAlgorithm)
+        assertEquals(
+            "jp.example.com",
+            (unverified.serverNames[0] as SNIHostName).asciiName,
+        )
+
+        // IP 字面 SNI：不写 serverNames（SNI 不承载 IP），
+        // tlsVerify=true 仍设 HTTPS 算法按 IP SAN 校验。
+        val ipSni = prober.sslParametersFor(
+            node("203.0.113.10", tlsVerify = true), SSLParameters(),
+        )
+        assertTrue(
+            ipSni.serverNames == null || ipSni.serverNames.isEmpty(),
+        )
+        assertEquals("HTTPS", ipSni.endpointIdentificationAlgorithm)
     }
 }
