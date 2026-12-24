@@ -442,6 +442,51 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertFalse(loaded)
     }
 
+    /// E round3：App 内 WKWebView 入口全登记、全覆盖；
+    /// 系统打开（附件预览）明说未覆盖不冒充。
+    func testWebViewCoverageRegistry() {
+        let entries = GatewayWebViewCoverage.entries
+        // 每个 Surface 恰登记一次，无遗漏无重复。
+        XCTAssertEqual(
+            entries.map(\.surface).sorted { $0.rawValue < $1.rawValue },
+            GatewayWebViewCoverage.Surface.allCases
+                .sorted { $0.rawValue < $1.rawValue })
+        // App 内两个创建点：网页腿 + 探针页，均接线+加载门。
+        let inApp = entries.filter(\.isInAppWebView)
+        XCTAssertEqual(
+            Set(inApp.map(\.surface)), [.webSeat, .gatewayProbe])
+        for entry in inApp {
+            XCTAssertTrue(entry.usesGatewayWiring, "\(entry.surface)")
+            XCTAssertTrue(entry.usesLoadGate, "\(entry.surface)")
+            XCTAssertTrue(entry.covered, "\(entry.surface)")
+            XCTAssertFalse(entry.creationSite.isEmpty)
+        }
+        XCTAssertEqual(
+            GatewayWebViewCoverage.uncoveredInAppSurfaces, [])
+        // 系统打开离开 App：未覆盖，如实登记。
+        let external = entries.first { $0.surface == .externalOpen }
+        XCTAssertEqual(external?.isInAppWebView, false)
+        XCTAssertEqual(external?.covered, false)
+    }
+
+    /// 探针页加载门同口径：配置未应用成功即 fail-closed，
+    /// 应用成功才 viaProxy 放行（与网页腿同一判定函数）。
+    func testProbeLoadGateParity() {
+        if case .failClosed = GatewayB2LoadGate.decision(
+            enabled: true, proxyPort: 18080, proxyApplied: false,
+            route: .direct, kernelAvailable: false,
+            selectedNodeName: nil) {
+        } else {
+            XCTFail("probe without applied config must fail closed")
+        }
+        XCTAssertEqual(
+            GatewayB2LoadGate.decision(
+                enabled: true, proxyPort: 18080, proxyApplied: true,
+                route: .direct, kernelAvailable: false,
+                selectedNodeName: nil),
+            .viaProxy(port: 18080))
+    }
+
     // MARK: 状态往返 / 调度 / 校验
 
     func testStateCodableRoundTrip() throws {
