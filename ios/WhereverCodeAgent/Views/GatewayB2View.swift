@@ -519,14 +519,25 @@ struct GatewayB2View: View {
 
     private var kernelSection: some View {
         Section {
-            Label(
-                "iOS 出站内核缺失：节点路由 fail-closed",
-                systemImage: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
-            Text("仓内无 libshoes 内核打包（无 xcframework/SPM 依赖），AnyTLS/VLESS+REALITY 出站走不了。订阅、测速、规则与直连/拒绝判定可用；走节点的域名会明说拒绝，绝不静默直连。内核集成点为 GatewayB2OutboundKernel。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        } header: { Text("内核状态（真阻塞）").textCase(nil) }
+            if model.kernel.isAvailable {
+                Label(
+                    "shoes 内核已链入（v0.3.8）：节点路由经本地 SOCKS 出站",
+                    systemImage: "checkmark.shield")
+                    .foregroundStyle(.green)
+                Text("AnyTLS/VLESS+REALITY 出站经进程内 shoes 内核；内核启动失败或节点未选时节点路由明说拒绝，绝不静默直连。真机/真实节点出口未验。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Label(
+                    "iOS 出站内核不可用：节点路由 fail-closed",
+                    systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(.orange)
+                Text(model.kernel.unavailableReason
+                    + "。订阅、测速、规则与直连/拒绝判定可用；走节点的域名会明说拒绝，绝不静默直连。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } header: { Text("内核状态").textCase(nil) }
     }
 
     private var switchSection: some View {
