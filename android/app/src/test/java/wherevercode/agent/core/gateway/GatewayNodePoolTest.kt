@@ -148,6 +148,17 @@ class GatewayNodePoolTest {
         assertNull(result.error)
     }
 
+    @Test
+    fun sniParametersUsesSniServerNameListAndHttpsAlgorithm() {
+        val params = GatewayNodeSpeedTest.sniParameters("www.example.com", tlsVerify = true)
+        assertEquals(1, params.serverNames.size)
+        assertEquals("www.example.com", params.serverNames[0].encoded)
+        assertEquals("HTTPS", params.endpointIdentificationAlgorithm)
+        val blank = GatewayNodeSpeedTest.sniParameters("  ", tlsVerify = false)
+        assertTrue(blank.serverNames.isNullOrEmpty())
+        assertNull(blank.endpointIdentificationAlgorithm)
+    }
+
     // ---- 批量测速 measureAll ----
 
     @Test
