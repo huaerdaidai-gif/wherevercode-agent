@@ -1,2 +1,4 @@
 # iOS unsigned IPA artifacts (built by CI, never committed)
 *.ipa
+# shoes kernel xcframework + manifest (built by CI shoes-kernel job, never committed)
+Frameworks/
