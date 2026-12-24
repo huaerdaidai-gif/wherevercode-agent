@@ -88,7 +88,7 @@ public final class GatewayAttachmentPreviewViewController:
         ) { [weak self] port, credential, generation in
             // applier 可能在任意队列回调；WebKit 应用回主线程
             // 同步执行并确认，确认前加载门不放行。
-            let apply = {
+            let apply: @MainActor () -> Bool = {
                 GatewayB2WebViewWiring.apply(
                     port: port, credential: credential, to: store)
             }
