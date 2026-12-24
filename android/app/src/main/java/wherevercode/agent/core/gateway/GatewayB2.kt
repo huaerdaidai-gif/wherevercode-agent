@@ -551,6 +551,12 @@ class GatewayB2Proxy(
             }
             val route = GatewayB2RoutePolicy.decide(host)
             lastHost = host; lastRoute = route
+            // 一包 C 诊断：ProxyController 覆盖的 CONNECT 按内嵌
+            // WebView 来源计数（网页腿与通用内嵌在 CONNECT 层不可分）。
+            GatewayTrafficDiag.counters.record(
+                GatewayTrafficSource.EMBEDDED_WEBVIEW,
+                GatewayCoverage.VIA_EMBEDDED_PROXY,
+            )
             target = when (route) {
                 GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
                     dialDirect(client, host, destPort)
@@ -819,6 +825,13 @@ object GatewayB2Runtime {
 
     fun credential(): GatewayCallerCredential? = proxy?.credential
 
+    /** 一包 C TUN 用：本地代理/内核 SOCKS 端口与事件日志入口。 */
+    fun proxyPort(): Int? = proxy?.port
+
+    fun coreSocksPort(): Int? = core.readyPort
+
+    fun logTunEvent(text: String) = log(text)
+
     fun loadDecision(): GatewayB2LoadGate.Decision =
         GatewayB2LoadGate.decision(isEnabled(), proxy?.port, proxyApplied)
 
@@ -861,11 +874,14 @@ object GatewayB2Runtime {
         appContext = context.applicationContext
         GatewayB2Store.setEnabled(context, enabled)
         if (!enabled) {
+            // 一包 C：全关先停 TUN（回 OFF），不留无上游 TUN 黑洞。
+            GatewayTunRuntime.stop(context, returnToEmbedded = false)
             stopLocked()
             onRebuildWebViews?.invoke()
             onResult(null)
             return
         }
+        GatewayTunRuntime.syncEmbedded(true)
         val error = startLocked()
         if (error != null) {
             // 启动失败保持开关开但 fail-closed，不降级直连。
