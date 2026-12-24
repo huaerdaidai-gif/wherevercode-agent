@@ -441,7 +441,12 @@ class GatewayB2Proxy(
     private val onNodeFailure: (String) -> Unit = {},
     private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
         { host, port -> GatewayDestinationPolicy.resolve(host, port) },
+    // 非 CONNECT 绝对 URI HTTP 的上游读超时（可注入，测试短值）；
+    // CONNECT 隧道不设空闲超时。连续超时升级阈值同可注入。
+    private val httpReadTimeoutMs: Int = 60_000,
+    private val httpTimeoutEscalateCount: Int = 3,
 ) {
+    private val consecutiveHttpTimeouts = AtomicInteger(0)
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
     @Volatile var port: Int? = null
@@ -578,7 +583,7 @@ class GatewayB2Proxy(
                 target.getOutputStream().write(plainHead)
                 target.getOutputStream().flush()
             }
-            relayBoth(client, input, target, route)
+            relayBoth(client, input, target, route, plainHttp = plainHead != null)
         } catch (e: Exception) {
             if (running.get()) {
                 lastError = e.message
@@ -637,10 +642,12 @@ class GatewayB2Proxy(
             socket.connect(InetSocketAddress("127.0.0.1", corePort), 10_000)
             socks5Connect(socket, host, destPort)
         } catch (e: Exception) {
+            val locallyDropped =
+                socket in locallyClosed || client in locallyClosed
             unregister(socket); runCatching { socket.close() }
             reject(client, "502 Bad Gateway",
                 "本地内核上游失败 $host:$destPort：${e.message}（不直连兜底）")
-            if (socket !in locallyClosed && client !in locallyClosed) {
+            if (!locallyDropped) {
                 onNodeFailure(e.message ?: "上游失败")
             }
             return null
@@ -723,6 +730,23 @@ class GatewayB2Proxy(
         val closing = AtomicBoolean(false)
         val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
         fun noteUpstreamFailure(e: Exception) {
+            if (e is java.net.SocketTimeoutException) {
+                // HTTP 读超时：只关本连接；连续达阈值才升级。
+                if (route == GatewayRoute.NODE &&
+                    consecutiveHttpTimeouts.incrementAndGet() >=
+                    httpTimeoutEscalateCount) {
+                    consecutiveHttpTimeouts.set(0)
+                    if (running.get() && !closing.get() &&
+                        epochAtStart == nodeEpoch.get() &&
+                        target !in locallyClosed &&
+                        client !in locallyClosed) {
+                        upstreamFailure.compareAndSet(
+                            null, "HTTP 上游连续读超时升级节点故障")
+                    }
+                }
+                return
+            }
+            consecutiveHttpTimeouts.set(0)
             if (route == GatewayRoute.NODE && running.get() && !closing.get() &&
                 epochAtStart == nodeEpoch.get() &&
                 target !in locallyClosed && client !in locallyClosed) {
@@ -747,6 +771,7 @@ class GatewayB2Proxy(
             BufferedInputStream(target.getInputStream()),
             client.getOutputStream(),
             onReadFailure = { noteUpstreamFailure(it) },
+            onReadSuccess = { consecutiveHttpTimeouts.set(0) },
         )
         closing.set(true)
         runCatching { client.close() }
@@ -765,6 +790,7 @@ class GatewayB2Proxy(
         output: OutputStream,
         onReadFailure: (Exception) -> Unit = {},
         onWriteFailure: (Exception) -> Unit = {},
+        onReadSuccess: () -> Unit = {},
     ) {
         val buf = ByteArray(65_536)
         while (true) {
@@ -775,6 +801,7 @@ class GatewayB2Proxy(
                 break
             }
             if (n < 0) break
+            onReadSuccess()
             try {
                 output.write(buf, 0, n); output.flush()
             } catch (e: Exception) {
