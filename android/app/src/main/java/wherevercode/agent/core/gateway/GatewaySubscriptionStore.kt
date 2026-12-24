@@ -25,7 +25,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
@@ -179,11 +181,8 @@ class GatewayTcpTlsLatencyProber(
                 ) as SSLSocket
                 tls.use { ssl ->
                     ssl.soTimeout = timeoutMs
-                    if (!isIpLiteral(node.sni)) {
-                        ssl.sslParameters = ssl.sslParameters.apply {
-                            serverNames = listOf<javax.net.ssl.SNIServerName>(SNIHostName(node.sni))
-                        }
-                    }
+                    ssl.sslParameters =
+                        sslParametersFor(node, ssl.sslParameters)
                     ssl.startHandshake()
                 }
             }
@@ -194,6 +193,28 @@ class GatewayTcpTlsLatencyProber(
                 entry.id, null, errorKind(e), clock(),
             )
         }
+    }
+
+    /**
+     * 测速握手 TLS 参数：非 IP 的 SNI 以 SNIHostName 写入
+     * serverNames（List<SNIServerName>，避免 Kotlin 不变性编译
+     * 错误）；证书校验开启时（与 sslFactory 口径一致：仅 AnyTLS
+     * 显式关校验除外）设 HTTPS endpoint identification 做主机名
+     * 校验，关校验时不设、与 skip-cert-verify 口径一致。
+     */
+    internal fun sslParametersFor(
+        node: GatewayNodeConfig,
+        base: SSLParameters,
+    ): SSLParameters = base.apply {
+        if (!isIpLiteral(node.sni)) {
+            serverNames = listOf<SNIServerName>(SNIHostName(node.sni))
+        }
+        endpointIdentificationAlgorithm =
+            if (node.type == GatewayNodeType.ANYTLS && !node.tlsVerify) {
+                null
+            } else {
+                "HTTPS"
+            }
     }
 
     private fun sslFactory(node: GatewayNodeConfig): SSLSocketFactory {
