@@ -85,16 +85,17 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
         kinds = [e["kind"] for e in self.store.task_events(second)]
         self.assertIn("claim_refused_busy", kinds)
 
-    def test_active_reclaim_does_not_rotate_or_renew(self):
+    def test_reclaim_recovers_lost_receipt_without_rotation(self):
         tid = self.start_task()
         opened = self.claim(tid, "open-1")
         nonce = opened["execution_nonce"]
         before = self.store._row(tid)
         err, res = self.call(self.dev, "claim_task", {
             "task_id": tid, "attempt_id": "again-1"})
-        self.assertTrue(err)
-        self.assertIn("rotation_silent_period", self.msg(res))
-        self.assertNotIn(nonce, self.msg(res))
+        self.assertFalse(err, self.msg(res))
+        self.assertTrue(res.get("receipt_recovered"))
+        self.assertEqual(res["execution_nonce"], nonce)
+        self.assertEqual(res["execution_generation"], opened["execution_generation"])
         row = self.store._row(tid)
         self.assertEqual(row["attempt"], before["attempt"])
         self.assertEqual(row["attempt_id"], "open-1")
@@ -104,6 +105,19 @@ class TestNonceRotation(ServerMixin, unittest.TestCase):
         self.assertEqual(int(row["nonce_epoch"] or 0), 0)
         kinds = [e["kind"] for e in self.store.task_events(tid)]
         self.assertNotIn("claim_nonce_rotated", kinds)
+
+    def test_recovery_closed_after_credential_use(self):
+        tid = self.start_task()
+        opened = self.claim(tid, "open-used")
+        err, res = self.call(self.dev, "report_progress", {
+            "task_id": tid, "text": "working", "attempt_id": "prog-1",
+            "execution_generation": opened["execution_generation"],
+            "execution_nonce": opened["execution_nonce"]})
+        self.assertFalse(err, self.msg(res))
+        err, res = self.call(self.dev, "claim_task", {
+            "task_id": tid, "attempt_id": "again-used"})
+        self.assertTrue(err)
+        self.assertIn("rotation_silent_period", self.msg(res))
 
     def test_heartbeat_does_not_reset_silence_and_rotation_keeps_generation(self):
         tid = self.start_task()
