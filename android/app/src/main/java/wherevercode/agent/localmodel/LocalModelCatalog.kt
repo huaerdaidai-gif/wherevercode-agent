@@ -123,22 +123,23 @@ object LocalModelCatalog {
      */
     fun customSpec(url: String, expectedSha256: String? = null): LocalModelSpec? {
         if (customSpecError(url, expectedSha256) != null) return null
-        val uri = URI(url.trim())
+        val normalizedUrl = normalizeUrl(url)
+        val uri = URI(normalizedUrl)
         val rawName = uri.path.substringAfterLast('/')
         val fileName = sanitizeFileName(rawName)
         val sha = expectedSha256?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-        val id = "custom-" + sha256Hex(url.trim().toByteArray(Charsets.UTF_8)).take(12)
+        val id = "custom-" + sha256Hex(normalizedUrl.toByteArray(Charsets.UTF_8)).take(12)
         return LocalModelSpec(
             id = id,
             displayName = fileName.removeSuffix(".gguf"),
             fileName = fileName,
-            downloadUrl = url.trim(),
+            downloadUrl = normalizedUrl,
             approxSizeBytes = 0L,
             sha256 = sha,
             licenseName = "自定义来源（许可证由用户确认）",
             licenseText = "该模型来自用户填写的自定义地址，本应用未核实其许可证。" +
                 "下载即表示你已确认有权下载并使用该文件，并自行承担许可证义务。",
-            licenseUrl = url.trim(),
+            licenseUrl = normalizedUrl,
             expectedArchitecture = null,
             paramsLabel = "自定义",
             quantLabel = "GGUF",
@@ -147,8 +148,11 @@ object LocalModelCatalog {
         )
     }
 
+    /** 用户粘贴的地址常含空格（如文件名带空格）：规范化为 %20 后再解析与存储。 */
+    private fun normalizeUrl(url: String): String = url.trim().replace(" ", "%20")
+
     fun customSpecError(url: String, expectedSha256: String? = null): String? {
-        val trimmed = url.trim()
+        val trimmed = normalizeUrl(url)
         if (trimmed.isEmpty()) return "请填写 GGUF 下载地址"
         val uri = try {
             URI(trimmed)
