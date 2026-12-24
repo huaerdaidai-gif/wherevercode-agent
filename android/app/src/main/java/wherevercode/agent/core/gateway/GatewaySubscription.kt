@@ -510,10 +510,14 @@ data class GatewayTlsProbePlan(
 
 object GatewayTlsProbeParameters {
     /**
-     * TCP 仍连接 server；TLS peerHost/HTTPS 身份校验采用有效
-     * DNS SNI（server 为 IP/接入地址、SNI 为证书域名时按 SNI
-     * 校验），SNI 为 IP/空/非法主机名时回退 server。JSSE 的
-     * HTTPS 主机名校验使用 peerHost 而非 serverNames，故
+     * TCP 仍连接 server；TLS peerHost/HTTPS 身份校验采用验证
+     * 主机（与发送 SNI 共用同一选择）：sni 为有效域名时取 sni
+     * 并发送 SNIHostName；sni 为 IP 字面量（v4/v6 严格语法，
+     * v6 方括号去除）时 peerHost 为该 IP 按 IP SAN 校验、不
+     * 发送 SNI；sni 为空/非法时回退 server（域名则发送其
+     * SNI，IP 则不发送）；server 亦非法时 peerHost 原样、不
+     * 猜 SNI，握手自然失败（fail-closed）。JSSE 的 HTTPS
+     * 主机名校验使用 peerHost 而非 serverNames，故
      * createSocket 必须传 peerHost，不能传 server。
      */
     fun plan(
@@ -521,26 +525,112 @@ object GatewayTlsProbeParameters {
         sni: String,
         tlsVerify: Boolean,
     ): GatewayTlsProbePlan {
-        val dnsSni = sni.trim().takeIf {
-            it.isNotBlank() && !isIpLiteral(it) && isDnsHostName(it)
-        }
+        val (peerHost, sniHostName) =
+            validDomainOrNull(sni)?.let { it to it }
+                ?: ipLiteralOrNull(sni)?.let { it to null }
+                ?: validDomainOrNull(server)?.let { it to it }
+                ?: ipLiteralOrNull(server)?.let { it to null }
+                ?: (server.trim() to null)
         return GatewayTlsProbePlan(
-            sniHostName = dnsSni,
+            sniHostName = sniHostName,
             endpointIdentificationAlgorithm =
                 if (tlsVerify) "HTTPS" else null,
-            peerHost = dnsSni ?: server,
+            peerHost = peerHost,
         )
     }
 
-    private fun isDnsHostName(host: String): Boolean =
-        host.length <= 253 && host.split('.').all { label ->
-            label.isNotEmpty() && label.length <= 63 &&
-                label.all { it.isLetterOrDigit() || it == '-' } &&
-                !label.startsWith('-') && !label.endsWith('-')
+    /** 有效域名（LDH 标签、去首尾空白与单个尾随点）；非法返回 null。 */
+    private fun validDomainOrNull(raw: String): String? {
+        val host = raw.trim().removeSuffix(".")
+        if (host.isEmpty() || host.length > 253) return null
+        // 全数字/点串是 IP 形态（合法与否由 ipLiteralOrNull
+        // 判定），不当域名发送 SNI。
+        if (host.all { it in '0'..'9' || it == '.' }) return null
+        val valid = host.split('.').all { label ->
+            label.length in 1..63 &&
+                !label.startsWith('-') && !label.endsWith('-') &&
+                label.all {
+                    it in 'a'..'z' || it in 'A'..'Z' ||
+                        it in '0'..'9' || it == '-'
+                }
         }
+        return if (valid) host else null
+    }
 
-    private fun isIpLiteral(host: String): Boolean =
-        host.contains(':') || host.all { it.isDigit() || it == '.' }
+    /**
+     * IP 字面量（v4 四段 0..255 / v6 严格语法）；非法返回
+     * null，非法 SNI 由 [plan] 回退 server。v6 手写解析不
+     * 触发 DNS：`::` 压缩至多一次，压缩时显式组数 <8、无
+     * 压缩恰 8 组，每组 1..4 位 hex，末组可为内嵌 v4（严格
+     * 四段、计 2 组）；`:::`、`2001:::1`、首尾单冒号、超组/
+     * 超长组均非法。
+     */
+    private fun ipLiteralOrNull(raw: String): String? {
+        val host = raw.trim().removeSurrounding("[", "]")
+        if (host.contains(':')) {
+            return if (isValidIpv6Literal(host)) host else null
+        }
+        return if (isValidIpv4Literal(host)) host else null
+    }
+
+    private fun isValidIpv4Literal(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        return parts.all { part ->
+            part.length in 1..3 &&
+                part.all { it in '0'..'9' } &&
+                (part.toIntOrNull() ?: -1) in 0..255
+        }
+    }
+
+    private fun isValidIpv6Literal(host: String): Boolean {
+        if (host.isEmpty()) return false
+        val compression = host.indexOf("::")
+        if (compression >= 0 &&
+            host.indexOf("::", compression + 2) >= 0
+        ) {
+            return false
+        }
+        val sides = if (compression >= 0) {
+            listOf(
+                host.substring(0, compression),
+                host.substring(compression + 2),
+            )
+        } else {
+            listOf(host)
+        }
+        var groupCount = 0
+        for ((sideIndex, side) in sides.withIndex()) {
+            if (side.isEmpty()) continue
+            if (side.startsWith(':') || side.endsWith(':')) {
+                return false
+            }
+            val parts = side.split(':')
+            for ((partIndex, part) in parts.withIndex()) {
+                val isLast = sideIndex == sides.lastIndex &&
+                    partIndex == parts.lastIndex
+                if (part.contains('.')) {
+                    if (!isLast || !isValidIpv4Literal(part)) {
+                        return false
+                    }
+                    groupCount += 2
+                } else {
+                    val validGroup = part.length in 1..4 &&
+                        part.all {
+                            it in '0'..'9' || it in 'a'..'f' ||
+                                it in 'A'..'F'
+                        }
+                    if (!validGroup) return false
+                    groupCount += 1
+                }
+            }
+        }
+        return if (compression >= 0) {
+            groupCount < 8
+        } else {
+            groupCount == 8
+        }
+    }
 }
 
 // ---- 测速 ----

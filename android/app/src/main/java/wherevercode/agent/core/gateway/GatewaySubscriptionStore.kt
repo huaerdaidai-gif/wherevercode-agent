@@ -27,6 +27,7 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.TrustManager
@@ -172,25 +173,14 @@ class GatewayTcpTlsLatencyProber(
                 // TCP 连 node.server；TLS peerHost 用计划值
                 // （有效 DNS SNI 优先，IP/空回退 server），JSSE
                 // HTTPS 身份校验按 peerHost 而非 serverNames。
-                val plan = GatewayTlsProbeParameters.plan(
-                    node.server, node.sni, node.tlsVerify,
-                )
                 val factory = socketFactory(node)
                 val tls = factory.createSocket(
-                    socket, plan.peerHost, node.port, true,
+                    socket, peerHostFor(node), node.port, true,
                 ) as SSLSocket
                 tls.use { ssl ->
                     ssl.soTimeout = timeoutMs
-                    // SNI + 主机名验证：tlsVerify=true 时设 HTTPS
-                    // endpointIdentificationAlgorithm，证书主机名
-                    // 不匹配判不可达；skip-cert-verify 明确例外。
-                    ssl.sslParameters = ssl.sslParameters.apply {
-                        serverNames = plan.sniHostName?.let { host ->
-                            listOf<SNIServerName>(SNIHostName(host))
-                        }
-                        endpointIdentificationAlgorithm =
-                            plan.endpointIdentificationAlgorithm
-                    }
+                    ssl.sslParameters =
+                        sslParametersFor(node, ssl.sslParameters)
                     ssl.startHandshake()
                 }
             }
@@ -202,6 +192,41 @@ class GatewayTcpTlsLatencyProber(
             )
         }
     }
+
+    /**
+     * 分层 SSLSocket 的 peerHost = 证书验证主机，与底层 TCP
+     * 连接目标 node.server 分离（见 GatewayTlsProbeParameters
+     * .plan 的选择口径）。
+     */
+    internal fun peerHostFor(node: GatewayNodeConfig): String =
+        GatewayTlsProbeParameters.plan(
+            node.server, node.sni, effectiveTlsVerify(node),
+        ).peerHost
+
+    /**
+     * 测速握手 TLS 参数：验证主机为有效域名时以 SNIHostName
+     * 写入 serverNames，为 IP/非法时显式清空不发送 SNI；
+     * 证书校验开启时（与 sslFactory 口径一致：仅 AnyTLS
+     * 显式关校验除外）设 HTTPS endpoint identification，
+     * 关校验时不设，但 peerHost/SNI 选择不变。
+     */
+    internal fun sslParametersFor(
+        node: GatewayNodeConfig,
+        base: SSLParameters,
+    ): SSLParameters = base.apply {
+        val plan = GatewayTlsProbeParameters.plan(
+            node.server, node.sni, effectiveTlsVerify(node),
+        )
+        serverNames = plan.sniHostName?.let { host ->
+            listOf<SNIServerName>(SNIHostName(host))
+        } ?: emptyList<SNIServerName>()
+        endpointIdentificationAlgorithm =
+            plan.endpointIdentificationAlgorithm
+    }
+
+    /** 与 sslFactory 一致：仅 AnyTLS 显式关校验才不校验。 */
+    private fun effectiveTlsVerify(node: GatewayNodeConfig): Boolean =
+        node.type != GatewayNodeType.ANYTLS || node.tlsVerify
 
     companion object {
     private fun sslFactory(node: GatewayNodeConfig): SSLSocketFactory {

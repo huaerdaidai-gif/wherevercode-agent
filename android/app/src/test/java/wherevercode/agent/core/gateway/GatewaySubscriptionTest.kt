@@ -513,12 +513,21 @@ class GatewaySubscriptionTest {
         assertEquals("jp.example.com", skip.sniHostName)
         assertEquals("jp.example.com", skip.peerHost)
         assertNull(skip.endpointIdentificationAlgorithm)
-        // SNI 为 IP/空/非法：不写 SNI，peerHost 回退 server。
-        for (badSni in listOf("203.0.113.7", "", "bad host!")) {
+        // SNI 为 IP 字面量：peerHost 为该 IP 按 IP SAN 校验，
+        // 不发送 SNI（peerhost 严格口径）。
+        val ipSni = GatewayTlsProbeParameters.plan(
+            "jp.example.com", "203.0.113.7", tlsVerify = true,
+        )
+        assertNull(ipSni.sniHostName)
+        assertEquals("203.0.113.7", ipSni.peerHost)
+        assertEquals("HTTPS", ipSni.endpointIdentificationAlgorithm)
+        // SNI 为空/非法：回退 server 为验证主机，域名 server
+        // 发送其 SNI。
+        for (badSni in listOf("", "bad host!")) {
             val ip = GatewayTlsProbeParameters.plan(
                 "jp.example.com", badSni, tlsVerify = true,
             )
-            assertNull(ip.sniHostName)
+            assertEquals("jp.example.com", ip.sniHostName)
             assertEquals("jp.example.com", ip.peerHost)
             assertEquals("HTTPS", ip.endpointIdentificationAlgorithm)
         }
