@@ -146,7 +146,7 @@ data class GatewayNodeConfig(
     }
 }
 
-enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, NODE }
+enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, DIRECT, NODE, REJECT }
 
 /** B2 路由（与 B1 RoutePolicy 同口径，纯逻辑可单测）。 */
 object GatewayB2RoutePolicy {
