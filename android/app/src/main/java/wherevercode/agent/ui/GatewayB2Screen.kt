@@ -35,6 +35,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import wherevercode.agent.core.gateway.GatewayB2Runtime
+import wherevercode.agent.core.gateway.GatewayLocalProxy
 import wherevercode.agent.core.gateway.GatewayB2Store
 import wherevercode.agent.core.gateway.GatewayNodeConfig
 import wherevercode.agent.core.gateway.GatewayNodeType
@@ -114,6 +115,15 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
     ) {
         Text("网关阶段 B2（安卓最小交付）")
         Text("开关默认关。豆包/字节系直连，规则集与自定义规则见下，未知域名走节点；节点/内核不可用时 fail-closed，绝不直连兜底。真实节点/出口/真机未验（NOT_RUN）。")
+        Text(
+            "Termux/沙箱：网关开时本机固定端口 HTTP " +
+                "127.0.0.1:${GatewayLocalProxy.HTTP_PORT} / SOCKS5 " +
+                "127.0.0.1:${GatewayLocalProxy.SOCKS_PORT}（仅回环、无凭证）。" +
+                "Termux 里 export https_proxy=http://127.0.0.1:" +
+                "${GatewayLocalProxy.HTTP_PORT} http_proxy 同值，或 " +
+                "ALL_PROXY=socks5://127.0.0.1:${GatewayLocalProxy.SOCKS_PORT}；" +
+                "沙箱经 p3/proxy-probe.json 自动注入。关网关即关闭端口。",
+        )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("网关开关", modifier = Modifier.weight(1f))
             Switch(

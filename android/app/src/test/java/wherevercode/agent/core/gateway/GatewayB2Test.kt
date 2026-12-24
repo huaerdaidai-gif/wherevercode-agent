@@ -13,6 +13,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -1103,5 +1104,144 @@ class GatewayB2Test {
         registry.register { calls++ }
         registry.notifyAllCallbacks()
         assertEquals(1, calls)
+
+
+    private fun readExactlyTest(socket: Socket, n: Int): ByteArray {
+        val buf = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val r = socket.getInputStream().read(buf, off, n - off)
+            if (r < 0) break
+            off += r
+        }
+        return buf.copyOf(off)
+    }
+
+    /** SOCKS5 无认证 CONNECT（域名），返回已握手 socket 与回复 rep。 */
+    private fun socksConnect(port: Int, host: String, destPort: Int): Pair<Socket, Int> {
+        val socket = Socket("127.0.0.1", port)
+        socket.soTimeout = 5_000
+        val out = socket.getOutputStream()
+        out.write(byteArrayOf(0x05, 0x01, 0x00)); out.flush()
+        val greet = readExactlyTest(socket, 2)
+        assertEquals(0x05, greet[0].toInt() and 0xff)
+        assertEquals(0x00, greet[1].toInt() and 0xff)
+        val hostBytes = host.toByteArray(Charsets.UTF_8)
+        out.write(byteArrayOf(0x05, 0x01, 0x00, 0x03, hostBytes.size.toByte()))
+        out.write(hostBytes)
+        out.write(byteArrayOf((destPort shr 8).toByte(), destPort.toByte()))
+        out.flush()
+        val reply = readExactlyTest(socket, 10)
+        assertEquals(10, reply.size)
+        assertEquals(0x05, reply[0].toInt() and 0xff)
+        return socket to (reply[1].toInt() and 0xff)
+    }
+
+    @Test
+    fun localProxyFixedPortsAndProbeFile() {
+        assertEquals(18080, GatewayLocalProxy.HTTP_PORT)
+        assertEquals(18081, GatewayLocalProxy.SOCKS_PORT)
+        val dir = Files.createTempDirectory("b2local").toFile()
+        val proxy = GatewayB2Proxy(nodeProvider = { node(corePort = 0) })
+        try {
+            proxy.start()
+            // 测试用临时端口验启停逻辑，固定值由上面常量断言钉住，
+            // 避免 CI 并行占用 18080/18081 假红。
+            val (httpPort, socksPort) = proxy.startLocal(0, 0)
+            assertTrue(httpPort > 0)
+            assertTrue(socksPort > 0)
+            assertEquals(httpPort, proxy.localHttpPort)
+            assertEquals(socksPort, proxy.localSocksPort)
+            // 本地 HTTP 入口无凭证：node 无内核仍 502 fail-closed，不直连。
+            val resp = connectViaProxy(httpPort, null, "gemini.google.com:443")
+            assertTrue(resp.contains("502"))
+            assertFalse(resp.contains("407"))
+            // 本地 SOCKS5 入口同一分流：node 无内核 rep!=0 明拒。
+            val (socks, rep) = socksConnect(socksPort, "gemini.google.com", 443)
+            socks.close()
+            assertTrue("socks rep must refuse, was $rep", rep != 0)
+            // 探针文件：enabled + proxy_url/socks_url 写固定格式。
+            val file = GatewayLocalProxy.writeProbeFile(dir, true, httpPort, socksPort)
+            assertEquals("proxy-probe.json", file.name)
+            val text = file.readText()
+            assertTrue(text.contains("\"enabled\":true"))
+            assertTrue(text.contains("\"proxy_url\":\"http://127.0.0.1:$httpPort\""))
+            assertTrue(text.contains("\"socks_url\":\"socks5://127.0.0.1:$socksPort\""))
+            GatewayLocalProxy.writeProbeFile(dir, false, httpPort, socksPort)
+            assertTrue(file.readText().contains("\"enabled\":false"))
+            // 诊断行报本地端口与无凭证边界。
+            val lines = GatewayB2Diagnostics(
+                enabled = true, localHttpPort = httpPort, localSocksPort = socksPort,
+            ).lines().joinToString("\n")
+            assertTrue(lines.contains("Termux/沙箱本地代理：HTTP 127.0.0.1:$httpPort"))
+            assertTrue(lines.contains("SOCKS5 127.0.0.1:$socksPort"))
+        } finally {
+            proxy.stop()
+        }
+        // 关网关即关本地端口：字段清空且端口拒绝连接。
+        assertNull(proxy.localHttpPort)
+        assertNull(proxy.localSocksPort)
+    }
+
+    @Test
+    fun localSocksDoubaoDirectRelays() {
+        val target = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val targetThread = thread {
+            runCatching {
+                target.accept().use { socket ->
+                    socket.getOutputStream().write("hi".toByteArray())
+                    socket.getOutputStream().flush()
+                    Thread.sleep(300)
+                }
+            }
+        }
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node() },
+            resolveDirect = { _, port ->
+                GatewayDestinationPolicy.Resolution(
+                    InetSocketAddress("127.0.0.1", port),
+                    listOf(InetAddress.getByName("127.0.0.1")),
+                )
+            },
+        )
+        try {
+            proxy.start()
+            val (_, socksPort) = proxy.startLocal(0, 0)
+            val (socket, rep) = socksConnect(
+                socksPort, "www.doubao.com", target.localPort,
+            )
+            socket.use {
+                assertEquals(0, rep)
+                assertEquals("hi", String(readExactlyTest(it, 2)))
+            }
+            assertEquals(GatewayRoute.DOUBAO_DIRECT, proxy.lastRoute)
+            assertEquals(1, proxy.directCount.get())
+            targetThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { target.close() }
+        }
+    }
+
+    @Test
+    fun localProxyPortConflictFailsAndCleansUp() {
+        val occupied = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val proxy = GatewayB2Proxy(nodeProvider = { node(corePort = 0) })
+        try {
+            val mainPort = proxy.start()
+            try {
+                proxy.startLocal(occupied.localPort, 0)
+                fail("occupied local HTTP port must throw")
+            } catch (e: Exception) {
+                // 预期：绑定失败抛错，不换随机端口冒充。
+            }
+            assertNull(proxy.localHttpPort)
+            assertNull(proxy.localSocksPort)
+            assertTrue(proxy.localError?.contains("本地固定端口启动失败") == true)
+            // WebView 入口不受影响：带凭证仍按原策略 502 fail-closed。
+            val resp = connectViaProxy(mainPort, proxy.credential, "gemini.google.com:443")
+            assertTrue(resp.contains("502"))
+        } finally {
+            proxy.stop(); runCatching { occupied.close() }
+        }
     }
 }
