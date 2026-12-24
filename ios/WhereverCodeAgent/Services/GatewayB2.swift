@@ -2107,8 +2107,10 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 数据仓应用回调：port/credential 非 nil = 设置
     /// proxyConfigurations，nil = 清除并重建 WebView。
     /// 返回是否应用成功（旧系统不支持返回 false）。
+    /// generation 与 port 一起标识当次代理配置：stop/re-enable
+    /// 后旧回调的迟到确认不得按新配置放行（GPT 打回）。
     public typealias StoreApplier =
-        @Sendable (UInt16?, GatewayCallerCredential?) -> Bool
+        @Sendable (UInt16?, GatewayCallerCredential?, Int) -> Bool
 
     private let lock = NSLock()
     private var config = GatewayB2State()
@@ -2121,8 +2123,14 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         let applier: StoreApplier
     }
     private var appliers: [String: Registration] = [:]
-    /// 已确认应用的数据仓 id -> 当次注册 token。
-    private var appliedStores: [String: UUID] = [:]
+    /// 已确认应用：注册 token + 当次代理端口/generation，
+    /// 三者与当前运行时一致才算已应用。
+    private struct AppliedStore {
+        let token: UUID
+        let port: UInt16
+        let generation: Int
+    }
+    private var appliedStores: [String: AppliedStore] = [:]
     private var current = Snapshot()
     private let starter:
         @Sendable (@escaping @Sendable (String, UInt16, Bool)
@@ -2168,11 +2176,20 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     }
 
     /// 调用方须持 lock。全局 proxyApplied = 有注册且全部应用成功。
+    private func isAppliedLocked(id: String, token: UUID) -> Bool {
+        guard current.enabled, let port = handle?.port,
+              let applied = appliedStores[id] else { return false }
+        return applied.token == token && applied.port == port
+            && applied.generation == current.generation
+    }
+
     private func refreshProxyAppliedLocked() {
-        current.appliedStoreIds = Set(appliedStores.keys)
+        current.appliedStoreIds = Set(appliers.keys.filter {
+            isAppliedLocked(id: $0, token: appliers[$0]!.token)
+        })
         current.proxyApplied = !appliers.isEmpty
             && appliers.allSatisfy {
-                appliedStores[$0.key] == $0.value.token
+                isAppliedLocked(id: $0.key, token: $0.value.token)
             }
     }
 
@@ -2191,14 +2208,18 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         refreshProxyAppliedLocked()
         let port = current.enabled ? handle?.port : nil
         let credential = current.enabled ? handle?.credential : nil
+        let generation = current.generation
         lock.unlock()
-        let applied = applier(port, credential)
+        let applied = applier(port, credential, generation)
         lock.lock()
-        // 迟到回调：注册已被新 Session 替换时不得污染新状态。
-        if appliers[id]?.token == token {
-            if port != nil, applied {
-                appliedStores[id] = token
-            } else {
+        // 迟到回调：注册被替换、或 stop/re-enable 已换代时，
+        // 不得污染新状态。
+        if appliers[id]?.token == token,
+           generation == current.generation {
+            if let port, applied, handle?.port == port {
+                appliedStores[id] = AppliedStore(
+                    token: token, port: port, generation: generation)
+            } else if port == nil || handle?.port == port {
                 appliedStores.removeValue(forKey: id)
             }
             refreshProxyAppliedLocked()
@@ -2211,11 +2232,17 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 时序）：确认落账后加载门才放行，不再先 load 后登记。
     /// token 与当前注册不一致（旧 Session 迟到回调）拒绝确认。
     @discardableResult
-    public func confirmStoreApplied(id: String, token: UUID) -> Bool {
+    public func confirmStoreApplied(
+        id: String, token: UUID, port: UInt16, generation: Int
+    ) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard current.enabled, handle?.port != nil,
+        // 校验预期代理配置：旧代理 A 的迟到回调在运行时已
+        // 切到 B（端口/generation 变了）时拒绝确认。
+        guard current.enabled, handle?.port == port,
+              current.generation == generation,
               appliers[id]?.token == token else { return false }
-        appliedStores[id] = token
+        appliedStores[id] = AppliedStore(
+            token: token, port: port, generation: generation)
         refreshProxyAppliedLocked()
         return true
     }
@@ -2266,8 +2293,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         lock.lock()
         var snap = current
         if let storeId {
-            snap.proxyApplied = appliedStores[storeId] != nil
-                && appliedStores[storeId] == appliers[storeId]?.token
+            snap.proxyApplied = appliers[storeId].map {
+                isAppliedLocked(id: storeId, token: $0.token)
+            } ?? false
         }
         let state = config
         let kernelAvailable = kernel.isAvailable
@@ -2329,19 +2357,28 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             handle = started
             current.proxyPort = started.port
             current.generation += 1
+            let generation = current.generation
             let registered = appliers
             lock.unlock()
             var appliedIds: [String: UUID] = [:]
             for (id, registration) in registered {
-                if registration.applier(started.port, started.credential) {
+                if registration.applier(
+                    started.port, started.credential, generation) {
                     appliedIds[id] = registration.token
                 }
             }
             lock.lock()
-            // 只记 token 仍是当前注册的数据仓，旧 Session 的
-            // 迟到成功不复活、不污染新注册。
-            appliedStores = appliedIds.filter {
-                appliers[$0.key]?.token == $0.value
+            // 逐项合并、不整体覆盖：应用期间并发新 Session 已
+            // 确认的状态不得被清掉（GPT P2）；只记 token 仍是
+            // 当前注册且未换代的数据仓。
+            if current.enabled, handle?.port == started.port,
+               current.generation == generation {
+                for (id, token) in appliedIds
+                where appliers[id]?.token == token {
+                    appliedStores[id] = AppliedStore(
+                        token: token, port: started.port,
+                        generation: generation)
+                }
             }
             refreshProxyAppliedLocked()
             lock.unlock()
@@ -2375,10 +2412,11 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         current.lastError = reason
         current.generation += 1
         let registered = appliers.values.map(\.applier)
+        let generation = current.generation
         lock.unlock()
         old?.stop()
         for applier in registered {
-            _ = applier(nil, nil)
+            _ = applier(nil, nil, generation)
         }
     }
 }

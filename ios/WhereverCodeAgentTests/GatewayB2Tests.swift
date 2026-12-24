@@ -660,7 +660,7 @@ final class GatewayB2Tests: XCTestCase {
         }
 
         // 注册数据仓 applier：立刻应用当前代理，之后经代理 load。
-        runtime.registerStoreApplier(id: "seat-a") { port, credential in
+        runtime.registerStoreApplier(id: "seat-a") { port, credential, _ in
             box.record(port)
             return port != nil && credential != nil
         }
@@ -714,10 +714,10 @@ final class GatewayB2Tests: XCTestCase {
         _ = await runtime.setEnabled(true, state: state)
         // seat-a 应用成功，seat-b 应用失败：b 不得被 a 放行。
         let tokenA = runtime.registerStoreApplier(id: "seat-a") {
-            port, _ in port != nil
+            port, _, _ in port != nil
         }
         let tokenB = runtime.registerStoreApplier(id: "seat-b") {
-            _, _ in false
+            _, _, _ in false
         }
         XCTAssertFalse(runtime.snapshot.proxyApplied)
         XCTAssertEqual(runtime.snapshot.appliedStoreIds, ["seat-a"])
@@ -758,10 +758,11 @@ final class GatewayB2Tests: XCTestCase {
         let token = UUID()
         var decisionInApplier: GatewayB2LoadGate.Decision?
         runtime.registerStoreApplier(id: "seat-a", token: token) {
-            port, _ in
-            guard port != nil else { return false }
+            port, _, generation in
+            guard let port else { return false }
             XCTAssertTrue(runtime.confirmStoreApplied(
-                id: "seat-a", token: token))
+                id: "seat-a", token: token, port: port,
+                generation: generation))
             decisionInApplier = runtime.loadDecision(
                 host: "www.doubao.com", storeId: "seat-a")
             return true
@@ -771,12 +772,13 @@ final class GatewayB2Tests: XCTestCase {
         // 注销与迟到确认都不得动新注册。
         let newToken = UUID()
         runtime.registerStoreApplier(id: "seat-a", token: newToken) {
-            _, _ in false
+            _, _, _ in false
         }
         XCTAssertTrue(runtime.snapshot.appliedStoreIds.isEmpty)
         runtime.unregisterStoreApplier(id: "seat-a", token: token)
         XCTAssertFalse(runtime.confirmStoreApplied(
-            id: "seat-a", token: token))
+            id: "seat-a", token: token, port: 18083,
+            generation: runtime.snapshot.generation))
         if case .failClosed = runtime.loadDecision(
             host: "www.doubao.com", storeId: "seat-a") {
         } else {
@@ -784,7 +786,8 @@ final class GatewayB2Tests: XCTestCase {
         }
         // 新 token 确认后放行；注销新 token 后 fail-closed。
         XCTAssertTrue(runtime.confirmStoreApplied(
-            id: "seat-a", token: newToken))
+            id: "seat-a", token: newToken, port: 18083,
+            generation: runtime.snapshot.generation))
         XCTAssertEqual(
             runtime.loadDecision(host: "www.doubao.com", storeId: "seat-a"),
             .viaProxy(port: 18083))
@@ -795,4 +798,91 @@ final class GatewayB2Tests: XCTestCase {
             XCTFail("unregistered store must fail closed")
         }
     }
+    /// GPT 打回：stop/re-enable 后旧代理迟到确认拒绝；
+    /// setEnabled 合并不得清掉并发新 Session 的确认。
+    func testRuntimeStaleGenerationConfirmAndMergeRace() async throws {
+        final class Box: @unchecked Sendable {
+            var nextPort: UInt16 = 18084
+            var applySucceeds = true
+            let lock = NSLock()
+            func port() -> UInt16 {
+                lock.lock(); defer { lock.unlock() }
+                defer { nextPort += 1 }
+                return nextPort
+            }
+        }
+        let box = Box()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: box.port(),
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        let state = GatewayB2State(enabled: true)
+        let token = UUID()
+        var firstContext: (port: UInt16, generation: Int)?
+        runtime.registerStoreApplier(id: "seat-a", token: token) {
+            port, _, generation in
+            guard let port else { return true }
+            if firstContext == nil {
+                firstContext = (port, generation)
+            }
+            return box.applySucceeds
+        }
+        _ = await runtime.setEnabled(true, state: state)
+        let stale = try XCTUnwrap(firstContext)
+        XCTAssertEqual(
+            runtime.loadDecision(host: "www.doubao.com", storeId: "seat-a"),
+            .viaProxy(port: stale.port))
+        // stop 后 re-enable 换新端口/generation，且本次应用失败：
+        // 旧回调迟到确认不得按新配置放行。
+        _ = await runtime.setEnabled(false, state: state)
+        box.applySucceeds = false
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertNotEqual(runtime.snapshot.proxyPort, stale.port)
+        XCTAssertFalse(runtime.confirmStoreApplied(
+            id: "seat-a", token: token, port: stale.port,
+            generation: stale.generation))
+        // 端口对但 generation 旧、generation 对但端口旧，同样拒绝。
+        XCTAssertFalse(runtime.confirmStoreApplied(
+            id: "seat-a", token: token,
+            port: runtime.snapshot.proxyPort!,
+            generation: stale.generation))
+        XCTAssertFalse(runtime.confirmStoreApplied(
+            id: "seat-a", token: token, port: stale.port,
+            generation: runtime.snapshot.generation))
+        if case .failClosed = runtime.loadDecision(
+            host: "www.doubao.com", storeId: "seat-a") {
+        } else {
+            XCTFail("stale confirm must not release the load gate")
+        }
+        // 并发合并：setEnabled 应用 seat-a 期间注册 seat-b 并
+        // 确认，合并后 seat-b 确认不得被整体覆盖清掉。
+        _ = await runtime.setEnabled(false, state: state)
+        box.applySucceeds = true
+        var registeredB = false
+        let runtimeSeatBToken = UUID()
+        runtime.registerStoreApplier(id: "seat-c") { port, _, _ in
+            guard port != nil else { return true }
+            if !registeredB {
+                registeredB = true
+                runtime.registerStoreApplier(
+                    id: "seat-b", token: runtimeSeatBToken) {
+                    innerPort, _, innerGeneration in
+                    guard let innerPort else { return true }
+                    return runtime.confirmStoreApplied(
+                        id: "seat-b",
+                        token: runtimeSeatBToken,
+                        port: innerPort, generation: innerGeneration)
+                }
+            }
+            return true
+        }
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertTrue(
+            runtime.snapshot.appliedStoreIds.contains("seat-b"),
+            "concurrent confirm must survive setEnabled merge")
+    }
+
 }

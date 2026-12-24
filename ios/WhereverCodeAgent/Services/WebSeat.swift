@@ -3476,9 +3476,11 @@ public final class WebSeatSession {
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         GatewayB2Runtime.shared.registerStoreApplier(
             id: seat.seatId, token: gatewayRegistrationToken) {
-            [weak self] port, credential in
+            [weak self] port, credential, generation in
             guard let self else { return false }
-            return self.applyGatewayProxy(port: port, credential: credential)
+            return self.applyGatewayProxy(
+                port: port, credential: credential,
+                generation: generation)
         }
         // First-load lifecycle entry (GPT round-3 P1): load home
         // once at seat creation, separate from login probing;
@@ -3501,26 +3503,32 @@ public final class WebSeatSession {
     /// 数据仓 proxyConfigurations 并重建 WebView 后按加载门
     /// 重新 load home。返回是否应用成功。
     private nonisolated func applyGatewayProxy(
-        port: UInt16?, credential: GatewayCallerCredential?
+        port: UInt16?, credential: GatewayCallerCredential?,
+        generation: Int
     ) -> Bool {
         // WKWebsiteDataStore/WKWebView 须主线程操作；运行时
         // applier 在启停线程调用，这里同步切主线程确认结果。
         if Thread.isMainThread {
             return MainActor.assumeIsolated {
-                applyGatewayProxyOnMain(port: port, credential: credential)
+                applyGatewayProxyOnMain(
+                    port: port, credential: credential,
+                    generation: generation)
             }
         }
         var result = false
         DispatchQueue.main.sync {
             result = MainActor.assumeIsolated {
-                applyGatewayProxyOnMain(port: port, credential: credential)
+                applyGatewayProxyOnMain(
+                    port: port, credential: credential,
+                    generation: generation)
             }
         }
         return result
     }
 
     private func applyGatewayProxyOnMain(
-        port: UInt16?, credential: GatewayCallerCredential?
+        port: UInt16?, credential: GatewayCallerCredential?,
+        generation: Int
     ) -> Bool {
         guard let store = gatewayDataStore else { return false }
         let applied = GatewayB2WebViewWiring.apply(
@@ -3528,9 +3536,10 @@ public final class WebSeatSession {
         // GPT P1 时序：先确认数据仓代理应用成功并落账，
         // 再重建/loadHome；应用失败或注册已过期（旧 Session
         // 迟到回调）一律不 load，fail-closed 不留空白页重试。
-        if port != nil {
+        if let port {
             guard applied, GatewayB2Runtime.shared.confirmStoreApplied(
-                id: seat.seatId, token: gatewayRegistrationToken)
+                id: seat.seatId, token: gatewayRegistrationToken,
+                port: port, generation: generation)
             else { return applied }
         } else if !applied {
             return applied
