@@ -540,6 +540,7 @@ private fun SupervisorSummaryView(
                 summary.reviewingTasks to SupervisorSeatState.REVIEWING.color(),
                 summary.needsDecisionTasks to SupervisorSeatState.NEEDS_DECISION.color(),
                 summary.queuedTasks to SupervisorSeatState.QUEUED.color(),
+                summary.zombieTasks to Color(0xFF7A4A21),
             )
             val total = parts.sumOf { it.first }
             Row(
