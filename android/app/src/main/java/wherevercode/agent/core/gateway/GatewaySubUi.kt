@@ -100,12 +100,16 @@ data class GatewaySubscriptionSettings(
     fun validate(): String? {
         if (url.isBlank()) return "订阅链接为空"
         if (url.any { it.isWhitespace() || it.isISOControl() }) return "订阅链接含空白/控制字符"
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            return "订阅链接须以 https:// 或 http:// 开头"
+        // 订阅链接常带令牌：https-only，明文 http 会让加密落盘失效。
+        if (!url.startsWith("https://")) {
+            return "订阅链接须以 https:// 开头（明文 http 会泄露链接中的令牌）"
         }
         val host = url.substringAfter("://").substringBefore('/').substringBefore('?')
         if (host.isBlank() || !host.contains('.')) return "订阅链接主机无效"
-        if (intervalHours !in 1..24 * 30) return "自动更新间隔须在 1 小时到 30 天之间"
+        // 间隔只在自动更新开启时校验：关着时留空/旧值不挡 URL 保存。
+        if (autoUpdate && intervalHours !in 1..24 * 30) {
+            return "自动更新间隔须在 1 小时到 30 天之间"
+        }
         return null
     }
 
@@ -145,7 +149,14 @@ data class GatewayCustomRule(
             GatewayRuleAction.NODE -> "PROXY"
             GatewayRuleAction.REJECT -> "REJECT"
         }
-        return "$kindText,$value,$actionText"
+        // 导出规范化：DOMAIN-SUFFIX 不带前导点（Clash 标准口径），
+        // 已落盘的带点旧规则导出时同样去掉。
+        val exportValue = if (kind == GatewayCustomRuleKind.DOMAIN_SUFFIX) {
+            value.removePrefix(".")
+        } else {
+            value
+        }
+        return "$kindText,$exportValue,$actionText"
     }
 }
 
@@ -175,17 +186,28 @@ object GatewayCustomRules {
                 errors += "第${lineNo}行：须为 类型,值,动作 三段"
                 return@forEachIndexed
             }
+            if (parts[0].uppercase() == "IP-CIDR6") {
+                errors += "第${lineNo}行：IP-CIDR6 暂不支持（只支持 IPv4 的 IP-CIDR）"
+                return@forEachIndexed
+            }
             val kind = when (parts[0].uppercase()) {
                 "DOMAIN" -> GatewayCustomRuleKind.DOMAIN
                 "DOMAIN-SUFFIX", "SUFFIX" -> GatewayCustomRuleKind.DOMAIN_SUFFIX
                 "DOMAIN-KEYWORD", "KEYWORD" -> GatewayCustomRuleKind.DOMAIN_KEYWORD
-                "IP-CIDR", "IP-CIDR6" -> GatewayCustomRuleKind.IP_CIDR
+                "IP-CIDR" -> GatewayCustomRuleKind.IP_CIDR
                 else -> {
                     errors += "第${lineNo}行：未知规则类型 ${parts[0]}"
                     return@forEachIndexed
                 }
             }
-            val value = parts[1].lowercase()
+            // DOMAIN-SUFFIX 前导点规范化去掉，存储/导出均为标准口径。
+            val value = parts[1].lowercase().let {
+                if (kind == GatewayCustomRuleKind.DOMAIN_SUFFIX) {
+                    it.removePrefix(".")
+                } else {
+                    it
+                }
+            }
             val valueError = validateValue(kind, value)
             if (valueError != null) {
                 errors += "第${lineNo}行：$valueError"
@@ -421,10 +443,21 @@ object GatewayCoreError {
         var text = (raw ?: "").trim()
         if (text.isEmpty()) return "-"
         for (secret in secrets) {
-            if (secret.length >= 4) text = text.replace(secret, "<redacted>")
+            when {
+                secret.length >= 4 -> text = text.replace(secret, "<redacted>")
+                secret.isNotEmpty() -> {
+                    // 短密钥（短 short id/短密码）按整词打码，避免裸值
+                    // 进诊断；整词边界防止误伤含该子串的普通词。
+                    text = Regex(
+                        "(?<![A-Za-z0-9_-])" + Regex.escape(secret) +
+                            "(?![A-Za-z0-9_-])",
+                    ).replace(text, "<redacted>")
+                }
+            }
         }
-        text = Regex("(?i)(password|token|uuid|public_key|short_id)\\s*[:=]\\s*\\S+")
-            .replace(text) { "${it.groupValues[1]}=<redacted>" }
+        text = Regex(
+            "(?i)(password|token|uuid|public_key|short[-_ ]?id)\\s*[:=]\\s*\\S+",
+        ).replace(text) { "${it.groupValues[1]}=<redacted>" }
         return text.take(500)
     }
 
