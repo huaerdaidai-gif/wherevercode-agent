@@ -19,6 +19,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SNIHostName
+import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -186,18 +187,26 @@ object GatewayNodeSpeedTest {
             socket.connect(InetSocketAddress(config.server, config.port), timeoutMs)
             socket.soTimeout = timeoutMs
             val sni = config.sni.trim().ifBlank { config.server.trim() }
-            socket.sslParameters = SSLParameters().apply {
-                if (sni.isNotBlank()) {
-                    setServerNames(mutableListOf(SNIHostName(sni)))
-                }
-                if (config.tlsVerify) {
-                    setEndpointIdentificationAlgorithm("HTTPS")
-                }
-            }
+            socket.sslParameters = sniParameters(sni, config.tlsVerify)
             socket.startHandshake()
         }
         return elapsedMs(startNs)
     }
+
+    /**
+     * SNI 参数：SSLParameters.setServerNames 收 List<SNIServerName>，
+     * Kotlin MutableList<SNIHostName> 因不变性不兼容，须显式声明
+     * 元素类型为 SNIServerName（SNIHostName 是其子类，运行时无强转）。
+     */
+    internal fun sniParameters(sni: String, tlsVerify: Boolean): SSLParameters =
+        SSLParameters().apply {
+            if (sni.isNotBlank()) {
+                serverNames = listOf<SNIServerName>(SNIHostName(sni))
+            }
+            if (tlsVerify) {
+                endpointIdentificationAlgorithm = "HTTPS"
+            }
+        }
 
     private fun elapsedMs(startNs: Long): Long =
         ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
