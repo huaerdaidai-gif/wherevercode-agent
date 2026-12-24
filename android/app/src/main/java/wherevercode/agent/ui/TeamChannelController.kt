@@ -566,13 +566,29 @@ class TeamChannelController(
                 },
             )
         }
+        // 输入框防抖：正在输入/@候选/话题提示都是易变辅助行，此前
+        // 直接排在输入栏上方，GONE/VISIBLE 一切换就把输入框顶上顶下
+        // （Funk 2026-12-24 真机反馈抖动）。改悬浮叠在消息列表底部，
+        // 显隐只盖住列表尾部，不参与 root 纵向排版，输入框位置恒定。
+        val composerAuxOverlay = UiKit.vertical(context).apply {
+            setBackgroundColor(
+                androidx.core.content.ContextCompat.getColor(context, R.color.surface),
+            )
+            addView(typingBanner)
+            addView(mentionScroller)
+            addView(topicHintLine)
+        }
+        listHost.addView(
+            composerAuxOverlay,
+            android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = android.view.Gravity.BOTTOM },
+        )
         root.addView(listHost)
         messageListView.scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
             updateScrollBottomButton()
         }
-        root.addView(typingBanner)
-        root.addView(mentionScroller)
-        root.addView(topicHintLine)
         // 全量对齐批：回复条移到输入栏正上方（iOS 回复条同位，此前在列表上方）。
         root.addView(replyBanner)
         inputBar = buildInputBar()

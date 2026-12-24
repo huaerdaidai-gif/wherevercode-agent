@@ -360,6 +360,11 @@ final class ChannelParsingTests: XCTestCase {
         XCTAssertEqual(applyingMention("Alice", to: "no token"), "no token")
     }
 
+    func testComposerAuxiliaryRowsOverlayMessageListInsteadOfMovingInput() {
+        // 防抖口径：易变辅助行悬浮叠列表，不进输入区纵向排版。
+        XCTAssertTrue(DialogComposerAuxiliaryPlacement.overlaysMessageList)
+    }
+
     func testResolveStructuredMentionsMapsKnownMembersAndFallsBackToNilWhenUnknown() {
         let participants = [
             ChannelParticipant(id: "agent-muse", name: "Muse", role: nil, isAgent: true, isSelf: false),

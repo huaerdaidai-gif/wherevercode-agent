@@ -5394,6 +5394,7 @@ public struct ChannelDetailWorkspaceView: View {
             if !scheduledForChannel.isEmpty {
                 scheduledStrip
             }
+            Group {
             if messages.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "bubble.left.and.bubble.right")
@@ -5458,6 +5459,13 @@ public struct ChannelDetailWorkspaceView: View {
                 // 切换频道/私聊即重建列表：首次落底状态复位，
                 // 每个会话进入都落到最新（DialogMessageListView 口径）。
                 .id(currentChannelId)
+            }
+            }
+            // 输入框防抖：易变辅助行悬浮叠消息区底部，不进输入区排版。
+            .overlay(alignment: .bottom) {
+                if DialogComposerAuxiliaryPlacement.overlaysMessageList {
+                    composerAuxiliaryOverlay
+                }
             }
 
             composerSection
@@ -6054,6 +6062,27 @@ public struct ChannelDetailWorkspaceView: View {
         }
     }
 
+    /// 易变辅助行悬浮层：@候选/话题提示/正在输入叠在消息列表底部，
+    /// 显隐只盖列表尾部，不顶动下方输入框（与安卓同口径防抖）。
+    @ViewBuilder private var composerAuxiliaryOverlay: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            mentionBar
+            topicContextHint
+            if let typing = typingSenderName {
+                HStack(spacing: 6) {
+                    Text("\(typing) 正在输入…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(red: 0.95, green: 0.94, blue: 0.92))
+    }
+
     // MARK: - 输入框区域（对话组件收敛：与单聊共用 DialogComposerView，
     // inline 排布；发送方式/回复横幅/附件条走 above 插槽，「＋」菜单走
     // leading 插槽，超限提示/边界文案走 below 插槽，内容逐字不变）
@@ -6070,8 +6099,6 @@ public struct ChannelDetailWorkspaceView: View {
             inputAccessibilityID: "channel.composer.input",
             sendAccessibilityID: "channel.composer.send"
         ) {
-            mentionBar
-            topicContextHint
             // 发送方式（批D，与安卓频道发送区同构）：仅讨论 / 作为任务发送。
             Picker("发送方式", selection: $sendAsTask) {
                 Text("仅讨论").tag(false)
@@ -6098,17 +6125,6 @@ public struct ChannelDetailWorkspaceView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
-            }
-
-            if let typing = typingSenderName {
-                HStack(spacing: 6) {
-                    Text("\(typing) 正在输入…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 2)
             }
 
             if let att = selectedAttachment {

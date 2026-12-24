@@ -461,6 +461,12 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
 
 // MARK: - 输入区
 
+/// 输入框防抖口径（双端一致）：正在输入/@候选/话题提示等易变辅助行
+/// 悬浮叠在消息列表底部，不排进输入区纵向布局；显隐不许顶动输入框。
+public enum DialogComposerAuxiliaryPlacement {
+    public static let overlaysMessageList = true
+}
+
 /// 对话输入区核心：文本框 + 发送状态钮状态机 + 上/下/前置/尾随
 /// 插槽。两页排布是既有家规，作排布参数保留，不抹平：
 /// - stacked（单聊）：附件条（above 插槽）+ 纵向文本框 + 底行

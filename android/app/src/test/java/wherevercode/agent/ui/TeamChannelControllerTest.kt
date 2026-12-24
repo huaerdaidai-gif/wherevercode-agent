@@ -547,6 +547,45 @@ class TeamChannelControllerTest {
         )
     }
 
+    // 输入框防抖：正在输入/话题提示显隐是悬浮层，不许顶动输入框。
+    @Test
+    fun `typing and topic hint toggles do not move composer input`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val snapshot = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = (1..5).map { channelMessage("j$it", "抖动消息 $it") },
+        )
+        controller.render(snapshot)
+        layoutRoot(controller.root)
+        fun composerInput(): EditText {
+            val found = mutableListOf<EditText>()
+            fun walk(view: View) {
+                if (view is EditText && view.hint?.contains("给频道发一条消息") == true) {
+                    found += view
+                }
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i))
+                }
+            }
+            walk(controller.root)
+            return found.single()
+        }
+        val before = locationY(composerInput())
+        controller.render(snapshot.copy(typingSenderName = "Funk"))
+        composerInput().setText("@")
+        layoutRoot(controller.root)
+        assertEquals(before, locationY(composerInput()))
+        controller.render(snapshot)
+        composerInput().setText("")
+        layoutRoot(controller.root)
+        assertEquals(before, locationY(composerInput()))
+    }
+
     @Test
     fun `topic drawer id falls back to root message and filters blank ids`() {
         fun msg(id: String) = TeamThreadMessage(messageId = id, senderId = "a", senderName = "A", text = "hi")
