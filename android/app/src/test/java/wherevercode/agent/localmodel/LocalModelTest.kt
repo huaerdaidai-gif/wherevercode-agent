@@ -154,7 +154,7 @@ class ResumableDownloaderTest {
                 val rest = payload.copyOfRange(rangeStart.toInt(), payload.size)
                 DownloadResponse(
                     206, rest.size.toLong(), payload.size.toLong(),
-                    rangeStart, ByteArrayInputStream(rest),
+                    ByteArrayInputStream(rest), rangeStart,
                 )
             }
         }
@@ -187,7 +187,7 @@ class ResumableDownloaderTest {
         val downloader = ResumableDownloader { _, rangeStart ->
             seenRange = rangeStart
             val rest = payload.copyOfRange(200, payload.size)
-            DownloadResponse(206, rest.size.toLong(), 500L, 200L, ByteArrayInputStream(rest))
+            DownloadResponse(206, rest.size.toLong(), 500L, ByteArrayInputStream(rest), 200L)
         }
         val result = downloader.download(
             "https://example.com/m.gguf", part, expectedSizeBytes = 500,
@@ -242,7 +242,7 @@ class ResumableDownloaderTest {
         val part = tempPart()
         part.writeBytes(ByteArray(200) { 7 })
         val downloader = ResumableDownloader { _, _ ->
-            DownloadResponse(206, 300, 500L, 0L, ByteArrayInputStream(ByteArray(300)))
+            DownloadResponse(206, 300, 500L, ByteArrayInputStream(ByteArray(300)), 0L)
         }
         try {
             downloader.download("https://example.com/m.gguf", part, expectedSizeBytes = 500)

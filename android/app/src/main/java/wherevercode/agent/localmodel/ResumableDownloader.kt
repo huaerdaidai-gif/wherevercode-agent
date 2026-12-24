@@ -14,9 +14,9 @@ class DownloadResponse(
     val contentLength: Long,
     /** Content-Range 里的总长度；无则 null。 */
     val contentRangeTotal: Long?,
+    val input: InputStream?,
     /** Content-Range 起始偏移；206 时必须等于已有半成品长度。 */
     val contentRangeStart: Long? = null,
-    val input: InputStream?,
     private val closer: () -> Unit = {},
 ) {
     fun close() {
