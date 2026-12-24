@@ -141,8 +141,9 @@ public struct SupervisorTaskCounts: Equatable, Sendable {
             queuedWork: pick("queued_work", "queued_work_count") {
                 SupervisorJson.int(dict, keys: ["queued_count", "queued"]) },
             pendingReview: pick("pending_review", "pending_review_count") {
-                let d = SupervisorJson.int(dict, keys: ["reviewing_count"])
-                return d > 0 ? d : (SupervisorJson.array(dict, keys: ["reviewing_tasks"])?.count ?? 0) },
+                max(SupervisorJson.int(dict, keys: ["reviewing_count"]),
+                    SupervisorJson.array(dict, keys: ["reviewing_tasks"])?.count ?? 0,
+                    task?.status == "reviewing" ? 1 : 0) },
             zombieSubtask: pick("zombie_subtask", "zombie_subtask_count") { 0 },
             inProgress: pick("in_progress", "in_progress_count") {
                 task?.status == "claimed" ? 1 : 0 },
