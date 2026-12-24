@@ -18280,6 +18280,8 @@ class MainActivity : AppCompatActivity() {
         screenModels.findViewById<View>(R.id.buttonSaveModel).setOnClickListener {
             saveModel()
         }
+        // 本地模型下载区（席位 A）：推荐目录/自定义 GGUF/进度/暂停/删除/启用。
+        wherevercode.agent.localmodel.ui.LocalModelSection.bind(this, screenModels)
     }
 
     /**
