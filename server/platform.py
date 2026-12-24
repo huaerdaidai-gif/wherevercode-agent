@@ -764,6 +764,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   seat_pool_id TEXT, seat_pool_member_id TEXT,
   seat_pool_task_type TEXT,
   seat_pool_quota_charged REAL NOT NULL DEFAULT 0,
+  supersedes_task_id TEXT, superseded_by_task_id TEXT,
   created_at REAL NOT NULL, updated_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS task_events (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1572,6 +1573,18 @@ class Store:
                         + (" REAL NOT NULL DEFAULT 0"
                            if pool_col == "seat_pool_quota_charged"
                            else " TEXT"))
+                    self._conn.commit()
+            # Carrier-task supersession (2026-12-24): a rework carrier
+            # opened for a rounds-exhausted needs_decision task links
+            # both ways and auto-closes the old task in the create
+            # transaction, so the owner's pending-decision list never
+            # keeps a superseded task hanging. Old rows stay NULL.
+            task_cols = [r[1] for r in self._conn.execute(
+                "PRAGMA table_info(tasks)").fetchall()]
+            for sup_col in ("supersedes_task_id", "superseded_by_task_id"):
+                if sup_col not in task_cols:
+                    self._conn.execute(
+                        f"ALTER TABLE tasks ADD COLUMN {sup_col} TEXT")
                     self._conn.commit()
             # Event-level actor/generation binding (release task
             # 02548fcc): who acted, under which execution epoch. Old
@@ -3679,7 +3692,8 @@ class Store:
                     created_by="owner", idempotency_key=None,
                     channel_id=None, source_message_id=None,
                     dispatch_route=None, grant_id=None, depends_on=None,
-                    pool_binding=None, kind="work", parent_id=None):
+                    pool_binding=None, kind="work", parent_id=None,
+                    supersedes_task_id=None):
         goal = _text(goal, "goal", MAX_GOAL_CHARS)
         project_id = _text(project_id, "project_id", 120)
         # Dependency validation runs before any write: a bad
@@ -3747,6 +3761,22 @@ class Store:
         elif parent_id:
             raise PlatformError("只有审查单能带 parent_task_id", 400,
                                 "parent_only_for_review")
+        # Carrier supersession: only a work carrier may supersede, and
+        # only a needs_decision task in the same project. Anything
+        # else fails closed before any write, so a typo can never
+        # cancel live work. The old row is re-checked inside the
+        # create transaction below (state may move between here and
+        # the insert under concurrency).
+        superseded = None
+        if supersedes_task_id is not None:
+            if kind != "work":
+                raise PlatformError("只有开发承接单能带 supersedes_task_id",
+                                    400, "supersedes_only_for_work")
+            if not isinstance(supersedes_task_id, str) \
+                    or not supersedes_task_id.strip():
+                raise PlatformError("supersedes_task_id 无效", 400,
+                                    "invalid_supersedes_task_id")
+            supersedes_task_id = supersedes_task_id.strip()
         # F6: a named source message must exist and belong to the named
         # channel; a cross-channel backlink is rejected, never stored.
         if source_message_id and not channel_id:
@@ -3775,8 +3805,60 @@ class Store:
                  "kind": kind, "parent_id": parent_id,
                  "channel_id": channel_id,
                  "source_message_id": source_message_id,
-                 "created_by": created_by, "pool_binding": pool_binding},
+                 "created_by": created_by, "pool_binding": pool_binding,
+                 "supersedes_task_id": supersedes_task_id},
                 sort_keys=True).encode("utf-8")).hexdigest()
+        # Idempotent replay precedes the supersedes state check: a
+        # successful first create already cancelled the old task, so
+        # a same-key same-content retry (lost response) must return
+        # the original carrier instead of failing
+        # superseded_not_needs_decision. Same key + different
+        # content (including a different supersedes_task_id, which
+        # the request hash covers) still conflicts. Authorization
+        # already ran in create_task_coordinated before this call.
+        if idempotency_key:
+            with self._lock:
+                row = self._conn.execute(
+                    "SELECT task_id, request_hash FROM task_idempotency"
+                    " WHERE created_by=? AND idempotency_key=?",
+                    (created_by, idempotency_key)).fetchone()
+                if row is not None:
+                    if row["request_hash"] != request_hash:
+                        raise PlatformError(
+                            "idempotency_key 已用于不同内容的请求",
+                            409, "idempotency_conflict")
+                    return self._row(row["task_id"])
+                legacy = self._conn.execute(
+                    "SELECT task_id FROM tasks WHERE created_by=?"
+                    " AND task_id IN"
+                    " (SELECT task_id FROM idempotency"
+                    " WHERE action='start_task' AND attempt_id=?)",
+                    (created_by, idempotency_key)).fetchone()
+                if legacy is not None:
+                    # Legacy records carry no request hash, so they
+                    # cannot prove the original request superseded
+                    # the same task. Fail closed instead of silently
+                    # returning the old task and leaving the named
+                    # needs_decision task hanging.
+                    if supersedes_task_id is not None:
+                        raise PlatformError(
+                            "idempotency_key 为旧格式记录，无法核对"
+                            " supersedes_task_id 是否一致，请换新 key 重试",
+                            409, "idempotency_conflict")
+                    return self._row(legacy["task_id"])
+        if supersedes_task_id is not None:
+            superseded = self._row(supersedes_task_id)
+            if superseded is None or superseded["kind"] != "work":
+                raise PlatformError("被承接的旧任务不存在或不是开发任务",
+                                    404, "superseded_task_not_found")
+            if superseded["project_id"] != project_id:
+                raise PlatformError("被承接的旧任务不属于同一项目",
+                                    409, "superseded_project_mismatch")
+            if superseded["state"] != NEEDS_DECISION:
+                raise PlatformError(
+                    "只有待决（needs_decision）任务能被承接关闭"
+                    f"（state={superseded['state']}）",
+                    409, "superseded_not_needs_decision")
         task_id = _new_id()
         now = _now()
         attempts = 0
@@ -3803,6 +3885,11 @@ class Store:
                             " WHERE action='start_task' AND attempt_id=?)",
                             (created_by, idempotency_key)).fetchone()
                         if legacy is not None:
+                            if supersedes_task_id is not None:
+                                raise PlatformError(
+                                    "idempotency_key 为旧格式记录，无法核对"
+                                    " supersedes_task_id 是否一致，请换新 key 重试",
+                                    409, "idempotency_conflict")
                             return self._row(legacy["task_id"])
                         if self._txn_depth:
                             self._conn.execute("SAVEPOINT ct_claim")
@@ -3830,9 +3917,9 @@ class Store:
                         " round, max_rounds, created_at, updated_at, created_by,"
                         " channel_id, source_message_id, dispatch_route, grant_id,"
                         " seat_pool_id, seat_pool_member_id, seat_pool_task_type,"
-                        " seat_pool_quota_charged, bound_generation,"
+                        " seat_pool_quota_charged, bound_generation, supersedes_task_id,"
                         " summary, branch, commit_sha, pr_url)"
-                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (task_id, project_id, kind, parent_id, assignee_id, assignee_name,
                          reviewer_id, reviewer_name, reviewer_id, reviewer_name,
                          title, goal, QUEUED,
@@ -3844,10 +3931,33 @@ class Store:
                          pool_binding["member_id"] if pool_binding else None,
                          pool_binding["task_type"] if pool_binding else None, 0.0,
                          int(parent["attempt"] or 0) if parent else None,
+                         supersedes_task_id,
                          parent.get("summary") if parent else None,
                          parent.get("branch") if parent else None,
                          parent.get("commit_sha") if parent else None,
                          parent.get("pr_url") if parent else None))
+                    if supersedes_task_id:
+                        # Re-check under the create lock/transaction:
+                        # if the old task left needs_decision since
+                        # validation, abort the whole create rather
+                        # than cancelling live work or stranding a
+                        # carrier whose predecessor still hangs.
+                        old = self._row(supersedes_task_id)
+                        if old is None or old["state"] != NEEDS_DECISION:
+                            raise PlatformError(
+                                "被承接的旧任务已不在待决状态，承接单未创建",
+                                409, "superseded_not_needs_decision")
+                        self._update(
+                            supersedes_task_id, state=CANCELLED,
+                            decision_reason="superseded",
+                            superseded_by_task_id=task_id,
+                            claimed_by_id=None, claimed_by_name=None,
+                            lease_until=None, rework_pending=0)
+                        self._event(
+                            supersedes_task_id, created_by, "superseded",
+                            f"已被承接单 {task_id} 取代，旧单自动收尾，"
+                            "不再等待机主裁定",
+                            actor_id=created_by)
                     self._event(task_id, created_by, "created",
                                 f"任务已派给 {assignee_name}" if assignee_name
                                 else "任务已进入公开队列，未指定执行者，等待任意席位领取",
@@ -4036,7 +4146,7 @@ class Store:
                                 channel_id=None, source_message_id=None,
                                 idempotency_key=None, depends_on=None,
                                 pool_binding=None, kind="work",
-                                parent_id=None):
+                                parent_id=None, supersedes_task_id=None):
         """Atomic coordinator dispatch (F2). The grant check, membership
         checks, task creation (with its idempotency claim) and the
         persistent dispatch outbox row are committed under one store
@@ -4069,7 +4179,8 @@ class Store:
                 source_message_id=source_message_id,
                 grant_id=grant["grant_id"] if grant else None,
                 depends_on=depends_on, pool_binding=pool_binding,
-                kind=kind, parent_id=parent_id)
+                kind=kind, parent_id=parent_id,
+                supersedes_task_id=supersedes_task_id)
             if task["dispatch_route"] == "app":
                 # Atomic delivery: the outbox row is part of the same
                 # transaction — any failure rolls the whole create
@@ -10883,6 +10994,8 @@ def owner_view(task, store, with_events=False):
             "commit": task.get("commit_sha"), "pr_url": task.get("pr_url"),
             "verdict": task.get("verdict"), "feedback": task.get("feedback"),
             "decision_reason": task.get("decision_reason"),
+            "supersedes_task_id": task.get("supersedes_task_id"),
+            "superseded_by_task_id": task.get("superseded_by_task_id"),
             "channel_id": task.get("channel_id"),
             "source_message_id": task.get("source_message_id"),
             "seat_pool_id": task.get("seat_pool_id"),
@@ -15322,6 +15435,7 @@ OWNER_TOOL_DEFS = [
          "reviewer": _string("审查的 Agent id（可选，不填进公开审查池）", 120),
          "kind": _string("任务类型：work（默认）或 review（正式派审查单，须带 parent_task_id，agent 即指定审查人）", 10),
          "parent_task_id": _string("被审的开发任务编号（kind=review 时必填）", 120),
+         "supersedes_task_id": _string("被承接的待决旧任务编号（可选）：建承接返工单时填，旧 needs_decision 单同事务自动收尾关闭，不再挂待决", 120),
          "title": _string("任务标题（可选，不填就用 goal 第一行）", 100),
          "channel_id": _string("派单来源频道编号（回链，可选，缺省用 cloud_channel_id）", 120),
          "source_message_id": _string("派单来源消息编号（回链，可选）", 120),
@@ -15648,6 +15762,7 @@ COORDINATOR_TOOL_DEFS = [
          "reviewer": _string("审查的 Agent id（可选，不填进公开审查池）", 120),
          "kind": _string("任务类型：work（默认）或 review（正式派审查单，须带 parent_task_id，agent 即指定审查人）", 10),
          "parent_task_id": _string("被审的开发任务编号（kind=review 时必填）", 120),
+         "supersedes_task_id": _string("被承接的待决旧任务编号（可选）：建承接返工单时填，旧 needs_decision 单同事务自动收尾关闭，不再挂待决", 120),
          "title": _string("任务标题（可选，不填就用 goal 第一行）", 100),
          "source_message_id": _string("派单来源消息编号（回链，可选）", 120),
          "depends_on": {"type": "array", "items": {"type": "string"},
@@ -17022,7 +17137,8 @@ class MCPService:
                     source_message_id=a.get("source_message_id"),
                     idempotency_key=a.get("idempotency_key"),
                     depends_on=depends_on, pool_binding=pool_binding,
-                    kind=task_kind, parent_id=parent_task_id)
+                    kind=task_kind, parent_id=parent_task_id,
+                    supersedes_task_id=a.get("supersedes_task_id"))
             else:
                 task = s.create_task(a.get("project_id"), a.get("goal"), agent_arg,
                                      target["name"] if target else None, reviewer_id=reviewer_id,
@@ -17032,7 +17148,8 @@ class MCPService:
                                      channel_id=a.get("channel_id") or cloud_channel_id,
                                      source_message_id=a.get("source_message_id"),
                                      depends_on=depends_on, pool_binding=pool_binding,
-                                     kind=task_kind, parent_id=parent_task_id)
+                                     kind=task_kind, parent_id=parent_task_id,
+                                     supersedes_task_id=a.get("supersedes_task_id"))
             self.seats.enqueue_task(task, cloud_channel_id=cloud_channel_id)
             task = s.get_task(task["task_id"])
             return {"task": owner_view(task, s), "state": task["state"]}
