@@ -331,6 +331,17 @@ public enum GatewayProbeConfiguration {
     }
 }
 
+/// B2 网关路由注入决策：探针默认 allowlist；注入 handler 后
+/// 按网关规则判定（直连校验公网 / bypass 私网 / 明确拒绝）。
+public enum GatewayProxyRouteDecision: Equatable, Sendable {
+    /// 直连但目的地须解析校验为公网/fake-ip（防 rebinding）。
+    case directValidated
+    /// bypass（本机/私网/平台域）：允许私网直连。
+    case directBypass
+    /// 明确拒绝（REJECT 规则 / 节点路由内核缺失等），不改直连。
+    case reject(status: String, reason: String)
+}
+
 /// 最简 loopback 转发代理：只听 127.0.0.1 临时端口，
 /// CONNECT 隧道（HTTPS / WSS / 长连接）与绝对 URI 的
 /// 明文 HTTP 都转发到系统出口，并把每条连接记进事件流。
@@ -356,7 +367,16 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     /// 事件回调（任意队列）：CONNECT 目标、字节数、失败原因。
     public var onEvent: (@Sendable (String) -> Void)?
 
-    public init() {}
+    /// 网关路由判定注入（nil = 探针 allowlist 口径不变）。
+    private let routeHandler:
+        (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
+
+    public init(
+        routeHandler: (@Sendable (String, UInt16, Bool)
+            -> GatewayProxyRouteDecision)? = nil
+    ) {
+        self.routeHandler = routeHandler
+    }
 
     public func currentSnapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
@@ -426,6 +446,7 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         guard let credential else { connection.cancel(); return }
         let handler = GatewayProxyConnection(
             client: connection, queue: queue, credential: credential,
+            routeHandler: routeHandler,
             onEvent: { [weak self] event in self?.record(event) },
             onFinish: { [weak self] finished in
                 guard let self else { return }
@@ -490,6 +511,8 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
     private let credential: GatewayCallerCredential
+    private let routeHandler:
+        (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
     private let onEvent: (GatewayProxyEvent) -> Void
     private let onFinish: (GatewayProxyConnection) -> Void
     private var target: NWConnection?
@@ -499,13 +522,39 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     init(client: NWConnection, queue: DispatchQueue,
          credential: GatewayCallerCredential,
+         routeHandler: (@Sendable (String, UInt16, Bool)
+             -> GatewayProxyRouteDecision)? = nil,
          onEvent: @escaping (GatewayProxyEvent) -> Void,
          onFinish: @escaping (GatewayProxyConnection) -> Void) {
         self.client = client
         self.queue = queue
         self.credential = credential
+        self.routeHandler = routeHandler
         self.onEvent = onEvent
         self.onFinish = onFinish
+    }
+
+    /// 路由判定：注入 handler 时按网关规则，否则探针 allowlist。
+    /// 返回 nil 表示已拒绝（fail 已发送）。
+    private func routeDecision(
+        host: String, port: UInt16, plainHTTP: Bool
+    ) -> GatewayProxyRouteDecision? {
+        if let routeHandler {
+            let decision = routeHandler(host, port, plainHTTP)
+            if case .reject(let status, let reason) = decision {
+                fail(status, reason: reason)
+                return nil
+            }
+            return decision
+        }
+        guard GatewayDestinationPolicy.isAllowed(
+            host: host, port: port, plainHTTP: plainHTTP)
+        else {
+            fail("403 Forbidden",
+                 reason: "目的地不在探针 allowlist：\(host):\(port)")
+            return nil
+        }
+        return .directValidated
     }
 
     func start() {
@@ -573,15 +622,14 @@ final class GatewayProxyConnection: @unchecked Sendable {
             return
         }
         if let connect = GatewayConnectRequest.parse(headerText: headerText) {
-            guard GatewayDestinationPolicy.isAllowed(
+            guard let decision = routeDecision(
                 host: connect.host, port: connect.port, plainHTTP: false)
-            else {
-                fail("403 Forbidden",
-                     reason: "目的地不在探针 allowlist：\(connect.host):\(connect.port)")
-                return
-            }
+            else { return }
             onEvent(.connect(target: "\(connect.host):\(connect.port)"))
-            openTarget(host: connect.host, port: connect.port) { [weak self] target in
+            openTarget(
+                host: connect.host, port: connect.port,
+                allowPrivate: decision == .directBypass
+            ) { [weak self] target in
                 guard let self else { return }
                 let ok = "HTTP/1.1 200 Connection Established\r\n\r\n"
                 self.client.send(content: Data(ok.utf8),
@@ -609,15 +657,14 @@ final class GatewayProxyConnection: @unchecked Sendable {
             return
         }
         _ = firstLine
-        guard GatewayDestinationPolicy.isAllowed(
+        guard let decision = routeDecision(
             host: rewritten.host, port: rewritten.port, plainHTTP: true)
-        else {
-            fail("403 Forbidden",
-                 reason: "目的地不在探针 allowlist：\(rewritten.host):\(rewritten.port)")
-            return
-        }
+        else { return }
         onEvent(.http(target: "\(rewritten.host):\(rewritten.port) \(rewritten.path)"))
-        openTarget(host: rewritten.host, port: rewritten.port) { [weak self] target in
+        openTarget(
+            host: rewritten.host, port: rewritten.port,
+            allowPrivate: decision == .directBypass
+        ) { [weak self] target in
             guard let self else { return }
             var payload = Data(rewritten.head.utf8)
             payload.append(leftover)
@@ -662,9 +709,16 @@ final class GatewayProxyConnection: @unchecked Sendable {
     }
 
     private func openTarget(host: String, port: UInt16,
+                            allowPrivate: Bool = false,
                             ready: @escaping (NWConnection) -> Void) {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             fail("502 Bad Gateway", reason: "端口非法 \(port)")
+            return
+        }
+        if allowPrivate {
+            // bypass：本机/私网/平台域直连，不走公网校验。
+            connectTarget(address: host, host: host, port: port,
+                          nwPort: nwPort, ready: ready)
             return
         }
         // DNS 解析后校验私网并只连已校验 IP（防 rebinding/TOCTOU）。

@@ -547,4 +547,118 @@ final class GatewayB2Tests: XCTestCase {
             host: "byteimg.com.evil.com"))
         XCTAssertFalse(GatewayB2DoubaoDirectPolicy.isDirect(host: ""))
     }
+
+    // MARK: D 返修：运行时接线（代理启停/加载门/清配置/内核拒绝）
+
+    func testProxyRouteDecisions() {
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser
+            .parse(anyTLSLink()).nodes
+        state.subscription.manualName = "JP-01"
+        // 豆包直连经代理校验公网出口；私网 bypass 允许私网。
+        XCTAssertEqual(
+            GatewayB2Runtime.proxyRoute(
+                host: "www.doubao.com", state: state,
+                kernelAvailable: false),
+            .directValidated)
+        XCTAssertEqual(
+            GatewayB2Runtime.proxyRoute(
+                host: "127.0.0.1", state: state, kernelAvailable: false),
+            .directBypass)
+        // 节点路由内核缺失：明确 502 拒绝，绝不改直连。
+        let nodeDecision = GatewayB2Runtime.proxyRoute(
+            host: "chatgpt.com", state: state, kernelAvailable: false)
+        guard case .reject(let status, let reason) = nodeDecision else {
+            return XCTFail("node route without kernel must reject")
+        }
+        XCTAssertTrue(status.hasPrefix("502"))
+        XCTAssertTrue(reason.contains("内核缺失"))
+        // REJECT 规则拒绝。
+        state.adBlockEnabled = true
+        let adDecision = GatewayB2Runtime.proxyRoute(
+            host: "ads.doubleclick.net", state: state,
+            kernelAvailable: false)
+        guard case .reject = adDecision else {
+            return XCTFail("ad host must reject when adBlock on")
+        }
+    }
+
+    func testRuntimeEnableApplyDisableClears() async {
+        final class Box: @unchecked Sendable {
+            var appliedPorts: [UInt16?] = []
+            var stopped = false
+            let lock = NSLock()
+            func record(_ port: UInt16?) {
+                lock.lock(); appliedPorts.append(port); lock.unlock()
+            }
+        }
+        let box = Box()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18081,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test-only"),
+                stop: { box.stopped = true })
+        })
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser
+            .parse(anyTLSLink()).nodes
+        state.subscription.manualName = "JP-01"
+
+        // 启用前：开关关直连放行（正常口径）。
+        XCTAssertEqual(
+            runtime.loadDecision(host: "www.doubao.com"), .directAllowed)
+
+        // 启用但尚无数据仓确认应用：加载门 fail-closed 不许 load。
+        let error = await runtime.setEnabled(true, state: state)
+        XCTAssertNil(error)
+        XCTAssertEqual(runtime.snapshot.proxyPort, 18081)
+        XCTAssertFalse(runtime.snapshot.proxyApplied)
+        if case .failClosed = runtime.loadDecision(host: "www.doubao.com") {
+        } else {
+            XCTFail("enabled before proxyApplied must fail closed")
+        }
+
+        // 注册数据仓 applier：立刻应用当前代理，之后经代理 load。
+        runtime.registerStoreApplier(id: "seat-a") { port, credential in
+            box.record(port)
+            return port != nil && credential != nil
+        }
+        XCTAssertTrue(runtime.snapshot.proxyApplied)
+        XCTAssertEqual(
+            runtime.loadDecision(host: "www.doubao.com"),
+            .viaProxy(port: 18081))
+        // 节点路由内核缺失仍 fail-closed。
+        if case .failClosed(let reason) =
+            runtime.loadDecision(host: "chatgpt.com") {
+            XCTAssertTrue(reason.contains("内核缺失"))
+        } else {
+            XCTFail("node route without kernel must fail closed")
+        }
+        let generationOn = runtime.snapshot.generation
+
+        // 关闭：停代理、applier 收到 nil 清配置、generation 递增。
+        let offError = await runtime.setEnabled(false, state: state)
+        XCTAssertNil(offError)
+        XCTAssertTrue(box.stopped)
+        XCTAssertEqual(box.appliedPorts, [18081, nil])
+        XCTAssertNil(runtime.snapshot.proxyPort)
+        XCTAssertFalse(runtime.snapshot.proxyApplied)
+        XCTAssertGreaterThan(runtime.snapshot.generation, generationOn)
+        XCTAssertEqual(
+            runtime.loadDecision(host: "www.doubao.com"), .directAllowed)
+    }
+
+    func testRuntimeStartFailureFailClosed() async {
+        struct Boom: Error {}
+        let runtime = GatewayB2Runtime(starter: { _ in throw Boom() })
+        let state = GatewayB2State(enabled: true)
+        let error = await runtime.setEnabled(true, state: state)
+        XCTAssertNotNil(error)
+        XCTAssertNil(runtime.snapshot.proxyPort)
+        if case .failClosed = runtime.loadDecision(host: "www.doubao.com") {
+        } else {
+            XCTFail("proxy start failure must fail closed, never direct")
+        }
+    }
 }

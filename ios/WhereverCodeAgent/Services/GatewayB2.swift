@@ -2035,3 +2035,254 @@ public enum GatewayB2KeychainStore {
         }
     }
 }
+// MARK: - 运行时接线（loopback 代理 + 加载门 + WebView 配置应用）
+
+/// 已启动代理的句柄（测试可注入假 starter，不起真监听）。
+public struct GatewayB2ProxyHandle: Sendable {
+    public var port: UInt16
+    public var credential: GatewayCallerCredential
+    public var stop: @Sendable () -> Void
+    public init(
+        port: UInt16, credential: GatewayCallerCredential,
+        stop: @escaping @Sendable () -> Void
+    ) {
+        self.port = port
+        self.credential = credential
+        self.stop = stop
+    }
+}
+
+/// 网关运行时（形态一接线核心，D 返修）：
+/// - 开关开：启动 loopback CONNECT 代理（路由按 GatewayB2RoutePolicy
+///   实时判定：bypass 私网直连、直连类校验公网、REJECT 拒绝、
+///   节点路由内核缺失 502 明确拒绝），通知已注册的 WebView
+///   数据仓应用 proxyConfigurations；
+/// - proxyApplied 只在至少一个数据仓确认应用后为 true，
+///   加载门在此之前 fail-closed 不许 load；
+/// - 关开关/停止：停代理、通知数据仓清除配置（applier 收到 nil
+///   并重建 WebView）、generation 递增；
+/// - 配置变更经 configure 实时生效于路由判定，不重启代理。
+/// WebKit 侧应用在 WebSeat.swift 的 GatewayB2WebViewWiring，
+/// 本类不依赖 WebKit，可 SPM 单测。
+public final class GatewayB2Runtime: @unchecked Sendable {
+    public static let shared = GatewayB2Runtime()
+
+    public struct Snapshot: Equatable, Sendable {
+        public var enabled = false
+        public var proxyPort: UInt16?
+        public var proxyApplied = false
+        public var lastError: String?
+        /// 每次启停递增：WebView 重建与诊断对账用。
+        public var generation = 0
+    }
+
+    /// 数据仓应用回调：port/credential 非 nil = 设置
+    /// proxyConfigurations，nil = 清除并重建 WebView。
+    /// 返回是否应用成功（旧系统不支持返回 false）。
+    public typealias StoreApplier =
+        @Sendable (UInt16?, GatewayCallerCredential?) -> Bool
+
+    private let lock = NSLock()
+    private var config = GatewayB2State()
+    private var kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+    private var handle: GatewayB2ProxyHandle?
+    private var appliers: [String: StoreApplier] = [:]
+    private var current = Snapshot()
+    private let starter:
+        @Sendable (@escaping @Sendable (String, UInt16, Bool)
+            -> GatewayProxyRouteDecision) async throws -> GatewayB2ProxyHandle
+
+    public init(
+        starter: (@Sendable (@escaping @Sendable (String, UInt16, Bool)
+            -> GatewayProxyRouteDecision) async throws
+            -> GatewayB2ProxyHandle)? = nil
+    ) {
+        self.starter = starter ?? { routeHandler in
+            let proxy = GatewayLoopbackProxy(routeHandler: routeHandler)
+            let port = try await proxy.start()
+            guard let credential = proxy.credential else {
+                proxy.stop()
+                throw GatewayProbeError.noPort
+            }
+            return GatewayB2ProxyHandle(
+                port: port, credential: credential,
+                stop: { proxy.stop() })
+        }
+    }
+
+    public var snapshot: Snapshot {
+        lock.lock(); defer { lock.unlock() }
+        return current
+    }
+
+    public var credential: GatewayCallerCredential? {
+        lock.lock(); defer { lock.unlock() }
+        return handle?.credential
+    }
+
+    /// 配置实时更新（开关状态以 setEnabled 为准，此处只换路由配置）。
+    public func configure(
+        state: GatewayB2State,
+        kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+    ) {
+        lock.lock()
+        config = state
+        self.kernel = kernel
+        lock.unlock()
+    }
+
+    /// 注册 WebView 数据仓 applier；若代理已在跑立刻应用当前配置。
+    public func registerStoreApplier(id: String, applier: @escaping StoreApplier) {
+        lock.lock()
+        appliers[id] = applier
+        let port = current.enabled ? handle?.port : nil
+        let credential = current.enabled ? handle?.credential : nil
+        lock.unlock()
+        let applied = applier(port, credential)
+        if port != nil {
+            lock.lock()
+            if applied { current.proxyApplied = true }
+            lock.unlock()
+        }
+    }
+
+    public func unregisterStoreApplier(id: String) {
+        lock.lock(); appliers.removeValue(forKey: id); lock.unlock()
+    }
+
+    /// 路由判定（代理每条连接实时调用）：节点路由内核缺失
+    /// 明确 502 拒绝，绝不改直连。
+    public static func proxyRoute(
+        host: String, state: GatewayB2State, kernelAvailable: Bool
+    ) -> GatewayProxyRouteDecision {
+        let decision = GatewayB2RoutePolicy.resolve(
+            host: host, userRules: state.userRules,
+            adBlockEnabled: state.adBlockEnabled,
+            kernelAvailable: kernelAvailable,
+            selectedNodeName: state.subscription.activeNode()?.name)
+        switch decision.route {
+        case .bypass:
+            return .directBypass
+        case .direct:
+            return .directValidated
+        case .reject:
+            return .reject(
+                status: "403 Forbidden",
+                reason: "命中 REJECT 规则，拒绝连接：\(host)")
+        case .node:
+            return .reject(
+                status: "502 Bad Gateway",
+                reason: decision.failClosedReason
+                    ?? GatewayB2RoutePolicy.kernelMissingReason)
+        }
+    }
+
+    /// 加载门：所有 WebView load 入口统一经此判定。
+    public func loadDecision(host: String) -> GatewayB2LoadGate.Decision {
+        lock.lock()
+        let snap = current
+        let state = config
+        let kernelAvailable = kernel.isAvailable
+        lock.unlock()
+        let route = GatewayB2RoutePolicy.decideWithRules(
+            host: host, userRules: state.userRules,
+            adBlockEnabled: state.adBlockEnabled).route
+        return GatewayB2LoadGate.decision(
+            enabled: snap.enabled, proxyPort: snap.proxyPort,
+            proxyApplied: snap.proxyApplied, route: route,
+            kernelAvailable: kernelAvailable,
+            selectedNodeName: state.subscription.activeNode()?.name)
+    }
+
+    /// 开关启停。开：起代理并通知数据仓应用配置，应用确认前
+    /// proxyApplied=false 加载门 fail-closed。关：停代理、清配置。
+    /// 返回错误文案或 nil。
+    @discardableResult
+    public func setEnabled(
+        _ on: Bool, state: GatewayB2State
+    ) async -> String? {
+        configure(state: state)
+        if !on {
+            stopLocked(reason: nil)
+            return nil
+        }
+        lock.lock()
+        if current.enabled, handle != nil {
+            lock.unlock()
+            return nil
+        }
+        current.enabled = true
+        current.proxyApplied = false
+        current.lastError = nil
+        lock.unlock()
+        do {
+            let started = try await starter { [weak self] host, _, _ in
+                guard let self else {
+                    return .reject(
+                        status: "502 Bad Gateway",
+                        reason: "网关运行时已释放，拒绝直连兜底")
+                }
+                self.lock.lock()
+                let state = self.config
+                let kernelAvailable = self.kernel.isAvailable
+                self.lock.unlock()
+                return Self.proxyRoute(
+                    host: host, state: state,
+                    kernelAvailable: kernelAvailable)
+            }
+            lock.lock()
+            // 启动期间被关掉：立刻停掉刚起的代理，不留幽灵监听。
+            guard current.enabled else {
+                lock.unlock()
+                started.stop()
+                return nil
+            }
+            handle = started
+            current.proxyPort = started.port
+            current.generation += 1
+            let registered = Array(appliers.values)
+            lock.unlock()
+            var anyApplied = false
+            for applier in registered {
+                if applier(started.port, started.credential) {
+                    anyApplied = true
+                }
+            }
+            lock.lock()
+            if anyApplied { current.proxyApplied = true }
+            lock.unlock()
+            return nil
+        } catch {
+            let reason = "loopback 代理启动失败：\(error)（fail-closed，拒绝直连加载）"
+            lock.lock()
+            current.proxyPort = nil
+            current.proxyApplied = false
+            current.lastError = reason
+            lock.unlock()
+            return reason
+        }
+    }
+
+    /// 停止（关开关/退出）：清 proxyConfigurations 并重建 WebView
+    /// 由 applier 收到 nil 后执行。
+    public func stop() {
+        stopLocked(reason: nil)
+    }
+
+    private func stopLocked(reason: String?) {
+        lock.lock()
+        let old = handle
+        handle = nil
+        current.enabled = false
+        current.proxyPort = nil
+        current.proxyApplied = false
+        current.lastError = reason
+        current.generation += 1
+        let registered = Array(appliers.values)
+        lock.unlock()
+        old?.stop()
+        for applier in registered {
+            _ = applier(nil, nil)
+        }
+    }
+}

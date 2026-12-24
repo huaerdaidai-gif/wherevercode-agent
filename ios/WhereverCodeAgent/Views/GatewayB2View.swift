@@ -3,13 +3,14 @@
 // 网关形态一设置页（App 内网关，不做 TUN）：开关 / 订阅导入 /
 // 节点列表测速选择 / 规则管理 / 广告开关 / 诊断。
 //
+// 接线（D 返修）：开关开即启动 GatewayB2Runtime loopback 代理，
+// 网页腿数据仓应用 proxyConfigurations（allowFailover=false），
+// 加载门 GatewayB2LoadGate 在代理就绪+配置应用前 fail-closed
+// 不许 load；关开关停代理、清配置并重建所有 WebView。
 // 如实标注：iOS 出站内核缺失（无 libshoes 打包），节点路由
-// fail-closed —— 本页开关只保存网关意图与配置，测速通不等于
-// 节点流量能走；豆包字节系/国内直连与广告拒绝的判定可正常
-// 演示（诊断区）。本地 loopback 代理与网页腿 proxyConfigurations
-// 接线沿用 GatewayProbe 的既有机制，由集成方把本页状态接到
-// GatewayB2LoadGate / GatewayB2RoutePolicy 上，未接线前不宣称
-// 四腿已走网关。订阅链接与节点凭据只进 Keychain，不进日志。
+// 经代理明确 502 拒绝，测速通不等于节点流量能走；豆包字节系/
+// 国内直连经代理直连出口、广告拒绝。订阅链接与节点凭据只进
+// Keychain，不进日志。
 
 import Foundation
 import Network
@@ -50,6 +51,30 @@ final class GatewayB2Model: ObservableObject {
             appendStatus("Keychain 状态读取失败：\(error)。按无节点处理，拒绝猜测配置。")
         }
         appendStatus(kernel.unavailableReason)
+        // 存量开关为开：恢复运行时（起代理+应用配置），
+        // 加载门在就绪前 fail-closed，不静默直连。
+        GatewayB2Runtime.shared.configure(state: state, kernel: kernel)
+        if state.enabled {
+            Task { await applyRuntime(enabled: true) }
+        }
+    }
+
+    /// 启停运行时并把真实结果写进状态（代理端口/应用确认/错误）。
+    private func applyRuntime(enabled on: Bool) async {
+        let error = await GatewayB2Runtime.shared.setEnabled(on, state: state)
+        let snap = GatewayB2Runtime.shared.snapshot
+        if let error {
+            appendStatus(error)
+        } else if on {
+            appendStatus(
+                "loopback 代理已启动 127.0.0.1:\(snap.proxyPort ?? 0)，"
+                    + "proxyConfigurations 已应用=\(snap.proxyApplied)；"
+                    + "节点路由内核缺失明确拒绝，直连类经代理出口。")
+        } else {
+            appendStatus(
+                "网关已关：代理已停止，proxyConfigurations 已清除，"
+                    + "WebView 已重建，四腿恢复正常直连口径。")
+        }
     }
 
     var switchRecords: [GatewayB2SwitchRecord] { switchLog.snapshot() }
@@ -67,6 +92,8 @@ final class GatewayB2Model: ObservableObject {
     }
 
     private func persist() {
+        // 配置变更实时进运行时路由判定（规则/节点/广告开关）。
+        GatewayB2Runtime.shared.configure(state: state, kernel: kernel)
         do {
             try GatewayB2KeychainStore.saveState(state)
         } catch {
@@ -79,13 +106,11 @@ final class GatewayB2Model: ObservableObject {
     func setEnabled(_ on: Bool) {
         state.enabled = on
         persist()
-        if on {
-            appendStatus(
-                "网关开关开（意图已保存）。内核缺失期间节点路由 "
-                    + "fail-closed，不会静默直连；直连/拒绝判定见诊断。")
-        } else {
-            appendStatus("网关开关关：四腿恢复正常直连口径。")
-        }
+        appendStatus(on
+            ? "网关开关开：正在启动 loopback 代理并应用 proxyConfigurations，"
+                + "就绪前加载门 fail-closed。"
+            : "网关开关关：正在停止代理、清除配置并重建 WebView。")
+        Task { await applyRuntime(enabled: on) }
     }
 
     func setAdBlock(_ on: Bool) {
