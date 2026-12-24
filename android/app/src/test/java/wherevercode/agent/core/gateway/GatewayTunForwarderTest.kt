@@ -9,6 +9,8 @@
 package wherevercode.agent.core.gateway
 
 import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -310,6 +312,7 @@ class GatewayTunForwarderTest {
         assertTrue(lines.contains("不覆盖：本 App 非 WebView"))
         assertTrue(lines.contains("Tailscale"))
         assertTrue(lines.contains("fake-IP"))
+        assertTrue(lines.contains("实验预览"))
         assertTrue(GatewayTunPolicy.FORWARDER_AVAILABLE)
         assertEquals(
             GatewayTunAction.VIA_CORE_SOCKS,
@@ -323,6 +326,271 @@ class GatewayTunForwarderTest {
             GatewayRoute.BYPASS,
             GatewayTunPolicy.tunRoute("fd00:7763:0:0:0:0:0:1"),
         )
+    }
+
+    @Test
+    fun protectFalseTcpDirectFailsClosedWithoutConnect() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val accepted = LinkedBlockingQueue<Socket>()
+        Thread {
+            runCatching { accepted.put(server.accept()) }
+        }.apply { isDaemon = true; start() }
+        var captured: Socket? = null
+        try {
+            GatewayTunDialers.tcp(
+                corePortProvider = { null },
+                protect = { captured = it; false },
+            )(GatewayRoute.DIRECT, "127.0.0.1", server.localPort)
+            fail("protect=false 必须抛错 fail-closed")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("protect"))
+        } finally {
+            assertNotNull(captured)
+            assertTrue("protect=false 后 socket 必须已关", captured!!.isClosed)
+            assertTrue(
+                "不得 connect 未保护 socket",
+                accepted.poll(300, TimeUnit.MILLISECONDS) == null,
+            )
+            server.close()
+        }
+    }
+
+    @Test
+    fun protectFalseUdpDirectAndSocksFailClosedSocketsClosed() {
+        var directCaptured: DatagramSocket? = null
+        try {
+            GatewayTunDialers.udp(
+                corePortProvider = { null },
+                protectDatagram = { directCaptured = it; false },
+            )(GatewayRoute.DIRECT, "127.0.0.1", 443)
+            fail("UDP 直连 protect=false 必须抛错")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("protect"))
+        }
+        assertTrue(directCaptured!!.isClosed)
+
+        var socksCaptured: DatagramSocket? = null
+        try {
+            GatewayTunDialers.udp(
+                corePortProvider = { 9 },
+                protectDatagram = { socksCaptured = it; false },
+            )(GatewayRoute.NODE, "example.com", 443)
+            fail("UDP SOCKS protect=false 必须抛错")
+        } catch (e: IOException) {
+            assertTrue(e.message!!.contains("protect"))
+        }
+        assertTrue(socksCaptured!!.isClosed)
+    }
+
+    /** 假 SOCKS5 UDP relay：记录封装包并回封装 echo。返回 (control 端口, 记录队列)。 */
+    private fun fakeSocksUdpRelay(
+        associateReplyRep: Int = 0x00,
+    ): Triple<Int, LinkedBlockingQueue<ByteArray>, LinkedBlockingQueue<Int>> {
+        val relay = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val recorded = LinkedBlockingQueue<ByteArray>()
+        Thread {
+            val buf = ByteArray(2048)
+            val pkt = DatagramPacket(buf, buf.size)
+            relay.receive(pkt)
+            recorded.put(buf.copyOf(pkt.length))
+            val domain = "example.com".toByteArray(Charsets.UTF_8)
+            val reply = byteArrayOf(0, 0, 0, 0x03, domain.size.toByte()) +
+                domain + byteArrayOf(0x01, 0xbb.toByte()) +
+                "echo-udp".toByteArray(Charsets.UTF_8)
+            relay.send(DatagramPacket(reply, reply.size, pkt.socketAddress))
+            Thread.sleep(300)
+            relay.close()
+        }.apply { isDaemon = true; start() }
+
+        val socks = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        val controlEof = LinkedBlockingQueue<Int>()
+        Thread {
+            val client = socks.accept()
+            val input = client.getInputStream()
+            val out = client.getOutputStream()
+            val greet = ByteArray(3)
+            var off = 0
+            while (off < 3) off += input.read(greet, off, 3 - off)
+            out.write(byteArrayOf(0x05, 0x00)); out.flush()
+            val head = ByteArray(4)
+            off = 0
+            while (off < 4) off += input.read(head, off, 4 - off)
+            assertEquals(0x03, head[1].toInt() and 0xff) // UDP ASSOCIATE
+            // 请求地址块：ATYP 1 + IPv4 + port（0.0.0.0:0）
+            val rest = ByteArray(6)
+            off = 0
+            while (off < 6) off += input.read(rest, off, 6 - off)
+            val relayPort = relay.localPort
+            out.write(
+                byteArrayOf(
+                    0x05, associateReplyRep.toByte(), 0x00, 0x01,
+                    127, 0, 0, 1,
+                    (relayPort shr 8).toByte(), relayPort.toByte(),
+                ),
+            )
+            out.flush()
+            controlEof.put(input.read()) // control 关闭后读到 -1
+            client.close()
+            socks.close()
+        }.apply { isDaemon = true; start() }
+        return Triple(socks.localPort, recorded, controlEof)
+    }
+
+    @Test
+    fun udpNodeSocks5AssociateRelayEncapsulationAndDomainReply() {
+        val (corePort, recorded, _) = fakeSocksUdpRelay()
+        val transport = GatewayTunDialers.udp(
+            corePortProvider = { corePort },
+            protectDatagram = { true },
+        )(GatewayRoute.NODE, "example.com", 443)
+        try {
+            transport.send("hello-udp".toByteArray(Charsets.UTF_8))
+            val reply = transport.receive()
+            assertEquals("echo-udp", String(reply!!, Charsets.UTF_8))
+            val sent = recorded.poll(5, TimeUnit.SECONDS)
+            assertNotNull(sent)
+            // RSV(2)+FRAG(1)=0，ATYP=3 域名，域名+端口+载荷
+            assertEquals(0, sent!![0].toInt())
+            assertEquals(0, sent[1].toInt())
+            assertEquals(0, sent[2].toInt())
+            assertEquals(0x03, sent[3].toInt() and 0xff)
+            val len = sent[4].toInt() and 0xff
+            assertEquals(
+                "example.com",
+                String(sent.copyOfRange(5, 5 + len), Charsets.UTF_8),
+            )
+            assertEquals(
+                443,
+                GatewayTunIp.u16(sent, 5 + len),
+            )
+            assertEquals(
+                "hello-udp",
+                String(
+                    sent.copyOfRange(5 + len + 2, sent.size),
+                    Charsets.UTF_8,
+                ),
+            )
+        } finally {
+            transport.close()
+        }
+    }
+
+    @Test
+    fun udpNodeSocks5InitFailureClosesControlAndDatagram() {
+        val (corePort, _, controlEof) =
+            fakeSocksUdpRelay(associateReplyRep = 0x05)
+        var captured: DatagramSocket? = null
+        try {
+            GatewayTunDialers.udp(
+                corePortProvider = { corePort },
+                protectDatagram = { captured = it; true },
+            )(GatewayRoute.NODE, "example.com", 443)
+            fail("ASSOCIATE 异常回复必须抛错，NODE UDP 不得直连回退")
+        } catch (e: Exception) {
+            assertTrue(e.message!!.contains("SOCKS5"))
+        }
+        assertNotNull(captured)
+        assertTrue("初始化失败 DatagramSocket 必须已关", captured!!.isClosed)
+        assertEquals(
+            "初始化失败 control Socket 必须已关（服务端读到 EOF）",
+            -1, controlEof.poll(5, TimeUnit.SECONDS),
+        )
+    }
+
+    @Test
+    fun tcpRetransmitsUnackedDataUntilAcked() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        Thread {
+            val client = server.accept()
+            client.getOutputStream().write("pong".toByteArray())
+            client.getOutputStream().flush()
+            Thread.sleep(3_000)
+            client.close()
+        }.apply { isDaemon = true; start() }
+        val sink = CopyOnWriteArrayList<ByteArray>()
+        val fwd = GatewayTunForwarder(
+            writePacket = { sink.add(it) },
+            dialTcp = { _, _, _ -> Socket("127.0.0.1", server.localPort) },
+            dialUdp = { _, _, _ -> throw IOException("unused") },
+            routeDecide = { GatewayRoute.DIRECT },
+            retransmitRtoMs = 100,
+            maxRetransmits = 20,
+        )
+        fun pongCount(): Int = sink.count { raw ->
+            val p = GatewayTunIp.parse(raw, raw.size)
+            p != null && String(p.payload, Charsets.UTF_8) == "pong"
+        }
+        try {
+            val syn = tcpPacket("172.19.0.2", 40010, "203.0.113.10", 443,
+                seq = 1000, ack = 0, flags = GatewayTunIp.TCP_SYN)
+            fwd.handle(syn, syn.size)
+            val synAck = awaitPacket(sink) {
+                it.tcpFlags and GatewayTunIp.TCP_SYN != 0
+            }
+            val serverIsn = synAck.tcpSeq
+            // 客户端不 ACK 数据：同一 seq 的 pong 应被 RTO 重传。
+            val deadline = System.currentTimeMillis() + 5_000
+            while (pongCount() < 2 &&
+                System.currentTimeMillis() < deadline
+            ) {
+                Thread.sleep(20)
+            }
+            assertTrue("未确认 pong 必须重传，实际 ${pongCount()} 次",
+                pongCount() >= 2)
+            assertTrue(fwd.tcpRetransmits.get() >= 1)
+            val seqs = sink.mapNotNull { raw ->
+                val p = GatewayTunIp.parse(raw, raw.size)
+                if (p != null &&
+                    String(p.payload, Charsets.UTF_8) == "pong"
+                ) p.tcpSeq else null
+            }.toSet()
+            assertEquals(setOf(serverIsn + 1), seqs)
+            // ACK 确认后停止重传。
+            val ackPkt = tcpPacket("172.19.0.2", 40010, "203.0.113.10", 443,
+                seq = 1001, ack = serverIsn + 5, flags = GatewayTunIp.TCP_ACK)
+            fwd.handle(ackPkt, ackPkt.size)
+            Thread.sleep(250)
+            val settled = pongCount()
+            Thread.sleep(450)
+            assertEquals("ACK 后不得再重传", settled, pongCount())
+        } finally {
+            fwd.close()
+            server.close()
+        }
+    }
+
+    @Test
+    fun tcpRetransmitTimeoutSendsRstAndClosesFlow() {
+        val server = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))
+        Thread {
+            val client = server.accept()
+            client.getOutputStream().write("pong".toByteArray())
+            client.getOutputStream().flush()
+            Thread.sleep(3_000)
+            client.close()
+        }.apply { isDaemon = true; start() }
+        val sink = CopyOnWriteArrayList<ByteArray>()
+        val fwd = GatewayTunForwarder(
+            writePacket = { sink.add(it) },
+            dialTcp = { _, _, _ -> Socket("127.0.0.1", server.localPort) },
+            dialUdp = { _, _, _ -> throw IOException("unused") },
+            routeDecide = { GatewayRoute.DIRECT },
+            retransmitRtoMs = 50,
+            maxRetransmits = 2,
+        )
+        try {
+            val syn = tcpPacket("172.19.0.2", 40011, "203.0.113.10", 443,
+                seq = 1000, ack = 0, flags = GatewayTunIp.TCP_SYN)
+            fwd.handle(syn, syn.size)
+            awaitPacket(sink) { it.tcpFlags and GatewayTunIp.TCP_SYN != 0 }
+            // 永不 ACK：重试耗尽后 RST 收敛关流，不无限重传。
+            awaitPacket(sink) { it.tcpFlags and GatewayTunIp.TCP_RST != 0 }
+            assertEquals(1L, fwd.tcpRetransmitTimeouts.get())
+            assertTrue(fwd.tcpRetransmits.get() in 1..2)
+        } finally {
+            fwd.close()
+            server.close()
+        }
     }
 
     private fun dnsQuery(domain: String, qtype: Int): ByteArray {
