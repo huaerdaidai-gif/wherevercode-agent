@@ -467,6 +467,12 @@ final class GatewayB2Tests: XCTestCase {
         let external = entries.first { $0.surface == .externalOpen }
         XCTAssertEqual(external?.isInAppWebView, false)
         XCTAssertEqual(external?.covered, false)
+        XCTAssertEqual(external?.usesGatewayWiring, false)
+        XCTAssertEqual(external?.usesLoadGate, false)
+        // 创建点登记须指向真实文件，审查可逐一核对。
+        XCTAssertTrue(entries[0].creationSite.hasPrefix("WebSeat.swift:"))
+        XCTAssertTrue(entries[1].creationSite.hasPrefix("GatewayProbeView.swift:"))
+        XCTAssertTrue(entries[2].creationSite.hasPrefix("FlagshipRouteDestinations.swift:"))
     }
 
     /// 探针页加载门同口径：配置未应用成功即 fail-closed，
