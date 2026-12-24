@@ -6,6 +6,12 @@ kind / review state machine (单B) or workflows (单C). The host injects:
 - ``notifier(action)``  -- send a structured channel message. ``action.mentions``
   carries the seat ids to @ (existing hook mechanism wakes them; this module
   never polls with a model).
+- ``judge(context)`` -- optional local-model judge (see
+  local_model_judge.py). When injected, the timer only decides a task
+  is overdue enough to ask; the model decides wait / nudge / reassign
+  / escalate. Hard guards (candidate eligibility, reservation, dedup,
+  CAS) stay in this framework and override the model. Judge failure
+  or ``wait`` sends nothing -- fail closed, never spam.
 - ``reassigner(task_id, expected_version, new_seat) -> bool`` -- atomic CAS
   reassignment in the host store. Returning False means a concurrent claim /
   reassign won the race; the watchdog then audits the conflict and does not
@@ -54,6 +60,7 @@ class TaskSnapshot:
     kind: str = "work"  # work | review | pack; candidate eligibility
     reserved_for_id: Optional[str] = None  # rework reservation holder
     reserved_until: Optional[float] = None  # reservation expiry (epoch)
+    holder_note: str = ""  # optional host note, e.g. device unavailable
 
 
 @dataclass
@@ -269,7 +276,8 @@ class TaskWatchdog:
                  store: Optional[Store] = None,
                  clock: Callable[[], float] = time.time,
                  chair_seat: str = CHAIR_SEAT,
-                 nudge_interval: float = DEFAULT_NUDGE_INTERVAL):
+                 nudge_interval: float = DEFAULT_NUDGE_INTERVAL,
+                 judge=None, judge_max_per_scan: int = 1):
         self.notifier = notifier
         self.reassigner = reassigner
         self.idle_seats = idle_seats or (lambda: [])
@@ -277,6 +285,10 @@ class TaskWatchdog:
         self.clock = clock
         self.chair_seat = chair_seat
         self.nudge_interval = nudge_interval
+        self.judge = judge
+        self.judge_max_per_scan = max(1, int(judge_max_per_scan))
+        self._judge_calls = 0
+        self._judged_at = {}  # (task_id, version, state) -> last judge time
 
     # -- internals ---------------------------------------------------------
     def _emit(self, action: WatchdogAction, *, dedup: bool = True,
@@ -387,6 +399,7 @@ class TaskWatchdog:
              now: Optional[float] = None) -> list[WatchdogAction]:
         now = self.clock() if now is None else now
         tasks = list(tasks)
+        self._judge_calls = 0
         actions: list[WatchdogAction] = self._flush_pending(tasks, now)
         for task in tasks:
             action = self._scan_one(task, now)
@@ -394,9 +407,109 @@ class TaskWatchdog:
                 actions.append(action)
         return actions
 
+
+    # -- local-model judge -------------------------------------------------
+    _CONNECTOR_HINT = ("@V5 Platform 请用连接器：list_my_tasks 查单、"
+                       "claim_task 领单、get_work_context 看材料、"
+                       "submit_result 交结论。")
+
+    def _ask_judge(self, task, now, waited, holder, candidates):
+        key = (task.task_id, task.version, task.state)
+        last = self._judged_at.get(key)
+        if last is not None and now - last < self.nudge_interval:
+            return {"action": "wait", "target": "", "reason": "judge_cached"}
+        if self._judge_calls >= self.judge_max_per_scan:
+            return {"action": "wait", "target": "",
+                    "reason": "judge_budget_next_scan"}
+        self._judge_calls += 1
+        self._judged_at[key] = now
+        context = {
+            "task_id": task.task_id, "title": (task.title or "")[:120],
+            "state": task.state, "kind": task.kind,
+            "assignee": task.assignee, "claimed_by": task.claimed_by,
+            "holder": holder, "holder_note": task.holder_note,
+            "waited_minutes": int(waited // 60),
+            "idle_candidates": candidates,
+            "reserved_for": task.reserved_for_id if (
+                task.reserved_until and task.reserved_until > now) else None,
+        }
+        try:
+            decision = self.judge(context) or {}
+        except Exception as exc:  # judge failure: fail closed, no spam
+            decision = {"action": "wait", "target": "",
+                        "reason": "judge_error", "model_error": repr(exc)}
+        if decision.get("action") not in ("wait", "nudge", "reassign",
+                                          "escalate"):
+            decision = {"action": "wait", "target": "",
+                        "reason": "judge_invalid_action"}
+        self.store.audit({"kind": "local_model_judge",
+                          "task_id": task.task_id, "at": now,
+                          "result": decision.get("action"),
+                          "target": decision.get("target", ""),
+                          "reason": decision.get("reason", ""),
+                          "model_seconds": decision.get("model_seconds")})
+        return decision
+
+    def _judged_action(self, task, now, waited, holder, claimed=False):
+        candidates = self._idle_candidates(task) if not claimed else []
+        decision = self._ask_judge(task, now, waited, holder, candidates)
+        action_name = decision.get("action", "wait")
+        reason = str(decision.get("reason") or "")[:80]
+        if action_name == "wait":
+            return None
+        reserved = bool(task.reserved_for_id and task.reserved_until
+                        and task.reserved_until > now)
+        if action_name == "reassign":
+            target = decision.get("target") or ""
+            if claimed or waited < QUEUED_REASSIGN_AFTER \
+                    or target not in candidates:
+                self.store.audit({"kind": "local_model_judge",
+                                  "task_id": task.task_id, "at": now,
+                                  "result": "reassign_rejected_by_guard",
+                                  "target": target})
+                return None
+            if reserved:  # reservation outranks the model
+                return self._reassign_or_escalate(task, now, waited)
+            return self._reassign_or_escalate(
+                task, now, waited, preferred=target, model_reason=reason)
+        if action_name == "escalate" and not claimed \
+                and waited >= QUEUED_REASSIGN_AFTER:
+            return self._reassign_or_escalate(
+                task, now, waited, force_escalate=True, model_reason=reason)
+        if action_name == "escalate":
+            mentions = [self.chair_seat] + ([holder] if holder else [])
+            return self._emit_nudge(WatchdogAction(
+                kind="queued_escalate" if not claimed else "claimed_escalate",
+                task_id=task.task_id, mentions=mentions,
+                text=(f"@{self.chair_seat} 本地模型判断升级：任务 "
+                      f"{task.task_id} 已等 {int(waited // 60)} 分钟，"
+                      f"原席位 {holder}。{reason}"),
+                idempotency_key=(f"watchdog:judge_escalate:{task.task_id}"
+                                 f":v{task.version}"),
+                old_seat=holder, new_seat=self.chair_seat,
+                reason=f"local_model_escalate:{reason}", at=now))
+        # nudge: short message + connector hint, never a long dispatch
+        if not holder or holder in ("app", "local-app", "owner"):
+            return None
+        verb = "催阻塞上报" if claimed else "催领"
+        return self._emit_nudge(WatchdogAction(
+            kind="claimed_nudge" if claimed else "queued_nudge",
+            task_id=task.task_id, mentions=[holder],
+            text=(f"@{holder} {verb}：任务 {task.task_id}，"
+                  f"已等 {int(waited // 60)} 分钟。{self._CONNECTOR_HINT}"
+                  f"阻塞立刻上报。"),
+            idempotency_key=(f"watchdog:{'claimed' if claimed else 'queued'}"
+                             f"_nudge:{task.task_id}:v{task.version}"),
+            old_seat=holder, reason=f"local_model_nudge:{reason}", at=now))
+
     def _scan_one(self, task: TaskSnapshot, now: float) -> Optional[WatchdogAction]:
         if task.state == "queued" and task.queued_at is not None:
             waited = now - task.queued_at
+            if self.judge is not None and waited >= QUEUED_NUDGE_AFTER:
+                holder = task.reserved_for_id if (
+                    task.reserved_for_id and task.reserved_until
+                    and task.reserved_until > now) else task.assignee
+                return self._judged_action(task, now, waited, holder)
             if waited >= QUEUED_REASSIGN_AFTER:
                 return self._reassign_or_escalate(task, now, waited)
             holder = task.reserved_for_id if (
@@ -414,6 +527,9 @@ class TaskWatchdog:
         elif task.state == "claimed" and task.last_progress_at is not None:
             silent = now - task.last_progress_at
             holder = task.claimed_by or task.assignee
+            if self.judge is not None and silent >= CLAIMED_NUDGE_AFTER:
+                return self._judged_action(task, now, silent, holder,
+                                           claimed=True)
             if silent >= CLAIMED_NUDGE_AFTER and holder:
                 return self._emit_nudge(WatchdogAction(
                     kind="claimed_nudge", task_id=task.task_id,
@@ -425,7 +541,8 @@ class TaskWatchdog:
                     old_seat=holder, reason="claimed_no_progress_15m", at=now))
         return None
 
-    def _reassign_or_escalate(self, task, now, waited):
+    def _reassign_or_escalate(self, task, now, waited, preferred=None,
+                              force_escalate=False, model_reason=""):
         # Active rework reservation: watchdog must NOT reassign (and
         # therefore never transfers the reservation). The reservation
         # window (lease_seconds, ~2h) outranks the 15m queued timeout;
@@ -494,16 +611,22 @@ class TaskWatchdog:
                     at=now))
             return None
         candidates = self._idle_candidates(task)
+        if preferred and preferred in candidates:
+            candidates = [preferred] + [c for c in candidates
+                                        if c != preferred]
+        if force_escalate:
+            candidates = []
         if candidates and self.reassigner is not None:
             rejected = []; claimed=False; pending_key=None
             for replacement in candidates:
                 action = WatchdogAction(
                     kind="queued_reassign", task_id=task.task_id,
                     mentions=[replacement, self.chair_seat],
-                    text=(f"@{replacement} @{self.chair_seat} 超时改派：任务 {task.task_id}"
-                          f"「{task.title}」queued {int(waited // 60)} 分钟未领，"
-                          f"由 {task.assignee} 改派 {replacement}（原因 queued_over_15m），"
-                          f"请新席位立刻 claim 并 report_progress。"),
+                    text=(f"@{replacement} 改派：任务 {task.task_id}，"
+                          f"queued {int(waited // 60)} 分钟未领，"
+                          f"由 {task.assignee} 改派 {replacement}。"
+                          + (f"本地模型判断：{model_reason}。" if model_reason else "")
+                          + self._CONNECTOR_HINT + "阻塞立刻上报。"),
                     idempotency_key=f"watchdog:reassign:{task.task_id}:v{task.version}",
                     old_seat=task.assignee, new_seat=replacement,
                     reason="queued_over_15m", at=now)

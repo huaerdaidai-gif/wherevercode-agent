@@ -22,7 +22,12 @@ bound. This host closes that loop inside the platform process:
   no eligible candidate the task stays queued and escalates to the
   chair instead of being forced onto an ineligible seat;
 - dedup / once-keys / audit persist in ``watchdog.db`` beside the
-  platform DB, so a restart cannot re-nudge or re-reassign.
+  platform DB, so a restart cannot re-nudge or re-reassign;
+- with ``V5_WATCHDOG_JUDGE=local-model`` the timer only flags overdue
+  tasks and a local GGUF model (default Qwen3.5-2B via llama-cli on
+  this device, see local_model_judge.py) decides wait / nudge /
+  reassign / escalate. Model failure means wait: no message, no spam.
+  ``V5_WATCHDOG_OFF=1`` still disables everything.
 
 Deployment is unchanged: ``platform.main`` starts this beside the
 wake pump. Nothing here merges, deploys or restarts anything by
@@ -94,7 +99,7 @@ def _candidate_eligible(agent, kind="work"):
 
 class WatchdogHost:
     def __init__(self, store, watchdog_db_path, *, clock=time.time,
-                 seat_allowlist=None):
+                 seat_allowlist=None, judge=None):
         self.store = store
         self.clock = clock
         self.seat_allowlist = seat_allowlist
@@ -108,7 +113,8 @@ class WatchdogHost:
             idle_seats=self._idle_seats,
             store=SqliteStore(watchdog_db_path),
             clock=clock,
-            chair_seat=CHAIR_SEAT)
+            chair_seat=CHAIR_SEAT,
+            judge=judge)
 
     # -- snapshot ------------------------------------------------------
     def snapshots(self):
@@ -268,9 +274,15 @@ def start_task_watchdog(store, db_path, *, environ=None):
     allow = env.get("V5_WATCHDOG_SEATS")
     allowlist = ({s.strip() for s in allow.split(",") if s.strip()}
                  if allow else None)
+    judge = None
+    if (env.get("V5_WATCHDOG_JUDGE") or "").strip() == "local-model":
+        from local_model_judge import LocalModelJudge
+        judge = LocalModelJudge.from_env(env)
+        _log.info("task watchdog judge=local-model model=%s available=%s",
+                  os.path.basename(judge.model_path), judge.available())
     data_dir = os.path.dirname(os.path.abspath(db_path))
     host = WatchdogHost(store, os.path.join(data_dir, "watchdog.db"),
-                        seat_allowlist=allowlist)
+                        seat_allowlist=allowlist, judge=judge)
     runner = _Runner(host, interval).start()
     _log.info("task watchdog resident interval=%ss seats=%s",
               interval, sorted(allowlist) if allowlist else "all-idle")

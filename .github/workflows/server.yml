@@ -82,7 +82,7 @@ jobs:
       - name: Run watchdog and delete_seat tests (blocking, 5fb9a596)
         run: |
           set -euo pipefail
-          PYTHONPATH=server:. python -m unittest server.test_task_watchdog server.test_webhook_server server.test_reassign_reserved_transfer -v
+          PYTHONPATH=server:. python -m unittest server.test_task_watchdog server.test_local_model_judge server.test_webhook_server server.test_reassign_reserved_transfer -v
       - name: Upload server coverage report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
