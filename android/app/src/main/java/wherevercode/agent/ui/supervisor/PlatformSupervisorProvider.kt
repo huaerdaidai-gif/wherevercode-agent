@@ -94,7 +94,7 @@ class PlatformSupervisorProvider(
             totalSeats = seats.size,
             workingTasks = seatCounts.inProgress,
             reviewingTasks = seatCounts.pendingReview,
-            needsDecisionTasks = seatCounts.needsDecision,
+            needsDecisionTasks = maxOf(seatCounts.needsDecision, needsDecisionCount),
             queuedTasks = seatCounts.queuedWork,
             zombieTasks = seatCounts.zombieSubtask,
             stalledSeats = seats.count { it.isStalled(now) },
