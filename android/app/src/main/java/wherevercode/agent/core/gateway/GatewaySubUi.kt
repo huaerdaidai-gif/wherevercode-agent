@@ -462,6 +462,51 @@ object GatewaySubIntegration {
     @Volatile var tunApplier: ((Boolean) -> String?)? = null
 }
 
+/**
+ * TUN 开关切换裁定（纯逻辑，UI 只执行裁定）：
+ * - 宿主未接线（applierPresent=false）：只保存设置，不冒充已生效；
+ * - 宿主应用成功：保存新状态；
+ * - 宿主应用失败/抛错：回滚到切换前状态，绝不让界面/存储冒充已开，
+ *   切换记录记为失败而非成功切换。
+ */
+object GatewayTunToggle {
+    data class Outcome(
+        /** 裁定后应保存/显示的 tunEnabled。 */
+        val tunEnabled: Boolean,
+        val status: String,
+        /** 切换记录原因；失败时为失败原因（不记成功切换）。 */
+        val recordReason: String,
+        val applied: Boolean,
+    )
+
+    fun resolve(
+        previous: Boolean,
+        requested: Boolean,
+        applierPresent: Boolean,
+        applierError: String?,
+    ): Outcome = when {
+        !applierPresent -> Outcome(
+            tunEnabled = requested,
+            status = "TUN 设置已保存；宿主待 C 模块整合接线，当前不冒充已全局生效",
+            recordReason = "用户切换 TUN（宿主未接线，仅保存设置）",
+            applied = false,
+        )
+        applierError != null -> Outcome(
+            tunEnabled = previous,
+            status = "TUN ${if (requested) "开启" else "关闭"}失败：$applierError" +
+                "（已回滚为${if (previous) "开" else "关"}）",
+            recordReason = "TUN ${if (requested) "开启" else "关闭"}失败：$applierError，已回滚",
+            applied = false,
+        )
+        else -> Outcome(
+            tunEnabled = requested,
+            status = "TUN 已${if (requested) "开启" else "关闭"}",
+            recordReason = "用户切换 TUN",
+            applied = true,
+        )
+    }
+}
+
 /** D 模块全部设置状态（加密落盘；toString 不露订阅 URL）。 */
 data class GatewaySubUiState(
     val selectionMode: GatewaySelectionMode = GatewaySelectionMode.AUTO,
@@ -528,13 +573,18 @@ data class GatewaySubUiState(
                 selectionMode = runCatching {
                     GatewaySelectionMode.valueOf(o.optString("selectionMode", "AUTO"))
                 }.getOrDefault(GatewaySelectionMode.AUTO),
-                manualNodeId = o.optString("manualNodeId").ifBlank { null },
+                // AOSP org.json 对 JSONObject.NULL 的 optString 返回字符串
+                // "null" 而非 ""，必须先 isNull 判断（仓库惯例），否则手动
+                // 选择重启后丢失、订阅区挂假错误。
+                manualNodeId = if (o.isNull("manualNodeId")) null
+                else o.optString("manualNodeId").ifBlank { null },
                 subscription = GatewaySubscriptionSettings(
                     url = sub.optString("url"),
                     autoUpdate = sub.optBoolean("autoUpdate", true),
                     intervalHours = sub.optInt("intervalHours", 24),
                     lastUpdatedAtMs = sub.optLong("lastUpdatedAtMs"),
-                    lastError = sub.optString("lastError").ifBlank { null },
+                    lastError = if (sub.isNull("lastError")) null
+                    else sub.optString("lastError").ifBlank { null },
                 ),
                 customRulesText = o.optString("customRulesText"),
                 ruleToggles = GatewayRuleToggles(
