@@ -75,15 +75,75 @@ class TestLeaseAutoRelease(unittest.TestCase):
         row = self.store.get_task(task["task_id"])
         self.assertLessEqual(row["lease_until"], anchor + 3600 + 1)
 
+    def test_heartbeat_expired_anchor_not_renewed_then_releases(self):
+        now = time.time()
+        task = self.store.create_task("proj-x", "goal", "dev", "dev",
+                                      created_by="owner")
+        claim = self.store.claim_task(task["task_id"], "dev", "dev")
+        anchor = now - 7200  # progress deadline already past
+        with self.store._lock:
+            self.store._update(task["task_id"],
+                               last_nonce_activity_at=anchor)
+            self.store._conn.commit()
+        self.store.heartbeat(
+            task["task_id"], "dev",
+            execution_generation=claim["execution_generation"],
+            execution_nonce=claim["execution_nonce"],
+            attempt_id="hb-expired-1")
+        row = self.store.get_task(task["task_id"])
+        # Heartbeat must not push lease_until into the future
+        # once anchor + lease window has passed.
+        self.assertLessEqual(row["lease_until"], anchor + 3600 + 1)
+        self.assertLess(row["lease_until"], time.time())
+        self.store.expire_leases()
+        self.assertEqual(
+            self.store.get_task(task["task_id"])["state"], "queued")
+
     def test_sweeper_independent_of_watchdog_off(self):
+        # Background thread must actually sweep: a stuck claimed
+        # task (lease renewed into the future, anchor expired)
+        # returns to queued with the judgement watchdog OFF,
+        # without any list/claim call triggering expire_leases.
+        now = time.time()
+        tid = self._claimed(lease_until=now + 3600, anchor=now - 7200)
         runner = platform.start_lease_sweeper(
             self.store, environ={"V5_WATCHDOG_OFF": "1",
-                                 "V5_LEASE_SWEEP_INTERVAL": "60"})
+                                 "V5_LEASE_SWEEP_INTERVAL": "0.05"})
         self.assertIsNotNone(runner)
-        runner.stop()
+        try:
+            deadline = time.time() + 3.0
+            while time.time() < deadline:
+                if self.store.get_task(tid)["state"] == "queued":
+                    break
+                time.sleep(0.02)
+            self.assertEqual(self.store.get_task(tid)["state"], "queued")
+        finally:
+            self.assertTrue(runner.stop(timeout=2.0))
         off = platform.start_lease_sweeper(
             self.store, environ={"V5_LEASE_SWEEP_OFF": "1"})
         self.assertIsNone(off)
+
+    def test_sweeper_stop_joins_and_stops_store_access(self):
+        class CountingStore:
+            def __init__(self, inner):
+                self.inner = inner
+                self.calls = 0
+
+            def expire_leases(self):
+                self.calls += 1
+                return self.inner.expire_leases()
+
+        counting = CountingStore(self.store)
+        runner = platform.LeaseSweeper(counting, interval=0.05).start()
+        deadline = time.time() + 3.0
+        while counting.calls < 1 and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertGreaterEqual(counting.calls, 1)
+        # Bounded join: stop returns only once the thread exited.
+        self.assertTrue(runner.stop(timeout=2.0))
+        calls_after_stop = counting.calls
+        time.sleep(0.25)  # several intervals
+        self.assertEqual(counting.calls, calls_after_stop)
 
 
 if __name__ == "__main__":
