@@ -331,7 +331,7 @@ class GatewayB2Test {
         val reason = AtomicReference<String?>(null)
         val proxy = GatewayB2Proxy(
             nodeProvider = { node(corePort = core.localPort) },
-            onNodeFailure = { reason.set(it); latch.countDown() },
+            onNodeFailure = { reason.set(it.reason); latch.countDown() },
         )
         try {
             val port = proxy.start()
@@ -454,6 +454,139 @@ class GatewayB2Test {
         } finally {
             proxy.stop(); runCatching { holdCore.close() }
         }
+    }
+
+
+    @Test
+    fun dialFailureRaceWithDropDoesNotTriggerNodeFailure() {
+        // 确定性竞态：dial 建连失败已发生、上报进临界区前被 latch
+        // 暂停，期间并发 dropUpstreams 推进 generation；释放后旧
+        // 事件必须被拒绝，不触发故障、不切换（旧 check-then-callback
+        // 在此窗口会误报）。
+        val deadCore = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val deadThread = thread {
+            runCatching { deadCore.accept().close() }
+        }
+        val hookEntered = CountDownLatch(1)
+        val hookRelease = CountDownLatch(1)
+        val failure = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = deadCore.localPort) },
+            nodeIdProvider = { "a" },
+            onNodeFailure = { failure.countDown() },
+            failureReportHookForTest = { path ->
+                if (path == "dial") {
+                    hookEntered.countDown()
+                    hookRelease.await(5, TimeUnit.SECONDS)
+                }
+            },
+        )
+        try {
+            val port = proxy.start()
+            val clientThread = thread {
+                runCatching {
+                    connectViaProxy(port, proxy.credential, "gemini.google.com:443")
+                }
+            }
+            assertTrue(hookEntered.await(5, TimeUnit.SECONDS))
+            proxy.dropUpstreams()
+            hookRelease.countDown()
+            clientThread.join(5_000)
+            assertFalse(failure.await(700, TimeUnit.MILLISECONDS))
+        } finally {
+            hookRelease.countDown()
+            proxy.stop(); runCatching { deadCore.close() }
+            deadThread.join(5_000)
+        }
+    }
+
+    @Test
+    fun relayFailureRaceWithDropDoesNotTriggerNodeFailure() {
+        // 确定性竞态：relay 已记录上游 RST、上报前被 latch 暂停，
+        // 期间并发 drop 推进 generation；释放后旧事件被拒绝。
+        val (core, coreThread) = fakeCore(reset = true)
+        val hookEntered = CountDownLatch(1)
+        val hookRelease = CountDownLatch(1)
+        val failure = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            nodeIdProvider = { "a" },
+            onNodeFailure = { failure.countDown() },
+            failureReportHookForTest = { path ->
+                if (path == "relay") {
+                    hookEntered.countDown()
+                    hookRelease.await(5, TimeUnit.SECONDS)
+                }
+            },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use {
+                assertTrue(hookEntered.await(5, TimeUnit.SECONDS))
+                proxy.dropUpstreams()
+                hookRelease.countDown()
+                assertFalse(failure.await(700, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            hookRelease.countDown()
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun httpTimeoutCountsIsolatedByGeneration() {
+        // 并发语义：不同 generation 的超时/成功互不累计清零，
+        // 无关请求凑不满另一时代的升级阈值。
+        val tracker = GatewayHttpTimeoutTracker(escalateCount = 3)
+        assertFalse(tracker.onTimeout(1))
+        assertFalse(tracker.onTimeout(1))
+        assertFalse(tracker.onTimeout(2))
+        tracker.onSuccess(2)
+        assertFalse(tracker.onTimeout(2))
+        assertFalse(tracker.onTimeout(2))
+        // gen2 的成功未清 gen1：gen1 第三次达阈值升级。
+        assertTrue(tracker.onTimeout(1))
+        // gen2 还差一次才升级。
+        assertTrue(tracker.onTimeout(2))
+        // 并发多线程同 generation 计数不丢失。
+        val concurrent = GatewayHttpTimeoutTracker(escalateCount = 92)
+        val start = CountDownLatch(1)
+        val threads = (1..10).map {
+            thread {
+                start.await()
+                repeat(9) { concurrent.onTimeout(7) }
+            }
+        }
+        start.countDown()
+        threads.forEach { it.join(5_000) }
+        assertFalse(concurrent.onTimeout(7))
+        assertTrue(concurrent.onTimeout(7))
+    }
+
+    @Test
+    fun staleGenerationFailureRejectedByCoordinator() {
+        // 过期 generation 事件在协调器同锁校验被拒绝不切换；
+        // 当前 generation + 原节点 id 的事件正常切换。
+        val a = entryFor("a", 21001); val b = entryFor("b", 21002)
+        val stateRef = AtomicReference(GatewaySubscriptionState(
+            "https://example.com/sub", listOf(a, b),
+            manualId = a.id, currentId = a.id))
+        val dropped = java.util.concurrent.atomic.AtomicInteger(0)
+        val core = runtimeCore(
+            stateRef, AtomicReference(null), dropped, mutableListOf(),
+            GatewayLatencyProber { e, _ -> GatewayNodeLatency(e.id,
+                if (e.id == b.id) 42L else null, null,
+                System.currentTimeMillis()) },
+            generationProvider = { 5L },
+        )
+        assertEquals(a.id, core.currentNodeConfig()?.let { core.currentId() })
+        core.handleNodeFailure(GatewayNodeFailureEvent("stale", a.id, 4L))
+        assertEquals(a.id, core.currentId())
+        assertEquals(0, dropped.get())
+        core.handleNodeFailure(GatewayNodeFailureEvent("fresh", a.id, 5L))
+        assertEquals(b.id, core.currentId())
+        assertTrue(dropped.get() >= 1)
     }
 
     // ---- 运行时 failover 集成：代理 + 协调器 + selector 端到端 ----
@@ -722,6 +855,7 @@ class GatewayB2Test {
         dropped: java.util.concurrent.atomic.AtomicInteger,
         restarted: MutableList<GatewayNodeConfig>,
         prober: GatewayLatencyProber,
+        generationProvider: () -> Long? = { null },
     ) = GatewayFailoverRuntimeCore(
         loadState = { stateRef.get() },
         saveState = { stateRef.set(it) },
@@ -730,6 +864,7 @@ class GatewayB2Test {
         prober = prober,
         dropUpstreams = { dropped.incrementAndGet() },
         restartCore = { synchronized(restarted) { restarted += it } },
+        generationProvider = generationProvider,
     )
 
     @Test
