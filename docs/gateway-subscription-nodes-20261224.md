@@ -28,7 +28,13 @@
   - `GatewayB2Proxy`（返修 A）：已建立 NODE 隧道 relay 异常中断
     （上游读 reset/超时、写上游 broken pipe，非正常 EOF、非
     客户端主动断开/切网/停止）经 `onNodeFailure` 触发节点
-    failover，隧道关闭不改直连；新连接上游失败同样回调。
+     failover，隧道关闭不改直连；新连接上游失败同样回调。
+  - `GatewayNodeFailoverCoordinator` + `GatewayB2Runtime`（返修 A
+    round2）：运行时 start 时把 `onNodeFailure` 接到协调器，单线程
+    串行处理、过期重复故障忽略；故障时测速其余节点并强制故障节点
+    不可达，切换成功持久化订阅 current/manual 与手填节点槽、
+    dropUpstreams 并重启内核，后续连接走新节点，手动偏好保留；
+    全部失败保持当前 fail-closed 不直连。无订阅备选时只记诊断。
   - `GatewaySubscriptionState/Codec/Updater`：订阅状态、JSON 编解码
     （损坏 fail-closed 返回 null）、自动更新（间隔 0=关、1..720 小时；
     拉取失败或解析无可用节点时保留旧节点与更新时间，只记脱敏错误
