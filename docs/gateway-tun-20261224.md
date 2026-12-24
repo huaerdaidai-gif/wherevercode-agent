@@ -1,6 +1,6 @@
 # 网关一包 C：安卓 TUN 全局模式 + 全浏览器面走网关
 
-任务 `0e2c806f` round2 返修，子分支 `feat/gateway-sub-tun-20261224`，
+任务 `0e2c806f` round3 返修（GPT 终审 CHANGES_REQUESTED 三阻断），子分支 `feat/gateway-sub-tun-20261224`，
 基线 main `5eae9ff2`（`5eae9ff2c93a0f10742b2392d262c66fa4da46be`）。
 不合 main、不部署、不发版。真机 NOT_RUN。
 
@@ -35,9 +35,30 @@
    VPN 授权/建立/撤销、TUN 收包转发、DNS、节点出口、切网/
    熄屏须真机验收后才可称全局已通；CI 绿只证明编译+单测。
 
-转发器边界：无 TCP 重传队列（本地链路丢包靠对端重传+dup-ACK）、
-无窗口缩放（64K）、IPv6 扩展头/分片丢弃、ICMP 丢弃计数、
-UDP 流上限 256、fake-IP 池 4096。
+## round3 返修（终审三阻断逐条）
+
+1. **protect 防环**：TCP 直连、UDP 直连、UDP SOCKS5 三处
+   `protect()`/`protect(DatagramSocket)` 返回值必查，false 即
+   关闭已建 socket 并抛错 fail-closed，绝不 connect/send 未保护
+   socket；单测捕获 socket 断言已关且服务端无连接。
+2. **UDP SOCKS5 证据**：新增本地假 SOCKS5 UDP relay 单测，
+   验 ASSOCIATE 握手、封装头 RSV/FRAG/ATYP=域名/端口/载荷、
+   域名 ATYP 回包解封；ASSOCIATE 异常回复时 control 与
+   DatagramSocket 均关闭（服务端读到 EOF 断言），NODE UDP
+   失败不直连回退。
+3. **TCP 可靠性**：下行最小重传队列——未确认段（含 FIN）
+   保留、客户端 ACK 回收（部分确认裁剪）、RTO（默认 1s）
+   重传最老段、3 dup-ACK 快重传、重试上限（默认 8）后 RST
+   收敛关流、未确认字节 256KB 上限反压上游读；丢包重传与
+   超时 RST 单测覆盖。仍为最小实现（无 SACK/拥塞控制），
+   覆盖清单明示「实验预览、未经真机验收、不得视为已可用的
+   生产级全局代理」。
+
+转发器边界：TCP 重传最小实现（见上）、无窗口缩放（64K）、
+IPv6 扩展头/分片丢弃、ICMP 丢弃计数、UDP 流上限 256、
+fake-IP 池 4096。真机仍 NOT_RUN，不得合 main/打包/发布，
+等 Funk 明确批准；整合后以最终整合 SHA 重跑 Android
+Compile & Unit + Gate。
 
 ## round1 结论（历史，转发缺口已由 round2 补齐）
 
