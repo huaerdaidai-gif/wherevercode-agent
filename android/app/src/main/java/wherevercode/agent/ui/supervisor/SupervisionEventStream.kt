@@ -578,6 +578,14 @@ object SupervisionEventStreamClient {
  *    冷却期内压制并发轮询/事件刷新与过早重连，静默保留已有快照不弹红错并在退避到期后自动重试；成功后立即清零退避。
  * 6) 页面不可见时立即取消订阅、轮询与退避重试任务，保留游标供回到页面时续接。
  */
+/** 进程级监督快照缓存：离开再进入监督面先显上次数据静默增量刷新，不整页重载。 */
+object SupervisorSnapshotCache {
+    @Volatile var lastState: SupervisorUiState? = null
+    @Volatile var lastSeq: Long = 0L
+    @Volatile var lastToolSeq: Long = 0L
+    fun clearForTest() { lastState = null; lastSeq = 0L; lastToolSeq = 0L }
+}
+
 class SupervisorRealtimeController(
     private val provider: SupervisorDataProvider,
     private val scope: CoroutineScope,
@@ -596,13 +604,18 @@ class SupervisorRealtimeController(
             SupervisionRateLimitPolicy.DEFAULT_MIN_AUTO_REFRESH_INTERVAL_MS
         }
 
-    private var uiState: SupervisorUiState = SupervisorUiState(
+    private var uiState: SupervisorUiState = SupervisorSnapshotCache.lastState?.copy(
+        isLoading = false,
+        connectionState = SupervisorConnectionState.CONNECTING,
+    ) ?: SupervisorUiState(
         isLoading = true,
         connectionState = SupervisorConnectionState.CONNECTING,
     )
     private var visible: Boolean = false
-    private var lastSeq: Long = 0L
-    private var lastToolSeq: Long = 0L
+    /** 是否已有有效成功快照（含合法空快照/缓存种子）：决定 showLoading 与失败保留，不以 seats 是否为空判断。 */
+    private var hasSnapshot: Boolean = SupervisorSnapshotCache.lastState != null
+    private var lastSeq: Long = SupervisorSnapshotCache.lastSeq
+    private var lastToolSeq: Long = SupervisorSnapshotCache.lastToolSeq
     private var reconnectAttempt: Int = 0
     private var rateLimitAttempt: Int = 0
     private var rateLimitUntilMs: Long = 0L
@@ -634,7 +647,7 @@ class SupervisorRealtimeController(
             if (remainingCooldown > 0L) {
                 scheduleRateLimitSilentRetry(remainingCooldown)
             } else {
-                requestRefresh(showLoading = uiState.seats.isEmpty(), force = true)
+                requestRefresh(showLoading = !hasSnapshot, force = true)
             }
             startStream()
         } else {
@@ -646,7 +659,7 @@ class SupervisorRealtimeController(
     fun manualRefresh() {
         rateLimitRetryJob?.cancel()
         rateLimitRetryJob = null
-        requestRefresh(showLoading = uiState.seats.isEmpty(), force = true)
+        requestRefresh(showLoading = !hasSnapshot, force = true)
         if (visible && uiState.connectionState == SupervisorConnectionState.FALLBACK_DISCONNECTED) {
             val remainingCooldown = remainingRateLimitCooldownMs()
             if (remainingCooldown <= 0L) {
@@ -681,8 +694,25 @@ class SupervisorRealtimeController(
         return (rateLimitUntilMs - clockMs()).coerceAtLeast(0L)
     }
 
-    private fun updateState(next: SupervisorUiState) {
+    /**
+     * [cacheValidSnapshot] 仅在 loadSnapshot 成功时为 true：有效快照（含合法空席位/空待决）
+     * 整体覆盖进程缓存并同步游标。失败/429/加载中间态/连接态变化不覆盖快照，
+     * 只把已推进的游标与 liveFeed 同步进既有缓存（无缓存时只存游标，lastState 保持 null
+     * 以保留首次加载态），重进监督面可续接且不显示过期数据。
+     */
+    private fun updateState(next: SupervisorUiState, cacheValidSnapshot: Boolean = false) {
         uiState = next
+        if (cacheValidSnapshot) {
+            SupervisorSnapshotCache.lastState = next.copy(isLoading = false, errorText = null)
+        } else {
+            SupervisorSnapshotCache.lastState = SupervisorSnapshotCache.lastState?.copy(
+                isLoading = false,
+                liveFeed = next.liveFeed,
+                seatLiveActivity = next.seatLiveActivity,
+            )
+        }
+        SupervisorSnapshotCache.lastSeq = lastSeq
+        SupervisorSnapshotCache.lastToolSeq = lastToolSeq
         onStateChange(next)
     }
 
@@ -757,7 +787,9 @@ class SupervisorRealtimeController(
                 requestRefresh(showLoading = false, debounce = false, force = false)
             }
             SupervisionStreamEventType.HEARTBEAT -> {
-                // 心跳只保活，不触发快照拉取。
+                // 心跳只保活，不触发快照拉取；已推进游标仍回写缓存供重建续接。
+                SupervisorSnapshotCache.lastSeq = lastSeq
+                SupervisorSnapshotCache.lastToolSeq = lastToolSeq
             }
             else -> {
                 event.toLiveFeedItem()?.let { feedItem ->
@@ -942,8 +974,11 @@ class SupervisorRealtimeController(
                     updateState(uiState.copy(isLoading = true))
                 }
                 var hitRateLimit = false
+                var loadedValidSnapshot = false
                 val next = try {
                     val snapshot = provider.loadSnapshot()
+                    loadedValidSnapshot = true
+                    hasSnapshot = true
                     lastSuccessfulRefreshAtMs = clockMs()
                     rateLimitAttempt = 0
                     rateLimitUntilMs = 0L
@@ -970,6 +1005,9 @@ class SupervisorRealtimeController(
                         uiState.copy(
                             isLoading = false,
                         )
+                    } else if (hasSnapshot) {
+                        // 增量刷新失败保留上次有效快照（含合法空快照），只报错误不整页清空重载。
+                        uiState.copy(errorText = e.message ?: "取数失败", isLoading = false)
                     } else {
                         uiState.copy(
                             seats = emptyList(),
@@ -982,7 +1020,7 @@ class SupervisorRealtimeController(
                         )
                     }
                 }
-                updateState(next)
+                updateState(next, cacheValidSnapshot = loadedValidSnapshot)
                 if (hitRateLimit) {
                     pendingRefresh = false
                     break
