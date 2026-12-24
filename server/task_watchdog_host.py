@@ -30,8 +30,10 @@ itself; it only takes effect when the operator deploys this build.
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
 import threading
 import time
 
@@ -93,12 +95,48 @@ def _candidate_eligible(agent, kind="work"):
     return roles != {"review"}
 
 
+def _command_judge(cmd, timeout=10):
+    """Local-model judge provider: operator-configured command.
+
+    The command receives one JSON object on stdin
+    (``{"action": {...}, "task": {...}}``) and must print ``go`` or
+    ``wait`` as its first stdout token. Non-zero exit, timeout or
+    any other output raises, and the planner then waits on that
+    ambiguous action (factual cleanup is never judged). Wired in
+    production via env ``V5_AUTOPILOT_JUDGE_CMD``; unset means no
+    judge and the deterministic rules run as-is.
+    """
+    def judge(action, snap):
+        payload = json.dumps({
+            "action": {"kind": action.kind, "task_id": action.task_id,
+                       "cause": action.cause,
+                       "new_seat": action.new_seat},
+            "task": {"task_id": snap.task_id, "title": snap.title,
+                     "state": snap.state, "kind": snap.kind,
+                     "assignee": snap.assignee,
+                     "claimed_by": snap.claimed_by,
+                     "parent_id": snap.parent_id,
+                     "channel_id": snap.channel_id}})
+        out = subprocess.run(cmd, shell=True, input=payload,
+                             capture_output=True, text=True,
+                             timeout=timeout)
+        if out.returncode != 0:
+            raise RuntimeError(f"judge exit {out.returncode}")
+        verdict = (out.stdout or "").strip().lower().split()
+        if not verdict or verdict[0] not in ("go", "wait"):
+            raise ValueError("bad judge output")
+        return verdict[0]
+    return judge
+
+
 class WatchdogHost:
     def __init__(self, store, watchdog_db_path, *, clock=time.time,
-                 seat_allowlist=None):
+                 seat_allowlist=None, judge=None, judge_cmd=None):
         self.store = store
         self.clock = clock
         self.seat_allowlist = seat_allowlist
+        self.judge = judge if judge is not None else (
+            _command_judge(judge_cmd) if judge_cmd else None)
         self._channels: dict[str, str] = {}
         self._member_channels: dict[str, str] = {}
         self._has_kind = None  # probed lazily (older test DBs lack kind)
@@ -256,13 +294,15 @@ class WatchdogHost:
                 parent_id=r.get("parent_id"), version=r["version"],
                 updated_at=r["updated_at"] or now,
                 lease_until=r.get("lease_until"), channel_id=channel))
-        idle_work = self._idle_seats()
-        review_probe = task_autopilot.Snap(task_id="", kind="review")
-        idle_review = [x for x in self._idle_seats(review_probe)]
+        # Per-task candidate pools: _idle_seats(snap) filters by the
+        # task's own channel membership and kind, so a review task
+        # never gets a non-member head candidate for its channel.
         done = []
-        for a in task_autopilot.plan(snaps, now, idle_work=idle_work,
-                                     idle_review=idle_review,
-                                     chair=CHAIR_SEAT):
+        for a in task_autopilot.plan(
+                snaps, now,
+                idle_work=lambda snap: self._idle_seats(snap),
+                idle_review=lambda snap: self._idle_seats(snap),
+                chair=CHAIR_SEAT, judge=self.judge):
             try:
                 if a.kind == "cancel_zombie":
                     self.store.coordinator_cancel_task(
@@ -270,13 +310,23 @@ class WatchdogHost:
                         unrestricted=True)
                 elif a.kind == "reassign":
                     snap = next(s for s in snaps if s.task_id == a.task_id)
-                    if not self._reassign(a.task_id, snap.version,
-                                          a.new_seat):
+                    moved = False
+                    for cand in a.candidates or (a.new_seat,):
+                        try:
+                            moved = self._reassign(a.task_id,
+                                                   snap.version, cand)
+                        except ReassignRejected:
+                            continue  # ineligible: try next candidate
+                        break  # success, or CAS conflict: stop
+                    if not moved:
                         continue
                 elif a.kind == "nudge":
                     continue  # claimed nudge stays with the watchdog
                 elif a.kind == "expire_lease":
-                    continue  # expire_leases above already swept
+                    # expire_leases above normally sweeps first; this
+                    # fires only if that sweep failed or raced, so
+                    # re-run the platform sweep instead of dead code.
+                    self.store.expire_leases()
                 else:
                     if not self.watchdog.store.claim_notice(
                             a.key, now, 30 * 60):
@@ -355,9 +405,11 @@ def start_task_watchdog(store, db_path, *, environ=None):
     allowlist = ({s.strip() for s in allow.split(",") if s.strip()}
                  if allow else None)
     data_dir = os.path.dirname(os.path.abspath(db_path))
+    judge_cmd = env.get("V5_AUTOPILOT_JUDGE_CMD") or None
     host = WatchdogHost(store, os.path.join(data_dir, "watchdog.db"),
-                        seat_allowlist=allowlist)
+                        seat_allowlist=allowlist, judge_cmd=judge_cmd)
     runner = _Runner(host, interval).start()
-    _log.info("task watchdog resident interval=%ss seats=%s",
-              interval, sorted(allowlist) if allowlist else "all-idle")
+    _log.info("task watchdog resident interval=%ss seats=%s judge=%s",
+              interval, sorted(allowlist) if allowlist else "all-idle",
+              "cmd" if judge_cmd else "off")
     return runner

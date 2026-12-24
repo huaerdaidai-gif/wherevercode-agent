@@ -62,6 +62,23 @@ class AutopilotTest(unittest.TestCase):
             ("escalate", "d", "needs_decision"),
             ("escalate", "p", "reviewing_no_child")])
 
+    def test_per_task_candidate_pool_and_fallbacks(self):
+        # Host passes a callable pool filtered per task channel;
+        # planner must use it and carry ordered fallbacks.
+        snaps = [Snap("p", state="reviewing", assignee="muse1",
+                      updated_at=OLD),
+                 Snap("r", state="queued", kind="review", parent_id="p",
+                      assignee="chatgpt", updated_at=OLD,
+                      channel_id="chan1")]
+        seen = []
+        def pool(snap):
+            seen.append((snap.task_id, snap.channel_id))
+            return ["gemini", "doubao"]
+        acts = plan(snaps, NOW, idle_review=pool)
+        self.assertEqual(seen, [("r", "chan1")])
+        self.assertEqual([(a.new_seat, a.candidates) for a in acts],
+                         [("gemini", ("gemini", "doubao"))])
+
     def test_fresh_tasks_untouched(self):
         snaps = [Snap("w", state="queued", assignee="muse1",
                       updated_at=NOW - 60),

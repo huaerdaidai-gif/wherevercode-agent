@@ -56,6 +56,10 @@ class Action:
     task_id: str
     cause: str
     new_seat: Optional[str] = None
+    # Ordered fallback candidates for reassign: host tries each in
+    # turn when eligibility rejects one (assignee_not_member), and
+    # stops on success or on a CAS conflict.
+    candidates: tuple = ()
     mentions: tuple = ()
     text: str = ""
 
@@ -67,6 +71,11 @@ class Action:
 def plan(snaps, now, *, idle_work=(), idle_review=(), chair="muse",
          judge: Optional[Callable] = None):
     by_id = {s.task_id: s for s in snaps}
+
+    def pool_candidates(pool, snap):
+        # idle pools may be a plain sequence or a per-task callable
+        # (host passes one filtered by the task's channel membership).
+        return list(pool(snap) if callable(pool) else pool)
     busy = {s.claimed_by for s in snaps
             if s.state == "claimed" and s.claimed_by}
     actions = []
@@ -112,13 +121,15 @@ def plan(snaps, now, *, idle_work=(), idle_review=(), chair="muse",
         if s.kind == "review" and s.state in ("queued", "dispatched"):
             reviewer_busy = s.assignee in busy and s.assignee is not None
             if age >= REVIEW_STALE_AFTER or reviewer_busy:
-                cand = next((x for x in idle_review
-                             if x != s.assignee
-                             and not (parent and x == parent.assignee)), None)
+                cands = [x for x in pool_candidates(idle_review, s)
+                         if x != s.assignee
+                         and not (parent and x == parent.assignee)]
+                cand = cands[0] if cands else None
                 if cand:
                     emit(Action("reassign", s.task_id,
                                 "reviewer_busy" if reviewer_busy
                                 else "review_stale", new_seat=cand,
+                                candidates=tuple(cands),
                                 mentions=(cand,),
                                 text=f"审查自动分流：{s.title} 改派 {cand}，请领单审查"),
                          s)
@@ -129,10 +140,13 @@ def plan(snaps, now, *, idle_work=(), idle_review=(), chair="muse",
             continue
         if s.state == "queued" and s.kind == "work" \
                 and age >= QUEUED_STALE_AFTER:
-            cand = next((x for x in idle_work if x != s.assignee), None)
+            cands = [x for x in pool_candidates(idle_work, s)
+                     if x != s.assignee]
+            cand = cands[0] if cands else None
             if cand:
                 emit(Action("reassign", s.task_id, "queued_stale",
-                            new_seat=cand, mentions=(cand,),
+                            new_seat=cand, candidates=tuple(cands),
+                            mentions=(cand,),
                             text=f"排队自动改派：{s.title} 改派 {cand}，请领单"),
                      s)
             else:
