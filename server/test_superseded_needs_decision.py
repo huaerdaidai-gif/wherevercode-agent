@@ -115,6 +115,37 @@ class TestSupersededNeedsDecision(unittest.TestCase):
         self.assertEqual(self.store.get_task(other_id)["state"],
                          "needs_decision")
 
+    def test_legacy_key_with_supersedes_fails_closed(self):
+        # Pre-F3 legacy record: idempotency row exists but no
+        # task_idempotency request_hash, so content (including
+        # supersedes_task_id) cannot be verified. Reusing that key
+        # with a supersedes target must conflict, never silently
+        # return the old task or leave the pending task hanging.
+        legacy_task = self.store.create_task(
+            "proj-x", "legacy goal", "dev", "dev", created_by="owner",
+            idempotency_key="legacy-key-1")
+        with self.store._lock:
+            self.store._conn.execute(
+                "DELETE FROM task_idempotency WHERE idempotency_key=?",
+                ("legacy-key-1",))
+            self.store._conn.commit()
+        old_id = self._old_needs_decision()
+        with self.assertRaises(PlatformError) as ctx:
+            self.store.create_task(
+                "proj-x", "carrier goal", "dev", "dev", created_by="owner",
+                idempotency_key="legacy-key-1", supersedes_task_id=old_id)
+        self.assertEqual(ctx.exception.code, "idempotency_conflict")
+        self.assertEqual(self.store.get_task(old_id)["state"],
+                         "needs_decision")
+        count = self.store._conn.execute(
+            "SELECT COUNT(*) c FROM tasks").fetchone()["c"]
+        self.assertEqual(count, 2)
+        # Without supersedes, the legacy replay still resolves.
+        replay = self.store.create_task(
+            "proj-x", "legacy goal", "dev", "dev", created_by="owner",
+            idempotency_key="legacy-key-1")
+        self.assertEqual(replay["task_id"], legacy_task["task_id"])
+
 
 if __name__ == "__main__":
     unittest.main()

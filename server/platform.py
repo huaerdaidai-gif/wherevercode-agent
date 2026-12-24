@@ -3835,6 +3835,16 @@ class Store:
                     " WHERE action='start_task' AND attempt_id=?)",
                     (created_by, idempotency_key)).fetchone()
                 if legacy is not None:
+                    # Legacy records carry no request hash, so they
+                    # cannot prove the original request superseded
+                    # the same task. Fail closed instead of silently
+                    # returning the old task and leaving the named
+                    # needs_decision task hanging.
+                    if supersedes_task_id is not None:
+                        raise PlatformError(
+                            "idempotency_key 为旧格式记录，无法核对"
+                            " supersedes_task_id 是否一致，请换新 key 重试",
+                            409, "idempotency_conflict")
                     return self._row(legacy["task_id"])
         if supersedes_task_id is not None:
             superseded = self._row(supersedes_task_id)
@@ -3875,6 +3885,11 @@ class Store:
                             " WHERE action='start_task' AND attempt_id=?)",
                             (created_by, idempotency_key)).fetchone()
                         if legacy is not None:
+                            if supersedes_task_id is not None:
+                                raise PlatformError(
+                                    "idempotency_key 为旧格式记录，无法核对"
+                                    " supersedes_task_id 是否一致，请换新 key 重试",
+                                    409, "idempotency_conflict")
                             return self._row(legacy["task_id"])
                         if self._txn_depth:
                             self._conn.execute("SAVEPOINT ct_claim")
