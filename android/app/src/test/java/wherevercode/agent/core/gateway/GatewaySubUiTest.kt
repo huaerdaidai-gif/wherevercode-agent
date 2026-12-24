@@ -82,6 +82,18 @@ class GatewaySubUiTest {
                 url = "https://sub.example.com/x", intervalHours = 0,
             ).validate() != null,
         )
+        // 审查建议：自动更新关时间隔不校验，不挡 URL 保存。
+        assertNull(
+            GatewaySubscriptionSettings(
+                url = "https://sub.example.com/x",
+                autoUpdate = false, intervalHours = 0,
+            ).validate(),
+        )
+        // 审查建议：订阅 https-only，明文 http 拒绝（令牌防泄露）。
+        assertTrue(
+            GatewaySubscriptionSettings(url = "http://sub.example.com/x")
+                .validate() != null,
+        )
         assertFalse(sub.isDue(1_000_000L + 23L * 3_600_000L))
         assertTrue(sub.isDue(1_000_000L + 24L * 3_600_000L))
         assertFalse(sub.copy(autoUpdate = false).isDue(Long.MAX_VALUE / 2))
@@ -116,6 +128,32 @@ class GatewaySubUiTest {
         val reparsed = GatewayCustomRules.parse(exported)
         assertEquals(parsed.rules, reparsed.rules)
         assertTrue(reparsed.errors.isEmpty())
+        // 审查建议：DOMAIN-SUFFIX 前导点规范化，存储/导出不带点。
+        val dotted = GatewayCustomRules.parse(
+            "DOMAIN-SUFFIX,.example.net,PROXY",
+        )
+        assertTrue(dotted.errors.isEmpty())
+        assertEquals("example.net", dotted.rules.single().value)
+        assertEquals(
+            "DOMAIN-SUFFIX,example.net,PROXY",
+            GatewayCustomRules.export(dotted.rules),
+        )
+        // 已落盘带点旧规则导出同样去点。
+        assertEquals(
+            "DOMAIN-SUFFIX,example.net,DIRECT",
+            GatewayCustomRules.export(
+                listOf(
+                    GatewayCustomRule(
+                        GatewayCustomRuleKind.DOMAIN_SUFFIX,
+                        ".example.net", GatewayRuleAction.DIRECT,
+                    ),
+                ),
+            ),
+        )
+        // 审查建议：IP-CIDR6 明确报不支持，不误导为 IPv4 错误。
+        val v6 = GatewayCustomRules.parse("IP-CIDR6,2001:db8::/32,DIRECT")
+        assertTrue(v6.rules.isEmpty())
+        assertTrue(v6.errors.single().contains("IP-CIDR6 暂不支持"))
     }
 
     @Test
@@ -221,6 +259,14 @@ class GatewaySubUiTest {
         val clean = GatewayCoreError.sanitize(dirty, listOf("stored-fake-pass"))
         assertFalse(clean.contains("stored-fake-pass"))
         assertTrue(clean.contains("jp.example.com"))
+        // 审查建议：短密钥整词打码，普通词内子串不误伤。
+        val shortClean = GatewayCoreError.sanitize(
+            "auth failed short_id=ab1 host jp.example.com code xab1y",
+            listOf("ab1"),
+        )
+        assertFalse(shortClean.contains("ab1 host"))
+        assertTrue(shortClean.contains("<redacted>"))
+        assertTrue(shortClean.contains("xab1y"))
         assertEquals("-", GatewayCoreError.display(null))
         assertEquals("-", GatewayCoreError.display("  "))
     }
