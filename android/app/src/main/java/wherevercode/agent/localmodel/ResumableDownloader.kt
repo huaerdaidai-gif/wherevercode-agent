@@ -162,7 +162,7 @@ class ResumableDownloader(
             )
         }
 
-        /** "bytes 100-199/1234" -> 1234；"bytes */1234" -> 1234；无总长 -> null。 */
+        /** 解析 Content-Range 总长；无总长返回 null。 */
         fun parseContentRangeTotal(header: String?): Long? {
             if (header.isNullOrBlank()) return null
             val total = header.substringAfterLast('/', "").trim()
