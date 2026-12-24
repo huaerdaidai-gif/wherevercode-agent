@@ -105,3 +105,27 @@ aarch64-apple-ios static lib（只验编译链接，不接 UI），
 模拟器 job 两次 wedged rc=124（TEST BUILD SUCCEEDED、
 SPM 纯逻辑 success），属模拟器队列故障非代码失败；
 rerun 被 GitHub 403 拒，故以本补记推新头重触发 CI。
+
+## E 单 round2 返工状态（2026-12-24）
+
+审查 CHANGES_REQUESTED 三阻断处置：
+
+1. 导航可达（已修）：`ConnectionManagementView`（活路由
+   `connections`）新增「网关」section，NavigationLink 到
+   `GatewayB2View`（accessibilityIdentifier
+   `connections.gateway`），并加模拟器渲染测试
+   `testScreenshotGatewayB2`。此前该页仅 pbxproj 编译引用、
+   App 内无入口。
+2. 节点出站内核（仍真阻塞，未完成）：仓内 shoes 只有安卓
+   `android/tools/provision-shoes.sh` 下载的 aarch64 Linux
+   musl exec 二进制（v0.3.8 钉版校验），iOS 沙盒不能 exec；
+   无 xcframework/SPM/Rust static lib。落地须方案 A：
+   Rust iOS target 编 static lib + C FFI + xcframework +
+   CI workflow 改造。`.github/workflows/` 对 muse4 为
+   写禁区，且上文结论明示 A 第一步需 Funk 批准动 CI。
+   在 Funk 裁定（批准 CI 改造 / E 降级为阻塞未完成 /
+   另派内核单）前，E 不得报交付完成，节点路由保持
+   fail-closed 明确拒绝，绝不直连兜底。
+3. 运行验收（仍 NOT_RUN）：真机 WKWebView
+   proxyConfigurations 覆盖、真实订阅拉取、节点出站/出口
+   IP、shoes iOS arm64 构建均未验，模拟器测试不替代。
