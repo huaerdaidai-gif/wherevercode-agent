@@ -2188,6 +2188,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         public var lastError: String?
         /// 每次启停递增：WebView 重建与诊断对账用。
         public var generation = 0
+        /// shoes 内核本地 SOCKS 入站端口（nil = 内核未就绪，
+        /// 节点路由 fail-closed）。
+        public var kernelSocksPort: UInt16?
     }
 
     /// 数据仓应用回调：port/credential 非 nil = 设置
@@ -2201,6 +2204,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private let lock = NSLock()
     private var config = GatewayB2State()
     private var kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
+    private var kernelSocksPort: UInt16?
     private var handle: GatewayB2ProxyHandle?
     /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
     /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
@@ -2253,11 +2257,14 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 配置实时更新（开关状态以 setEnabled 为准，此处只换路由配置）。
     public func configure(
         state: GatewayB2State,
-        kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
+        kernel: GatewayB2OutboundKernel? = nil
     ) {
         lock.lock()
         config = state
-        self.kernel = kernel
+        // kernel 为 nil 时保留现有实例：setEnabled 的
+        // configure(state:) 不得把已接线的内核换回新实例
+        // （运行中 SOCKS 端口会与实例脱节）。
+        if let kernel { self.kernel = kernel }
         lock.unlock()
     }
 
@@ -2348,7 +2355,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 路由判定（代理每条连接实时调用）：节点路由内核缺失
     /// 明确 502 拒绝，绝不改直连。
     public static func proxyRoute(
-        host: String, state: GatewayB2State, kernelAvailable: Bool
+        host: String, state: GatewayB2State, kernelAvailable: Bool,
+        kernelSocksPort: UInt16? = nil
     ) -> GatewayProxyRouteDecision {
         let decision = GatewayB2RoutePolicy.resolve(
             host: host, userRules: state.userRules,
@@ -2365,10 +2373,13 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 status: "403 Forbidden",
                 reason: "命中 REJECT 规则，拒绝连接：\(host)")
         case .node:
+            if decision.executable, let kernelSocksPort {
+                return .socksUpstream(port: kernelSocksPort)
+            }
             return .reject(
                 status: "502 Bad Gateway",
                 reason: decision.failClosedReason
-                    ?? GatewayB2RoutePolicy.kernelMissingReason)
+                    ?? "shoes 内核未启动（无 SOCKS 入站端口），节点路由 fail-closed，拒绝直连兜底")
         }
     }
 
@@ -2384,7 +2395,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             } ?? false
         }
         let state = config
-        let kernelAvailable = kernel.isAvailable
+        let kernelAvailable = kernel.isAvailable && kernelSocksPort != nil
         lock.unlock()
         let route = GatewayB2RoutePolicy.decideWithRules(
             host: host, userRules: state.userRules,
@@ -2418,6 +2429,32 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         refreshProxyAppliedLocked()
         current.lastError = nil
         lock.unlock()
+        // 起 shoes 内核（有选中节点时）：失败只记 lastError，
+        // 节点路由继续 502 fail-closed，直连/bypass 不受影响，
+        // 绝不因内核失败改直连节点流量。
+        if let node = state.subscription.activeNode() {
+            lock.lock()
+            let kernel = self.kernel
+            lock.unlock()
+            do {
+                let socksPort = try await kernel.start(node: node.config)
+                lock.lock()
+                if current.enabled {
+                    kernelSocksPort = socksPort
+                    current.kernelSocksPort = socksPort
+                } else {
+                    kernel.stop()
+                }
+                lock.unlock()
+            } catch {
+                lock.lock()
+                kernelSocksPort = nil
+                current.kernelSocksPort = nil
+                current.lastError =
+                    "shoes 内核启动失败，节点路由 fail-closed：\(error)"
+                lock.unlock()
+            }
+        }
         do {
             let started = try await starter { [weak self] host, _, _ in
                 guard let self else {
@@ -2427,11 +2464,14 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 }
                 self.lock.lock()
                 let state = self.config
-                let kernelAvailable = self.kernel.isAvailable
+                let socksPort = self.kernelSocksPort
+                let kernelAvailable =
+                    self.kernel.isAvailable && socksPort != nil
                 self.lock.unlock()
                 return Self.proxyRoute(
                     host: host, state: state,
-                    kernelAvailable: kernelAvailable)
+                    kernelAvailable: kernelAvailable,
+                    kernelSocksPort: socksPort)
             }
             lock.lock()
             // 启动期间被关掉：立刻停掉刚起的代理，不留幽灵监听。
@@ -2490,6 +2530,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private func stopLocked(reason: String?) {
         lock.lock()
         let old = handle
+        let kernel = self.kernel
+        kernelSocksPort = nil
+        current.kernelSocksPort = nil
         handle = nil
         current.enabled = false
         current.proxyPort = nil
@@ -2501,6 +2544,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         let generation = current.generation
         lock.unlock()
         old?.stop()
+        kernel.stop()
         for applier in registered {
             _ = applier(nil, nil, generation)
         }
