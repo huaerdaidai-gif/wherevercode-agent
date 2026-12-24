@@ -665,6 +665,19 @@ final class GatewayB2Tests: XCTestCase {
         }
         XCTAssertTrue(status.hasPrefix("502"))
         XCTAssertTrue(reason.contains("内核缺失"))
+        // 内核就绪（SOCKS 端口在场）：节点路由走 socks 上游，
+        // 内核可用但未启动（无端口）仍 502 拒绝不直连。
+        XCTAssertEqual(
+            GatewayB2Runtime.proxyRoute(
+                host: "chatgpt.com", state: state,
+                kernelAvailable: true, kernelSocksPort: 18089),
+            .socksUpstream(port: 18089))
+        guard case .reject = GatewayB2Runtime.proxyRoute(
+            host: "chatgpt.com", state: state,
+            kernelAvailable: true, kernelSocksPort: nil)
+        else {
+            return XCTFail("kernel available without socks port must reject")
+        }
         // REJECT 规则拒绝。
         state.adBlockEnabled = true
         let adDecision = GatewayB2Runtime.proxyRoute(
