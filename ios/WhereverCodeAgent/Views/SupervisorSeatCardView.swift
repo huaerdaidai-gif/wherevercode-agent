@@ -229,7 +229,7 @@ public struct SupervisorSeatCardView: View {
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Spacer()
-            Text("排队 \(seat.queuedCount) · 待审 \(seat.reviewingCount)")
+            Text("排队 \(seat.taskCounts.queuedWork) · 待审 \(seat.taskCounts.pendingReview) · 僵尸 \(seat.taskCounts.zombieSubtask) · 在办 \(seat.taskCounts.inProgress) · 待决 \(seat.taskCounts.needsDecision)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
