@@ -1,0 +1,2037 @@
+// WhereverCode Agent — iOS
+//
+// 网关形态一（App 内网关，不做 TUN、不交费）：与安卓 B2 同功能面
+// 的纯逻辑层 —— 节点模型 / 订阅解析 / 地区识别 / 规则引擎 /
+// 节点选择 / 订阅状态 / 路由判定 / 加载门 / 内核接口。
+//
+// 真阻塞（如实标注，不假装通）：iOS 仓内无 libshoes 内核打包
+// （无 xcframework / SPM 依赖），AnyTLS / VLESS+REALITY 出站
+// 内核缺失。因此「走节点」路由一律 fail-closed：
+// GatewayB2RoutePolicy.resolve 在 kernelAvailable=false 时返回
+// failClosedReason，GatewayB2MissingKernel.start 直接抛错，
+// 绝不静默改直连。直连类路由（豆包字节系 / 国内精选 /
+// 本机与平台域 bypass）与广告 REJECT 不依赖内核，可正常判定。
+// 内核集成点是 GatewayB2OutboundKernel 协议：将来 shoes Rust
+// static lib 打 xcframework 后实现该协议即可，纯逻辑与 UI 不动。
+//
+// 本文件只依赖 Foundation + Security，可进 SPM 纯逻辑 target
+// （macOS swift test）与 Xcode App target 双端编译；不碰四腿
+// WebSeat 共享引擎。密钥字段不进 description / 错误信息。
+
+import Foundation
+import Security
+
+// MARK: - 节点模型（字段与安卓 GatewayNodeConfig 同名同义）
+
+/// 节点协议类型。rawValue 与安卓 JSON 的 type 名一致，
+/// 旧存量 JSON 无 type 字段时按 VLESS+REALITY 兼容。
+public enum GatewayB2NodeType: String, Codable, Equatable, Sendable {
+    case vlessReality = "VLESS_REALITY"
+    case anyTLS = "ANYTLS"
+}
+
+/// 手填 / 订阅节点参数（无内置节点、无默认密钥）。
+/// uuid / realityPublicKey / shortId / 密码不进 description。
+public struct GatewayB2NodeConfig: Codable, Equatable, Sendable,
+    CustomStringConvertible {
+    public var server: String
+    public var port: Int
+    public var uuid: String
+    public var realityPublicKey: String
+    public var shortId: String
+    public var sni: String
+    public var flow: String
+    /// 旧版手填本地 SOCKS 端口，仅保留 JSON 兼容，不作内核就绪依据。
+    public var coreSocksPort: Int
+    public var type: GatewayB2NodeType
+    /// AnyTLS 密码认证（仅 type == .anyTLS 用；不进日志）。
+    public var password: String
+    /// AnyTLS 外层 TLS 证书校验，默认 true；自签节点须用户显式关。
+    public var tlsVerify: Bool
+
+    public init(
+        server: String,
+        port: Int,
+        uuid: String = "",
+        realityPublicKey: String = "",
+        shortId: String = "",
+        sni: String,
+        flow: String = "xtls-rprx-vision",
+        coreSocksPort: Int = 0,
+        type: GatewayB2NodeType = .vlessReality,
+        password: String = "",
+        tlsVerify: Bool = true
+    ) {
+        self.server = server
+        self.port = port
+        self.uuid = uuid
+        self.realityPublicKey = realityPublicKey
+        self.shortId = shortId
+        self.sni = sni
+        self.flow = flow
+        self.coreSocksPort = coreSocksPort
+        self.type = type
+        self.password = password
+        self.tlsVerify = tlsVerify
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case server, port, uuid, realityPublicKey, shortId, sni, flow
+        case coreSocksPort, type, password, tlsVerify
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        server = try box.decode(String.self, forKey: .server)
+        port = try box.decode(Int.self, forKey: .port)
+        uuid = try box.decodeIfPresent(String.self, forKey: .uuid) ?? ""
+        realityPublicKey = try box.decodeIfPresent(
+            String.self, forKey: .realityPublicKey) ?? ""
+        shortId = try box.decodeIfPresent(String.self, forKey: .shortId) ?? ""
+        sni = try box.decode(String.self, forKey: .sni)
+        flow = try box.decodeIfPresent(String.self, forKey: .flow)
+            ?? "xtls-rprx-vision"
+        coreSocksPort = try box.decodeIfPresent(
+            Int.self, forKey: .coreSocksPort) ?? 0
+        // 未知 type 抛错（fail-closed），不猜协议。
+        type = try box.decodeIfPresent(GatewayB2NodeType.self, forKey: .type)
+            ?? .vlessReality
+        password = try box.decodeIfPresent(String.self, forKey: .password) ?? ""
+        tlsVerify = try box.decodeIfPresent(Bool.self, forKey: .tlsVerify) ?? true
+    }
+
+    public var description: String {
+        "GatewayB2NodeConfig(type=\(type.rawValue), server=\(server), "
+            + "port=\(port), sni=\(sni), flow=\(flow), "
+            + "tlsVerify=\(tlsVerify), coreSocksPort=\(coreSocksPort), "
+            + "uuid=<redacted>, realityPublicKey=<redacted>, "
+            + "shortId=<redacted>, password=<redacted>)"
+    }
+
+    /// 校验失败返回中文原因（不含密钥原文），通过返回 nil。
+    public func validate() -> String? {
+        if server.isEmpty || server.contains(" ") || server.contains("/") {
+            return "节点 server 无效"
+        }
+        if !(1...65535).contains(port) { return "节点 port 无效" }
+        if sni.isEmpty || sni.contains(" ") || sni.contains("/") {
+            return type == .anyTLS ? "AnyTLS SNI 无效" : "REALITY SNI 无效"
+        }
+        if !(0...65535).contains(coreSocksPort) {
+            return "本地内核 SOCKS 端口无效"
+        }
+        switch type {
+        case .vlessReality:
+            if UUID(uuidString: uuid) == nil { return "节点 UUID 无效" }
+            if realityPublicKey.isEmpty { return "REALITY public key 为空" }
+            let hexOK = !shortId.isEmpty && shortId.count % 2 == 0
+                && shortId.allSatisfy { $0.isHexDigit }
+            if !hexOK { return "REALITY short id 无效（须偶数位 hex）" }
+            if !flow.isEmpty && flow != "xtls-rprx-vision" {
+                return "flow 只支持 xtls-rprx-vision 或空"
+            }
+            return nil
+        case .anyTLS:
+            if password.isEmpty { return "AnyTLS 密码为空" }
+            if password.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0)
+            }) {
+                return "AnyTLS 密码含控制字符"
+            }
+            return nil
+        }
+    }
+}
+
+/// 订阅里的一个节点：显示名 + 配置。地区由名字识别。
+public struct GatewayB2SubscriptionNode: Codable, Equatable, Sendable {
+    public var name: String
+    public var config: GatewayB2NodeConfig
+
+    public init(name: String, config: GatewayB2NodeConfig) {
+        self.name = name
+        self.config = config
+    }
+
+    public var region: String { GatewayB2Region.region(of: name) }
+}
+
+// MARK: - 地区识别
+
+public enum GatewayB2Region {
+    public static let other = "其他"
+
+    /// 从节点名识别地区（国旗 > 关键词 > 大写/带分隔代码），
+    /// 识别不了返回「其他」。代码匹配带字母边界，避免
+    /// BUSINESS 里的 US 这类误报。
+    public static func region(of name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return other }
+        for (flag, region) in flagRegions where trimmed.contains(flag) {
+            return region
+        }
+        let lower = trimmed.lowercased()
+        for rule in rules
+        where rule.keywords.contains(where: { lower.contains($0) }) {
+            return rule.region
+        }
+        for rule in rules
+        where rule.codes.contains(where: { codeMatches(trimmed, code: $0) }) {
+            return rule.region
+        }
+        return other
+    }
+
+    private static func codeMatches(_ name: String, code: String) -> Bool {
+        // 大写代码以非字母为界：JP-01、[HK]、SG 2。
+        if name.range(
+            of: "(?<![A-Za-z])\(code)(?![A-Za-z])",
+            options: .regularExpression) != nil {
+            return true
+        }
+        // 小写代码只认带分隔/数字形态：sg-01、jp_2。
+        let lower = code.lowercased()
+        return name.range(
+            of: "(?<![A-Za-z])\(lower)(?=[-_ ]?[0-9]|[-_]|$)",
+            options: .regularExpression) != nil
+    }
+
+    private struct Rule {
+        let region: String
+        let keywords: [String]
+        let codes: [String]
+    }
+
+    private static let flagRegions: [(String, String)] = [
+        ("🇯🇵", "日本"), ("🇭🇰", "香港"), ("🇸🇬", "新加坡"),
+        ("🇺🇸", "美国"), ("🇰🇷", "韩国"), ("🇹🇼", "台湾"),
+        ("🇩🇪", "德国"), ("🇬🇧", "英国"), ("🇫🇷", "法国"),
+        ("🇳🇱", "荷兰"), ("🇨🇦", "加拿大"), ("🇦🇺", "澳大利亚"),
+        ("🇨🇳", "中国"), ("🇮🇳", "印度"), ("🇹🇭", "泰国"),
+        ("🇻🇳", "越南"), ("🇲🇾", "马来西亚"), ("🇮🇩", "印度尼西亚"),
+        ("🇵🇭", "菲律宾"), ("🇨🇭", "瑞士"), ("🇸🇪", "瑞典"),
+        ("🇪🇸", "西班牙"), ("🇮🇹", "意大利"), ("🇷🇺", "俄罗斯"),
+        ("🇹🇷", "土耳其"), ("🇧🇷", "巴西"), ("🇳🇿", "新西兰"),
+        ("🇮🇪", "爱尔兰"), ("🇵🇱", "波兰"), ("🇫🇮", "芬兰"),
+        ("🇦🇹", "奥地利"), ("🇦🇪", "阿联酋"), ("🇿🇦", "南非"),
+    ]
+
+    // 关键词先于代码；具体城市/地区在前（香港先于中国）。
+    private static let rules: [Rule] = [
+        Rule(region: "日本", keywords: ["日本", "东京", "大阪", "名古屋", "福冈", "japan", "tokyo", "osaka", "nagoya", "fukuoka"], codes: ["JP"]),
+        Rule(region: "香港", keywords: ["香港", "hong kong", "hongkong"], codes: ["HK"]),
+        Rule(region: "新加坡", keywords: ["新加坡", "狮城", "singapore"], codes: ["SG"]),
+        Rule(region: "台湾", keywords: ["台湾", "台北", "高雄", "taiwan", "taipei", "kaohsiung"], codes: ["TW"]),
+        Rule(region: "韩国", keywords: ["韩国", "首尔", "南韩", "korea", "seoul"], codes: ["KR"]),
+        Rule(region: "美国", keywords: ["美国", "洛杉矶", "纽约", "硅谷", "西雅图", "芝加哥", "达拉斯", "圣何塞", "凤凰城", "拉斯维加斯", "迈阿密", "波士顿", "休斯顿", "亚特兰大", "丹佛", "united states", "los angeles", "new york", "silicon valley", "seattle", "chicago", "dallas", "san jose", "phoenix", "las vegas", "miami", "boston", "houston", "atlanta", "denver", "austin", "indianapolis"], codes: ["US", "USA"]),
+        Rule(region: "德国", keywords: ["德国", "法兰克福", "柏林", "慕尼黑", "germany", "frankfurt", "berlin", "munich"], codes: ["DE"]),
+        Rule(region: "英国", keywords: ["英国", "伦敦", "united kingdom", "london"], codes: ["GB", "UK"]),
+        Rule(region: "法国", keywords: ["法国", "巴黎", "france", "paris"], codes: ["FR"]),
+        Rule(region: "荷兰", keywords: ["荷兰", "阿姆斯特丹", "netherlands", "amsterdam"], codes: ["NL"]),
+        Rule(region: "加拿大", keywords: ["加拿大", "多伦多", "温哥华", "canada", "toronto", "vancouver"], codes: ["CA"]),
+        Rule(region: "澳大利亚", keywords: ["澳大利亚", "澳洲", "悉尼", "墨尔本", "australia", "sydney", "melbourne"], codes: ["AU"]),
+        Rule(region: "印度", keywords: ["印度", "孟买", "india", "mumbai"], codes: ["IN"]),
+        Rule(region: "泰国", keywords: ["泰国", "曼谷", "thailand", "bangkok"], codes: ["TH"]),
+        Rule(region: "越南", keywords: ["越南", "胡志明", "vietnam"], codes: ["VN"]),
+        Rule(region: "马来西亚", keywords: ["马来西亚", "吉隆坡", "malaysia", "kuala lumpur"], codes: ["MY"]),
+        Rule(region: "印度尼西亚", keywords: ["印度尼西亚", "印尼", "雅加达", "indonesia", "jakarta"], codes: ["ID"]),
+        Rule(region: "菲律宾", keywords: ["菲律宾", "马尼拉", "philippines", "manila"], codes: ["PH"]),
+        Rule(region: "瑞士", keywords: ["瑞士", "苏黎世", "switzerland", "zurich"], codes: ["CH"]),
+        Rule(region: "瑞典", keywords: ["瑞典", "斯德哥尔摩", "sweden", "stockholm"], codes: ["SE"]),
+        Rule(region: "西班牙", keywords: ["西班牙", "马德里", "spain", "madrid"], codes: ["ES"]),
+        Rule(region: "意大利", keywords: ["意大利", "米兰", "italy", "milan"], codes: ["IT"]),
+        Rule(region: "俄罗斯", keywords: ["俄罗斯", "莫斯科", "russia", "moscow"], codes: ["RU"]),
+        Rule(region: "土耳其", keywords: ["土耳其", "伊斯坦布尔", "turkey", "istanbul"], codes: ["TR"]),
+        Rule(region: "巴西", keywords: ["巴西", "圣保罗", "brazil", "sao paulo"], codes: ["BR"]),
+        Rule(region: "墨西哥", keywords: ["墨西哥", "mexico"], codes: ["MX"]),
+        Rule(region: "新西兰", keywords: ["新西兰", "奥克兰", "new zealand", "auckland"], codes: ["NZ"]),
+        Rule(region: "爱尔兰", keywords: ["爱尔兰", "都柏林", "ireland", "dublin"], codes: ["IE"]),
+        Rule(region: "波兰", keywords: ["波兰", "华沙", "poland", "warsaw"], codes: ["PL"]),
+        Rule(region: "芬兰", keywords: ["芬兰", "赫尔辛基", "finland", "helsinki"], codes: ["FI"]),
+        Rule(region: "挪威", keywords: ["挪威", "奥斯陆", "norway", "oslo"], codes: ["NO"]),
+        Rule(region: "丹麦", keywords: ["丹麦", "哥本哈根", "denmark", "copenhagen"], codes: ["DK"]),
+        Rule(region: "奥地利", keywords: ["奥地利", "维也纳", "austria", "vienna"], codes: ["AT"]),
+        Rule(region: "比利时", keywords: ["比利时", "布鲁塞尔", "belgium", "brussels"], codes: ["BE"]),
+        Rule(region: "葡萄牙", keywords: ["葡萄牙", "里斯本", "portugal", "lisbon"], codes: ["PT"]),
+        Rule(region: "希腊", keywords: ["希腊", "雅典", "greece", "athens"], codes: ["GR"]),
+        Rule(region: "捷克", keywords: ["捷克", "布拉格", "czech", "prague"], codes: ["CZ"]),
+        Rule(region: "匈牙利", keywords: ["匈牙利", "布达佩斯", "hungary", "budapest"], codes: ["HU"]),
+        Rule(region: "罗马尼亚", keywords: ["罗马尼亚", "布加勒斯特", "romania", "bucharest"], codes: ["RO"]),
+        Rule(region: "保加利亚", keywords: ["保加利亚", "索非亚", "bulgaria", "sofia"], codes: ["BG"]),
+        Rule(region: "乌克兰", keywords: ["乌克兰", "基辅", "ukraine", "kyiv", "kiev"], codes: ["UA"]),
+        Rule(region: "以色列", keywords: ["以色列", "特拉维夫", "israel", "tel aviv"], codes: ["IL"]),
+        Rule(region: "阿联酋", keywords: ["阿联酋", "迪拜", "dubai"], codes: ["AE"]),
+        Rule(region: "南非", keywords: ["南非", "约翰内斯堡", "south africa", "johannesburg"], codes: ["ZA"]),
+        Rule(region: "阿根廷", keywords: ["阿根廷", "布宜诺斯艾利斯", "argentina", "buenos aires"], codes: ["AR"]),
+        Rule(region: "智利", keywords: ["智利", "圣地亚哥", "chile", "santiago"], codes: ["CL"]),
+        Rule(region: "哥伦比亚", keywords: ["哥伦比亚", "波哥大", "colombia", "bogota"], codes: ["CO"]),
+        Rule(region: "秘鲁", keywords: ["秘鲁", "利马", "peru", "lima"], codes: ["PE"]),
+        Rule(region: "中国", keywords: ["中国", "北京", "上海", "广州", "深圳", "china", "beijing", "shanghai", "guangzhou", "shenzhen"], codes: ["CN"]),
+    ]
+}
+
+// MARK: - 订阅解析（base64 / anytls:// / vless:// reality / Clash YAML）
+
+public struct GatewayB2SubscriptionParseResult: Equatable, Sendable {
+    public var nodes: [GatewayB2SubscriptionNode]
+    /// 逐条错误（脱敏：不回显密码 / uuid / public-key 原文）。
+    public var errors: [String]
+    public init(nodes: [GatewayB2SubscriptionNode], errors: [String]) {
+        self.nodes = nodes
+        self.errors = errors
+    }
+}
+
+/// 纯逻辑订阅解析，与安卓 GatewaySubscriptionParser 同口径：
+/// base64 全文（标准/urlsafe、缺 padding 容错）、原文链接列表、
+/// Clash YAML proxies 段（手写轻量解析，只取标量字段）。
+/// 失败逐条记 errors 不整批丢；重名或同 server:port+type 去重留首个。
+public enum GatewayB2SubscriptionParser {
+    private static let defaultFlow = "xtls-rprx-vision"
+
+    private struct ParseFailure: Error { let message: String }
+
+    public static func parse(_ text: String) -> GatewayB2SubscriptionParseResult {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return .init(nodes: [], errors: ["订阅内容为空"])
+        }
+        if isClashYaml(trimmed) { return parseClash(trimmed) }
+        let lines = contentLines(trimmed)
+        if lines.contains(where: { $0.contains("://") }) {
+            return parseLinkLines(lines)
+        }
+        guard let decoded = decodeBase64(trimmed) else {
+            return .init(nodes: [], errors: [
+                "无法识别订阅格式：既不是节点链接列表、Clash YAML，也不是有效的 base64 订阅",
+            ])
+        }
+        let decodedTrimmed = decoded.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if decodedTrimmed.isEmpty {
+            return .init(nodes: [], errors: ["base64 订阅解码后内容为空"])
+        }
+        if isClashYaml(decodedTrimmed) { return parseClash(decodedTrimmed) }
+        let decodedLines = contentLines(decodedTrimmed)
+        if decodedLines.contains(where: { $0.contains("://") }) {
+            return parseLinkLines(decodedLines)
+        }
+        return .init(nodes: [], errors: [
+            "base64 订阅解码后不是节点链接列表或 Clash YAML",
+        ])
+    }
+
+    // MARK: 链接列表
+
+    private static func contentLines(_ text: String) -> [String] {
+        text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+    }
+
+    private final class Collector {
+        var nodes: [GatewayB2SubscriptionNode] = []
+        var errors: [String] = []
+        private var seenNames: Set<String> = []
+        private var seenEndpoints: Set<String> = []
+
+        func add(_ node: GatewayB2SubscriptionNode) {
+            let nameKey = node.name.trimmingCharacters(
+                in: .whitespaces).lowercased()
+            let endpointKey = node.config.server.lowercased()
+                + ":\(node.config.port):\(node.config.type.rawValue)"
+            if seenNames.contains(nameKey)
+                || seenEndpoints.contains(endpointKey) {
+                return
+            }
+            seenNames.insert(nameKey)
+            seenEndpoints.insert(endpointKey)
+            nodes.append(node)
+        }
+
+        var result: GatewayB2SubscriptionParseResult {
+            .init(nodes: nodes, errors: errors)
+        }
+    }
+
+    private static func parseLinkLines(
+        _ lines: [String]
+    ) -> GatewayB2SubscriptionParseResult {
+        let collector = Collector()
+        for (index, line) in lines.enumerated() {
+            do {
+                collector.add(try parseLink(line, lineNo: index + 1))
+            } catch let failure as ParseFailure {
+                collector.errors.append(failure.message)
+            } catch {
+                collector.errors.append("第\(index + 1)行：解析失败，已跳过")
+            }
+        }
+        return collector.result
+    }
+
+    private static func parseLink(
+        _ line: String, lineNo: Int
+    ) throws -> GatewayB2SubscriptionNode {
+        guard let schemeRange = line.range(of: "://"),
+              schemeRange.lowerBound > line.startIndex else {
+            throw ParseFailure(
+                message: "第\(lineNo)行：无法识别的节点链接（缺少协议），已跳过")
+        }
+        let scheme = line[..<schemeRange.lowerBound].lowercased()
+        guard scheme == "anytls" || scheme == "vless" else {
+            let shown = scheme.range(
+                of: "^[a-z0-9+.-]+$", options: .regularExpression) != nil
+                ? scheme : "未知"
+            throw ParseFailure(
+                message: "第\(lineNo)行：不支持的协议 \(shown)，已跳过")
+        }
+        let rest = String(line[schemeRange.upperBound...])
+        let fragmentParts = rest.split(
+            separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let main = fragmentParts.first.map(String.init) ?? ""
+        let rawName = fragmentParts.count > 1 ? String(fragmentParts[1]) : ""
+        let queryParts = main.split(
+            separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let authority = queryParts.first.map(String.init) ?? ""
+        let query = parseQuery(
+            queryParts.count > 1 ? String(queryParts[1]) : "")
+        guard let at = authority.lastIndex(of: "@") else {
+            throw ParseFailure(
+                message: "第\(lineNo)行：\(scheme) 链接缺少凭据部分，已跳过")
+        }
+        let userInfo = percentDecode(String(authority[..<at]))
+        let hostPort = String(authority[authority.index(after: at)...])
+            .split(separator: "/", maxSplits: 1).first.map(String.init) ?? ""
+        let (server, port) = try parseHostPort(hostPort, lineNo: lineNo)
+        let decodedName = percentDecode(rawName)
+            .trimmingCharacters(in: .whitespaces)
+        let name = decodedName.isEmpty ? "\(server):\(port)" : decodedName
+        let tlsVerify = !insecureRequested(query)
+
+        let config: GatewayB2NodeConfig
+        if scheme == "anytls" {
+            if userInfo.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：anytls 链接缺少 password，已跳过")
+            }
+            config = GatewayB2NodeConfig(
+                server: server, port: port,
+                sni: firstNonBlank(query["sni"], query["servername"]) ?? server,
+                type: .anyTLS, password: userInfo, tlsVerify: tlsVerify)
+        } else {
+            // vless 只接受 reality，其余安全层一律跳过并明说。
+            guard query["security"]?.lowercased() == "reality" else {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：vless 非 reality 节点，已跳过")
+            }
+            if userInfo.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：vless 链接缺少 uuid，已跳过")
+            }
+            guard let publicKey = firstNonBlank(
+                query["pbk"], query["public-key"], query["publickey"]) else {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：vless reality 链接缺少 pbk，已跳过")
+            }
+            config = GatewayB2NodeConfig(
+                server: server, port: port, uuid: userInfo,
+                realityPublicKey: publicKey,
+                shortId: firstNonBlank(
+                    query["sid"], query["short-id"], query["shortid"]) ?? "",
+                sni: firstNonBlank(query["sni"], query["servername"]) ?? server,
+                flow: firstNonBlank(query["flow"]) ?? defaultFlow,
+                type: .vlessReality, tlsVerify: tlsVerify)
+        }
+        try validateOrThrow(config, prefix: "第\(lineNo)行")
+        return GatewayB2SubscriptionNode(name: name, config: config)
+    }
+
+    private static func parseHostPort(
+        _ hostPort: String, lineNo: Int
+    ) throws -> (String, Int) {
+        let server: String
+        let portText: String
+        if hostPort.hasPrefix("[") {
+            guard let close = hostPort.firstIndex(of: "]") else {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：服务器地址格式无效，已跳过")
+            }
+            server = String(hostPort[hostPort.index(after: hostPort.startIndex)..<close])
+            let remainder = String(hostPort[hostPort.index(after: close)...])
+            guard remainder.hasPrefix(":") else {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：链接缺少端口，已跳过")
+            }
+            portText = String(remainder.dropFirst())
+        } else {
+            guard let colon = hostPort.lastIndex(of: ":") else {
+                throw ParseFailure(
+                    message: "第\(lineNo)行：链接缺少端口，已跳过")
+            }
+            server = percentDecode(String(hostPort[..<colon]))
+            portText = String(hostPort[hostPort.index(after: colon)...])
+        }
+        if server.isEmpty || server.contains(where: { $0.isWhitespace }) {
+            throw ParseFailure(
+                message: "第\(lineNo)行：服务器地址无效，已跳过")
+        }
+        guard let port = Int(portText.trimmingCharacters(in: .whitespaces))
+        else {
+            throw ParseFailure(message: "第\(lineNo)行：端口无效，已跳过")
+        }
+        guard (1...65535).contains(port) else {
+            throw ParseFailure(message: "第\(lineNo)行：端口超出范围，已跳过")
+        }
+        return (server, port)
+    }
+
+    private static func parseQuery(_ queryText: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for part in queryText.split(separator: "&") where !part.isEmpty {
+            let pair = part.split(
+                separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let key = String(pair[0]).trimmingCharacters(
+                in: .whitespaces).lowercased()
+            let value = pair.count > 1 ? percentDecode(String(pair[1])) : ""
+            if !key.isEmpty { result[key] = value }
+        }
+        return result
+    }
+
+    private static func insecureRequested(_ values: [String: String]) -> Bool {
+        let keys = ["insecure", "allowinsecure", "allow-insecure",
+                    "skip-cert-verify", "skip_cert_verify", "skipcertverify"]
+        return keys.contains { isTruthy(values[$0]) }
+    }
+
+    // MARK: Clash YAML（只取 proxies 标量字段，不引第三方库）
+
+    private static func isClashYaml(_ text: String) -> Bool {
+        text.components(separatedBy: .newlines).contains {
+            proxiesLine($0) != nil
+        }
+    }
+
+    /// 匹配 `proxies:` 行，返回 (缩进, 行内值)。
+    private static func proxiesLine(_ line: String) -> (Int, String)? {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("proxies") else { return nil }
+        let after = trimmed.dropFirst("proxies".count)
+            .trimmingCharacters(in: .whitespaces)
+        guard after.hasPrefix(":") else { return nil }
+        let indent = line.prefix(while: { $0 == " " || $0 == "\t" })
+            .reduce(0) { $0 + ($1 == "\t" ? 2 : 1) }
+        return (indent, String(after.dropFirst())
+            .trimmingCharacters(in: .whitespaces))
+    }
+
+    private static func parseClash(
+        _ text: String
+    ) -> GatewayB2SubscriptionParseResult {
+        let lines = text.components(separatedBy: .newlines)
+        guard let proxiesIndex = lines.firstIndex(where: {
+            proxiesLine($0) != nil
+        }), let (proxiesIndent, inlineValue) = proxiesLine(lines[proxiesIndex])
+        else {
+            return .init(nodes: [], errors: ["Clash YAML 缺少 proxies 段"])
+        }
+        let items: [[String: String]]
+        if inlineValue == "[]" {
+            items = []
+        } else if inlineValue.hasPrefix("[") {
+            items = parseFlowList(inlineValue)
+        } else {
+            items = parseClashBlockItems(
+                lines: lines, startIndex: proxiesIndex + 1,
+                proxiesIndent: proxiesIndent)
+        }
+        let collector = Collector()
+        if items.isEmpty {
+            collector.errors.append("Clash proxies 段为空或无法解析")
+        }
+        for (index, fields) in items.enumerated() {
+            do {
+                collector.add(try clashNode(fields, index: index + 1))
+            } catch let failure as ParseFailure {
+                collector.errors.append(failure.message)
+            } catch {
+                collector.errors.append(
+                    "Clash 第\(index + 1)个节点：解析失败，已跳过")
+            }
+        }
+        return collector.result
+    }
+
+    /// 只解析 proxies 列表项标量字段；嵌套段只认 reality-opts
+    /// 子字段，其余嵌套段（如 ws-opts）整段忽略，不污染顶层。
+    private static func parseClashBlockItems(
+        lines: [String], startIndex: Int, proxiesIndent: Int
+    ) -> [[String: String]] {
+        var items: [[String: String]] = []
+        var itemIndent: Int?
+        var fieldIndent: Int?
+        var nestedKey: String?
+        var nestedIndent = 0
+
+        func indentOf(_ line: String) -> Int {
+            var indent = 0
+            for ch in line {
+                if ch == " " { indent += 1 }
+                else if ch == "\t" { indent += 2 }
+                else { break }
+            }
+            return indent
+        }
+
+        // 闭包捕获 items 下标写入，避免引用语义问题。
+        func putField(_ itemIndex: Int, _ content: String, _ indent: Int) {
+            guard let colon = content.firstIndex(of: ":"),
+                  colon > content.startIndex else { return }
+            let key = String(content[..<colon]).trimmingCharacters(
+                in: .whitespaces).lowercased()
+            guard key.range(
+                of: "^[a-z0-9_-]+$", options: .regularExpression) != nil
+            else { return }
+            let value = String(content[content.index(after: colon)...])
+                .trimmingCharacters(in: .whitespaces)
+            if value.isEmpty {
+                nestedKey = key
+                nestedIndent = indent
+            } else if value.hasPrefix("{") {
+                nestedKey = nil
+                for (subKey, subValue) in parseFlowMap(value) {
+                    items[itemIndex]["\(key).\(subKey)"] = subValue
+                }
+            } else {
+                nestedKey = nil
+                items[itemIndex][key] = parseScalar(value)
+            }
+        }
+
+        var index = startIndex
+        while index < lines.count {
+            let raw = lines[index]
+            index += 1
+            let content = raw.trimmingCharacters(in: .whitespaces)
+            if content.isEmpty || content.hasPrefix("#") { continue }
+            let indent = indentOf(raw)
+            let isDash = content == "-" || content.hasPrefix("- ")
+            if isDash && (itemIndent == nil || indent <= (itemIndent ?? 0)) {
+                if itemIndent == nil && indent < proxiesIndent { break }
+                itemIndent = indent
+                items.append([:])
+                nestedKey = nil
+                let remainder = String(content.dropFirst())
+                    .trimmingCharacters(in: .whitespaces)
+                if !remainder.isEmpty {
+                    if remainder.hasPrefix("{") {
+                        for (k, v) in parseFlowMap(remainder) {
+                            items[items.count - 1][k] = v
+                        }
+                    } else {
+                        putField(items.count - 1, remainder, indent + 2)
+                    }
+                }
+                continue
+            }
+            guard !items.isEmpty else { continue }
+            if !isDash && indent <= proxiesIndent
+                && indent < (fieldIndent ?? ((itemIndent ?? 0) + 1)) {
+                break // proxies 段结束（下一顶层键，如 proxy-groups:）
+            }
+            if !isDash && nestedKey == nil {
+                if fieldIndent == nil || indent < (fieldIndent ?? 0) {
+                    fieldIndent = indent
+                }
+            }
+            if isDash { continue } // 嵌套列表（如 alpn），忽略
+            if let activeNested = nestedKey, indent > nestedIndent {
+                if let colon = content.firstIndex(of: ":"),
+                   colon > content.startIndex {
+                    let subKey = String(content[..<colon])
+                        .trimmingCharacters(in: .whitespaces).lowercased()
+                    let subValue = String(
+                        content[content.index(after: colon)...])
+                        .trimmingCharacters(in: .whitespaces)
+                    if activeNested == "reality-opts", !subValue.isEmpty,
+                       !subValue.hasPrefix("{"), !subValue.hasPrefix("[") {
+                        items[items.count - 1]["reality-opts.\(subKey)"] =
+                            parseScalar(subValue)
+                    }
+                }
+                continue
+            }
+            nestedKey = nil
+            putField(items.count - 1, content, indent)
+        }
+        return items
+    }
+
+    private static func clashNode(
+        _ fields: [String: String], index: Int
+    ) throws -> GatewayB2SubscriptionNode {
+        let prefix = "Clash 第\(index)个节点"
+        guard let typeRaw = fields["type"]?
+            .trimmingCharacters(in: .whitespaces).lowercased(),
+            !typeRaw.isEmpty else {
+            throw ParseFailure(message: "\(prefix)：缺少 type，已跳过")
+        }
+        guard typeRaw == "anytls" || typeRaw == "vless" else {
+            let shown = typeRaw.range(
+                of: "^[a-z0-9+.-]+$", options: .regularExpression) != nil
+                ? typeRaw : "未知"
+            let label = fields["name"]?.trimmingCharacters(in: .whitespaces)
+            let who = (label?.isEmpty == false) ? "「\(label ?? "")」" : ""
+            throw ParseFailure(
+                message: "\(prefix)\(who)：不支持的类型 \(shown)，已跳过")
+        }
+        let server = fields["server"]?.trimmingCharacters(
+            in: .whitespaces) ?? ""
+        if server.isEmpty || server.contains(where: { $0.isWhitespace }) {
+            throw ParseFailure(
+                message: "\(prefix)：缺少或无效的 server，已跳过")
+        }
+        guard let portText = fields["port"]?.trimmingCharacters(
+            in: .whitespaces), let port = Int(portText),
+            (1...65535).contains(port) else {
+            throw ParseFailure(
+                message: "\(prefix)：缺少或无效的 port，已跳过")
+        }
+        let rawName = fields["name"]?.trimmingCharacters(in: .whitespaces) ?? ""
+        let name = rawName.isEmpty ? "\(server):\(port)" : rawName
+        let sni = firstNonBlank(fields["sni"], fields["servername"]) ?? server
+        let skipVerify = isTruthy(fields["skip-cert-verify"])
+            || isTruthy(fields["insecure"])
+            || isTruthy(fields["allow-insecure"])
+
+        let config: GatewayB2NodeConfig
+        if typeRaw == "anytls" {
+            let secret = fields["password"] ?? ""
+            if secret.trimmingCharacters(in: .whitespaces).isEmpty {
+                throw ParseFailure(
+                    message: "\(prefix)「\(name)」：anytls 缺少 password，已跳过")
+            }
+            config = GatewayB2NodeConfig(
+                server: server, port: port, sni: sni, type: .anyTLS,
+                password: secret, tlsVerify: !skipVerify)
+        } else {
+            let uuid = fields["uuid"]?.trimmingCharacters(
+                in: .whitespaces) ?? ""
+            if uuid.isEmpty {
+                throw ParseFailure(
+                    message: "\(prefix)「\(name)」：vless 缺少 uuid，已跳过")
+            }
+            guard let publicKey = firstNonBlank(
+                fields["reality-opts.public-key"], fields["public-key"],
+                fields["pbk"]) else {
+                throw ParseFailure(message:
+                    "\(prefix)「\(name)」：vless 缺少 reality-opts.public-key，非 reality 节点已跳过")
+            }
+            config = GatewayB2NodeConfig(
+                server: server, port: port, uuid: uuid,
+                realityPublicKey: publicKey,
+                shortId: firstNonBlank(
+                    fields["reality-opts.short-id"], fields["short-id"],
+                    fields["sid"]) ?? "",
+                sni: sni,
+                flow: firstNonBlank(fields["flow"]) ?? defaultFlow,
+                type: .vlessReality, tlsVerify: !skipVerify)
+        }
+        try validateOrThrow(config, prefix: "\(prefix)「\(name)」")
+        return GatewayB2SubscriptionNode(name: name, config: config)
+    }
+
+    // MARK: flow map / scalar
+
+    private static func parseFlowMap(_ text: String) -> [String: String] {
+        var inner = text.trimmingCharacters(in: .whitespaces)
+        if inner.hasPrefix("{") { inner = String(inner.dropFirst()) }
+        if inner.hasSuffix("}") { inner = String(inner.dropLast()) }
+        inner = inner.trimmingCharacters(in: .whitespaces)
+        if inner.isEmpty { return [:] }
+        var result: [String: String] = [:]
+        for part in splitTopLevel(inner, delimiter: ",") {
+            guard let colon = indexOfTopLevelColon(part),
+                  colon > part.startIndex else { continue }
+            let key = parseScalar(String(part[..<colon])
+                .trimmingCharacters(in: .whitespaces)).lowercased()
+            let value = String(part[part.index(after: colon)...])
+                .trimmingCharacters(in: .whitespaces)
+            if value.hasPrefix("{") {
+                for (subKey, subValue) in parseFlowMap(value) {
+                    result["\(key).\(subKey)"] = subValue
+                }
+            } else if value.hasPrefix("[") {
+                continue // 列表值忽略
+            } else {
+                result[key] = parseScalar(value)
+            }
+        }
+        return result
+    }
+
+    private static func parseFlowList(_ text: String) -> [[String: String]] {
+        var items: [[String: String]] = []
+        var depth = 0
+        var start: String.Index?
+        var quote: Character?
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if let activeQuote = quote {
+                if ch == activeQuote { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "{" {
+                if depth == 0 { start = idx }
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0, let begin = start {
+                    items.append(parseFlowMap(
+                        String(text[begin...idx])))
+                    start = nil
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        return items
+    }
+
+    private static func splitTopLevel(
+        _ text: String, delimiter: Character
+    ) -> [String] {
+        var parts: [String] = []
+        var depth = 0
+        var quote: Character?
+        var start = text.startIndex
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if let activeQuote = quote {
+                if ch == activeQuote { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "{" || ch == "[" {
+                depth += 1
+            } else if ch == "}" || ch == "]" {
+                depth -= 1
+            } else if ch == delimiter && depth == 0 {
+                parts.append(String(text[start..<idx]))
+                start = text.index(after: idx)
+            }
+            idx = text.index(after: idx)
+        }
+        parts.append(String(text[start...]))
+        return parts
+    }
+
+    private static func indexOfTopLevelColon(
+        _ text: String
+    ) -> String.Index? {
+        var depth = 0
+        var quote: Character?
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if let activeQuote = quote {
+                if ch == activeQuote { quote = nil }
+            } else if ch == "\"" || ch == "'" {
+                quote = ch
+            } else if ch == "{" || ch == "[" {
+                depth += 1
+            } else if ch == "}" || ch == "]" {
+                depth -= 1
+            } else if ch == ":" && depth == 0 {
+                return idx
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func parseScalar(_ raw: String) -> String {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        if value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") {
+            return String(value.dropFirst().dropLast())
+                .replacingOccurrences(of: "\\\"", with: "\"")
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\\\", with: "\\")
+        }
+        if value.count >= 2, value.hasPrefix("'"), value.hasSuffix("'") {
+            return String(value.dropFirst().dropLast())
+                .replacingOccurrences(of: "''", with: "'")
+        }
+        if let comment = value.range(of: " #") {
+            return String(value[..<comment.lowerBound])
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return value
+    }
+
+    // MARK: 通用
+
+    private static func validateOrThrow(
+        _ config: GatewayB2NodeConfig, prefix: String
+    ) throws {
+        guard let problem = config.validate() else { return }
+        var sanitized = problem
+        for secret in [config.password, config.uuid, config.realityPublicKey]
+        where !secret.isEmpty {
+            sanitized = sanitized.replacingOccurrences(
+                of: secret, with: "***")
+        }
+        throw ParseFailure(
+            message: "\(prefix)：节点配置无效：\(sanitized)，已跳过")
+    }
+
+    private static func firstNonBlank(_ values: String?...) -> String? {
+        for value in values {
+            if let value {
+                let trimmed = value.trimmingCharacters(in: .whitespaces)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
+    }
+
+    private static func isTruthy(_ value: String?) -> Bool {
+        guard let value else { return false }
+        return ["true", "1", "yes", "on"].contains(
+            value.trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
+    /// 百分号解码（UTF-8）；不把 '+' 当空格，避免改坏密码原文。
+    private static func percentDecode(_ text: String) -> String {
+        if !text.contains("%") { return text }
+        var bytes: [UInt8] = []
+        let chars = Array(text)
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "%", i + 2 < chars.count,
+               let hi = chars[i + 1].hexDigitValue,
+               let lo = chars[i + 2].hexDigitValue {
+                bytes.append(UInt8(hi * 16 + lo))
+                i += 3
+            } else {
+                bytes.append(contentsOf: Array(String(chars[i]).utf8))
+                i += 1
+            }
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    /// base64 全文解码：标准 / urlsafe 混排、缺 padding 均容错。
+    private static func decodeBase64(_ text: String) -> String? {
+        let compact = text.filter { !$0.isWhitespace }
+        if compact.isEmpty { return nil }
+        let allowed = CharacterSet.alphanumerics
+            .union(CharacterSet(charactersIn: "+/-_="))
+        if compact.unicodeScalars.contains(where: { !allowed.contains($0) }) {
+            return nil
+        }
+        var normalized = compact
+        while normalized.hasSuffix("=") { normalized.removeLast() }
+        normalized = normalized
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        if normalized.count % 4 == 1 { return nil }
+        let padding = (4 - normalized.count % 4) % 4
+        normalized += String(repeating: "=", count: padding)
+        guard let data = Data(base64Encoded: normalized) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+// MARK: - 规则引擎（用户 > 广告 > 豆包字节系 > 国内精选直连 > 默认节点）
+
+public enum GatewayB2RuleAction: String, Codable, Equatable, Sendable {
+    case direct = "DIRECT"
+    case node = "NODE"
+    case reject = "REJECT"
+}
+
+public enum GatewayB2RuleKind: String, Codable, Equatable, Sendable {
+    case domain = "DOMAIN"
+    case domainSuffix = "DOMAIN_SUFFIX"
+    case domainKeyword = "DOMAIN_KEYWORD"
+    case ipCIDR = "IP_CIDR"
+}
+
+/// 一条路由规则。source: "user" / "builtin" / "ad"。
+public struct GatewayB2Rule: Codable, Equatable, Sendable {
+    public var kind: GatewayB2RuleKind
+    public var value: String
+    public var action: GatewayB2RuleAction
+    public var source: String
+
+    public init(
+        kind: GatewayB2RuleKind, value: String,
+        action: GatewayB2RuleAction, source: String = "user"
+    ) {
+        self.kind = kind
+        self.value = value
+        self.action = action
+        self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case kind, value, action, source
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        kind = try box.decode(GatewayB2RuleKind.self, forKey: .kind)
+        value = try box.decode(String.self, forKey: .value)
+        action = try box.decode(GatewayB2RuleAction.self, forKey: .action)
+        source = try box.decodeIfPresent(String.self, forKey: .source) ?? "user"
+    }
+
+    /// 是否命中 host（归一化后比较，大小写不敏感）。
+    /// DOMAIN 精确；DOMAIN_SUFFIX 标签边界后缀（byteimg.com 命中
+    /// p1.byteimg.com，不命中 evilbyteimg.com / byteimg.com.evil.com）；
+    /// DOMAIN_KEYWORD 子串；IP_CIDR 仅 IP 字面量（v4/v6）命中，
+    /// 主机名与畸形 CIDR 永不命中。
+    public func matches(host: String) -> Bool {
+        let normalizedHost = GatewayB2Host.normalize(host)
+        let normalizedValue = GatewayB2Host.normalize(value)
+        if normalizedHost.isEmpty || normalizedValue.isEmpty { return false }
+        switch kind {
+        case .domain:
+            return normalizedHost == normalizedValue
+        case .domainSuffix:
+            return normalizedHost == normalizedValue
+                || normalizedHost.hasSuffix("." + normalizedValue)
+        case .domainKeyword:
+            return normalizedHost.contains(normalizedValue)
+        case .ipCIDR:
+            return GatewayB2IP.matchesCIDR(
+                host: normalizedHost, cidr: normalizedValue)
+        }
+    }
+
+    /// Clash 文本行，如 "DOMAIN-SUFFIX,example.com,PROXY"。
+    /// NODE 写 PROXY，解析回来与原规则相等（source 不编码）。
+    public var clashLine: String {
+        let typeText: String
+        switch kind {
+        case .domain: typeText = "DOMAIN"
+        case .domainSuffix: typeText = "DOMAIN-SUFFIX"
+        case .domainKeyword: typeText = "DOMAIN-KEYWORD"
+        case .ipCIDR: typeText = "IP-CIDR"
+        }
+        let actionText: String
+        switch action {
+        case .direct: actionText = "DIRECT"
+        case .node: actionText = "PROXY"
+        case .reject: actionText = "REJECT"
+        }
+        let valueText = kind == .ipCIDR
+            ? value : GatewayB2Host.normalize(value)
+        return "\(typeText),\(valueText),\(actionText)"
+    }
+}
+
+public struct GatewayB2RuleHit: Equatable, Sendable {
+    public var rule: GatewayB2Rule
+    public var action: GatewayB2RuleAction
+    public init(rule: GatewayB2Rule, action: GatewayB2RuleAction) {
+        self.rule = rule
+        self.action = action
+    }
+}
+
+public enum GatewayB2Host {
+    /// trim、小写、去尾点。
+    public static func normalize(_ raw: String) -> String {
+        var host = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        while host.hasSuffix(".") { host.removeLast() }
+        return host
+    }
+
+    /// 豆包判定用归一化：另去单个 :port 后缀（IPv6 不处理）。
+    public static func normalizeStrippingPort(_ raw: String) -> String {
+        var host = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if let colon = host.lastIndex(of: ":"),
+           host.firstIndex(of: ":") == colon, colon > host.startIndex {
+            let portPart = host[host.index(after: colon)...]
+            if !portPart.isEmpty, portPart.allSatisfy({ $0.isNumber }) {
+                host = String(host[..<colon])
+            }
+        }
+        while host.hasSuffix(".") { host.removeLast() }
+        return host
+    }
+}
+
+/// IP 字面量解析与 CIDR 匹配（纯逻辑，严格拒绝前导零等歧义形式）。
+public enum GatewayB2IP {
+    /// 严格点分四段 IPv4 → 32 位值；非法返回 nil。
+    public static func parseIPv4(_ raw: String) -> UInt32? {
+        let parts = raw.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var result: UInt32 = 0
+        for part in parts {
+            if part.isEmpty || part.count > 3 { return nil }
+            if !part.allSatisfy({ $0.isNumber && $0.isASCII }) { return nil }
+            if part.count > 1 && part.hasPrefix("0") { return nil }
+            guard let octet = UInt32(part), octet <= 255 else { return nil }
+            result = (result << 8) | octet
+        }
+        return result
+    }
+
+    /// IPv6 字面量 → 16 字节（含 :: 压缩与尾部 IPv4 形式）；非法 nil。
+    public static func parseIPv6(_ raw: String) -> [UInt8]? {
+        var text = raw
+        if text.hasPrefix("[") && text.hasSuffix("]") {
+            text = String(text.dropFirst().dropLast())
+        }
+        if text.isEmpty || !text.contains(":") { return nil }
+        // 尾部 IPv4：::ffff:1.2.3.4 → 先换成两组 hex。
+        if text.contains(".") {
+            guard let lastColon = text.lastIndex(of: ":"),
+                  let v4 = parseIPv4(String(text[text.index(after: lastColon)...]))
+            else { return nil }
+            let hi = String((v4 >> 16) & 0xFFFF, radix: 16)
+            let lo = String(v4 & 0xFFFF, radix: 16)
+            text = String(text[...lastColon]) + hi + ":" + lo
+        }
+        let halves = text.components(separatedBy: "::")
+        guard halves.count <= 2 else { return nil }
+        func groups(_ part: String) -> [UInt16]? {
+            if part.isEmpty { return [] }
+            var out: [UInt16] = []
+            for piece in part.split(separator: ":", omittingEmptySubsequences: false) {
+                if piece.isEmpty || piece.count > 4 { return nil }
+                guard piece.allSatisfy({ $0.isHexDigit }),
+                      let value = UInt16(piece, radix: 16) else { return nil }
+                out.append(value)
+            }
+            return out
+        }
+        let head = groups(halves[0])
+        let tail = halves.count == 2 ? groups(halves[1]) : []
+        guard let headGroups = head, let tailGroups = tail else { return nil }
+        let total: [UInt16]
+        if halves.count == 2 {
+            let missing = 8 - headGroups.count - tailGroups.count
+            guard missing >= 1 else { return nil }
+            total = headGroups
+                + Array(repeating: UInt16(0), count: missing) + tailGroups
+        } else {
+            guard headGroups.count == 8 else { return nil }
+            total = headGroups
+        }
+        var bytes: [UInt8] = []
+        for group in total {
+            bytes.append(UInt8(group >> 8))
+            bytes.append(UInt8(group & 0xFF))
+        }
+        return bytes
+    }
+
+    public static func isValidCIDR(_ cidr: String) -> Bool {
+        parseCIDR(cidr) != nil
+    }
+
+    /// 返回 (地址字节, 前缀长)；v4 为 4 字节，v6 为 16 字节。
+    public static func parseCIDR(_ cidr: String) -> ([UInt8], Int)? {
+        let parts = cidr.split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2 else { return nil }
+        let prefixText = String(parts[1])
+        if prefixText.isEmpty || prefixText.count > 3 { return nil }
+        if !prefixText.allSatisfy({ $0.isNumber && $0.isASCII }) { return nil }
+        if prefixText.count > 1 && prefixText.hasPrefix("0") { return nil }
+        guard let prefix = Int(prefixText) else { return nil }
+        let addressText = String(parts[0])
+        if let v4 = parseIPv4(addressText) {
+            guard (0...32).contains(prefix) else { return nil }
+            return ([
+                UInt8((v4 >> 24) & 0xFF), UInt8((v4 >> 16) & 0xFF),
+                UInt8((v4 >> 8) & 0xFF), UInt8(v4 & 0xFF),
+            ], prefix)
+        }
+        if let v6 = parseIPv6(addressText) {
+            guard (0...128).contains(prefix) else { return nil }
+            return (v6, prefix)
+        }
+        return nil
+    }
+
+    public static func matchesCIDR(host: String, cidr: String) -> Bool {
+        guard let (network, prefix) = parseCIDR(cidr) else { return false }
+        let address: [UInt8]?
+        if network.count == 4 {
+            if let v4 = parseIPv4(host) {
+                address = [
+                    UInt8((v4 >> 24) & 0xFF), UInt8((v4 >> 16) & 0xFF),
+                    UInt8((v4 >> 8) & 0xFF), UInt8(v4 & 0xFF),
+                ]
+            } else {
+                address = nil
+            }
+        } else {
+            address = parseIPv6(host)
+        }
+        guard let bytes = address, bytes.count == network.count else {
+            return false
+        }
+        var remaining = prefix
+        for i in 0..<bytes.count {
+            if remaining <= 0 { break }
+            if remaining >= 8 {
+                if bytes[i] != network[i] { return false }
+                remaining -= 8
+            } else {
+                let mask = UInt8((0xFF << (8 - remaining)) & 0xFF)
+                if (bytes[i] & mask) != (network[i] & mask) { return false }
+                remaining = 0
+            }
+        }
+        return true
+    }
+}
+
+/// 内置规则集。chinaDirectSuffixes / adSuffixes 是主流服务精选，
+/// 不是完整 geosite:cn / 广告库（包体积取舍，与安卓同清单）；
+/// 国外服务（google/youtube/chatgpt 等）故意不在直连清单里。
+public enum GatewayB2BuiltinRules {
+    /// 豆包及字节系：永远直连。
+    public static let doubaoDirectDomains: [String] = [
+        "doubao.com", "doubao.cn", "byteimg.com",
+        "zijieapi.com", "bytedance.com",
+    ]
+
+    public static let doubaoDirect: [GatewayB2Rule] =
+        doubaoDirectDomains.map {
+            GatewayB2Rule(
+                kind: .domainSuffix, value: $0,
+                action: .direct, source: "builtin")
+        }
+
+    public static let chinaDirectSuffixes: [String] = [
+        "doubao.com", "doubao.cn", "byteimg.com", "zijieapi.com",
+        "bytedance.com", "builtin", "cn", "gov.cn",
+        "edu.cn", "12306.cn", "qq.com", "weixin.qq.com",
+        "tencent.com", "tencentcloud.com", "qcloud.com", "myqcloud.com",
+        "taobao.com", "tmall.com", "alibaba.com", "alipay.com",
+        "aliyun.com", "aliyuncs.com", "fliggy.com", "youku.com",
+        "amap.com", "dingtalk.com", "ele.me", "cainiao.com",
+        "douyin.com", "toutiao.com", "ixigua.com", "feishu.cn",
+        "volcengine.com", "volces.com", "snssdk.com", "pstatp.com",
+        "baidu.com", "baidubce.com", "bcebos.com", "iqiyi.com",
+        "163.com", "126.com", "netease.com", "icourse163.org",
+        "jd.com", "pinduoduo.com", "vip.com", "suning.com",
+        "dangdang.com", "xiaohongshu.com", "xiaomi.com", "mi.com",
+        "huawei.com", "honor.com", "oppo.com", "vivo.com",
+        "bilibili.com", "zhihu.com", "weibo.com", "douban.com",
+        "kuaishou.com", "huya.com", "douyu.com", "hupu.com",
+        "csdn.net", "gitee.com", "oschina.net", "cnblogs.com",
+        "juejin.cn", "segmentfault.com", "36kr.com", "huxiu.com",
+        "mgtv.com", "kugou.com", "kuwo.cn", "ximalaya.com",
+        "sina.com", "sohu.com", "ifeng.com", "xinhuanet.com",
+        "thepaper.cn", "caixin.com", "yicai.com", "meituan.com",
+        "dianping.com", "didi.com", "didiglobal.com", "didichuxing.com",
+        "ctrip.com", "qunar.com", "tuniu.com", "mafengwo.cn",
+        "csair.com", "ceair.com", "hnair.com", "autohome.com.cn",
+        "dongchedi.com", "bitauto.com", "10010.com", "qiniu.com",
+        "qiniucdn.com", "upyun.com", "ucloud.cn", "wps.cn",
+        "kdocs.cn", "shimo.im", "yuque.com", "eastmoney.com",
+        "xueqiu.com", "unionpay.com", "xueersi.com", "yuanfudao.com",
+        "zuoyebang.com", "haodf.com", "dxy.cn", "guahao.com",
+        "lianjia.com", "ke.com", "anjuke.com", "fang.com",
+        "zhaopin.com", "51job.com", "liepin.com", "bosszhipin.com",
+        "lagou.com",
+    ]
+
+    public static let adSuffixes: [String] = [
+        "doubao.com", "doubao.cn", "byteimg.com", "zijieapi.com",
+        "bytedance.com", "builtin", "cn", "gov.cn",
+        "edu.cn", "12306.cn", "qq.com", "weixin.qq.com",
+        "tencent.com", "tencentcloud.com", "qcloud.com", "myqcloud.com",
+        "taobao.com", "tmall.com", "alibaba.com", "alipay.com",
+        "aliyun.com", "aliyuncs.com", "fliggy.com", "youku.com",
+        "amap.com", "dingtalk.com", "ele.me", "cainiao.com",
+        "douyin.com", "toutiao.com", "ixigua.com", "feishu.cn",
+        "volcengine.com", "volces.com", "snssdk.com", "pstatp.com",
+        "baidu.com", "baidubce.com", "bcebos.com", "iqiyi.com",
+        "163.com", "126.com", "netease.com", "icourse163.org",
+        "jd.com", "pinduoduo.com", "vip.com", "suning.com",
+        "dangdang.com", "xiaohongshu.com", "xiaomi.com", "mi.com",
+        "huawei.com", "honor.com", "oppo.com", "vivo.com",
+        "bilibili.com", "zhihu.com", "weibo.com", "douban.com",
+        "kuaishou.com", "huya.com", "douyu.com", "hupu.com",
+        "csdn.net", "gitee.com", "oschina.net", "cnblogs.com",
+        "juejin.cn", "segmentfault.com", "36kr.com", "huxiu.com",
+        "mgtv.com", "kugou.com", "kuwo.cn", "ximalaya.com",
+        "sina.com", "sohu.com", "ifeng.com", "xinhuanet.com",
+        "thepaper.cn", "caixin.com", "yicai.com", "meituan.com",
+        "dianping.com", "didi.com", "didiglobal.com", "didichuxing.com",
+        "ctrip.com", "qunar.com", "tuniu.com", "mafengwo.cn",
+        "csair.com", "ceair.com", "hnair.com", "autohome.com.cn",
+        "dongchedi.com", "bitauto.com", "10010.com", "qiniu.com",
+        "qiniucdn.com", "upyun.com", "ucloud.cn", "wps.cn",
+        "kdocs.cn", "shimo.im", "yuque.com", "eastmoney.com",
+        "xueqiu.com", "unionpay.com", "xueersi.com", "yuanfudao.com",
+        "zuoyebang.com", "haodf.com", "dxy.cn", "guahao.com",
+        "lianjia.com", "ke.com", "anjuke.com", "fang.com",
+        "zhaopin.com", "51job.com", "liepin.com", "bosszhipin.com",
+        "lagou.com",
+    ]
+
+    public static func chinaDirectRules() -> [GatewayB2Rule] {
+        chinaDirectSuffixes.map {
+            GatewayB2Rule(
+                kind: .domainSuffix, value: $0,
+                action: .direct, source: "builtin")
+        }
+    }
+
+    public static func adRules() -> [GatewayB2Rule] {
+        adSuffixes.map {
+            GatewayB2Rule(
+                kind: .domainSuffix, value: $0,
+                action: .reject, source: "ad")
+        }
+    }
+}
+
+/// 豆包及字节系直连判定（严格后缀，防仿冒域名误放）。
+public enum GatewayB2DoubaoDirectPolicy {
+    public static func isDirect(host: String) -> Bool {
+        let normalized = GatewayB2Host.normalizeStrippingPort(host)
+        if normalized.isEmpty { return false }
+        return GatewayB2BuiltinRules.doubaoDirectDomains.contains {
+            normalized == $0 || normalized.hasSuffix("." + $0)
+        }
+    }
+}
+
+/// 规则判定。优先级：1 用户（首命中）2 广告（开关开时）
+/// 3 豆包字节系直连 4 国内精选直连 5 nil（调用方默认走节点）。
+/// 私网/loopback/平台域 bypass 由调用方先行判定。
+public enum GatewayB2RuleEngine {
+    private static let cachedAdRules = GatewayB2BuiltinRules.adRules()
+    private static let cachedChinaRules =
+        GatewayB2BuiltinRules.chinaDirectRules()
+
+    public static func decide(
+        host: String, userRules: [GatewayB2Rule], adBlockEnabled: Bool
+    ) -> GatewayB2RuleHit? {
+        for rule in userRules where rule.matches(host: host) {
+            return GatewayB2RuleHit(rule: rule, action: rule.action)
+        }
+        if adBlockEnabled {
+            for rule in cachedAdRules where rule.matches(host: host) {
+                return GatewayB2RuleHit(rule: rule, action: rule.action)
+            }
+        }
+        for rule in GatewayB2BuiltinRules.doubaoDirect
+        where rule.matches(host: host) {
+            return GatewayB2RuleHit(rule: rule, action: rule.action)
+        }
+        for rule in cachedChinaRules where rule.matches(host: host) {
+            return GatewayB2RuleHit(rule: rule, action: rule.action)
+        }
+        return nil
+    }
+}
+
+/// Clash 风格规则文本导入，一行一条：
+/// DOMAIN,example.com,DIRECT / DOMAIN-SUFFIX,example.com,PROXY /
+/// DOMAIN-KEYWORD,ads,REJECT / IP-CIDR,203.0.113.0/24,DIRECT
+/// 动作 DIRECT/PROXY（NODE 别名）/REJECT，大小写不敏感；
+/// 空行与 # 注释跳过，动作后多余选项（如 ,no-resolve）忽略；
+/// 不支持/畸形行逐条记 errors，同批合法行照常导入。
+public enum GatewayB2RuleTextParser {
+    public struct Result: Equatable, Sendable {
+        public var rules: [GatewayB2Rule]
+        public var errors: [String]
+        public init(rules: [GatewayB2Rule], errors: [String]) {
+            self.rules = rules
+            self.errors = errors
+        }
+    }
+
+    public static func parse(_ text: String) -> Result {
+        var rules: [GatewayB2Rule] = []
+        var errors: [String] = []
+        let lines = text.components(separatedBy: .newlines)
+        for (index, rawLine) in lines.enumerated() {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            let lineNumber = index + 1
+            let fields = line.split(
+                separator: ",", omittingEmptySubsequences: false
+            ).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard fields.count >= 3 else {
+                errors.append(
+                    "line \(lineNumber): expected TYPE,value,ACTION: \(line)")
+                continue
+            }
+            let kind: GatewayB2RuleKind
+            switch fields[0].uppercased().replacingOccurrences(
+                of: "_", with: "-") {
+            case "DOMAIN": kind = .domain
+            case "DOMAIN-SUFFIX": kind = .domainSuffix
+            case "DOMAIN-KEYWORD": kind = .domainKeyword
+            case "IP-CIDR": kind = .ipCIDR
+            default:
+                errors.append(
+                    "line \(lineNumber): unsupported rule type '\(fields[0])': \(line)")
+                continue
+            }
+            let action: GatewayB2RuleAction
+            switch fields[2].uppercased() {
+            case "DIRECT": action = .direct
+            case "PROXY", "NODE": action = .node
+            case "REJECT": action = .reject
+            default:
+                errors.append(
+                    "line \(lineNumber): unsupported action '\(fields[2])': \(line)")
+                continue
+            }
+            let value = fields[1]
+            if let valueError = validateValue(kind: kind, value: value) {
+                errors.append("line \(lineNumber): \(valueError): \(line)")
+                continue
+            }
+            rules.append(GatewayB2Rule(
+                kind: kind,
+                value: kind == .ipCIDR
+                    ? value : GatewayB2Host.normalize(value),
+                action: action, source: "user"))
+        }
+        return Result(rules: rules, errors: errors)
+    }
+
+    private static func validateValue(
+        kind: GatewayB2RuleKind, value: String
+    ) -> String? {
+        if value.isEmpty { return "empty value" }
+        switch kind {
+        case .ipCIDR:
+            return GatewayB2IP.isValidCIDR(value)
+                ? nil : "invalid IP CIDR '\(value)'"
+        case .domain, .domainSuffix, .domainKeyword:
+            if value.contains(where: { $0.isWhitespace }) {
+                return "value contains whitespace '\(value)'"
+            }
+            if value.contains("://") {
+                return "value must be a host, not a URL '\(value)'"
+            }
+            if value.contains("/") {
+                return "value must not contain '/' '\(value)'"
+            }
+            if GatewayB2Host.normalize(value).isEmpty { return "empty value" }
+            return nil
+        }
+    }
+}
+
+// MARK: - 节点测速结果 / 选择 / 故障切换 / 切换记录
+
+/// 单节点测速结果。latencyMs 为 nil 表示失败，error 为脱敏分类
+/// （绝不携带节点密钥/密码/uuid/server 原文）。
+public struct GatewayB2NodeLatency: Codable, Equatable, Sendable {
+    public var nodeName: String
+    public var latencyMs: Int64?
+    public var error: String?
+    public var ok: Bool { latencyMs != nil }
+    public init(nodeName: String, latencyMs: Int64?, error: String?) {
+        self.nodeName = nodeName
+        self.latencyMs = latencyMs
+        self.error = error
+    }
+}
+
+/// 测速连接函数注入点：返回耗时毫秒，失败抛错。
+/// 真机实现（TCP connect 计时；AnyTLS 可加 TLS 握手计时）在
+/// 调用方注入，纯逻辑层不发真连接、单测注入假函数。
+/// 注意：测速只连节点 server:port 计时，不发密码/uuid，
+/// 不等于节点出站可用（内核缺失时测速通也走不了节点流量）。
+public enum GatewayB2NodeSpeedTest {
+    public static let defaultTimeoutMs = 5000
+
+    public static func measure(
+        nodeName: String,
+        config: GatewayB2NodeConfig,
+        timeoutMs: Int = defaultTimeoutMs,
+        connect: (String, Int, Int) throws -> Int64
+    ) -> GatewayB2NodeLatency {
+        if timeoutMs <= 0 {
+            return .init(nodeName: nodeName, latencyMs: nil,
+                         error: "invalid_timeout")
+        }
+        if config.server.isEmpty || !(1...65535).contains(config.port) {
+            return .init(nodeName: nodeName, latencyMs: nil,
+                         error: "invalid_config")
+        }
+        do {
+            let latency = try connect(config.server, config.port, timeoutMs)
+            if latency < 0 {
+                return .init(nodeName: nodeName, latencyMs: nil,
+                             error: "invalid_latency")
+            }
+            return .init(nodeName: nodeName, latencyMs: latency, error: nil)
+        } catch {
+            // 脱敏：只报错误类型名，不带 message（可能含 server）。
+            return .init(nodeName: nodeName, latencyMs: nil,
+                         error: String(describing: type(of: error)))
+        }
+    }
+
+    /// 排序：成功按延迟升序（同延迟按名升序），失败在后按名升序。
+    public static func sortResults(
+        _ results: [GatewayB2NodeLatency]
+    ) -> [GatewayB2NodeLatency] {
+        let ok = results.filter { $0.latencyMs != nil }.sorted {
+            let left = $0.latencyMs ?? Int64.max
+            let right = $1.latencyMs ?? Int64.max
+            if left != right { return left < right }
+            return $0.nodeName < $1.nodeName
+        }
+        let failed = results.filter { $0.latencyMs == nil }.sorted {
+            $0.nodeName < $1.nodeName
+        }
+        return ok + failed
+    }
+}
+
+/// 节点选择纯逻辑，全部 fail-closed：无可用成功节点返回 nil，
+/// 调用方据此报错/停用，绝不直连兜底。
+public enum GatewayB2NodeSelection {
+    /// 最低延迟成功节点名；无成功节点（或名字为空）返回 nil。
+    public static func pickFastest(
+        _ latencies: [GatewayB2NodeLatency]
+    ) -> String? {
+        latencies
+            .filter {
+                $0.latencyMs != nil
+                    && !$0.nodeName.trimmingCharacters(
+                        in: .whitespaces).isEmpty
+            }
+            .min {
+                let left = $0.latencyMs ?? Int64.max
+                let right = $1.latencyMs ?? Int64.max
+                if left != right { return left < right }
+                return $0.nodeName < $1.nodeName
+            }?
+            .nodeName
+    }
+
+    /// 故障切换：排除当前与已失败节点，剩余成功里选最快；
+    /// 无可用返回 nil（fail-closed，不直连）。
+    public static func nextAfterFailure(
+        currentName: String?,
+        latencies: [GatewayB2NodeLatency],
+        failedNames: Set<String>
+    ) -> String? {
+        var excluded = failedNames
+        if let currentName { excluded.insert(currentName) }
+        return pickFastest(latencies.filter { !excluded.contains($0.nodeName) })
+    }
+
+    /// 最终使用节点：手动指定优先；手动名空/不存在用自动名；
+    /// 自动名也不存在返回 nil。名字先 trim 再匹配。
+    public static func resolve(
+        manualName: String?, autoName: String?,
+        availableNames: Set<String>
+    ) -> String? {
+        let manual = manualName?.trimmingCharacters(
+            in: .whitespaces) ?? ""
+        if !manual.isEmpty && availableNames.contains(manual) { return manual }
+        let auto = autoName?.trimmingCharacters(in: .whitespaces) ?? ""
+        if !auto.isEmpty && availableNames.contains(auto) { return auto }
+        return nil
+    }
+}
+
+/// 一次节点切换记录。reason 只写脱敏原因
+/// （manual / auto_fastest / failover / subscription_update）。
+public struct GatewayB2SwitchRecord: Codable, Equatable, Sendable {
+    public var atMs: Int64
+    public var fromName: String?
+    public var toName: String?
+    public var reason: String
+    public init(
+        atMs: Int64, fromName: String?, toName: String?, reason: String
+    ) {
+        self.atMs = atMs
+        self.fromName = fromName
+        self.toName = toName
+        self.reason = reason
+    }
+}
+
+/// 切换记录环形日志，线程安全，只保留最近 capacity 条（默认 50）。
+public final class GatewayB2SwitchLog: @unchecked Sendable {
+    private let capacity: Int
+    private let lock = NSLock()
+    private var records: [GatewayB2SwitchRecord] = []
+
+    public init(capacity: Int = 50) {
+        self.capacity = max(1, capacity)
+    }
+
+    public func record(_ record: GatewayB2SwitchRecord) {
+        lock.lock()
+        defer { lock.unlock() }
+        records.append(record)
+        if records.count > capacity {
+            records.removeFirst(records.count - capacity)
+        }
+    }
+
+    public func record(
+        atMs: Int64, fromName: String?, toName: String?, reason: String
+    ) {
+        record(GatewayB2SwitchRecord(
+            atMs: atMs, fromName: fromName, toName: toName, reason: reason))
+    }
+
+    public func snapshot() -> [GatewayB2SwitchRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return records
+    }
+
+    public func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        records.removeAll()
+    }
+
+    /// 逐行文本（旧 → 新）：`<atMs> <from|-> -> <to|-> : <reason>`。
+    public func lines() -> [String] {
+        snapshot().map { record in
+            "\(record.atMs) \(oneLine(record.fromName) ?? "-") -> "
+                + "\(oneLine(record.toName) ?? "-") : "
+                + "\(oneLine(record.reason) ?? "")"
+        }
+    }
+
+    private func oneLine(_ value: String?) -> String? {
+        guard let value else { return nil }
+        let flattened = value
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+            .trimmingCharacters(in: .whitespaces)
+        return flattened.isEmpty ? nil : flattened
+    }
+}
+
+// MARK: - 路由判定（bypass / 直连 / 节点 / 拒绝 + 内核 fail-closed）
+
+public enum GatewayB2Route: String, Codable, Equatable, Sendable {
+    /// 本机/私网/平台域：不经网关规则，直接放行本机流量。
+    case bypass = "BYPASS"
+    /// 豆包字节系 / 国内精选 / 用户 DIRECT：直连出口。
+    case direct = "DIRECT"
+    /// 走选中节点（依赖出站内核，缺失时 fail-closed）。
+    case node = "NODE"
+    /// 广告或用户 REJECT：拒绝连接。
+    case reject = "REJECT"
+}
+
+/// 一次路由判定结果（诊断可见命中规则与 fail-closed 原因）。
+public struct GatewayB2RouteDecision: Equatable, Sendable {
+    public var route: GatewayB2Route
+    public var hitRule: GatewayB2Rule?
+    /// 非 nil 表示该路由当前不可执行（如节点路由但内核缺失），
+    /// 调用方必须拒绝连接并明说，绝不改直连。
+    public var failClosedReason: String?
+    public var executable: Bool { failClosedReason == nil }
+
+    public init(
+        route: GatewayB2Route, hitRule: GatewayB2Rule?,
+        failClosedReason: String?
+    ) {
+        self.route = route
+        self.hitRule = hitRule
+        self.failClosedReason = failClosedReason
+    }
+}
+
+public enum GatewayB2RoutePolicy {
+    /// 内核缺失时节点路由的统一明说（UI / 诊断 / 错误共用一句）。
+    public static let kernelMissingReason =
+        "iOS 出站内核缺失（无 libshoes 打包），节点路由 fail-closed，拒绝直连兜底"
+
+    /// 不带规则的基础判定（与安卓 decide 同口径）。
+    public static func decide(host: String) -> GatewayB2Route {
+        let normalized = GatewayB2Host.normalize(host)
+        if normalized.isEmpty { return .node }
+        if normalized == "localhost" || normalized.hasSuffix(".local")
+            || normalized.hasSuffix(".ts.net")
+            || normalized == "cococolo.xyz"
+            || normalized.hasSuffix(".cococolo.xyz") {
+            return .bypass
+        }
+        if let v4 = GatewayB2IP.parseIPv4(normalized) {
+            let a = (v4 >> 24) & 0xFF
+            let b = (v4 >> 16) & 0xFF
+            if a == 127 || a == 10 || (a == 172 && (16...31).contains(b))
+                || (a == 192 && b == 168)
+                || (a == 100 && (64...127).contains(b))
+                || a == 0 || (a == 169 && b == 254) {
+                return .bypass
+            }
+            return .node
+        }
+        if normalized.contains(":") { return .node } // IPv6 字面量走节点
+        if GatewayB2DoubaoDirectPolicy.isDirect(host: normalized) {
+            return .direct
+        }
+        return .node
+    }
+
+    /// 带规则判定：bypass 先行（不被用户/广告规则改道），
+    /// 其余按规则引擎，用户规则可把国内域名改走节点等。
+    public static func decideWithRules(
+        host: String, userRules: [GatewayB2Rule], adBlockEnabled: Bool
+    ) -> (route: GatewayB2Route, hitRule: GatewayB2Rule?) {
+        let base = decide(host: host)
+        if base == .bypass { return (base, nil) }
+        guard let hit = GatewayB2RuleEngine.decide(
+            host: host, userRules: userRules,
+            adBlockEnabled: adBlockEnabled) else {
+            return (base, nil)
+        }
+        switch hit.action {
+        case .direct: return (.direct, hit.rule)
+        case .node: return (.node, hit.rule)
+        case .reject: return (.reject, hit.rule)
+        }
+    }
+
+    /// 完整判定：节点路由在内核不可用 / 无选中节点时 fail-closed。
+    /// 直连 / bypass / reject 不依赖内核，照常可执行。
+    public static func resolve(
+        host: String,
+        userRules: [GatewayB2Rule],
+        adBlockEnabled: Bool,
+        kernelAvailable: Bool,
+        selectedNodeName: String?
+    ) -> GatewayB2RouteDecision {
+        let (route, hitRule) = decideWithRules(
+            host: host, userRules: userRules,
+            adBlockEnabled: adBlockEnabled)
+        guard route == .node else {
+            return GatewayB2RouteDecision(
+                route: route, hitRule: hitRule, failClosedReason: nil)
+        }
+        if !kernelAvailable {
+            return GatewayB2RouteDecision(
+                route: route, hitRule: hitRule,
+                failClosedReason: kernelMissingReason)
+        }
+        let selected = selectedNodeName?.trimmingCharacters(
+            in: .whitespaces) ?? ""
+        if selected.isEmpty {
+            return GatewayB2RouteDecision(
+                route: route, hitRule: hitRule,
+                failClosedReason: "未选中可用节点，节点路由 fail-closed，拒绝直连兜底")
+        }
+        return GatewayB2RouteDecision(
+            route: route, hitRule: hitRule, failClosedReason: nil)
+    }
+}
+
+// MARK: - 出站内核接口（集成点；当前实现 = 缺失，fail-closed）
+
+public enum GatewayB2KernelError: Error, Equatable, Sendable {
+    case kernelMissing(reason: String)
+    case startFailed(reason: String)
+}
+
+/// 出站内核集成点。将来 shoes Rust static lib 打成 xcframework
+/// 后实现本协议：start 起本地 SOCKS5 入站并返回端口，
+/// loopback CONNECT 代理把节点路由转发到该 SOCKS 上游
+/// （域名透传、远端解析，与安卓同形）。在此之前只有
+/// GatewayB2MissingKernel，节点路由一律拒绝并明说。
+public protocol GatewayB2OutboundKernel: Sendable {
+    var isAvailable: Bool { get }
+    var unavailableReason: String { get }
+    func start(node: GatewayB2NodeConfig) async throws -> UInt16
+    func stop()
+}
+
+/// 当前 iOS 的内核实现：没有。isAvailable 恒 false，
+/// start 恒抛 kernelMissing，绝不假装已通。
+public struct GatewayB2MissingKernel: GatewayB2OutboundKernel {
+    public init() {}
+    public var isAvailable: Bool { false }
+    public var unavailableReason: String {
+        GatewayB2RoutePolicy.kernelMissingReason
+    }
+    public func start(node: GatewayB2NodeConfig) async throws -> UInt16 {
+        throw GatewayB2KernelError.kernelMissing(reason: unavailableReason)
+    }
+    public func stop() {}
+}
+
+/// 加载门：开关关 = 正常直连四腿；开关开 = 本地代理就绪且
+/// proxyConfigurations 设置成功前不许 load；节点路由还要内核
+/// 可用且有选中节点。任一不满足 fail-closed，不改直连。
+public enum GatewayB2LoadGate {
+    public enum Decision: Equatable, Sendable {
+        case directAllowed
+        case viaProxy(port: UInt16)
+        case failClosed(reason: String)
+    }
+
+    public static func decision(
+        enabled: Bool,
+        proxyPort: UInt16?,
+        proxyApplied: Bool,
+        route: GatewayB2Route,
+        kernelAvailable: Bool,
+        selectedNodeName: String?
+    ) -> Decision {
+        guard enabled else { return .directAllowed }
+        guard let proxyPort, proxyPort > 0 else {
+            return .failClosed(
+                reason: "网关开关开但本地代理未启动，拒绝直连加载（fail-closed）")
+        }
+        guard proxyApplied else {
+            return .failClosed(
+                reason: "网关代理配置未设置成功，拒绝加载（fail-closed）")
+        }
+        if route == .node {
+            if !kernelAvailable {
+                return .failClosed(
+                    reason: GatewayB2RoutePolicy.kernelMissingReason)
+            }
+            let selected = selectedNodeName?.trimmingCharacters(
+                in: .whitespaces) ?? ""
+            if selected.isEmpty {
+                return .failClosed(
+                    reason: "未选中可用节点，拒绝直连加载（fail-closed）")
+            }
+        }
+        if route == .reject {
+            return .failClosed(reason: "命中 REJECT 规则，拒绝连接")
+        }
+        return .viaProxy(port: proxyPort)
+    }
+
+    /// 所有 load 入口统一经此门：failClosed 时绝不执行加载动作。
+    @discardableResult
+    public static func guardLoad(
+        _ decision: Decision, load: () -> Void
+    ) -> Bool {
+        if case .failClosed = decision { return false }
+        load()
+        return true
+    }
+}
+
+// MARK: - 订阅状态 / 网关状态（Codable，Keychain 存储）
+
+/// 订阅状态（字段与安卓 GatewaySubscriptionState 同名）。
+/// url 与节点凭据只进 Keychain，不进日志 / description。
+public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
+    CustomStringConvertible {
+    public var url: String
+    public var nodes: [GatewayB2SubscriptionNode]
+    public var manualName: String?
+    public var autoName: String?
+    public var intervalHours: Int
+    public var lastUpdatedAtMs: Int64
+    public var lastError: String?
+    public var latenciesMs: [String: Int64]
+
+    public init(
+        url: String = "",
+        nodes: [GatewayB2SubscriptionNode] = [],
+        manualName: String? = nil,
+        autoName: String? = nil,
+        intervalHours: Int = 24,
+        lastUpdatedAtMs: Int64 = 0,
+        lastError: String? = nil,
+        latenciesMs: [String: Int64] = [:]
+    ) {
+        self.url = url
+        self.nodes = nodes
+        self.manualName = manualName
+        self.autoName = autoName
+        self.intervalHours = intervalHours
+        self.lastUpdatedAtMs = lastUpdatedAtMs
+        self.lastError = lastError
+        self.latenciesMs = latenciesMs
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case url, nodes, manualName, autoName, intervalHours
+        case lastUpdatedAtMs, lastError, latenciesMs
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        url = try box.decodeIfPresent(String.self, forKey: .url) ?? ""
+        nodes = try box.decodeIfPresent(
+            [GatewayB2SubscriptionNode].self, forKey: .nodes) ?? []
+        manualName = try box.decodeIfPresent(String.self, forKey: .manualName)
+        autoName = try box.decodeIfPresent(String.self, forKey: .autoName)
+        intervalHours = try box.decodeIfPresent(
+            Int.self, forKey: .intervalHours) ?? 24
+        lastUpdatedAtMs = try box.decodeIfPresent(
+            Int64.self, forKey: .lastUpdatedAtMs) ?? 0
+        lastError = try box.decodeIfPresent(String.self, forKey: .lastError)
+        latenciesMs = try box.decodeIfPresent(
+            [String: Int64].self, forKey: .latenciesMs) ?? [:]
+    }
+
+    public var description: String {
+        "GatewayB2SubscriptionState(nodes=\(nodes.count), "
+            + "manual=\(manualName ?? "-"), auto=\(autoName ?? "-"), "
+            + "intervalHours=\(intervalHours), url=<redacted>)"
+    }
+
+    /// 当前生效节点：手动优先，其次自动最快；都没有返回 nil。
+    public func activeNode() -> GatewayB2SubscriptionNode? {
+        guard let name = GatewayB2NodeSelection.resolve(
+            manualName: manualName, autoName: autoName,
+            availableNames: Set(nodes.map { $0.name })) else {
+            return nil
+        }
+        return nodes.first { $0.name == name }
+    }
+
+    /// 订阅自动更新是否到期（纯逻辑）。
+    public func isUpdateDue(nowMs: Int64) -> Bool {
+        GatewayB2SubscriptionSchedule.isDue(
+            lastUpdatedAtMs: lastUpdatedAtMs,
+            intervalHours: intervalHours, nowMs: nowMs)
+    }
+}
+
+public enum GatewayB2SubscriptionSchedule {
+    /// intervalHours <= 0 不自动更新恒 false；从未更新到期 true；
+    /// 时钟回拨（nowMs < lastUpdatedAtMs）未到期。
+    public static func isDue(
+        lastUpdatedAtMs: Int64, intervalHours: Int, nowMs: Int64
+    ) -> Bool {
+        if intervalHours <= 0 { return false }
+        if lastUpdatedAtMs <= 0 { return true }
+        let intervalMs = Int64(intervalHours) * 60 * 60 * 1000
+        return nowMs - lastUpdatedAtMs >= intervalMs
+    }
+}
+
+/// 网关总状态：开关默认关、广告拦截默认关（与安卓同口径）。
+public struct GatewayB2State: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var subscription: GatewayB2SubscriptionState
+    public var userRules: [GatewayB2Rule]
+    public var adBlockEnabled: Bool
+
+    public init(
+        enabled: Bool = false,
+        subscription: GatewayB2SubscriptionState = .init(),
+        userRules: [GatewayB2Rule] = [],
+        adBlockEnabled: Bool = false
+    ) {
+        self.enabled = enabled
+        self.subscription = subscription
+        self.userRules = userRules
+        self.adBlockEnabled = adBlockEnabled
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, subscription, userRules, adBlockEnabled
+    }
+
+    public init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try box.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        subscription = try box.decodeIfPresent(
+            GatewayB2SubscriptionState.self, forKey: .subscription) ?? .init()
+        userRules = try box.decodeIfPresent(
+            [GatewayB2Rule].self, forKey: .userRules) ?? []
+        adBlockEnabled = try box.decodeIfPresent(
+            Bool.self, forKey: .adBlockEnabled) ?? false
+    }
+}
+
+public enum GatewayB2KeychainError: Error, Equatable, Sendable {
+    case operationFailed(status: Int32)
+    case encodingFailed
+}
+
+/// Keychain 存储：订阅链接与节点凭据只进 Keychain
+/// （generic password，afterFirstUnlockThisDeviceOnly，
+/// 不进 iCloud 同步、不进日志）。纯逻辑测试不碰真 Keychain，
+/// 只测 Codable 往返；本类型供 App 运行时调用。
+public enum GatewayB2KeychainStore {
+    public static let service = "wherevercode.gateway-b2"
+    public static let stateAccount = "gateway-b2-state"
+
+    public static func saveState(_ state: GatewayB2State) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(state) else {
+            throw GatewayB2KeychainError.encodingFailed
+        }
+        try save(data: data, account: stateAccount)
+    }
+
+    /// 无存量返回 nil；存量损坏抛错（fail-closed，不猜默认节点）。
+    public static func loadState() throws -> GatewayB2State? {
+        guard let data = try load(account: stateAccount) else { return nil }
+        return try JSONDecoder().decode(GatewayB2State.self, from: data)
+    }
+
+    public static func deleteState() throws {
+        try delete(account: stateAccount)
+    }
+
+    public static func save(data: Data, account: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var attributes = query
+        attributes[kSecValueData as String] = data
+        attributes[kSecAttrAccessible as String] =
+            kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(attributes as CFDictionary, nil)
+        guard status == errSecSuccess else {
+            throw GatewayB2KeychainError.operationFailed(status: status)
+        }
+    }
+
+    public static func load(account: String) throws -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else {
+            throw GatewayB2KeychainError.operationFailed(status: status)
+        }
+        return item as? Data
+    }
+
+    public static func delete(account: String) throws {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw GatewayB2KeychainError.operationFailed(status: status)
+        }
+    }
+}

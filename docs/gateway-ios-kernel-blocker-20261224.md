@@ -1,0 +1,98 @@
+# iOS 出站内核阻塞说明（形态一 App 内网关）
+
+## 现状（真阻塞，不假装通）
+
+- 安卓：shoes v0.3.8 以 exec 二进制随 APK 打包，本地 SOCKS5
+  入站 -> AnyTLS / VLESS+REALITY 出站，节点路由已通。
+- iOS：仓内无 libshoes 内核打包——无 xcframework、无 SPM
+  依赖、无 Rust static lib。`GatewayProbe.swift` 只有
+  NWConnection loopback CONNECT 代理（借系统出口转发）+
+  `ProxyConfiguration(httpCONNECTProxy, allowFailover=false)`
+  + 调用方凭证 + 目的地 allowlist，没有 AnyTLS/VLESS 出站。
+- iOS 沙盒不许 exec 随包二进制（与安卓根本不同），所以
+  「把安卓那个二进制塞进 IPA」这条路不存在；内核必须以
+  静态/动态库形式链进 App 进程内运行。
+- 本交付的处置：纯逻辑与 UI 先齐，节点路由 fail-closed 并
+  明说（`GatewayB2RoutePolicy.kernelMissingReason`、
+  `GatewayB2MissingKernel.start` 恒抛 `kernelMissing`、
+  设置页顶部橙色横幅）。豆包字节系/国内精选直连、广告
+  REJECT、bypass 判定不依赖内核，可正常工作；走节点的
+  域名一律拒绝，绝不静默直连。测速（TCP 计时）可跑，
+  但测速通不等于出站可用，UI 已明说。
+
+## 集成点（已留接口）
+
+`GatewayB2OutboundKernel` 协议（GatewayB2.swift）：
+`isAvailable` / `unavailableReason` /
+`start(node:) async throws -> UInt16`（起本地 SOCKS5 入站
+返回端口）/ `stop()`。内核落地后实现该协议，loopback
+CONNECT 代理把节点路由转发到该 SOCKS 上游（域名透传、
+远端解析，与安卓同形），纯逻辑与 UI 不动。
+
+## 方案选项
+
+### A. shoes Rust static lib -> xcframework（推荐，难度中）
+
+- 做法：shoes 本就是 Rust 项目（安卓 exec 二进制同源）。
+  CI 里用 Rust iOS target（aarch64-apple-ios +
+  aarch64-apple-ios-sim）编 static lib，配 C 头文件
+  （start/stop/端口查询的 FFI 面），`xcodebuild
+  -create-xcframework` 打包，SPM binaryTarget 或直接进
+  Xcode 工程链接；Swift 侧实现 `GatewayB2OutboundKernel`
+  调 FFI，配置渲染复用安卓 `GatewayB2CoreConfig` 的 YAML
+  形状（SOCKS 入站 -> 节点出站）。
+- 优点：与安卓同内核同协议实现，AnyTLS + VLESS+REALITY
+  + Vision 一次齐；行为口径双端一致；不重写协议。
+- 难度/风险：
+  - shoes 是否已有 library 入口（非 main 二进制）需核：
+    若只有 bin target，要给上游加 lib 入口或在自有 fork
+    抽一层，属可控改造但要维护 fork 与钉版升级。
+  - Rust 交叉编译链进 CI：iOS CI 现为 Xcode 15.2 口径，
+    加 rustup target + 链接参数（-lc++ 等系统库依赖以
+    实际链接错误为准逐个补），CI 时长与缓存要管。
+  - 包体积：安卓 libshoes.so 约 28MB，iOS static lib
+    链接后增量同量级，IPA 明显变大（功能必需，明说）。
+  - 进程内运行：内核与 App 同进程，崩溃即 App 崩；
+    需 FFI 层 panic 捕获（catch_unwind）与启停幂等。
+  - 侧载签名：xcframework 静态链接不新增 entitlement，
+    不交费侧载口径不变；不做 TUN 就不需要
+    NetworkExtension 付费能力，这条不碰。
+  - App Store 审核口径（若将来上架）：代理类功能审核
+    风险与本方案无关地存在，当前侧载分发不涉及。
+
+### B. Swift 原生实现 AnyTLS 客户端（难度高，不推荐作主线）
+
+- 做法：AnyTLS 外层是 TLS，内层是其自有帧协议（认证、
+  流复用、padding 等）。用 Network.framework 的 TLS
+  （NWConnection + NWProtocolTLS）做外层，Swift 实现
+  内层帧编解码与多流复用，再接 loopback 代理的每条
+  CONNECT 到一条流。
+- 可行性：协议本身不算庞大，单做 AnyTLS 理论可达；
+  但 VLESS+REALITY 完全是另一套（REALITY 握手涉及
+  X25519、伪装 TLS ClientHello、Vision 流控），Swift
+  原生重写等于重造半个内核，且要跟上游协议演进。
+- 难度/风险：双协议双实现、与安卓行为口径漂移、
+  TLS 指纹/握手细节踩坑面大、长期维护成本最高；
+  只在「只要 AnyTLS、不要 VLESS」且拒绝 Rust 链时
+  才成立。Funk 的节点两种都有，此路不齐。
+
+### C. 其他现成内核库（sing-box / Xray 的 iOS 库形态）
+
+- sing-box 有 libbox（gomobile 打的 xcframework，
+  官方 iOS 客户端在用）；Xray-core 亦有社区 iOS 库
+  封装。两者都支持 AnyTLS（sing-box）/ VLESS+REALITY。
+- 难度/风险：引入第二套内核与配置方言（与安卓 shoes
+  配置渲染分叉）、体积大、许可证与上游更新节奏要核、
+  gomobile 产物与 Xcode 15.2 链接兼容性要实测；
+  换内核等于双端行为口径重新对齐。除非 A 的 fork
+  维护被证伪，不优先。
+
+## 结论
+
+走 A：shoes Rust static lib CI 构建 xcframework，
+`GatewayB2OutboundKernel` 已留好接缝。在 A 落地前，
+iOS 节点路由保持 fail-closed 明说，不出「假通」包；
+直连/拒绝/规则/订阅/测速/诊断先行可用。A 的第一步
+是核 shoes 上游有无 library 入口并在 CI 试编
+aarch64-apple-ios static lib（只验编译链接，不接 UI），
+这一步需要 Funk 批准动 CI 后再做，本交付未动。

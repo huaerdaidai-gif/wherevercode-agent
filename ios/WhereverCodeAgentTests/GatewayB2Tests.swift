@@ -1,0 +1,550 @@
+// WhereverCode Agent — iOS tests
+//
+// 网关形态一纯逻辑：订阅解析（base64/anytls/vless reality/
+// Clash YAML + 逐条报错负例）、地区识别、规则引擎优先级与
+// 负例、Clash 规则文本往返、节点选择/故障切换/手动优先、
+// 路由判定与内核缺失 fail-closed、状态 Codable 往返。
+// 不起真代理、不发真请求、不碰真 Keychain；真机 NOT_RUN。
+
+import Foundation
+import XCTest
+@testable import WhereverCodeAgent
+
+final class GatewayB2Tests: XCTestCase {
+
+    private let uuid = "11111111-2222-3333-4444-555555555555"
+
+    private func anyTLSLink(
+        name: String = "JP-01", host: String = "jp.example.com"
+    ) -> String {
+        "anytls://secret-pass@\(host):8443?sni=\(host)#\(name)"
+    }
+
+    private func vlessLink(
+        name: String = "HK-01", host: String = "hk.example.com"
+    ) -> String {
+        "vless://\(uuid)@\(host):443?security=reality&pbk=PUBKEY"
+            + "&sid=abcd&sni=www.microsoft.com&flow=xtls-rprx-vision#\(name)"
+    }
+
+    // MARK: 订阅解析
+
+    func testParseAnyTLSAndVlessLinks() {
+        let result = GatewayB2SubscriptionParser.parse(
+            anyTLSLink() + "\n" + vlessLink())
+        XCTAssertEqual(result.errors, [])
+        XCTAssertEqual(result.nodes.count, 2)
+        XCTAssertEqual(result.nodes[0].name, "JP-01")
+        XCTAssertEqual(result.nodes[0].config.type, .anyTLS)
+        XCTAssertEqual(result.nodes[0].config.password, "secret-pass")
+        XCTAssertEqual(result.nodes[0].config.port, 8443)
+        XCTAssertTrue(result.nodes[0].config.tlsVerify)
+        XCTAssertEqual(result.nodes[0].region, "日本")
+        XCTAssertEqual(result.nodes[1].config.type, .vlessReality)
+        XCTAssertEqual(result.nodes[1].config.uuid, uuid)
+        XCTAssertEqual(result.nodes[1].config.realityPublicKey, "PUBKEY")
+        XCTAssertEqual(result.nodes[1].config.shortId, "abcd")
+        XCTAssertEqual(result.nodes[1].config.sni, "www.microsoft.com")
+        XCTAssertEqual(result.nodes[1].region, "香港")
+    }
+
+    func testParseBase64SubscriptionMissingPadding() {
+        let plain = anyTLSLink() + "\n" + vlessLink()
+        var encoded = Data(plain.utf8).base64EncodedString()
+        while encoded.hasSuffix("=") { encoded.removeLast() }
+        let result = GatewayB2SubscriptionParser.parse(encoded)
+        XCTAssertEqual(result.nodes.count, 2)
+        XCTAssertEqual(result.errors, [])
+    }
+
+    func testParseLinkErrorsArePerItemAndSanitized() {
+        let text = [
+            anyTLSLink(),
+            "ss://whatever@example.com:8388#bad",
+            "vless://\(uuid)@x.example.com:443?security=tls#not-reality",
+            "anytls://@y.example.com:443#no-password",
+            "vless://not-a-uuid@z.example.com:443?security=reality&pbk=K&sid=ab#bad-uuid",
+            "anytls://secret-pass@w.example.com:notaport#bad-port",
+        ].joined(separator: "\n")
+        let result = GatewayB2SubscriptionParser.parse(text)
+        XCTAssertEqual(result.nodes.count, 1)
+        XCTAssertEqual(result.errors.count, 5)
+        // 错误不回显密码/uuid 原文。
+        for error in result.errors {
+            XCTAssertFalse(error.contains("secret-pass"), error)
+            XCTAssertFalse(error.contains(uuid), error)
+        }
+    }
+
+    func testParseDeduplicatesByNameAndEndpoint() {
+        let text = [
+            anyTLSLink(name: "JP-01"),
+            anyTLSLink(name: "jp-01", host: "other.example.com"),
+            anyTLSLink(name: "JP-02"),
+        ].joined(separator: "\n")
+        let result = GatewayB2SubscriptionParser.parse(text)
+        XCTAssertEqual(result.nodes.count, 1)
+        XCTAssertEqual(result.nodes.first?.name, "JP-01")
+    }
+
+    func testParseClashYamlBlockAndFlow() {
+        let yaml = """
+        proxies:
+          - name: "SG AnyTLS"
+            type: anytls
+            server: sg.example.com
+            port: 8443
+            password: clash-pass
+            sni: sg.example.com
+            skip-cert-verify: true
+          - name: US Reality
+            type: vless
+            server: us.example.com
+            port: 443
+            uuid: \(uuid)
+            flow: xtls-rprx-vision
+            servername: www.microsoft.com
+            reality-opts:
+              public-key: CLASHPUB
+              short-id: "0123"
+          - name: Bad SS
+            type: ss
+            server: ss.example.com
+            port: 8388
+        proxy-groups:
+          - name: PROXY
+        """
+        let result = GatewayB2SubscriptionParser.parse(yaml)
+        XCTAssertEqual(result.nodes.count, 2)
+        XCTAssertEqual(result.errors.count, 1)
+        XCTAssertEqual(result.nodes[0].region, "新加坡")
+        XCTAssertFalse(result.nodes[0].config.tlsVerify)
+        XCTAssertEqual(result.nodes[1].region, "美国")
+        XCTAssertEqual(result.nodes[1].config.realityPublicKey, "CLASHPUB")
+        XCTAssertEqual(result.nodes[1].config.shortId, "0123")
+        XCTAssertEqual(result.nodes[1].config.sni, "www.microsoft.com")
+
+        let flow = "proxies: [{name: JP Flow, type: anytls, "
+            + "server: jp2.example.com, port: 443, password: pw}]"
+        let flowResult = GatewayB2SubscriptionParser.parse(flow)
+        XCTAssertEqual(flowResult.nodes.count, 1)
+        XCTAssertEqual(flowResult.nodes.first?.region, "日本")
+    }
+
+    func testParseEmptyAndGarbage() {
+        XCTAssertEqual(
+            GatewayB2SubscriptionParser.parse("  ").nodes.count, 0)
+        let garbage = GatewayB2SubscriptionParser.parse("!!!not-base64!!!")
+        XCTAssertEqual(garbage.nodes.count, 0)
+        XCTAssertEqual(garbage.errors.count, 1)
+    }
+
+    func testRegionRecognitionNegatives() {
+        XCTAssertEqual(GatewayB2Region.region(of: "🇯🇵 东京 01"), "日本")
+        XCTAssertEqual(GatewayB2Region.region(of: "sg-01"), "新加坡")
+        XCTAssertEqual(GatewayB2Region.region(of: "[HK] premium"), "香港")
+        // BUSINESS 里的 US 不是美国代码。
+        XCTAssertEqual(GatewayB2Region.region(of: "BUSINESS-01"), "其他")
+        XCTAssertEqual(GatewayB2Region.region(of: ""), "其他")
+        XCTAssertEqual(GatewayB2Region.region(of: "node-42"), "其他")
+    }
+
+    // MARK: 规则引擎
+
+    func testRuleMatchingAndNegatives() {
+        let suffix = GatewayB2Rule(
+            kind: .domainSuffix, value: "byteimg.com", action: .direct)
+        XCTAssertTrue(suffix.matches(host: "byteimg.com"))
+        XCTAssertTrue(suffix.matches(host: "p1.ByteImg.com."))
+        XCTAssertFalse(suffix.matches(host: "evilbyteimg.com"))
+        XCTAssertFalse(suffix.matches(host: "byteimg.com.evil.com"))
+        XCTAssertFalse(suffix.matches(host: ""))
+
+        let exact = GatewayB2Rule(
+            kind: .domain, value: "www.example.com", action: .node)
+        XCTAssertTrue(exact.matches(host: "www.example.com"))
+        XCTAssertFalse(exact.matches(host: "example.com"))
+        XCTAssertFalse(exact.matches(host: "a.www.example.com"))
+
+        let keyword = GatewayB2Rule(
+            kind: .domainKeyword, value: "ads", action: .reject)
+        XCTAssertTrue(keyword.matches(host: "ads.example.com"))
+        XCTAssertFalse(keyword.matches(host: "example.com"))
+
+        let cidr = GatewayB2Rule(
+            kind: .ipCIDR, value: "203.0.113.0/24", action: .direct)
+        XCTAssertTrue(cidr.matches(host: "203.0.113.9"))
+        XCTAssertFalse(cidr.matches(host: "203.0.114.9"))
+        XCTAssertFalse(cidr.matches(host: "example.com"))
+        let badCIDR = GatewayB2Rule(
+            kind: .ipCIDR, value: "203.0.113.0/33", action: .direct)
+        XCTAssertFalse(badCIDR.matches(host: "203.0.113.9"))
+
+        let cidr6 = GatewayB2Rule(
+            kind: .ipCIDR, value: "2001:db8::/32", action: .node)
+        XCTAssertTrue(cidr6.matches(host: "2001:db8:1::1"))
+        XCTAssertFalse(cidr6.matches(host: "2001:db9::1"))
+        XCTAssertFalse(cidr6.matches(host: "203.0.113.9"))
+    }
+
+    func testRuleEnginePriority() {
+        // 用户 > 广告：用户 DIRECT 救回广告域名。
+        let userDirect = [GatewayB2Rule(
+            kind: .domainSuffix, value: "doubleclick.net",
+            action: .direct)]
+        XCTAssertEqual(
+            GatewayB2RuleEngine.decide(
+                host: "ads.doubleclick.net", userRules: userDirect,
+                adBlockEnabled: true)?.action,
+            .direct)
+        // 广告 > 国内直连：pos.baidu.com 广告开时拒绝，关时直连。
+        XCTAssertEqual(
+            GatewayB2RuleEngine.decide(
+                host: "pos.baidu.com", userRules: [],
+                adBlockEnabled: true)?.action,
+            .reject)
+        XCTAssertEqual(
+            GatewayB2RuleEngine.decide(
+                host: "pos.baidu.com", userRules: [],
+                adBlockEnabled: false)?.action,
+            .direct)
+        // 豆包字节系直连，仿冒域名不命中。
+        XCTAssertEqual(
+            GatewayB2RuleEngine.decide(
+                host: "www.doubao.com", userRules: [],
+                adBlockEnabled: false)?.action,
+            .direct)
+        XCTAssertNil(GatewayB2RuleEngine.decide(
+            host: "notdoubao.com", userRules: [], adBlockEnabled: false))
+        XCTAssertNil(GatewayB2RuleEngine.decide(
+            host: "doubao.com.evil.com", userRules: [],
+            adBlockEnabled: false))
+        // 国内精选直连；国外服务不命中（默认走节点）。
+        XCTAssertEqual(
+            GatewayB2RuleEngine.decide(
+                host: "www.taobao.com", userRules: [],
+                adBlockEnabled: false)?.action,
+            .direct)
+        XCTAssertNil(GatewayB2RuleEngine.decide(
+            host: "chatgpt.com", userRules: [], adBlockEnabled: true))
+        XCTAssertNil(GatewayB2RuleEngine.decide(
+            host: "www.google.com", userRules: [], adBlockEnabled: false))
+        // 用户 PROXY 可把国内域名改走节点。
+        let userProxy = [GatewayB2Rule(
+            kind: .domainSuffix, value: "taobao.com", action: .node)]
+        XCTAssertEqual(
+            GatewayB2RuleEngine.decide(
+                host: "www.taobao.com", userRules: userProxy,
+                adBlockEnabled: false)?.action,
+            .node)
+    }
+
+    func testRuleTextImportAndRoundTrip() {
+        let text = """
+        # comment
+        DOMAIN,www.example.com,DIRECT
+        DOMAIN-SUFFIX,example.org,PROXY
+        DOMAIN-KEYWORD,ads,REJECT
+        IP-CIDR,203.0.113.0/24,DIRECT,no-resolve
+        GEOIP,CN,DIRECT
+        DOMAIN,bad.example.com,MAYBE
+        DOMAIN-SUFFIX,https://bad.example.com,DIRECT
+        IP-CIDR,999.0.0.0/24,DIRECT
+        broken-line
+        """
+        let result = GatewayB2RuleTextParser.parse(text)
+        XCTAssertEqual(result.rules.count, 4)
+        XCTAssertEqual(result.errors.count, 5)
+        for rule in result.rules {
+            let reparsed = GatewayB2RuleTextParser.parse(rule.clashLine)
+            XCTAssertEqual(reparsed.errors, [])
+            XCTAssertEqual(reparsed.rules.first, rule)
+        }
+    }
+
+    // MARK: 节点选择
+
+    func testNodeSelectionFastestFailoverManual() {
+        let latencies = [
+            GatewayB2NodeLatency(nodeName: "slow", latencyMs: 300, error: nil),
+            GatewayB2NodeLatency(nodeName: "fast", latencyMs: 80, error: nil),
+            GatewayB2NodeLatency(nodeName: "dead", latencyMs: nil, error: "x"),
+            GatewayB2NodeLatency(nodeName: "mid", latencyMs: 150, error: nil),
+        ]
+        XCTAssertEqual(
+            GatewayB2NodeSelection.pickFastest(latencies), "fast")
+        XCTAssertEqual(
+            GatewayB2NodeSelection.nextAfterFailure(
+                currentName: "fast", latencies: latencies,
+                failedNames: []),
+            "mid")
+        XCTAssertEqual(
+            GatewayB2NodeSelection.nextAfterFailure(
+                currentName: "fast", latencies: latencies,
+                failedNames: ["mid"]),
+            "slow")
+        XCTAssertNil(GatewayB2NodeSelection.nextAfterFailure(
+            currentName: "fast", latencies: latencies,
+            failedNames: ["mid", "slow"]))
+        XCTAssertNil(GatewayB2NodeSelection.pickFastest([
+            GatewayB2NodeLatency(nodeName: "dead", latencyMs: nil, error: "x"),
+        ]))
+        // 手动优先；手动不存在回退自动；都无返回 nil。
+        let names: Set<String> = ["fast", "slow"]
+        XCTAssertEqual(
+            GatewayB2NodeSelection.resolve(
+                manualName: "slow", autoName: "fast",
+                availableNames: names),
+            "slow")
+        XCTAssertEqual(
+            GatewayB2NodeSelection.resolve(
+                manualName: "ghost", autoName: "fast",
+                availableNames: names),
+            "fast")
+        XCTAssertNil(GatewayB2NodeSelection.resolve(
+            manualName: nil, autoName: nil, availableNames: names))
+        // 排序：成功升序、失败在后。
+        XCTAssertEqual(
+            GatewayB2NodeSpeedTest.sortResults(latencies).map { $0.nodeName },
+            ["fast", "mid", "slow", "dead"])
+    }
+
+    func testSpeedTestInjectedConnect() {
+        let config = GatewayB2NodeConfig(
+            server: "jp.example.com", port: 8443, sni: "jp.example.com",
+            type: .anyTLS, password: "pw")
+        let ok = GatewayB2NodeSpeedTest.measure(
+            nodeName: "JP-01", config: config
+        ) { host, port, _ in
+            XCTAssertEqual(host, "jp.example.com")
+            XCTAssertEqual(port, 8443)
+            return 42
+        }
+        XCTAssertEqual(ok.latencyMs, 42)
+        struct Boom: Error {}
+        let failed = GatewayB2NodeSpeedTest.measure(
+            nodeName: "JP-01", config: config
+        ) { _, _, _ in throw Boom() }
+        XCTAssertNil(failed.latencyMs)
+        XCTAssertEqual(failed.error, "Boom")
+        let negative = GatewayB2NodeSpeedTest.measure(
+            nodeName: "JP-01", config: config
+        ) { _, _, _ in -1 }
+        XCTAssertEqual(negative.error, "invalid_latency")
+    }
+
+    func testSwitchLogRing() {
+        let log = GatewayB2SwitchLog(capacity: 2)
+        log.record(atMs: 1, fromName: nil, toName: "a", reason: "manual")
+        log.record(atMs: 2, fromName: "a", toName: "b", reason: "failover")
+        log.record(atMs: 3, fromName: "b", toName: "c", reason: "auto_fastest")
+        XCTAssertEqual(log.snapshot().count, 2)
+        XCTAssertEqual(log.lines().first, "2 a -> b : failover")
+    }
+
+    // MARK: 路由判定与内核 fail-closed
+
+    func testRoutePolicyAndKernelMissingFailClosed() {
+        // 豆包直连不依赖内核。
+        let doubao = GatewayB2RoutePolicy.resolve(
+            host: "www.doubao.com", userRules: [], adBlockEnabled: false,
+            kernelAvailable: false, selectedNodeName: nil)
+        XCTAssertEqual(doubao.route, .direct)
+        XCTAssertTrue(doubao.executable)
+        // 国外域名走节点：内核缺失 fail-closed 明说，不改直连。
+        let node = GatewayB2RoutePolicy.resolve(
+            host: "chatgpt.com", userRules: [], adBlockEnabled: false,
+            kernelAvailable: false, selectedNodeName: "JP-01")
+        XCTAssertEqual(node.route, .node)
+        XCTAssertFalse(node.executable)
+        XCTAssertEqual(
+            node.failClosedReason,
+            GatewayB2RoutePolicy.kernelMissingReason)
+        // 内核可用但无选中节点同样 fail-closed。
+        let noNode = GatewayB2RoutePolicy.resolve(
+            host: "chatgpt.com", userRules: [], adBlockEnabled: false,
+            kernelAvailable: true, selectedNodeName: nil)
+        XCTAssertFalse(noNode.executable)
+        // 内核可用且有节点才可执行。
+        let ready = GatewayB2RoutePolicy.resolve(
+            host: "chatgpt.com", userRules: [], adBlockEnabled: false,
+            kernelAvailable: true, selectedNodeName: "JP-01")
+        XCTAssertTrue(ready.executable)
+        // bypass 不被用户规则改道。
+        let userRejectAll = [GatewayB2Rule(
+            kind: .domainKeyword, value: "local", action: .reject)]
+        let bypass = GatewayB2RoutePolicy.resolve(
+            host: "printer.local", userRules: userRejectAll,
+            adBlockEnabled: true, kernelAvailable: false,
+            selectedNodeName: nil)
+        XCTAssertEqual(bypass.route, .bypass)
+        XCTAssertTrue(bypass.executable)
+        // 广告拒绝不依赖内核。
+        let ad = GatewayB2RoutePolicy.resolve(
+            host: "ads.doubleclick.net", userRules: [],
+            adBlockEnabled: true, kernelAvailable: false,
+            selectedNodeName: nil)
+        XCTAssertEqual(ad.route, .reject)
+        XCTAssertTrue(ad.executable)
+        XCTAssertNotNil(ad.hitRule)
+    }
+
+    func testMissingKernelThrows() async {
+        let kernel = GatewayB2MissingKernel()
+        XCTAssertFalse(kernel.isAvailable)
+        let config = GatewayB2NodeConfig(
+            server: "jp.example.com", port: 8443, sni: "jp.example.com",
+            type: .anyTLS, password: "pw")
+        do {
+            _ = try await kernel.start(node: config)
+            XCTFail("missing kernel must throw")
+        } catch let error as GatewayB2KernelError {
+            XCTAssertEqual(
+                error,
+                .kernelMissing(
+                    reason: GatewayB2RoutePolicy.kernelMissingReason))
+        } catch {
+            XCTFail("unexpected error \(error)")
+        }
+    }
+
+    func testLoadGate() {
+        XCTAssertEqual(
+            GatewayB2LoadGate.decision(
+                enabled: false, proxyPort: nil, proxyApplied: false,
+                route: .node, kernelAvailable: false,
+                selectedNodeName: nil),
+            .directAllowed)
+        if case .failClosed = GatewayB2LoadGate.decision(
+            enabled: true, proxyPort: nil, proxyApplied: false,
+            route: .direct, kernelAvailable: false,
+            selectedNodeName: nil) {
+        } else {
+            XCTFail("enabled without proxy must fail closed")
+        }
+        if case .failClosed = GatewayB2LoadGate.decision(
+            enabled: true, proxyPort: 8080, proxyApplied: true,
+            route: .node, kernelAvailable: false,
+            selectedNodeName: "JP-01") {
+        } else {
+            XCTFail("node route without kernel must fail closed")
+        }
+        XCTAssertEqual(
+            GatewayB2LoadGate.decision(
+                enabled: true, proxyPort: 8080, proxyApplied: true,
+                route: .direct, kernelAvailable: false,
+                selectedNodeName: nil),
+            .viaProxy(port: 8080))
+        var loaded = false
+        let allowed = GatewayB2LoadGate.guardLoad(
+            .failClosed(reason: "x")) { loaded = true }
+        XCTAssertFalse(allowed)
+        XCTAssertFalse(loaded)
+    }
+
+    // MARK: 状态往返 / 调度 / 校验
+
+    func testStateCodableRoundTrip() throws {
+        let parsed = GatewayB2SubscriptionParser.parse(
+            anyTLSLink() + "\n" + vlessLink())
+        var state = GatewayB2State()
+        state.enabled = true
+        state.adBlockEnabled = true
+        state.subscription.url = "https://example.com/sub"
+        state.subscription.nodes = parsed.nodes
+        state.subscription.manualName = "HK-01"
+        state.subscription.autoName = "JP-01"
+        state.subscription.intervalHours = 12
+        state.subscription.lastUpdatedAtMs = 123456
+        state.subscription.latenciesMs = ["JP-01": 80, "HK-01": 120]
+        state.userRules = [GatewayB2Rule(
+            kind: .domainSuffix, value: "example.com", action: .node)]
+
+        let data = try JSONEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(GatewayB2State.self, from: data)
+        XCTAssertEqual(decoded, state)
+        // 手动优先于自动最快。
+        XCTAssertEqual(decoded.subscription.activeNode()?.name, "HK-01")
+        // description 不泄订阅链接/密码。
+        XCTAssertFalse(decoded.subscription.description.contains("example.com/sub"))
+        XCTAssertFalse(
+            decoded.subscription.nodes[0].config.description
+                .contains("secret-pass"))
+    }
+
+    func testLegacyNodeJSONDefaults() throws {
+        // 旧存量 JSON 无 type/password/tlsVerify：按 VLESS 兼容。
+        let legacy = """
+        {"server":"hk.example.com","port":443,"uuid":"\(uuid)",
+         "realityPublicKey":"PUB","shortId":"ab",
+         "sni":"www.microsoft.com","flow":"xtls-rprx-vision",
+         "coreSocksPort":0}
+        """
+        let config = try JSONDecoder().decode(
+            GatewayB2NodeConfig.self, from: Data(legacy.utf8))
+        XCTAssertEqual(config.type, .vlessReality)
+        XCTAssertEqual(config.password, "")
+        XCTAssertTrue(config.tlsVerify)
+        XCTAssertNil(config.validate())
+        // 未知 type 抛错，不猜协议。
+        let unknown = """
+        {"server":"x.example.com","port":443,"sni":"x.example.com",
+         "type":"WIREGUARD"}
+        """
+        XCTAssertThrowsError(try JSONDecoder().decode(
+            GatewayB2NodeConfig.self, from: Data(unknown.utf8)))
+    }
+
+    func testNodeValidateNegatives() {
+        XCTAssertNotNil(GatewayB2NodeConfig(
+            server: "", port: 443, sni: "x.com",
+            type: .anyTLS, password: "pw").validate())
+        XCTAssertNotNil(GatewayB2NodeConfig(
+            server: "x.com", port: 0, sni: "x.com",
+            type: .anyTLS, password: "pw").validate())
+        XCTAssertNotNil(GatewayB2NodeConfig(
+            server: "x.com", port: 443, sni: "x.com",
+            type: .anyTLS, password: "").validate())
+        XCTAssertNotNil(GatewayB2NodeConfig(
+            server: "x.com", port: 443, uuid: uuid,
+            realityPublicKey: "PUB", shortId: "abc",
+            sni: "x.com").validate()) // shortId 奇数位
+        XCTAssertNotNil(GatewayB2NodeConfig(
+            server: "x.com", port: 443, uuid: uuid,
+            realityPublicKey: "PUB", shortId: "ab", sni: "x.com",
+            flow: "unsupported-flow").validate())
+        XCTAssertNil(GatewayB2NodeConfig(
+            server: "x.com", port: 443, sni: "x.com",
+            type: .anyTLS, password: "pw").validate())
+    }
+
+    func testSubscriptionSchedule() {
+        XCTAssertFalse(GatewayB2SubscriptionSchedule.isDue(
+            lastUpdatedAtMs: 0, intervalHours: 0, nowMs: 999999))
+        XCTAssertTrue(GatewayB2SubscriptionSchedule.isDue(
+            lastUpdatedAtMs: 0, intervalHours: 24, nowMs: 1))
+        let hour: Int64 = 60 * 60 * 1000
+        XCTAssertFalse(GatewayB2SubscriptionSchedule.isDue(
+            lastUpdatedAtMs: 100 * hour, intervalHours: 24,
+            nowMs: 110 * hour))
+        XCTAssertTrue(GatewayB2SubscriptionSchedule.isDue(
+            lastUpdatedAtMs: 100 * hour, intervalHours: 24,
+            nowMs: 124 * hour))
+        // 时钟回拨未到期。
+        XCTAssertFalse(GatewayB2SubscriptionSchedule.isDue(
+            lastUpdatedAtMs: 100 * hour, intervalHours: 24,
+            nowMs: 50 * hour))
+    }
+
+    func testDoubaoDirectPolicyNegatives() {
+        XCTAssertTrue(GatewayB2DoubaoDirectPolicy.isDirect(
+            host: "api.doubao.com:443"))
+        XCTAssertTrue(GatewayB2DoubaoDirectPolicy.isDirect(
+            host: "p1.byteimg.com"))
+        XCTAssertFalse(GatewayB2DoubaoDirectPolicy.isDirect(
+            host: "evilbyteimg.com"))
+        XCTAssertFalse(GatewayB2DoubaoDirectPolicy.isDirect(
+            host: "byteimg.com.evil.com"))
+        XCTAssertFalse(GatewayB2DoubaoDirectPolicy.isDirect(host: ""))
+    }
+}

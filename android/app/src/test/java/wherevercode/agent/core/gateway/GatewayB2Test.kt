@@ -434,4 +434,65 @@ class GatewayB2Test {
         assertNull(core.readyPort)
         assertFalse(File(dir, "gateway-b2-core.yaml").exists())
     }
+
+    @Test
+    fun routePolicyByteDomainsDirectWithNegatives() {
+        assertEquals(GatewayRoute.DOUBAO_DIRECT,
+            GatewayB2RoutePolicy.decide("p3-flow-imagex-sign.byteimg.com"))
+        assertEquals(GatewayRoute.DOUBAO_DIRECT,
+            GatewayB2RoutePolicy.decide("mon.zijieapi.com"))
+        assertEquals(GatewayRoute.DOUBAO_DIRECT,
+            GatewayB2RoutePolicy.decide("moment.bytedance.com"))
+        assertEquals(GatewayRoute.NODE,
+            GatewayB2RoutePolicy.decide("evilbyteimg.com"))
+        assertEquals(GatewayRoute.NODE,
+            GatewayB2RoutePolicy.decide("byteimg.com.evil.example"))
+    }
+
+    @Test
+    fun routePolicyUserRulesWinAndReject() {
+        val rules = listOf(
+            GatewayRule(GatewayRuleKind.DOMAIN_SUFFIX, "example.com",
+                GatewayRuleAction.DIRECT),
+            GatewayRule(GatewayRuleKind.DOMAIN_KEYWORD, "ads",
+                GatewayRuleAction.REJECT),
+        )
+        val (route, hit) = GatewayB2RoutePolicy.decideWithRules(
+            "www.example.com", rules, adBlockEnabled = false)
+        assertEquals(GatewayRoute.DOUBAO_DIRECT, route)
+        assertEquals("example.com", hit?.value)
+        val (rejectRoute, _) = GatewayB2RoutePolicy.decideWithRules(
+            "ads.example.org", rules, adBlockEnabled = false)
+        assertEquals(GatewayRoute.REJECT, rejectRoute)
+        // 内置国内直连、国外走节点。
+        val (cnRoute, _) = GatewayB2RoutePolicy.decideWithRules(
+            "www.baidu.com", emptyList(), adBlockEnabled = false)
+        assertEquals(GatewayRoute.DOUBAO_DIRECT, cnRoute)
+        val (nodeRoute, _) = GatewayB2RoutePolicy.decideWithRules(
+            "chatgpt.com", emptyList(), adBlockEnabled = false)
+        assertEquals(GatewayRoute.NODE, nodeRoute)
+    }
+
+    @Test
+    fun subscriptionStateJsonRoundTripAndSelection() {
+        val state = GatewaySubscriptionState(
+            url = "https://example.com/sub?token=fake",
+            nodes = listOf(
+                GatewaySubscriptionNode("日本 01", anyTlsNode()),
+                GatewaySubscriptionNode("香港 01", anyTlsNode()),
+            ),
+            manualName = null,
+            autoName = "香港 01",
+            intervalHours = 12,
+            lastUpdatedAtMs = 123L,
+            latenciesMs = mapOf("日本 01" to 80L, "香港 01" to 40L),
+        )
+        val restored = GatewaySubscriptionState.fromJson(state.toJson())
+        assertEquals(2, restored?.nodes?.size)
+        assertEquals("香港 01", restored?.activeNode()?.name)
+        assertEquals(40L, restored?.latenciesMs?.get("香港 01"))
+        assertFalse(state.toString().contains("token=fake"))
+        val manual = state.copy(manualName = "日本 01")
+        assertEquals("日本 01", manual.activeNode()?.name)
+    }
 }
