@@ -17,6 +17,7 @@ import org.junit.Before
 import org.junit.Test
 import wherevercode.agent.core.agent.PlatformHttpException
 
+/** 含监督增量缓存回归：种子不整页 load、有效空快照覆盖、失败保留、游标/liveFeed 回写重建续接。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SupervisionEventStreamTest {
     @Before fun clearCache() { SupervisorSnapshotCache.clearForTest() }
