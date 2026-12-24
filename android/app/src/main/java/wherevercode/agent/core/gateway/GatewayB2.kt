@@ -440,7 +440,6 @@ internal class GatewayHttpTimeoutTracker(private val escalateCount: Int) {
     private val counts = ConcurrentHashMap<Long, AtomicInteger>()
     /** 记一次超时；达阈值返回 true 并清零本 generation 计数。 */
     fun onTimeout(generation: Long): Boolean {
-        counts.keys.removeAll { it < generation }
         val counter = counts.computeIfAbsent(generation) { AtomicInteger(0) }
         if (counter.incrementAndGet() >= escalateCount) {
             counter.set(0); return true
