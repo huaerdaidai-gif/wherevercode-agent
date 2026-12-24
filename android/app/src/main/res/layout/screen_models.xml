@@ -285,5 +285,23 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
+        <!-- 本地模型块（席位 A 下载器）：推荐目录/自定义 GGUF 下载到
+             App 私有 models 目录，行与按钮由 LocalModelSection 渲染。 -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:text="本地模型（下载到本机）"
+            android:textColor="@color/text_primary"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+
+        <LinearLayout
+            android:id="@+id/localModelContainer"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="vertical" />
+
     </LinearLayout>
 </ScrollView>
