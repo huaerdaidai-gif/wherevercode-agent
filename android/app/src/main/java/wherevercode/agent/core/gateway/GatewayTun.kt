@@ -284,6 +284,9 @@ object GatewayTunPolicy {
         "DNS：fake-IP 应答使域名规则命中；DoH 绕过时公网 IP 一律 NODE",
         "冲突警告：系统 VPN 同时只能一个，开 TUN 会顶掉 Tailscale；" +
             "小米 12 作 7x24 Tailscale host 时请先确认再开",
+        "实验预览：全局模式未经真机验收（授权/捕获/DNS/出口/切网" +
+            "熄屏 NOT_RUN），TCP 重传为最小实现，不得视为已可用的" +
+            "生产级全局代理",
     )
 
     fun tunAction(route: GatewayRoute): GatewayTunAction {
