@@ -1,0 +1,759 @@
+// WhereverCode Agent — Android
+//
+// 网关一包模块 A（2026-12-24，安卓先行）：订阅解析 / 节点数据层 /
+// 测速排序 / 自动选最快与故障切换 / 订阅自动更新的纯逻辑。
+// 支持 base64 订阅、anytls://、vless://（仅 REALITY，与现有内核
+// 能力一致）、Clash YAML proxies 常见字段；逐条报错不整批丢，
+// 错误只带行号与原因类别，绝不回显原文（原文含凭据）。
+// 不内置节点/订阅/密钥；凭据只经 GatewaySubscriptionStore 的
+// AndroidKeyStore AES-GCM 加密落盘，不进日志/toString。
+// iOS 无 B2 网关、TUN 需付费 NE，本模块安卓专属，如实标注。
+// 真机/真实订阅 NOT_RUN；单测全假数据。
+
+package wherevercode.agent.core.gateway
+
+import java.net.URI
+import java.net.URLDecoder
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 订阅导入的一个节点：名称 + 现有内核节点配置。id 不含凭据。 */
+data class GatewayNodeEntry(
+    val id: String,
+    val name: String,
+    val config: GatewayNodeConfig,
+) {
+    override fun toString(): String =
+        "GatewayNodeEntry(id=$id, name=$name, type=${config.type}, " +
+            "server=${config.server}, port=${config.port})"
+
+    companion object {
+        fun of(name: String, config: GatewayNodeConfig): GatewayNodeEntry {
+            val raw = "${config.type}|${config.server.lowercase()}|${config.port}|" +
+                "${config.sni.lowercase()}|$name"
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(raw.toByteArray(Charsets.UTF_8))
+            val id = digest.take(8).joinToString("") { "%02x".format(it) }
+            return GatewayNodeEntry(id, name.ifBlank { config.server }, config)
+        }
+    }
+}
+
+/** 逐条解析错误：只记位置与原因，不回显含凭据的原文。 */
+data class GatewayParseError(val line: Int, val reason: String)
+
+data class GatewayParseResult(
+    val nodes: List<GatewayNodeEntry>,
+    val errors: List<GatewayParseError>,
+)
+
+object GatewaySubscriptionParser {
+    const val MAX_INPUT_CHARS = 2_000_000
+    const val MAX_NODES = 500
+
+    fun parse(input: String): GatewayParseResult {
+        if (input.length > MAX_INPUT_CHARS) {
+            return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(0, "订阅内容过大，已拒绝")),
+            )
+        }
+        val text = input.trim().trim('\uFEFF')
+        if (text.isEmpty()) {
+            return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(0, "订阅内容为空")),
+            )
+        }
+        if (looksLikeClashYaml(text)) return parseClashYaml(text)
+        if (containsSchemeLine(text)) return parseUriLines(text)
+        // base64 订阅：整段（可含空白/缺 padding/urlsafe）解码后逐行解析。
+        val decoded = decodeBase64(text)
+            ?: return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(0, "无法识别的订阅格式（非链接列表/Clash YAML/base64）")),
+            )
+        if (looksLikeClashYaml(decoded)) return parseClashYaml(decoded)
+        if (!containsSchemeLine(decoded)) {
+            return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(0, "base64 解码后无可识别节点链接")),
+            )
+        }
+        return parseUriLines(decoded)
+    }
+
+    private fun containsSchemeLine(text: String): Boolean =
+        text.lineSequence().any { it.trim().contains("://") }
+
+    private fun looksLikeClashYaml(text: String): Boolean =
+        text.lineSequence().any { it.trimStart().startsWith("proxies:") }
+
+    private fun decodeBase64(text: String): String? {
+        val compact = text.filterNot { it.isWhitespace() }
+        if (compact.length < 8 || !compact.all {
+                it.isLetterOrDigit() || it in "+/=_-"
+            }
+        ) return null
+        val normalized = compact.replace('-', '+').replace('_', '/')
+        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+        return runCatching {
+            String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
+        }.getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    // ---- anytls:// / vless:// 链接列表 ----
+
+    private fun parseUriLines(text: String): GatewayParseResult {
+        val nodes = mutableListOf<GatewayNodeEntry>()
+        val errors = mutableListOf<GatewayParseError>()
+        val seen = mutableSetOf<GatewayNodeConfig>()
+        text.lines().forEachIndexed { index, rawLine ->
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) return@forEachIndexed
+            if (nodes.size >= MAX_NODES) {
+                errors += GatewayParseError(index + 1, "节点数超过上限 $MAX_NODES，已截断")
+                return@forEachIndexed
+            }
+            val parsed = runCatching { parseUri(line) }
+            val entry = parsed.getOrNull()
+            when {
+                entry == null -> errors += GatewayParseError(
+                    index + 1,
+                    parsed.exceptionOrNull()?.message ?: "解析失败",
+                )
+                !seen.add(entry.config) ->
+                    errors += GatewayParseError(index + 1, "重复节点，已跳过")
+                else -> nodes += entry
+            }
+        }
+        return GatewayParseResult(nodes, errors)
+    }
+
+    private fun parseUri(line: String): GatewayNodeEntry {
+        val uri = try {
+            URI(line)
+        } catch (_: Exception) {
+            throw IllegalArgumentException("链接格式无效")
+        }
+        val scheme = uri.scheme?.lowercase()
+            ?: throw IllegalArgumentException("链接缺少协议")
+        val host = uri.host ?: throw IllegalArgumentException("链接缺少 server")
+        val port = if (uri.port > 0) uri.port else 443
+        val params = parseQuery(uri.rawQuery)
+        val name = uri.rawFragment?.let { percentDecode(it) }?.ifBlank { null }
+            ?: host
+        val config = when (scheme) {
+            "anytls" -> {
+                val password = uri.rawUserInfo?.let { percentDecode(it) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("AnyTLS 链接缺少密码")
+                GatewayNodeConfig(
+                    server = host,
+                    port = port,
+                    sni = params["sni"] ?: params["peer"] ?: host,
+                    type = GatewayNodeType.ANYTLS,
+                    password = password,
+                    tlsVerify = !truthy(
+                        params["insecure"] ?: params["skip-cert-verify"]
+                            ?: params["allowInsecure"],
+                    ),
+                )
+            }
+            "vless" -> {
+                val uuid = uri.rawUserInfo?.let { percentDecode(it) }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("VLESS 链接缺少 UUID")
+                val security = params["security"]?.lowercase()
+                if (security != "reality") {
+                    throw IllegalArgumentException(
+                        "VLESS 仅支持 REALITY（security=reality），其余如实拒绝",
+                    )
+                }
+                val pbk = params["pbk"]?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("VLESS REALITY 链接缺少 pbk")
+                val sid = params["sid"]?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("VLESS REALITY 链接缺少 sid")
+                GatewayNodeConfig(
+                    server = host,
+                    port = port,
+                    uuid = uuid,
+                    realityPublicKey = pbk,
+                    shortId = sid,
+                    sni = params["sni"] ?: host,
+                    flow = params["flow"] ?: "",
+                    type = GatewayNodeType.VLESS_REALITY,
+                )
+            }
+            else -> throw IllegalArgumentException("不支持的协议：$scheme")
+        }
+        config.validate()?.let { throw IllegalArgumentException(it) }
+        return GatewayNodeEntry.of(name, config)
+    }
+
+    private fun parseQuery(raw: String?): Map<String, String> {
+        if (raw.isNullOrEmpty()) return emptyMap()
+        return raw.split('&').mapNotNull { pair ->
+            val i = pair.indexOf('=')
+            if (i <= 0) null
+            else percentDecode(pair.substring(0, i)) to
+                percentDecode(pair.substring(i + 1))
+        }.toMap()
+    }
+
+    private fun percentDecode(value: String): String =
+        runCatching {
+            URLDecoder.decode(value.replace("+", "%2B"), Charsets.UTF_8.name())
+        }.getOrDefault(value)
+
+    private fun truthy(value: String?): Boolean =
+        value?.lowercase() in setOf("1", "true", "yes")
+
+    // ---- Clash YAML（proxies 常见字段子集，无第三方 YAML 依赖） ----
+
+    private fun parseClashYaml(text: String): GatewayParseResult {
+        val lines = text.lines()
+        val proxiesIndex = lines.indexOfFirst {
+            it.trimStart().startsWith("proxies:")
+        }
+        if (proxiesIndex < 0) {
+            return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(0, "Clash YAML 缺少 proxies 段")),
+            )
+        }
+        val proxiesIndent = lines[proxiesIndex].takeWhile { it == ' ' }.length
+        val inline = lines[proxiesIndex].substringAfter("proxies:").trim()
+        if (inline == "[]") {
+            return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(proxiesIndex + 1, "Clash proxies 为空")),
+            )
+        }
+        // 切分条目：proxies 段内以 "- " 开头的行是新条目；
+        // 缩进回到 proxies 层级且非条目行时段结束。
+        val entries = mutableListOf<Pair<Int, MutableList<String>>>()
+        var current: MutableList<String>? = null
+        for (i in proxiesIndex + 1 until lines.size) {
+            val raw = lines[i]
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val indent = raw.takeWhile { it == ' ' }.length
+            val isItem = trimmed == "-" || trimmed.startsWith("- ")
+            if (!isItem && indent <= proxiesIndent) break
+            if (isItem && (current == null || indent <= proxiesIndent + 4)) {
+                current = mutableListOf()
+                entries += (i + 1) to current
+                val rest = trimmed.removePrefix("-").trim()
+                if (rest.isNotEmpty()) current += rest
+            } else {
+                current?.add(raw.trim())
+            }
+        }
+        if (entries.isEmpty()) {
+            return GatewayParseResult(
+                emptyList(),
+                listOf(GatewayParseError(proxiesIndex + 1, "Clash proxies 无条目")),
+            )
+        }
+        val nodes = mutableListOf<GatewayNodeEntry>()
+        val errors = mutableListOf<GatewayParseError>()
+        val seen = mutableSetOf<GatewayNodeConfig>()
+        for ((lineNo, body) in entries) {
+            if (nodes.size >= MAX_NODES) {
+                errors += GatewayParseError(lineNo, "节点数超过上限 $MAX_NODES，已截断")
+                continue
+            }
+            val parsed = runCatching { parseClashEntry(body) }
+            val entry = parsed.getOrNull()
+            when {
+                entry == null -> errors += GatewayParseError(
+                    lineNo,
+                    parsed.exceptionOrNull()?.message ?: "解析失败",
+                )
+                !seen.add(entry.config) ->
+                    errors += GatewayParseError(lineNo, "重复节点，已跳过")
+                else -> nodes += entry
+            }
+        }
+        return GatewayParseResult(nodes, errors)
+    }
+
+    private fun parseClashEntry(body: List<String>): GatewayNodeEntry {
+        val fields = flattenYamlFields(body)
+        val type = fields["type"]?.lowercase()
+            ?: throw IllegalArgumentException("Clash 条目缺少 type")
+        val server = fields["server"]?.takeIf { it.isNotEmpty() }
+            ?: throw IllegalArgumentException("Clash 条目缺少 server")
+        val port = fields["port"]?.toIntOrNull()
+            ?: throw IllegalArgumentException("Clash 条目 port 无效")
+        val name = fields["name"]?.ifBlank { null } ?: server
+        val sni = fields["sni"] ?: fields["servername"] ?: server
+        val config = when (type) {
+            "anytls" -> GatewayNodeConfig(
+                server = server,
+                port = port,
+                sni = sni,
+                type = GatewayNodeType.ANYTLS,
+                password = fields["password"]?.takeIf { it.isNotEmpty() }
+                    ?: throw IllegalArgumentException("Clash AnyTLS 条目缺少 password"),
+                tlsVerify = !truthy(fields["skip-cert-verify"]),
+            )
+            "vless" -> {
+                val pbk = fields["reality-opts.public-key"]
+                    ?: throw IllegalArgumentException(
+                        "Clash VLESS 仅支持 REALITY，缺少 reality-opts.public-key",
+                    )
+                val sid = fields["reality-opts.short-id"]
+                    ?: throw IllegalArgumentException(
+                        "Clash VLESS REALITY 缺少 reality-opts.short-id",
+                    )
+                GatewayNodeConfig(
+                    server = server,
+                    port = port,
+                    uuid = fields["uuid"]?.takeIf { it.isNotEmpty() }
+                        ?: throw IllegalArgumentException("Clash VLESS 条目缺少 uuid"),
+                    realityPublicKey = pbk,
+                    shortId = sid,
+                    sni = sni,
+                    flow = fields["flow"] ?: "",
+                    type = GatewayNodeType.VLESS_REALITY,
+                )
+            }
+            else -> throw IllegalArgumentException("不支持的 Clash 节点类型：$type")
+        }
+        config.validate()?.let { throw IllegalArgumentException(it) }
+        return GatewayNodeEntry.of(name, config)
+    }
+
+    /**
+     * 把条目行拍平为 key->value：支持 `key: value`、嵌套段
+     * （reality-opts: 下一行缩进字段记为 reality-opts.xxx）、
+     * 单行 flow map `{name: x, reality-opts: {public-key: y}}`。
+     * 只认常见字段形态，不做通用 YAML。
+     */
+    private fun flattenYamlFields(body: List<String>): Map<String, String> {
+        val out = mutableMapOf<String, String>()
+        var prefix: String? = null
+        for (raw in body) {
+            val line = raw.trim()
+            if (line.startsWith("{") && line.endsWith("}")) {
+                flattenFlowMap(line, "", out)
+                prefix = null
+                continue
+            }
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val key = unquote(line.substring(0, colon).trim())
+            val value = line.substring(colon + 1).trim()
+            when {
+                value.isEmpty() -> prefix = key
+                value.startsWith("{") && value.endsWith("}") -> {
+                    flattenFlowMap(value, "$key.", out)
+                    prefix = null
+                }
+                else -> {
+                    val fullKey = if (prefix != null && key in NESTED_KEYS) {
+                        "$prefix.$key"
+                    } else {
+                        key
+                    }
+                    out[fullKey] = unquote(stripYamlComment(value))
+                    if (key in TOP_LEVEL_KEYS) prefix = null
+                }
+            }
+        }
+        return out
+    }
+
+    private fun flattenFlowMap(
+        text: String,
+        prefix: String,
+        out: MutableMap<String, String>,
+    ) {
+        val inner = text.trim().removePrefix("{").removeSuffix("}")
+        for (part in splitTopLevel(inner)) {
+            val colon = part.indexOf(':')
+            if (colon <= 0) continue
+            val key = unquote(part.substring(0, colon).trim())
+            val value = part.substring(colon + 1).trim()
+            if (value.startsWith("{") && value.endsWith("}")) {
+                flattenFlowMap(value, "$prefix$key.", out)
+            } else {
+                out[prefix + key] = unquote(value)
+            }
+        }
+    }
+
+    private fun splitTopLevel(text: String): List<String> {
+        val parts = mutableListOf<String>()
+        var depth = 0
+        var quote: Char? = null
+        var start = 0
+        for (i in text.indices) {
+            val c = text[i]
+            when {
+                quote != null -> if (c == quote) quote = null
+                c == '"' || c == '\'' -> quote = c
+                c == '{' -> depth++
+                c == '}' -> depth--
+                c == ',' && depth == 0 -> {
+                    parts += text.substring(start, i)
+                    start = i + 1
+                }
+            }
+        }
+        parts += text.substring(start)
+        return parts.map { it.trim() }.filter { it.isNotEmpty() }
+    }
+
+    private fun stripYamlComment(value: String): String {
+        if (value.startsWith("\"") || value.startsWith("'")) return value
+        val i = value.indexOf(" #")
+        return if (i >= 0) value.substring(0, i).trim() else value
+    }
+
+    private fun unquote(value: String): String {
+        val v = value.trim()
+        return when {
+            v.length >= 2 && v.startsWith("\"") && v.endsWith("\"") ->
+                v.substring(1, v.length - 1)
+                    .replace("\\\"", "\"").replace("\\\\", "\\")
+            v.length >= 2 && v.startsWith("'") && v.endsWith("'") ->
+                v.substring(1, v.length - 1).replace("''", "'")
+            else -> v
+        }
+    }
+
+    private val NESTED_KEYS = setOf("public-key", "short-id")
+    private val TOP_LEVEL_KEYS = setOf(
+        "name", "type", "server", "port", "password", "uuid",
+        "sni", "servername", "flow", "skip-cert-verify", "udp", "tls",
+    )
+}
+
+// ---- 测速 ----
+
+/** 单节点测速结果：latencyMs 为 null 表示不可达，error 只记类别。 */
+data class GatewayNodeLatency(
+    val entryId: String,
+    val latencyMs: Long?,
+    val error: String?,
+    val measuredAtMs: Long,
+)
+
+fun interface GatewayLatencyProber {
+    fun probe(entry: GatewayNodeEntry, timeoutMs: Int): GatewayNodeLatency
+}
+
+object GatewayLatency {
+    /** 可达按延迟升序在前，不可达垫后；同延迟按名称稳定排序。 */
+    fun sort(
+        entries: List<GatewayNodeEntry>,
+        results: List<GatewayNodeLatency>,
+    ): List<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
+        val byId = results.associateBy { it.entryId }
+        return entries.map { it to byId[it.id] }.sortedWith(
+            compareBy<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
+                it.second?.latencyMs ?: Long.MAX_VALUE
+            }.thenBy { it.first.name },
+        )
+    }
+
+    /** 并发测速（上限 8 线程），单个失败不影响其余。 */
+    fun measureAll(
+        entries: List<GatewayNodeEntry>,
+        prober: GatewayLatencyProber,
+        timeoutMs: Int = 5_000,
+        parallelism: Int = 8,
+    ): List<GatewayNodeLatency> {
+        if (entries.isEmpty()) return emptyList()
+        val pool = Executors.newFixedThreadPool(
+            parallelism.coerceIn(1, 8),
+        ) { r -> Thread(r, "gateway-latency").apply { isDaemon = true } }
+        return try {
+            entries.map { entry ->
+                pool.submit(Callable {
+                    runCatching { prober.probe(entry, timeoutMs) }
+                        .getOrElse {
+                            GatewayNodeLatency(
+                                entry.id, null, "测速异常", System.currentTimeMillis(),
+                            )
+                        }
+                })
+            }.map { it.get() }
+        } finally {
+            pool.shutdown()
+        }
+    }
+}
+
+// ---- 选择 / 故障切换 ----
+
+enum class GatewaySwitchReason {
+    MANUAL, AUTO_FASTEST, FAILOVER, MANUAL_RECOVERY,
+}
+
+data class GatewaySwitchRecord(
+    val atMs: Long,
+    val fromId: String?,
+    val toId: String,
+    val reason: GatewaySwitchReason,
+)
+
+/**
+ * 节点选择状态机：手动优先（手动节点可达时不被更快节点抢走，
+ * 不可达时故障切换、恢复后切回）；无手动时自动选最快，
+ * 迟滞避免抖动切换。无可达节点时保持当前（上游 fail-closed，
+ * 绝不直连兜底）。切换全程留记录（不含凭据）。
+ */
+class GatewayNodeSelector(
+    entries: List<GatewayNodeEntry>,
+    manualId: String? = null,
+    currentId: String? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    var entries: List<GatewayNodeEntry> = entries
+        private set
+    var manualId: String? = manualId?.takeIf { id -> entries.any { it.id == id } }
+        private set
+    var currentId: String? = currentId?.takeIf { id -> entries.any { it.id == id } }
+        ?: this.manualId
+        private set
+    var lastError: String? = null
+        private set
+    private val log = mutableListOf<GatewaySwitchRecord>()
+    val switchLog: List<GatewaySwitchRecord> get() = log.toList()
+
+    fun current(): GatewayNodeEntry? = entries.firstOrNull { it.id == currentId }
+
+    /** 订阅更新后换节点集：手动/当前不在新集里则清掉对应偏好。 */
+    fun replaceEntries(newEntries: List<GatewayNodeEntry>) {
+        entries = newEntries
+        if (manualId != null && newEntries.none { it.id == manualId }) manualId = null
+        if (currentId != null && newEntries.none { it.id == currentId }) {
+            currentId = manualId
+        }
+    }
+
+    fun selectManual(id: String): Boolean {
+        if (entries.none { it.id == id }) {
+            lastError = "手动选择的节点不存在"
+            return false
+        }
+        manualId = id
+        switchTo(id, GatewaySwitchReason.MANUAL)
+        lastError = null
+        return true
+    }
+
+    fun clearManual() {
+        manualId = null
+    }
+
+    /** 喂一轮测速结果，返回当前节点（可能不变）。 */
+    fun applyLatencies(results: List<GatewayNodeLatency>): GatewayNodeEntry? {
+        val byId = results.associateBy { it.entryId }
+        fun reachable(id: String?): Long? =
+            id?.let { byId[it]?.latencyMs }
+        val fastest = entries
+            .mapNotNull { e -> reachable(e.id)?.let { e to it } }
+            .minByOrNull { it.second }
+        if (fastest == null) {
+            lastError = "全部节点不可达，保持当前节点（fail-closed，不直连）"
+            return current()
+        }
+        lastError = null
+        val manual = manualId
+        if (manual != null) {
+            if (reachable(manual) != null) {
+                if (currentId != manual) {
+                    switchTo(manual, GatewaySwitchReason.MANUAL_RECOVERY)
+                }
+                return current()
+            }
+            // 手动节点不可达：故障切换到最快可达，保留手动偏好待恢复。
+            if (currentId != fastest.first.id) {
+                switchTo(fastest.first.id, GatewaySwitchReason.FAILOVER)
+            }
+            return current()
+        }
+        val currentLatency = reachable(currentId)
+        when {
+            currentId == null || currentLatency == null ->
+                switchTo(
+                    fastest.first.id,
+                    if (currentId == null) GatewaySwitchReason.AUTO_FASTEST
+                    else GatewaySwitchReason.FAILOVER,
+                )
+            fastest.first.id != currentId &&
+                fastest.second < currentLatency - hysteresisMs(currentLatency) ->
+                switchTo(fastest.first.id, GatewaySwitchReason.AUTO_FASTEST)
+        }
+        return current()
+    }
+
+    /** 当前节点被上游判定故障时，立刻切到其余最快可达节点。 */
+    fun onCurrentFailure(results: List<GatewayNodeLatency>): GatewayNodeEntry? {
+        val failed = currentId
+        val next = entries
+            .filter { it.id != failed }
+            .mapNotNull { e ->
+                results.firstOrNull { it.entryId == e.id }
+                    ?.latencyMs?.let { e to it }
+            }
+            .minByOrNull { it.second }
+        if (next == null) {
+            lastError = "当前节点故障且无可达备选，保持当前（fail-closed，不直连）"
+            return current()
+        }
+        lastError = null
+        switchTo(next.first.id, GatewaySwitchReason.FAILOVER)
+        return current()
+    }
+
+    private fun hysteresisMs(currentLatency: Long): Long =
+        maxOf(30L, currentLatency / 5)
+
+    private fun switchTo(id: String, reason: GatewaySwitchReason) {
+        if (currentId == id) return
+        log += GatewaySwitchRecord(clock(), currentId, id, reason)
+        while (log.size > 100) log.removeAt(0)
+        currentId = id
+    }
+}
+
+// ---- 订阅状态 / 自动更新 ----
+
+/**
+ * 订阅状态。url 含订阅 token，只许经加密存储落盘，
+ * toString 脱敏、绝不进日志/频道。
+ */
+data class GatewaySubscriptionState(
+    val url: String,
+    val nodes: List<GatewayNodeEntry> = emptyList(),
+    val intervalHours: Int = 24,
+    val updatedAtMs: Long = 0,
+    val lastError: String? = null,
+    val manualId: String? = null,
+    val currentId: String? = null,
+) {
+    override fun toString(): String =
+        "GatewaySubscriptionState(url=<redacted>, nodes=${nodes.size}, " +
+            "intervalHours=$intervalHours, updatedAtMs=$updatedAtMs, " +
+            "lastError=$lastError)"
+
+    fun intervalValid(): Boolean = intervalHours == 0 || intervalHours in 1..720
+}
+
+object GatewaySubscriptionCodec {
+    /** 编码为 JSON（调用方必须加密后落盘，内含订阅 URL 与节点凭据）。 */
+    fun encode(state: GatewaySubscriptionState): String {
+        val nodes = JSONArray()
+        for (entry in state.nodes) {
+            nodes.put(
+                JSONObject()
+                    .put("name", entry.name)
+                    .put("config", JSONObject(entry.config.toJson())),
+            )
+        }
+        return JSONObject()
+            .put("url", state.url)
+            .put("intervalHours", state.intervalHours)
+            .put("updatedAtMs", state.updatedAtMs)
+            .put("lastError", state.lastError ?: JSONObject.NULL)
+            .put("manualId", state.manualId ?: JSONObject.NULL)
+            .put("currentId", state.currentId ?: JSONObject.NULL)
+            .put("nodes", nodes)
+            .toString()
+    }
+
+    /** 解码；损坏/节点校验不过一律 null（fail-closed，不猜）。 */
+    fun decode(text: String): GatewaySubscriptionState? = runCatching {
+        val o = JSONObject(text)
+        val nodesJson = o.optJSONArray("nodes") ?: JSONArray()
+        val nodes = mutableListOf<GatewayNodeEntry>()
+        for (i in 0 until nodesJson.length()) {
+            val item = nodesJson.getJSONObject(i)
+            val config = GatewayNodeConfig.fromJson(
+                item.getJSONObject("config").toString(),
+            ) ?: return null
+            if (config.validate() != null) return null
+            nodes += GatewayNodeEntry.of(item.optString("name", ""), config)
+        }
+        GatewaySubscriptionState(
+            url = o.getString("url"),
+            nodes = nodes,
+            intervalHours = o.optInt("intervalHours", 24),
+            updatedAtMs = o.optLong("updatedAtMs", 0),
+            lastError = o.optNullableString("lastError"),
+            manualId = o.optNullableString("manualId"),
+            currentId = o.optNullableString("currentId"),
+        )
+    }.getOrNull()
+}
+
+private fun JSONObject.optNullableString(key: String): String? =
+    if (isNull(key)) null else optString(key, "").ifEmpty { null }
+
+class GatewaySubscriptionUpdater(
+    private val fetcher: (String) -> String,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    sealed interface Result {
+        data class Updated(
+            val state: GatewaySubscriptionState,
+            val parseErrors: List<GatewayParseError>,
+        ) : Result
+
+        /** 更新失败：旧节点与 updatedAt 原样保留，只记错误供 UI 显示。 */
+        data class Failed(val state: GatewaySubscriptionState) : Result
+    }
+
+    fun isDue(state: GatewaySubscriptionState, nowMs: Long = clock()): Boolean {
+        if (!state.intervalValid() || state.intervalHours == 0) return false
+        if (state.updatedAtMs <= 0) return true
+        val intervalMs = state.intervalHours * 3_600_000L
+        return nowMs - state.updatedAtMs >= intervalMs
+    }
+
+    fun update(state: GatewaySubscriptionState): Result {
+        val body = try {
+            fetcher(state.url)
+        } catch (e: Exception) {
+            return Result.Failed(
+                state.copy(lastError = sanitize(e, state.url)),
+            )
+        }
+        val parsed = GatewaySubscriptionParser.parse(body)
+        if (parsed.nodes.isEmpty()) {
+            val reason = parsed.errors.firstOrNull()?.reason ?: "订阅无可用节点"
+            return Result.Failed(
+                state.copy(lastError = "订阅更新失败，保留旧节点：$reason"),
+            )
+        }
+        val ids = parsed.nodes.map { it.id }.toSet()
+        return Result.Updated(
+            state.copy(
+                nodes = parsed.nodes,
+                updatedAtMs = clock(),
+                lastError = null,
+                manualId = state.manualId?.takeIf { it in ids },
+                currentId = state.currentId?.takeIf { it in ids },
+            ),
+            parsed.errors,
+        )
+    }
+
+    /** 错误信息脱敏：绝不带订阅 URL/token。 */
+    private fun sanitize(e: Exception, url: String): String {
+        val raw = e.message?.takeIf { it.isNotBlank() }
+            ?: e.javaClass.simpleName
+        val cleaned = if (url.isNotEmpty()) raw.replace(url, "<redacted>") else raw
+        return "订阅更新失败，保留旧节点：${cleaned.take(200)}"
+    }
+}

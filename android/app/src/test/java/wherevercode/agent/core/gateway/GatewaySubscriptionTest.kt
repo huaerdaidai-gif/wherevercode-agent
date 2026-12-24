@@ -1,0 +1,354 @@
+// WhereverCode Agent — Android tests
+//
+// 网关一包模块 A 单测：订阅解析（base64/anytls/vless/Clash YAML
+// 逐条报错负例）、测速排序、自动选最快/故障切换/手动优先、
+// 订阅自动更新失败保留旧节点。全假数据，不连真实节点/订阅；
+// 真机 NOT_RUN。
+
+package wherevercode.agent.core.gateway
+
+import java.util.Base64
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GatewaySubscriptionTest {
+
+    private val anyTlsLine =
+        "anytls://fake-pass-1@jp.example.com:443?sni=jp.example.com" +
+            "&insecure=1#JP%2001"
+    private val vlessLine =
+        "vless://123e4567-e89b-12d3-a456-426614174000@us.example.com:8443" +
+            "?security=reality&pbk=fake-public-key&sid=abcd1234" +
+            "&sni=www.example.com&flow=xtls-rprx-vision#US%2001"
+
+    // ---- 解析 ----
+
+    @Test
+    fun parseUriLinesAnyTlsAndVless() {
+        val result = GatewaySubscriptionParser.parse("$anyTlsLine\n$vlessLine\n")
+        assertEquals(2, result.nodes.size)
+        assertTrue(result.errors.isEmpty())
+        val any = result.nodes[0]
+        assertEquals("JP 01", any.name)
+        assertEquals(GatewayNodeType.ANYTLS, any.config.type)
+        assertEquals("fake-pass-1", any.config.password)
+        assertEquals(false, any.config.tlsVerify)
+        val vless = result.nodes[1]
+        assertEquals("US 01", vless.name)
+        assertEquals(8443, vless.config.port)
+        assertEquals("fake-public-key", vless.config.realityPublicKey)
+        assertEquals("xtls-rprx-vision", vless.config.flow)
+        // toString 不泄凭据。
+        assertFalse(any.toString().contains("fake-pass-1"))
+        assertFalse(vless.toString().contains("123e4567"))
+    }
+
+    @Test
+    fun parseBase64Subscription() {
+        val body = "$anyTlsLine\n$vlessLine"
+        val encoded = Base64.getEncoder()
+            .encodeToString(body.toByteArray(Charsets.UTF_8))
+        val result = GatewaySubscriptionParser.parse(encoded)
+        assertEquals(2, result.nodes.size)
+        // urlsafe + 缺 padding 也认。
+        val urlSafe = Base64.getUrlEncoder().withoutPadding()
+            .encodeToString(body.toByteArray(Charsets.UTF_8))
+        assertEquals(2, GatewaySubscriptionParser.parse(urlSafe).nodes.size)
+    }
+
+    @Test
+    fun parsePerLineErrorsDoNotDropWholeBatch() {
+        val text = listOf(
+            anyTlsLine,
+            "trojan://fake@x.example.com:443#nope",
+            "anytls://@bad.example.com:443#missing-password",
+            "vless://123e4567-e89b-12d3-a456-426614174000@x.example.com:443" +
+                "?security=tls&sni=x.example.com#not-reality",
+            "not-a-link",
+            anyTlsLine, // 重复
+            vlessLine,
+        ).joinToString("\n")
+        val result = GatewaySubscriptionParser.parse(text)
+        assertEquals(2, result.nodes.size)
+        assertEquals(5, result.errors.size)
+        // 错误不回显凭据原文。
+        val joined = result.errors.joinToString { it.reason }
+        assertFalse(joined.contains("fake-pass-1"))
+        assertTrue(joined.contains("不支持的协议"))
+        assertTrue(joined.contains("重复节点"))
+    }
+
+    @Test
+    fun parseClashYamlCommonFields() {
+        val yaml = """
+            port: 7890
+            proxies:
+              - name: "JP 01"
+                type: anytls
+                server: jp.example.com
+                port: 443
+                password: "fake-pass-1"
+                sni: jp.example.com
+                skip-cert-verify: true
+              - name: US 01
+                type: vless
+                server: us.example.com
+                port: 8443
+                uuid: 123e4567-e89b-12d3-a456-426614174000
+                flow: xtls-rprx-vision
+                servername: www.example.com
+                reality-opts:
+                  public-key: fake-public-key
+                  short-id: abcd1234
+              - {name: HK 01, type: anytls, server: hk.example.com, port: 443, password: fake-pass-2}
+              - name: SS 01
+                type: ss
+                server: ss.example.com
+                port: 8388
+                password: fake
+                cipher: aes-128-gcm
+            proxy-groups:
+              - name: auto
+                type: url-test
+        """.trimIndent()
+        val result = GatewaySubscriptionParser.parse(yaml)
+        assertEquals(3, result.nodes.size)
+        assertEquals(1, result.errors.size)
+        assertTrue(result.errors[0].reason.contains("不支持的 Clash"))
+        val vless = result.nodes.first { it.name == "US 01" }
+        assertEquals("fake-public-key", vless.config.realityPublicKey)
+        assertEquals("abcd1234", vless.config.shortId)
+        assertEquals("www.example.com", vless.config.sni)
+        val hk = result.nodes.first { it.name == "HK 01" }
+        assertEquals(true, hk.config.tlsVerify)
+        assertEquals("hk.example.com", hk.config.sni)
+    }
+
+    @Test
+    fun parseRejectsEmptyGarbageAndOversize() {
+        assertTrue(GatewaySubscriptionParser.parse("").nodes.isEmpty())
+        assertTrue(GatewaySubscriptionParser.parse("   ").errors.isNotEmpty())
+        assertTrue(
+            GatewaySubscriptionParser.parse("!!!not-base64!!!")
+                .nodes.isEmpty(),
+        )
+        val big = "a".repeat(GatewaySubscriptionParser.MAX_INPUT_CHARS + 1)
+        val result = GatewaySubscriptionParser.parse(big)
+        assertTrue(result.nodes.isEmpty())
+        assertTrue(result.errors[0].reason.contains("过大"))
+        val emptyClash = GatewaySubscriptionParser.parse("proxies: []\n")
+        assertTrue(emptyClash.nodes.isEmpty())
+        assertTrue(emptyClash.errors.isNotEmpty())
+    }
+
+    // ---- 测速排序 ----
+
+    private fun entry(name: String, server: String) = GatewayNodeEntry.of(
+        name,
+        GatewayNodeConfig(
+            server = server, port = 443, sni = server,
+            type = GatewayNodeType.ANYTLS, password = "fake-$name",
+        ),
+    )
+
+    private fun latency(id: String, ms: Long?) =
+        GatewayNodeLatency(id, ms, if (ms == null) "连接超时" else null, 1_000)
+
+    @Test
+    fun latencySortReachableFirstUnreachableLast() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val c = entry("C", "c.example.com")
+        val sorted = GatewayLatency.sort(
+            listOf(a, b, c),
+            listOf(latency(a.id, 300), latency(b.id, null), latency(c.id, 50)),
+        )
+        assertEquals(listOf("C", "A", "B"), sorted.map { it.first.name })
+    }
+
+    @Test
+    fun measureAllIsolatesFailures() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val results = GatewayLatency.measureAll(
+            listOf(a, b),
+            GatewayLatencyProber { e, _ ->
+                if (e.id == a.id) throw RuntimeException("boom")
+                latency(e.id, 42)
+            },
+        )
+        assertEquals(2, results.size)
+        assertNull(results.first { it.entryId == a.id }.latencyMs)
+        assertEquals(42L, results.first { it.entryId == b.id }.latencyMs)
+    }
+
+    // ---- 选择 / 切换 ----
+
+    @Test
+    fun selectorAutoFastestWithHysteresis() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        var now = 0L
+        val selector = GatewayNodeSelector(listOf(a, b), clock = { now })
+        selector.applyLatencies(listOf(latency(a.id, 200), latency(b.id, 100)))
+        assertEquals(b.id, selector.currentId)
+        // A 只快一点点（迟滞内）不抖动切换。
+        now = 1_000
+        selector.applyLatencies(listOf(latency(a.id, 90), latency(b.id, 100)))
+        assertEquals(b.id, selector.currentId)
+        // A 明显更快才切。
+        selector.applyLatencies(listOf(latency(a.id, 40), latency(b.id, 100)))
+        assertEquals(a.id, selector.currentId)
+        assertEquals(2, selector.switchLog.size)
+        assertEquals(
+            GatewaySwitchReason.AUTO_FASTEST, selector.switchLog.last().reason,
+        )
+    }
+
+    @Test
+    fun selectorManualPriorityFailoverAndRecovery() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val selector = GatewayNodeSelector(listOf(a, b), clock = { 5_000L })
+        assertTrue(selector.selectManual(a.id))
+        // B 更快也不抢手动。
+        selector.applyLatencies(listOf(latency(a.id, 300), latency(b.id, 50)))
+        assertEquals(a.id, selector.currentId)
+        // 手动不可达 -> 故障切换到 B，保留手动偏好。
+        selector.applyLatencies(listOf(latency(a.id, null), latency(b.id, 50)))
+        assertEquals(b.id, selector.currentId)
+        assertEquals(a.id, selector.manualId)
+        assertEquals(
+            GatewaySwitchReason.FAILOVER, selector.switchLog.last().reason,
+        )
+        // 手动恢复 -> 切回。
+        selector.applyLatencies(listOf(latency(a.id, 300), latency(b.id, 50)))
+        assertEquals(a.id, selector.currentId)
+        assertEquals(
+            GatewaySwitchReason.MANUAL_RECOVERY,
+            selector.switchLog.last().reason,
+        )
+        // 手动选不存在的节点被拒。
+        assertFalse(selector.selectManual("no-such-id"))
+        assertEquals(a.id, selector.currentId)
+    }
+
+    @Test
+    fun selectorAllUnreachableKeepsCurrentFailClosed() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val selector = GatewayNodeSelector(
+            listOf(a, b), currentId = a.id, clock = { 0L },
+        )
+        selector.applyLatencies(listOf(latency(a.id, null), latency(b.id, null)))
+        assertEquals(a.id, selector.currentId)
+        assertNotNull(selector.lastError)
+        // 当前故障且无备选：保持当前，不直连兜底。
+        selector.onCurrentFailure(
+            listOf(latency(a.id, null), latency(b.id, null)),
+        )
+        assertEquals(a.id, selector.currentId)
+        // 有备选时故障切换。
+        selector.onCurrentFailure(
+            listOf(latency(a.id, null), latency(b.id, 80)),
+        )
+        assertEquals(b.id, selector.currentId)
+    }
+
+    // ---- 订阅更新 ----
+
+    @Test
+    fun updaterDueIntervalAndOff() {
+        val updater = GatewaySubscriptionUpdater({ "" }, clock = { 10_000L })
+        val base = GatewaySubscriptionState(
+            url = "https://sub.example.com/fake-token",
+            intervalHours = 24, updatedAtMs = 0,
+        )
+        assertTrue(updater.isDue(base))
+        val fresh = base.copy(updatedAtMs = 10_000L)
+        assertFalse(updater.isDue(fresh, 10_000L + 3_600_000L))
+        assertTrue(updater.isDue(fresh, 10_000L + 24 * 3_600_000L))
+        assertFalse(updater.isDue(base.copy(intervalHours = 0)))
+        assertFalse(updater.isDue(base.copy(intervalHours = 9999)))
+    }
+
+    @Test
+    fun updaterFailureKeepsOldNodesAndShowsError() {
+        val old = entry("OLD", "old.example.com")
+        val state = GatewaySubscriptionState(
+            url = "https://sub.example.com/fake-token",
+            nodes = listOf(old), updatedAtMs = 123L,
+            manualId = old.id, currentId = old.id,
+        )
+        val throwing = GatewaySubscriptionUpdater(
+            { throw RuntimeException("fetch https://sub.example.com/fake-token failed") },
+            clock = { 999L },
+        )
+        val failed = throwing.update(state)
+        assertTrue(failed is GatewaySubscriptionUpdater.Result.Failed)
+        val kept = (failed as GatewaySubscriptionUpdater.Result.Failed).state
+        assertEquals(listOf(old), kept.nodes)
+        assertEquals(123L, kept.updatedAtMs)
+        assertNotNull(kept.lastError)
+        // 错误脱敏：不带订阅 URL/token。
+        assertFalse(kept.lastError!!.contains("fake-token"))
+
+        // 拉到垃圾内容同样保留旧节点。
+        val garbage = GatewaySubscriptionUpdater({ "garbage" }, clock = { 999L })
+        val kept2 = (garbage.update(state)
+            as GatewaySubscriptionUpdater.Result.Failed).state
+        assertEquals(listOf(old), kept2.nodes)
+        assertEquals(123L, kept2.updatedAtMs)
+    }
+
+    @Test
+    fun updaterSuccessReplacesAndPreservesSelection() {
+        val parsed = GatewaySubscriptionParser.parse("$anyTlsLine\n$vlessLine")
+        val jp = parsed.nodes[0]
+        val state = GatewaySubscriptionState(
+            url = "https://sub.example.com/fake-token",
+            nodes = listOf(entry("OLD", "old.example.com")),
+            updatedAtMs = 1L, lastError = "old error",
+            manualId = jp.id, currentId = jp.id,
+        )
+        val updater = GatewaySubscriptionUpdater(
+            { "$anyTlsLine\n$vlessLine\ntrojan://fake@x.example.com:443#x" },
+            clock = { 777L },
+        )
+        val result = updater.update(state)
+        assertTrue(result is GatewaySubscriptionUpdater.Result.Updated)
+        val updatedResult =
+            result as GatewaySubscriptionUpdater.Result.Updated
+        val updated = updatedResult.state
+        assertEquals(2, updated.nodes.size)
+        assertEquals(777L, updated.updatedAtMs)
+        assertNull(updated.lastError)
+        assertEquals(jp.id, updated.manualId)
+        assertEquals(1, updatedResult.parseErrors.size)
+    }
+
+    @Test
+    fun codecRoundTripAndCorruptRejected() {
+        val parsed = GatewaySubscriptionParser.parse("$anyTlsLine\n$vlessLine")
+        val state = GatewaySubscriptionState(
+            url = "https://sub.example.com/fake-token",
+            nodes = parsed.nodes, intervalHours = 12, updatedAtMs = 42L,
+            manualId = parsed.nodes[0].id,
+        )
+        val decoded = GatewaySubscriptionCodec.decode(
+            GatewaySubscriptionCodec.encode(state),
+        )
+        assertNotNull(decoded)
+        assertEquals(state.url, decoded!!.url)
+        assertEquals(2, decoded.nodes.size)
+        assertEquals("fake-pass-1", decoded.nodes[0].config.password)
+        assertEquals(state.manualId, decoded.manualId)
+        assertFalse(state.toString().contains("fake-token"))
+        assertNull(GatewaySubscriptionCodec.decode("not json"))
+        assertNull(GatewaySubscriptionCodec.decode("{}"))
+    }
+}
