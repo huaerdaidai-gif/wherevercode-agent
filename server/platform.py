@@ -8367,9 +8367,11 @@ class Store:
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
                  "executing_count": 0, "stalled_count": 0, "reviewing_count": 0,
+                 "blocked_count": 0, "lease_expiring_count": 0,
+                 "anomaly_count": 0,
                  "task_counts": {"queued_work": 0, "pending_review": 0,
                                  "zombie_subtask": 0, "in_progress": 0,
-                                 "needs_decision": 0},
+                                 "needs_decision": 0, "blocked": 0},
                  "cards": [], "device_groups": []}
         if not ids:
             return empty
@@ -8381,7 +8383,8 @@ class Store:
                 " ORDER BY agent_id, instance_id" % marks, tuple(ids)).fetchall()
             open_rows = self._conn.execute(
                 "SELECT task_id, title, state, kind, assignee_id, claimed_by_id,"
-                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id"
+                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id,"
+                " feedback, summary, verdict, branch, commit_sha"
                 " FROM tasks WHERE state IN (?,?,?,?,?,?)"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
                 " OR reviewer_id IN (%s))"
@@ -8391,6 +8394,36 @@ class Store:
         open_rows = [dict(r) for r in open_rows]
         if task_visible is not None:
             open_rows = [r for r in open_rows if task_visible(r)]
+        # Quota is self-reported only; no report means null, never invented.
+        try:
+            with self._lock:
+                quota_reports = {r["agent_id"]: dict(r) for r in
+                                 self._conn.execute(
+                                     "SELECT agent_id, quota_text,"
+                                     " quota_reset_at, reported_at FROM"
+                                     " agent_status_reports WHERE agent_id"
+                                     " IN (%s)" % marks, tuple(ids))}
+                delivery_rows = [dict(r) for r in self._conn.execute(
+                    "SELECT task_id, title, state, kind, assignee_id,"
+                    " claimed_by_id, reviewer_id, updated_at, project_id,"
+                    " channel_id, parent_id, verdict, branch, commit_sha"
+                    " FROM tasks WHERE assignee_id IN (%s)"
+                    " AND state IN (?,?,?) AND kind='work'"
+                    " ORDER BY updated_at DESC, task_id DESC" % marks,
+                    (*ids, REVIEWING, APPROVED, DONE))]
+        except sqlite3.OperationalError:
+            quota_reports, delivery_rows = {}, []
+        latest_delivery = {}
+        for r in delivery_rows:
+            if task_visible is not None and not task_visible(r):
+                continue
+            seat = r.get("assignee_id")
+            if seat in set(ids) and seat not in latest_delivery:
+                latest_delivery[seat] = {
+                    "task_id": r["task_id"], "title": r["title"],
+                    "state": r["state"], "delivered_at": r["updated_at"],
+                    "verdict": r.get("verdict"), "branch": r.get("branch"),
+                    "commit_sha": r.get("commit_sha")}
         claimed_rows = [r for r in open_rows if r["state"] == CLAIMED]
         task_ids = [r["task_id"] for r in claimed_rows]
         event_at = {}
@@ -8471,7 +8504,10 @@ class Store:
         id_set = set(ids)
         categories = {aid: {"queued_work": 0, "pending_review": 0,
                             "zombie_subtask": 0, "in_progress": 0,
-                            "needs_decision": 0} for aid in ids}
+                            "needs_decision": 0, "blocked": 0}
+                      for aid in ids}
+        blocked_by_seat = {aid: [] for aid in ids}
+        zombie_by_seat = {aid: [] for aid in ids}
         for r in open_rows:
             kind = r.get("kind") or "work"
             state = r["state"]
@@ -8500,10 +8536,25 @@ class Store:
                 seat, cat = holder, "in_progress"
             elif state == NEEDS_DECISION:
                 seat, cat = holder, "needs_decision"
+            elif state == BLOCKED:
+                seat, cat = holder, "blocked"
             else:
                 continue
             if seat in categories:
                 categories[seat][cat] += 1
+                if cat == "zombie_subtask":
+                    zombie_by_seat[seat].append(r["task_id"])
+        for r in open_rows:
+            if r["state"] != BLOCKED:
+                continue
+            seat = r.get("claimed_by_id") or r.get("assignee_id")
+            if seat in blocked_by_seat:
+                reason = (r.get("feedback") or r.get("summary") or "")
+                blocked_by_seat[seat].append({
+                    "task_id": r["task_id"], "title": r["title"],
+                    "kind": r.get("kind") or "work",
+                    "reason": str(reason).strip()[:500] or None,
+                    "updated_at": r["updated_at"]})
         reviewing_by_seat = {}
         reviewing_task_ids = set()
         for r in open_rows:
@@ -8536,6 +8587,7 @@ class Store:
                         "reviewer_id": actual_reviewer,
                         "review_task_id": review_task_id,
                         "review_state": review_state,
+                        "review_consistent": review_task_id is not None,
                     }
         id_set = set(ids)
         chosen = {}
@@ -8589,6 +8641,11 @@ class Store:
                     "lease_expires_at": task["lease_until"],
                     "last_progress_at": last_progress_at,
                     "latest_progress_text": latest_progress_text.get(task["task_id"]),
+                    "lease_remaining_seconds": (
+                        task["lease_until"] - now
+                        if isinstance(task["lease_until"], (int, float))
+                        else None),
+                    "lease_expiring": flags["lease_expiring"],
                 }
             turn_overlay = turns.get(aid) or device_turn_report._empty_turn()
             last_tool = presence_tool.get(aid) or None
@@ -8621,6 +8678,43 @@ class Store:
                 if (has_turn_report or bool(prog_text) or has_recent_tool)
                 else "no_report"
             )
+            quota_row = quota_reports.get(aid)
+            quota = ({"quota_text": quota_row.get("quota_text"),
+                      "quota_reset_at": quota_row.get("quota_reset_at"),
+                      "reported_at": quota_row.get("reported_at"),
+                      "source": "self_reported"}
+                     if quota_row and (quota_row.get("quota_text")
+                                       or quota_row.get("quota_reset_at"))
+                     else None)
+            if any(i.get("accepting") for i in seat_instances):
+                wake_method = "instance"
+            elif presence.get(aid) is not None:
+                wake_method = "mcp_session"
+            else:
+                wake_method = None
+            lease_until = current.get("lease_expires_at") if current else None
+            anomalies = []
+            def _anomaly(kind, task_id, reason, actions):
+                anomalies.append({
+                    "type": kind, "task_id": task_id, "reason": reason,
+                    "actions": [{"action": a, "requires_permission": True}
+                                for a in actions]})
+            for b in blocked_by_seat.get(aid, []):
+                _anomaly("blocked", b["task_id"], b["reason"],
+                         ["reassign", "escalate"])
+            for tid in zombie_by_seat.get(aid, []):
+                _anomaly("zombie_subtask", tid,
+                         "parent no longer reviewing", ["clear_zombie"])
+            if flags["stalled"] and current:
+                _anomaly("stalled", current["task_id"],
+                         "no activity within stall window",
+                         ["nudge", "reassign"])
+            if flags["lease_expiring"] and current:
+                _anomaly("lease_expiring", current["task_id"],
+                         "lease expiring soon", ["nudge"])
+            if categories[aid]["needs_decision"]:
+                _anomaly("needs_decision", None,
+                         "task awaiting decision", ["decide", "escalate"])
             cards.append({
                 "agent_id": aid,
                 "name": agent_row.get("name") or aid,
@@ -8637,6 +8731,19 @@ class Store:
                 "zombie_subtask_count": categories[aid]["zombie_subtask"],
                 "in_progress_count": categories[aid]["in_progress"],
                 "needs_decision_count": categories[aid]["needs_decision"],
+                "blocked_count": len(blocked_by_seat.get(aid, [])),
+                "blocked_tasks": blocked_by_seat.get(aid, []),
+                "lease": {"lease_until": lease_until,
+                          "remaining_seconds": (
+                              lease_until - now
+                              if isinstance(lease_until, (int, float))
+                              else None),
+                          "expiring": flags["lease_expiring"]},
+                "quota": quota,
+                "wake_method": wake_method,
+                "latest_delivery": latest_delivery.get(aid),
+                "anomalies": anomalies,
+                "anomaly_count": len(anomalies),
                 "reviewing_count": len(reviewing_by_seat.get(aid, {})),
                 "reviewing_tasks": sorted(
                     reviewing_by_seat.get(aid, {}).values(),
@@ -8677,6 +8784,22 @@ class Store:
                 reviewing.values(),
                 key=lambda t: t["updated_at"] or 0, reverse=True)
             base["reviewing_count"] = len(base["reviewing_tasks"])
+            base["blocked_tasks"] = [t for c in owner_cards
+                                     for t in c.get("blocked_tasks", [])]
+            base["blocked_count"] = len(base["blocked_tasks"])
+            base["anomalies"] = [a for c in owner_cards
+                                 for a in c.get("anomalies", [])]
+            base["anomaly_count"] = len(base["anomalies"])
+            base["quota"] = next((c.get("quota") for c in owner_cards
+                                  if c.get("quota")), None)
+            base["wake_method"] = next(
+                (c.get("wake_method") for c in owner_cards
+                 if c.get("wake_method")), None)
+            deliveries = [c["latest_delivery"] for c in owner_cards
+                          if c.get("latest_delivery")]
+            base["latest_delivery"] = max(
+                deliveries, key=lambda d: d.get("delivered_at") or 0,
+                default=None)
             base["executing"] = any(c["executing"] for c in owner_cards)
             base["stalled"] = any(c["stalled"] for c in owner_cards)
             base["current_task"] = next(
@@ -8704,12 +8827,18 @@ class Store:
                 "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
                 "executing_count": executing_count,
                 "stalled_count": stalled_count,
+                "blocked_count": sum(c.get("blocked_count", 0)
+                                     for c in cards),
+                "lease_expiring_count": sum(
+                    1 for c in cards if c.get("lease_expiring")),
+                "anomaly_count": sum(c.get("anomaly_count", 0)
+                                     for c in cards),
                 "reviewing_count": len(reviewing_task_ids),
                 "task_counts": {
                     cat: sum(c["task_counts"][cat] for c in cards)
                     for cat in ("queued_work", "pending_review",
                                 "zombie_subtask", "in_progress",
-                                "needs_decision")},
+                                "needs_decision", "blocked")},
                 "cards": cards,
                 "device_groups": device_groups}
 
