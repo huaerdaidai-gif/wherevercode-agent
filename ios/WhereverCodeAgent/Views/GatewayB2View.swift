@@ -201,7 +201,10 @@ final class GatewayB2Model: ObservableObject {
         var subscription = state.subscription
         if let sourceURL { subscription.url = sourceURL }
         subscription.nodes = result.nodes
-        subscription.intervalHours = Int(intervalHoursText) ?? 24
+        subscription.intervalHours =
+            GatewayB2SubscriptionAutoUpdate.clampIntervalHours(
+                text: intervalHoursText,
+                fallback: subscription.intervalHours)
         subscription.lastUpdatedAtMs = Int64(
             Date().timeIntervalSince1970 * 1000)
         subscription.lastError = result.errors.isEmpty
