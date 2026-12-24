@@ -6,7 +6,6 @@ import android.webkit.ValueCallback
 import android.webkit.WebView
 import android.widget.FrameLayout
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Unconfined
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -133,7 +132,7 @@ class WebSeatRendererMemoryLifecycleTest {
         // 会话 suspend 路径切 Dispatchers.Main；Robolectric
         // 主 looper 暂停时 runBlocking 会死锁，换 Unconfined
         // 让主线程动作内联执行（动作本身仍是真代码）。
-        Dispatchers.setMain(Unconfined)
+        Dispatchers.setMain(Dispatchers.Unconfined)
         nowMs = 1_000_000L
     }
 
