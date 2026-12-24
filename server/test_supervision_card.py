@@ -372,6 +372,59 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertEqual(payload["task_counts"]["needs_decision"], 1)
         self.assertEqual(payload["task_counts"]["pending_review"], 2)
 
+    def test_latest_blocked_or_needs_decision_review_is_actual_reviewer(self):
+        """最新审查子单 blocked/needs_decision 时不得回退旧 queued 席位；
+        活父单下只计一次 pending_review，不混 queued/needs_decision。"""
+        blocked_id, _ = self.make_agent(name="blockedreviewer")
+        decision_id, _ = self.make_agent(name="decisionreviewer")
+        cases = []
+        for title, state, holder_id, holder_name in (
+                ("blocked父单", "blocked", blocked_id, "blockedreviewer"),
+                ("needs父单", "needs_decision", decision_id,
+                 "decisionreviewer")):
+            parent = self.store.create_task(
+                "proj-x", "g", self.dev_id, "dev", title=title)
+            self.store._update(parent["task_id"], state="reviewing",
+                               reviewer_id=self.idle_id)
+            old_sub = self.store.create_task(
+                "proj-x", "g", self.idle_id, "idle", title="旧queued审查")
+            self.store._update(old_sub["task_id"], kind="review",
+                               parent_id=parent["task_id"], state="queued")
+            new_sub = self.store.create_task(
+                "proj-x", "g", holder_id, holder_name, title="最新审查")
+            self.store._update(new_sub["task_id"], kind="review",
+                               parent_id=parent["task_id"], state=state,
+                               claimed_by_id=holder_id)
+            self.store._conn.execute(
+                "UPDATE tasks SET updated_at=? WHERE task_id=?",
+                (NOW + 100, old_sub["task_id"]))
+            self.store._conn.execute(
+                "UPDATE tasks SET updated_at=? WHERE task_id=?",
+                (NOW + 200, new_sub["task_id"]))
+            cases.append((parent, new_sub, state, holder_id))
+        self.store._conn.commit()
+
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        cards = self._by_id(payload)
+        for parent, new_sub, state, holder_id in cases:
+            entry = {t["task_id"]: t
+                     for t in cards[holder_id]["reviewing_tasks"]}[
+                         parent["task_id"]]
+            self.assertEqual(entry["role"], "reviewer")
+            self.assertEqual(entry["reviewer_id"], holder_id)
+            self.assertEqual(entry["review_task_id"], new_sub["task_id"])
+            self.assertEqual(entry["review_state"], state)
+            self.assertNotIn(
+                parent["task_id"],
+                {t["task_id"]
+                 for t in cards[self.idle_id]["reviewing_tasks"]})
+            self.assertEqual(cards[holder_id]["pending_review_count"], 1)
+            self.assertEqual(cards[holder_id]["queued_count"], 0)
+            self.assertEqual(cards[holder_id]["needs_decision_count"], 0)
+        self.assertEqual(payload["task_counts"]["pending_review"], 4)
+        self.assertEqual(payload["task_counts"]["needs_decision"], 0)
+
     def test_merged_web_seat_alias_rows_are_hidden(self):
         alias_id, _ = self.make_agent(name="claude-chat")
         self.store._conn.execute(

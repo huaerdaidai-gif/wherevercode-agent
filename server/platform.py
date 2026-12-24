@@ -8456,9 +8456,10 @@ class Store:
                         "SELECT task_id, parent_id, state, assignee_id,"
                         " claimed_by_id, updated_at, project_id, channel_id"
                         " FROM tasks WHERE kind='review'"
-                        " AND state IN (?,?,?) AND parent_id IN (%s)"
+                        " AND state IN (?,?,?,?,?) AND parent_id IN (%s)"
                         % rmarks,
-                        (QUEUED, DISPATCHED, CLAIMED,
+                        (QUEUED, DISPATCHED, CLAIMED, BLOCKED,
+                         NEEDS_DECISION,
                          *reviewing_parent_ids)).fetchall():
                     rr = dict(rr)
                     if task_visible is not None and not task_visible(rr):
@@ -8479,10 +8480,16 @@ class Store:
             if kind in ("review", "pack"):
                 live = parent_state.get(r.get("parent_id")) == REVIEWING
                 if not live and state in (QUEUED, DISPATCHED, CLAIMED,
-                                          BLOCKED):
+                                          BLOCKED, NEEDS_DECISION):
                     seat, cat = holder, "zombie_subtask"
-                elif kind == "review" and state in (QUEUED, DISPATCHED):
-                    seat, cat = assignee, "pending_review"
+                elif kind == "review" and state in (QUEUED, DISPATCHED,
+                                                    BLOCKED,
+                                                    NEEDS_DECISION):
+                    # A live parent's blocked / needs-decision review is
+                    # still awaiting a review outcome: count it once as
+                    # pending_review (review_state shows the exact state),
+                    # never as queued work or a second needs_decision.
+                    seat, cat = holder, "pending_review"
                 elif state == CLAIMED:
                     seat, cat = holder, "in_progress"
                 else:
