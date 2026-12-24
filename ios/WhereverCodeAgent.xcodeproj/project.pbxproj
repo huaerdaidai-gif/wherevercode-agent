@@ -17,6 +17,12 @@
 		DA0000000000000000006B04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006B03; };
 		DA0000000000000000006B05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayB2Tests.swift; sourceTree = "<group>"; };
 		DA0000000000000000006B06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006B05; };
+		DA0000000000000000006C01 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayShoesKernel.swift; sourceTree = "<group>"; };
+		DA0000000000000000006C02 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C01; };
+		DA0000000000000000006C03 = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = Shoes.xcframework; path = Frameworks/Shoes.xcframework; sourceTree = "<group>"; };
+		DA0000000000000000006C04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C03; };
+		DA0000000000000000006C05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayShoesKernelTests.swift; sourceTree = "<group>"; };
+		DA0000000000000000006C06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C05; };
 		00600EE2EA71EC2F6623B155 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsKeychainTests.swift; sourceTree = "<group>"; };
 		0762E029FB342CB47C96D83A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		09B55E412B3CD3EA22477AB8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
@@ -70,6 +76,7 @@
 		1D41BC56CCB553459BA17CCB = {isa = PBXGroup; children = (
 			DA0000000000000000006A05,
 			DA0000000000000000006B05,
+			DA0000000000000000006C05,
 			A1B2C3D4E5F6000000000001,
 			D4C100000000000000000003,
 			A1B2C3D4E5F6000000000041,
@@ -163,6 +170,10 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "WhereverCodeAgent/WhereverCodeAgent.entitlements";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				INFOPLIST_FILE = "WhereverCodeAgent/Resources/Info.plist";
@@ -227,6 +238,7 @@
 			DA0000000000000000006A04,
 			DA0000000000000000006B02,
 			DA0000000000000000006B04,
+			DA0000000000000000006C02,
 			A3F100000000000000000002,
 			A3F100000000000000000004,
 			A3F100000000000000000006,
@@ -346,12 +358,17 @@
 		); runOnlyForDeploymentPostprocessing = 0; };
 		6E49E94E4D6DA0B155C63BBD = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
 			DA0000000000000000000015,
+			DA0000000000000000006C04,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		71E728FFB566FEED3128BAEF = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WhereverCodeAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		732524DA06571CF0EB4D85BA = {isa = XCBuildConfiguration; buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = "WhereverCodeAgent/WhereverCodeAgent.entitlements";
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks",
+				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				INFOPLIST_FILE = "WhereverCodeAgent/Resources/Info.plist";
@@ -414,6 +431,7 @@
 		ABD4D6AD9705B560B2E73A9F = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			DA0000000000000000006A06,
 			DA0000000000000000006B06,
+			DA0000000000000000006C06,
 			A3F100000000000000000008,
 				1C0DE00000000000000000A6,
 			DA000000000000000000F718,
@@ -465,6 +483,7 @@
 		B6346D3B3FFCEA4422AAA296 = {isa = PBXGroup; children = (
 			DA0000000000000000006A01,
 			DA0000000000000000006B01,
+			DA0000000000000000006C01,
 			CADD1518C40C924157152CE5,
 			5B13EA927360ADAE195EE80B,
 			DA0000000000000000000P201,
@@ -553,6 +572,7 @@
 			732524DA06571CF0EB4D85BA,
 		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		C83C56C58470393E35E1B586 = {isa = PBXGroup; children = (
+			DA0000000000000000006C03,
 			BEB0DA9A7B8738232918BE47,
 			1D41BC56CCB553459BA17CCB,
 			A1B2C3D4E5F6000000000010,
