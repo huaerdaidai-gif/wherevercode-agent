@@ -402,6 +402,11 @@ public func mentionToken(in text: String) -> String? {
 }
 
 /// Members matching the trailing @token (at most 8).
+/// @ 候选 chip 布局（渲染处引用同一常量，测试可验证）。
+public let mentionChipFontSize: Double = 16
+public let mentionChipPaddingHorizontal: Double = 16
+public let mentionChipPaddingVertical: Double = 10
+
 public func mentionMatches(in text: String, memberNames: [String]) -> [String] {
     guard let token = mentionToken(in: text) else { return [] }
     // 只打了「@」还没输名字时列全员（与安卓 updateMentionBar 同口径；
