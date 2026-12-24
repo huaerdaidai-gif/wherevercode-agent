@@ -11,7 +11,7 @@
 
 package wherevercode.agent.core.webseat
 
-internal object WebSeatRendererMemoryPolicy {
+object WebSeatRendererMemoryPolicy {
     /** 闲置超过此值回收 WebView（心跳唤醒不算使用）。 */
     const val IDLE_RECYCLE_MS: Long = 20 * 60_000L
 
