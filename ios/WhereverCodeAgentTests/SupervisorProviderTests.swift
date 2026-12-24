@@ -5,7 +5,8 @@
 // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理；
 // 3. 催办前置条件：无当前任务的席位不允许发送催办；
 // 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
-// 5. device_groups 缺失或滞后时的兜底解析。
+// 5. device_groups 缺失或滞后时的兜底解析；
+// 6. 监督增量缓存：种子不整页 load、有效空快照覆盖、失败保留、游标/liveFeed 回写重建续接。
 
 import Foundation
 import XCTest

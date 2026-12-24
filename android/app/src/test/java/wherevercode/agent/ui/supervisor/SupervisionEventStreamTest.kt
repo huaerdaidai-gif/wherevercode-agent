@@ -25,7 +25,7 @@ class SupervisionEventStreamTest {
     @Test
     fun controllerSeedsFromCacheWithoutFullReload() = runTest {
         SupervisorSnapshotCache.lastState = SupervisorUiState(
-            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, queuedCount = 0)),
+            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, currentTask = null, queuedCount = 0)),
             summary = SupervisorSummary(totalSeats = 1),
         )
         SupervisorSnapshotCache.lastSeq = 42L
@@ -48,7 +48,7 @@ class SupervisionEventStreamTest {
     @Test
     fun validEmptySnapshotOverwritesCacheAndFailureRetainsIt() = runTest {
         SupervisorSnapshotCache.lastState = SupervisorUiState(
-            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, queuedCount = 0)),
+            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, currentTask = null, queuedCount = 0)),
             summary = SupervisorSummary(totalSeats = 1),
         )
         SupervisorSnapshotCache.lastSeq = 42L
@@ -100,7 +100,7 @@ class SupervisionEventStreamTest {
 
     @Test
     fun eventCursorsAndLiveFeedPersistAndRebuildResumes() = runTest {
-        val seat = SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, queuedCount = 0)
+        val seat = SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, currentTask = null, queuedCount = 0)
         SupervisorSnapshotCache.lastState = SupervisorUiState(
             seats = listOf(seat),
             summary = SupervisorSummary(totalSeats = 1),
