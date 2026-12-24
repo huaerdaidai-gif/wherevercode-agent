@@ -2056,7 +2056,7 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             totalSeats: seats.count,
             workingTasks: seatCounts.inProgress,
             reviewingTasks: seatCounts.pendingReview,
-            needsDecisionTasks: seatCounts.needsDecision,
+            needsDecisionTasks: max(seatCounts.needsDecision, pendingDecisions.count),
             queuedTasks: seatCounts.queuedWork,
             stalledSeats: seats.filter { $0.stalled }.count,
             zombieTasks: seatCounts.zombieSubtask,
