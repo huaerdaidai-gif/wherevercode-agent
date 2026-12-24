@@ -1932,6 +1932,19 @@ public enum GatewayB2SubscriptionAutoUpdate {
         guard !url.isEmpty else { return false }
         return subscription.isUpdateDue(nowMs: nowMs)
     }
+
+    /// 间隔输入解析：空/非法/负数保留旧值，不静默改 24；
+    /// 0 = 关自动更新（合法）；上限 720 小时防溢出。
+    public static func clampIntervalHours(
+        text: String, fallback: Int
+    ) -> Int {
+        let trimmed = text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        guard let value = Int(trimmed), value >= 0 else {
+            return fallback
+        }
+        return min(value, 720)
+    }
 }
 
 /// 网关总状态：开关默认关、广告拦截默认关（与安卓同口径）。
