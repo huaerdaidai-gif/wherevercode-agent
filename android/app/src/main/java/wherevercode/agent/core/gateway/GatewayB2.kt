@@ -718,14 +718,23 @@ class GatewayB2Proxy(
         clientIn: InputStream,
         target: Socket,
         route: GatewayRoute,
+        plainHttp: Boolean = false,
     ) {
-        // 静默长连接(WebSocket/SSE)上游可长期无数据：空闲读超时
-        // 不是隧道中断，不得判节点故障误切。关闭读超时，靠 TCP
-        // keepalive + 写失败/RST 识别真死连接；仅该连接随之关闭。
-        target.soTimeout = 0
+        // 分路口径（审查 round2）：CONNECT 隧道静默长连接
+        // (WebSocket/SSE)可长期无数据，空闲不是隧道中断，
+        // 不设读超时、不判节点故障；真死靠 RST/写失败识别。
+        // 注：target 是到本机内核的 loopback，SO_KEEPALIVE
+        // 只能探本地内核存活、探不到远端节点，不作探活依据。
+        // 非 CONNECT 绝对 URI HTTP 是 request/response 语义：
+        // 保留可注入读超时，超时只关本连接、不调
+        // onNodeFailure，连续 N 次才升级节点故障，防黑洞
+        // 节点永久占 relay 线程/socket。
+        target.soTimeout = if (plainHttp) httpReadTimeoutMs else 0
         client.soTimeout = 0
         runCatching { target.keepAlive = true }
+            .onFailure { onEvent("B2 keepAlive 设置失败：${it.message}") }
         runCatching { client.keepAlive = true }
+            .onFailure { onEvent("B2 keepAlive 设置失败：${it.message}") }
         val epochAtStart = nodeEpoch.get()
         val closing = AtomicBoolean(false)
         val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
