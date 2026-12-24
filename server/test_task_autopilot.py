@@ -7,6 +7,7 @@ OLD = NOW - 3600
 
 class AutopilotTest(unittest.TestCase):
     def kinds(self, snaps, **kw):
+        kw.setdefault("judge", lambda a, s: "go")
         return [(a.kind, a.task_id, a.cause)
                 for a in plan(snaps, NOW, **kw)]
 
@@ -32,7 +33,7 @@ class AutopilotTest(unittest.TestCase):
                       assignee="chatgpt", updated_at=NOW - 60),
                  Snap("w", state="claimed", claimed_by="chatgpt",
                       updated_at=NOW - 60, lease_until=NOW + 3600)]
-        acts = plan(snaps, NOW, idle_review=["muse1", "gemini"])
+        acts = plan(snaps, NOW, idle_review=["muse1", "gemini"], judge=lambda a, s: "go")
         self.assertEqual([(a.kind, a.new_seat, a.cause) for a in acts],
                          [("reassign", "gemini", "reviewer_busy")])
 
@@ -74,10 +75,21 @@ class AutopilotTest(unittest.TestCase):
         def pool(snap):
             seen.append((snap.task_id, snap.channel_id))
             return ["gemini", "doubao"]
-        acts = plan(snaps, NOW, idle_review=pool)
+        acts = plan(snaps, NOW, idle_review=pool, judge=lambda a, s: "go")
         self.assertEqual(seen, [("r", "chan1")])
         self.assertEqual([(a.new_seat, a.candidates) for a in acts],
                          [("gemini", ("gemini", "doubao"))])
+
+    def test_no_judge_ambiguous_fail_closed_factual_runs(self):
+        # 无 judge：模糊动作等待，事实清理照跑。
+        snaps = [Snap("w", state="queued", assignee="muse1",
+                      updated_at=OLD),
+                 Snap("p", state="approved", updated_at=OLD),
+                 Snap("r", state="queued", kind="review", parent_id="p",
+                      updated_at=OLD)]
+        acts = plan(snaps, NOW, idle_work=["muse2"])
+        self.assertEqual([(a.kind, a.task_id) for a in acts],
+                         [("cancel_zombie", "r")])
 
     def test_fresh_tasks_untouched(self):
         snaps = [Snap("w", state="queued", assignee="muse1",
