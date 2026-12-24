@@ -277,6 +277,47 @@ class GatewayB2Test {
         return core to t
     }
 
+    /** 假 SOCKS5 内核（多 accept 版）：每条连接握手后静默 holdMs。 */
+    private fun fakeCoreMultiAccept(accepts: Int, holdMs: Long): Pair<ServerSocket, Thread> {
+        val core = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val t = thread(isDaemon = true) {
+            repeat(accepts) {
+                val socket = runCatching { core.accept() }.getOrNull() ?: return@thread
+                thread(isDaemon = true) {
+                    runCatching {
+                        socket.use { s ->
+                            val input = s.getInputStream()
+                            fun readN(n: Int) {
+                                var off = 0
+                                val buf = ByteArray(n)
+                                while (off < n) {
+                                    val r = input.read(buf, off, n - off)
+                                    if (r < 0) break
+                                    off += r
+                                }
+                            }
+                            readN(3)
+                            s.getOutputStream().write(byteArrayOf(0x05, 0x00))
+                            val head = ByteArray(5); var off = 0
+                            while (off < 5) {
+                                val r = input.read(head, off, 5 - off)
+                                if (r < 0) break
+                                off += r
+                            }
+                            readN((head[4].toInt() and 0xff) + 2)
+                            s.getOutputStream().write(
+                                byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0),
+                            )
+                            s.getOutputStream().flush()
+                            Thread.sleep(holdMs)
+                        }
+                    }
+                }
+            }
+        }
+        return core to t
+    }
+
     private fun connectTunnel(port: Int, credential: GatewayCallerCredential?): Socket {
         val socket = Socket("127.0.0.1", port)
         socket.soTimeout = 5_000
@@ -362,20 +403,23 @@ class GatewayB2Test {
     }
 
     @Test
-    fun silentTunnelIdleDoesNotTriggerNodeFailure() {
-        // 静默长连接(WS/SSE)空闲无数据不误切：隧道保持打开，
-        // 无故障回调；随后上游正常关闭也不触发。
-        val (core, coreThread) = fakeCore(reset = false, holdMs = 2_500)
+    fun silentConnectTunnelBeyond120sDoesNotTriggerNodeFailure() {
+        // 静默 CONNECT 隧道（WebSocket/SSE 语义）超过原 120 秒
+        // 空闲窗口仍不误切：CONNECT 不设读超时，空闲不是故障。
+        // 上游静默 hold 125s，本端等满 121s 无故障回调且隧道
+        // 仍打开（读超时等待而非 EOF）。daemon 假内核不阻塞退出。
+        val (core, _) = fakeCoreMultiAccept(accepts = 1, holdMs = 125_000)
         val latch = CountDownLatch(1)
         val proxy = GatewayB2Proxy(
             nodeProvider = { node(corePort = core.localPort) },
             onNodeFailure = { latch.countDown() },
+            // 即使普通 HTTP 超时注入极短值，CONNECT 也不受影响。
+            httpReadTimeoutMs = 200,
         )
         try {
             val port = proxy.start()
             connectTunnel(port, proxy.credential).use { client ->
-                assertFalse(latch.await(1_200, TimeUnit.MILLISECONDS))
-                // 空闲后隧道仍通：读应超时等待而非已关闭(-1)。
+                assertFalse(latch.await(121_000, TimeUnit.MILLISECONDS))
                 client.soTimeout = 600
                 val timedOut = try {
                     client.getInputStream().read(); false
@@ -383,7 +427,6 @@ class GatewayB2Test {
                 assertTrue(timedOut)
                 assertFalse(latch.await(300, TimeUnit.MILLISECONDS))
             }
-            coreThread.join(5_000)
         } finally {
             proxy.stop(); runCatching { core.close() }
         }
@@ -391,10 +434,11 @@ class GatewayB2Test {
 
     @Test
     fun plainHttpReadTimeoutClosesOnlyConnection() {
-        // 注入 200ms HTTP 读超时：上游静默时本连接被关、
-        // 不调 onNodeFailure。旧头无此参数且 relay 120s/0
-        // 超时，连接 3s 内不会关，本测试在旧头会红。
-        val (holdCore, holdThread) = fakeCore(reset = false, holdMs = 5_000)
+        // relay 行为：注入 200ms HTTP 读超时，同 generation 下
+        // 三条不同普通 HTTP 连接先后超时，每条只关自己、
+        // 绝不累计升级节点故障（旧 tracker 第 3 次会升级
+        // 触发 onNodeFailure，本测试在旧头会红）。
+        val (holdCore, _) = fakeCoreMultiAccept(accepts = 3, holdMs = 5_000)
         val latch = CountDownLatch(1)
         val proxy = GatewayB2Proxy(
             nodeProvider = { node(corePort = holdCore.localPort) },
@@ -403,22 +447,24 @@ class GatewayB2Test {
         )
         try {
             val port = proxy.start()
-            Socket("127.0.0.1", port).use { client ->
-                client.soTimeout = 3_000
-                val auth = proxy.credential?.let {
-                    "Proxy-Authorization: ${it.headerValue}\r\n"
-                } ?: ""
-                client.getOutputStream().write(
-                    ("GET http://gemini.google.com/ HTTP/1.1\r\n" +
-                        "Host: gemini.google.com\r\n$auth\r\n").toByteArray(),
-                )
-                client.getOutputStream().flush()
-                // 超时后代理关本连接：读到 EOF(-1)，而非挂满 3s。
-                val n = client.getInputStream().read(ByteArray(1024))
-                assertEquals(-1, n)
-                assertFalse(latch.await(500, TimeUnit.MILLISECONDS))
+            repeat(3) {
+                Socket("127.0.0.1", port).use { client ->
+                    client.soTimeout = 3_000
+                    val auth = proxy.credential?.let {
+                        "Proxy-Authorization: ${it.headerValue}\r\n"
+                    } ?: ""
+                    client.getOutputStream().write(
+                        ("GET http://gemini.google.com/ HTTP/1.1\r\n" +
+                            "Host: gemini.google.com\r\n$auth\r\n").toByteArray(),
+                    )
+                    client.getOutputStream().flush()
+                    // 超时后代理只关本连接：读到 EOF(-1)。
+                    val n = client.getInputStream().read(ByteArray(1024))
+                    assertEquals(-1, n)
+                }
             }
-            holdThread.join(6_000)
+            // 三条不同连接超时凑不满任何升级：无故障回调。
+            assertFalse(latch.await(700, TimeUnit.MILLISECONDS))
         } finally {
             proxy.stop(); runCatching { holdCore.close() }
         }
@@ -502,35 +548,10 @@ class GatewayB2Test {
         }
     }
 
-    @Test
-    fun httpTimeoutCountsIsolatedByGeneration() {
-        // 并发语义：不同 generation 的超时/成功互不累计清零，
-        // 无关请求凑不满另一时代的升级阈值。
-        val tracker = GatewayHttpTimeoutTracker(escalateCount = 3)
-        assertFalse(tracker.onTimeout(1))
-        assertFalse(tracker.onTimeout(1))
-        assertFalse(tracker.onTimeout(2))
-        tracker.onSuccess(2)
-        assertFalse(tracker.onTimeout(2))
-        assertFalse(tracker.onTimeout(2))
-        // gen2 的成功未清 gen1：gen1 第三次达阈值升级。
-        assertTrue(tracker.onTimeout(1))
-        // gen2 还差一次才升级。
-        assertTrue(tracker.onTimeout(2))
-        // 并发多线程同 generation 计数不丢失。
-        val concurrent = GatewayHttpTimeoutTracker(escalateCount = 92)
-        val start = CountDownLatch(1)
-        val threads = (1..10).map {
-            thread {
-                start.await()
-                repeat(9) { concurrent.onTimeout(7) }
-            }
-        }
-        start.countDown()
-        threads.forEach { it.join(5_000) }
-        assertFalse(concurrent.onTimeout(7))
-        assertTrue(concurrent.onTimeout(7))
-    }
+    // HTTP 超时累计升级语义已废除：普通 HTTP 超时永不触发
+    // failover，relay 行为由 plainHttpReadTimeoutClosesOnlyConnection
+    // 三条不同连接超时覆盖；generation 隔离与 latch/barrier
+    // 竞态语义由 dial/relay drop 竞态测试继续覆盖。
 
     @Test
     fun staleGenerationFailureRejectedByCoordinator() {
