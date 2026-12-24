@@ -607,3 +607,4 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
     }
 }
+// iOS CI 排队取消后同SHA双端重跑
