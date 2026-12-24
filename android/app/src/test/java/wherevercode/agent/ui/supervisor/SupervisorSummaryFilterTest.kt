@@ -115,6 +115,35 @@ class SupervisorSummaryFilterTest {
         assertTrue(filterSeatsForBoard(seats, stalledFilter, now).isEmpty())
     }
 
+
+    @Test
+    fun `task counts five categories parse fallbacks and summary`() {
+        val root = org.json.JSONObject(
+            """{"seat_count":2,"stalled_count":1,
+            "task_counts":{"queued_work":2,"pending_review":3,"zombie_subtask":1,"in_progress":4,"needs_decision":5},
+            "cards":[
+              {"agent_id":"a","name":"A","queued_count":99,"reviewing_count":99,
+               "task_counts":{"queued_work":1,"pending_review":2,"zombie_subtask":1,"in_progress":1,"needs_decision":1}},
+              {"agent_id":"b","name":"B","queued_work_count":1,"pending_review_count":1,
+               "zombie_subtask_count":0,"in_progress_count":3,"needs_decision_count":4},
+              {"agent_id":"c","name":"C","queued_count":7,"reviewing_count":2,
+               "current_task":{"task_id":"t","title":"T","state":"claimed"}},
+              {"agent_id":"d","name":"D","task_counts":{"queued_work":"x","pending_review":-2}}
+            ]}""")
+        val seats = SupervisorSeatJson.parseSeats(root)
+        assertEquals(SupervisorTaskCounts(1, 2, 1, 1, 1), seats[0].taskCounts)
+        assertEquals(1, seats[0].queuedCount); assertEquals(2, seats[0].reviewingCount)
+        assertEquals(SupervisorTaskCounts(1, 1, 0, 3, 4), seats[1].taskCounts)
+        assertEquals(SupervisorTaskCounts(7, 2, 0, 1, 0), seats[2].taskCounts)
+        assertEquals(SupervisorTaskCounts(0, 0, 0, 0, 0), seats[3].taskCounts)
+        val summary = SupervisorSeatJson.parseSummary(root)!!
+        assertEquals(2, summary.queuedTasks); assertEquals(3, summary.reviewingTasks)
+        assertEquals(1, summary.zombieTasks); assertEquals(4, summary.workingTasks)
+        assertEquals(5, summary.needsDecisionTasks); assertTrue(summary.hasTaskCounts)
+        assertEquals("在办", SupervisorSummaryItem.WORKING.label)
+        assertEquals(1, SupervisorSummaryItem.ZOMBIE.count(summary))
+    }
+
     private fun seat(
         id: String,
         name: String,
