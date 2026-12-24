@@ -610,3 +610,4 @@ final class SupervisorProviderTests: XCTestCase {
 // iOS CI 排队取消后同SHA双端重跑
 // SPM排队取消后双端重跑
 // WebSeat偶发失败/SPM取消后重跑
+// Xcode排队取消后重跑
