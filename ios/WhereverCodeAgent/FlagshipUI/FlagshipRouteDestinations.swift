@@ -8691,6 +8691,15 @@ public struct AccountSettingsView: View {
                 } label: {
                     Label("大脑", systemImage: "brain.head.profile")
                 }
+
+                // 网关形态一入口（E 返修）：App 内网关设置页可达，
+                // 内核缺失时页面内明说 fail-closed，不假装可用。
+                NavigationLink {
+                    GatewayB2View()
+                } label: {
+                    Label("网关（App 内）", systemImage: "network")
+                }
+                .accessibilityIdentifier("settings.gateway")
             } header: { Text("应用").textCase(nil) }
 
             // 独立开发者入口（收纳诊断与路由矩阵，不在正式界面堆放内部术语）
