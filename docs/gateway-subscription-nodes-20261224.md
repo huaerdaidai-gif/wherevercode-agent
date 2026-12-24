@@ -22,6 +22,13 @@
     手动不可达故障切换且恢复后切回、无手动自动选最快（迟滞防抖）、
     全部不可达保持当前节点 fail-closed 绝不直连；切换留记录
     （时间/从/到/原因，不含凭据，上限 100 条）。
+    `onTunnelInterrupted`：已建立隧道/上游中断时触发 failover
+    切其余最快可达，手动偏好保留待恢复，全部失败保持当前拒绝
+    直连；中断/切换/拒绝进 `diagnosticLog` 诊断记录。
+  - `GatewayB2Proxy`（返修 A）：已建立 NODE 隧道 relay 异常中断
+    （上游读 reset/超时、写上游 broken pipe，非正常 EOF、非
+    客户端主动断开/切网/停止）经 `onNodeFailure` 触发节点
+    failover，隧道关闭不改直连；新连接上游失败同样回调。
   - `GatewaySubscriptionState/Codec/Updater`：订阅状态、JSON 编解码
     （损坏 fail-closed 返回 null）、自动更新（间隔 0=关、1..720 小时；
     拉取失败或解析无可用节点时保留旧节点与更新时间，只记脱敏错误

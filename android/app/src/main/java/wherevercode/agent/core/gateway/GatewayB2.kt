@@ -438,6 +438,7 @@ class GatewayB2Proxy(
     private val nodeProvider: () -> GatewayNodeConfig?,
     private val corePortProvider: () -> Int? = { nodeProvider()?.coreSocksPort?.takeIf { it > 0 } },
     private val onEvent: (String) -> Unit = {},
+    private val onNodeFailure: (String) -> Unit = {},
     private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
         { host, port -> GatewayDestinationPolicy.resolve(host, port) },
 ) {
@@ -567,7 +568,7 @@ class GatewayB2Proxy(
                 target.getOutputStream().write(plainHead)
                 target.getOutputStream().flush()
             }
-            relayBoth(client, input, target)
+            relayBoth(client, input, target, route)
         } catch (e: Exception) {
             if (running.get()) {
                 lastError = e.message
@@ -629,6 +630,7 @@ class GatewayB2Proxy(
             unregister(socket); runCatching { socket.close() }
             reject(client, "502 Bad Gateway",
                 "本地内核上游失败 $host:$destPort：${e.message}（不直连兜底）")
+            onNodeFailure(e.message ?: "上游失败")
             return null
         }
         return socket
@@ -685,28 +687,78 @@ class GatewayB2Proxy(
         return null
     }
 
-    private fun relayBoth(client: Socket, clientIn: InputStream, target: Socket) {
+    /**
+     * 双向转发。已建立隧道异常中断（上游读 reset/超时、写上游
+     * broken pipe 等，非正常 EOF、非本端主动关闭/切网/停止）且路由
+     * 为 NODE 时，经 [onNodeFailure] 触发节点 failover；正常 EOF 与
+     * 客户端主动断开不触发，避免每次正常关隧道都误切换。失败后
+     * 隧道直接关闭，绝不改直连兜底（fail-closed）。
+     */
+    private fun relayBoth(
+        client: Socket,
+        clientIn: InputStream,
+        target: Socket,
+        route: GatewayRoute,
+    ) {
         target.soTimeout = 120_000
+        val closing = AtomicBoolean(false)
+        val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        fun noteUpstreamFailure(e: Exception) {
+            if (route == GatewayRoute.NODE && running.get() && !closing.get()) {
+                upstreamFailure.compareAndSet(
+                    null, e.message ?: e.javaClass.simpleName,
+                )
+            }
+        }
         val up = Thread {
-            pump(clientIn, target.getOutputStream())
+            // 客户端 -> 上游：写上游失败 = 隧道中断；读客户端失败
+            // 多为客户端主动断开，不算节点故障。
+            pump(
+                clientIn, target.getOutputStream(),
+                onWriteFailure = { noteUpstreamFailure(it) },
+            )
             runCatching { target.shutdownOutput() }
         }.apply { isDaemon = true }
         up.start()
-        pump(BufferedInputStream(target.getInputStream()), client.getOutputStream())
+        // 上游 -> 客户端：读上游失败 = 隧道中断；写客户端失败 =
+        // 客户端已走，不算节点故障。
+        pump(
+            BufferedInputStream(target.getInputStream()),
+            client.getOutputStream(),
+            onReadFailure = { noteUpstreamFailure(it) },
+        )
+        closing.set(true)
         runCatching { client.close() }
         runCatching { target.close() }
+        up.join(1_000)
+        upstreamFailure.get()?.let { reason ->
+            lastError = "已建立隧道中断：$reason"
+            onEvent("B2 已建立隧道中断，触发节点 failover（不直连）：$reason")
+            onNodeFailure(reason)
+        }
     }
 
-    private fun pump(input: InputStream, output: OutputStream) {
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+        onReadFailure: (Exception) -> Unit = {},
+        onWriteFailure: (Exception) -> Unit = {},
+    ) {
         val buf = ByteArray(65_536)
-        try {
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
-                output.write(buf, 0, n); output.flush()
+        while (true) {
+            val n = try {
+                input.read(buf)
+            } catch (e: Exception) {
+                onReadFailure(e)
+                break
             }
-        } catch (_: Exception) {
-            // 对端关闭即结束；失败已记诊断，不静默直连。
+            if (n < 0) break
+            try {
+                output.write(buf, 0, n); output.flush()
+            } catch (e: Exception) {
+                onWriteFailure(e)
+                break
+            }
         }
     }
 }

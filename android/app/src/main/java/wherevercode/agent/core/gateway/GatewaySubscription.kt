@@ -528,6 +528,15 @@ class GatewayNodeSelector(
         private set
     private val log = mutableListOf<GatewaySwitchRecord>()
     val switchLog: List<GatewaySwitchRecord> get() = log.toList()
+    private val diagnostics = mutableListOf<String>()
+
+    /** 切换/拒绝诊断行（只带节点 id 与脱敏原因，不含凭据）。 */
+    val diagnosticLog: List<String> get() = diagnostics.toList()
+
+    private fun diagnose(line: String) {
+        diagnostics += "${clock()} $line"
+        while (diagnostics.size > 100) diagnostics.removeAt(0)
+    }
 
     fun current(): GatewayNodeEntry? = entries.firstOrNull { it.id == currentId }
 
@@ -598,7 +607,27 @@ class GatewayNodeSelector(
     }
 
     /** 当前节点被上游判定故障时，立刻切到其余最快可达节点。 */
-    fun onCurrentFailure(results: List<GatewayNodeLatency>): GatewayNodeEntry? {
+    fun onCurrentFailure(results: List<GatewayNodeLatency>): GatewayNodeEntry? =
+        failover(results, "当前节点故障")
+
+    /**
+     * 已建立隧道/上游连接中断（代理 relay 异常结束，非正常 EOF）时
+     * 触发 failover：切到其余最快可达节点，手动偏好保留待恢复
+     * （手动优先规则不变）；全部失败时保持当前并拒绝直连兜底
+     * （fail-closed）。中断、切换与拒绝都进诊断记录。
+     */
+    fun onTunnelInterrupted(
+        results: List<GatewayNodeLatency>,
+        detail: String = "隧道中断",
+    ): GatewayNodeEntry? {
+        diagnose("隧道中断触发 failover：当前=${currentId ?: "-"} 原因=$detail")
+        return failover(results, detail)
+    }
+
+    private fun failover(
+        results: List<GatewayNodeLatency>,
+        detail: String,
+    ): GatewayNodeEntry? {
         val failed = currentId
         val next = entries
             .filter { it.id != failed }
@@ -609,10 +638,18 @@ class GatewayNodeSelector(
             .minByOrNull { it.second }
         if (next == null) {
             lastError = "当前节点故障且无可达备选，保持当前（fail-closed，不直连）"
+            diagnose(
+                "failover 拒绝：${failed ?: "-"} 无可达备选，" +
+                    "保持当前 fail-closed 不直连（$detail）",
+            )
             return current()
         }
         lastError = null
         switchTo(next.first.id, GatewaySwitchReason.FAILOVER)
+        diagnose(
+            "failover 切换：${failed ?: "-"} -> ${next.first.id}" +
+                "（$detail；手动偏好=${manualId ?: "-"} 保留）",
+        )
         return current()
     }
 

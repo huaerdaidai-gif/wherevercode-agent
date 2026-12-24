@@ -259,6 +259,62 @@ class GatewaySubscriptionTest {
         assertEquals(b.id, selector.currentId)
     }
 
+    @Test
+    fun tunnelInterruptedTriggersFailoverKeepsManualAndDiagnoses() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val c = entry("C", "c.example.com")
+        val selector = GatewayNodeSelector(
+            listOf(a, b, c), manualId = a.id, currentId = a.id,
+            clock = { 7_000L },
+        )
+        // 已建立隧道中断：切其余最快可达（C），手动偏好保留。
+        val next = selector.onTunnelInterrupted(
+            listOf(latency(a.id, null), latency(b.id, 120), latency(c.id, 60)),
+            detail = "Connection reset",
+        )
+        assertEquals(c.id, next?.id)
+        assertEquals(c.id, selector.currentId)
+        assertEquals(a.id, selector.manualId)
+        assertEquals(
+            GatewaySwitchReason.FAILOVER, selector.switchLog.last().reason,
+        )
+        assertTrue(selector.diagnosticLog.any {
+            it.contains("隧道中断触发 failover") && it.contains("Connection reset")
+        })
+        assertTrue(selector.diagnosticLog.any {
+            it.contains("failover 切换") && it.contains("手动偏好=${a.id} 保留")
+        })
+        // 手动节点恢复后仍切回（手动优先不变）。
+        selector.applyLatencies(
+            listOf(latency(a.id, 300), latency(b.id, 120), latency(c.id, 60)),
+        )
+        assertEquals(a.id, selector.currentId)
+    }
+
+    @Test
+    fun tunnelInterruptedAllFailRefusesDirectFallback() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val selector = GatewayNodeSelector(
+            listOf(a, b), manualId = a.id, currentId = a.id,
+            clock = { 8_000L },
+        )
+        val next = selector.onTunnelInterrupted(
+            listOf(latency(a.id, null), latency(b.id, null)),
+            detail = "Read timed out",
+        )
+        // 全部失败：保持当前、拒绝直连兜底、诊断留痕。
+        assertEquals(a.id, next?.id)
+        assertEquals(a.id, selector.currentId)
+        assertEquals(a.id, selector.manualId)
+        assertNotNull(selector.lastError)
+        assertTrue(selector.switchLog.isEmpty())
+        assertTrue(selector.diagnosticLog.any {
+            it.contains("failover 拒绝") && it.contains("不直连")
+        })
+    }
+
     // ---- 订阅更新 ----
 
     @Test

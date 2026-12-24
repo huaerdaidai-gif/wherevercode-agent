@@ -10,6 +10,7 @@ package wherevercode.agent.core.gateway
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,9 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import kotlin.concurrent.thread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class GatewayB2Test {
 
@@ -235,6 +239,101 @@ class GatewayB2Test {
             coreThread.join(5_000)
             assertEquals("gemini.google.com", seenDomain)
             assertEquals(1, proxy.nodeCount.get())
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    /** 假 SOCKS5 内核：握手成功后按 [reset] 决定 RST 中断或正常关闭。 */
+    private fun fakeCore(reset: Boolean): Pair<ServerSocket, Thread> {
+        val core = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val t = thread {
+            runCatching {
+                core.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    fun readN(n: Int): ByteArray {
+                        val buf = ByteArray(n); var off = 0
+                        while (off < n) {
+                            val r = input.read(buf, off, n - off)
+                            if (r < 0) break
+                            off += r
+                        }
+                        return buf
+                    }
+                    readN(3)
+                    socket.getOutputStream().write(byteArrayOf(0x05, 0x00))
+                    val head = readN(5)
+                    val len = head[4].toInt() and 0xff
+                    readN(len + 2)
+                    socket.getOutputStream().write(
+                        byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0),
+                    )
+                    socket.getOutputStream().flush()
+                    Thread.sleep(150)
+                    if (reset) socket.setSoLinger(true, 0)
+                }
+            }
+        }
+        return core to t
+    }
+
+    private fun connectTunnel(port: Int, credential: GatewayCallerCredential?): Socket {
+        val socket = Socket("127.0.0.1", port)
+        socket.soTimeout = 5_000
+        val auth = credential?.let { "Proxy-Authorization: ${it.headerValue}\r\n" } ?: ""
+        socket.getOutputStream().write(
+            ("CONNECT gemini.google.com:443 HTTP/1.1\r\n" +
+                "Host: gemini.google.com:443\r\n$auth\r\n").toByteArray(),
+        )
+        socket.getOutputStream().flush()
+        val buf = ByteArray(4096)
+        val n = socket.getInputStream().read(buf)
+        assertTrue(n > 0 && String(buf, 0, n).contains("200"))
+        return socket
+    }
+
+    @Test
+    fun establishedTunnelResetTriggersNodeFailure() {
+        val (core, coreThread) = fakeCore(reset = true)
+        val latch = CountDownLatch(1)
+        val reason = AtomicReference<String?>(null)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { reason.set(it); latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                // 已建立隧道被上游 RST 中断 -> 触发 failover 回调，
+                // 且隧道被关闭（不改直连兜底）。
+                assertTrue(latch.await(5, TimeUnit.SECONDS))
+                assertNotNull(reason.get())
+            }
+            coreThread.join(5_000)
+            assertEquals(1, proxy.nodeCount.get())
+            assertEquals(0, proxy.directCount.get())
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun establishedTunnelNormalCloseDoesNotTriggerNodeFailure() {
+        val (core, coreThread) = fakeCore(reset = false)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                // 上游正常 EOF 关闭：客户端读到结束，且不误触发切换。
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                assertFalse(latch.await(700, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
         } finally {
             proxy.stop(); runCatching { core.close() }
         }
