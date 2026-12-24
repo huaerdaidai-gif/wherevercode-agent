@@ -817,7 +817,11 @@ class GatewayNodeFailoverCoordinator(
     ) {
         lock.lock()
         try {
-        if (entries.map { it.id } != selector.entries.map { it.id }) {
+        // 完整 Entry 内容比较（id/name/config 全字段）：订阅仅轮换
+        // password/UUID/REALITY/flow/tlsVerify 等凭据配置、id 不变时
+        // 也必须更新 selector，否则运行时继续用旧配置。replaceEntries
+        // 保留仍在新集内的 manualId/currentId 偏好。
+        if (entries != selector.entries) {
             selector.replaceEntries(entries)
         }
         // 协调器已切换但持久化尚未回读时，不用旧 current 覆盖新 current：
