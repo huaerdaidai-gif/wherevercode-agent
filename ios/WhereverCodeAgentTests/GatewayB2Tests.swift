@@ -713,8 +713,12 @@ final class GatewayB2Tests: XCTestCase {
         let state = GatewayB2State(enabled: true)
         _ = await runtime.setEnabled(true, state: state)
         // seat-a 应用成功，seat-b 应用失败：b 不得被 a 放行。
-        runtime.registerStoreApplier(id: "seat-a") { port, _ in port != nil }
-        runtime.registerStoreApplier(id: "seat-b") { _, _ in false }
+        let tokenA = runtime.registerStoreApplier(id: "seat-a") {
+            port, _ in port != nil
+        }
+        let tokenB = runtime.registerStoreApplier(id: "seat-b") {
+            _, _ in false
+        }
         XCTAssertFalse(runtime.snapshot.proxyApplied)
         XCTAssertEqual(runtime.snapshot.appliedStoreIds, ["seat-a"])
         XCTAssertEqual(
@@ -726,11 +730,65 @@ final class GatewayB2Tests: XCTestCase {
             XCTFail("failed store must stay fail-closed")
         }
         // 注销失败的 seat-b 后全局才算全部应用；注销 a 后清空。
-        runtime.unregisterStoreApplier(id: "seat-b")
+        runtime.unregisterStoreApplier(id: "seat-b", token: tokenB)
         XCTAssertTrue(runtime.snapshot.proxyApplied)
-        runtime.unregisterStoreApplier(id: "seat-a")
+        runtime.unregisterStoreApplier(id: "seat-a", token: tokenA)
         XCTAssertFalse(runtime.snapshot.proxyApplied)
         XCTAssertTrue(runtime.snapshot.appliedStoreIds.isEmpty)
+        if case .failClosed = runtime.loadDecision(
+            host: "www.doubao.com", storeId: "seat-a") {
+        } else {
+            XCTFail("unregistered store must fail closed")
+        }
+    }
+
+    /// GPT P1/P2：applier 内先 confirm 再 load 时加载门已放行；
+    /// 失败仓不放行；旧 token 注销/确认不动新注册。
+    func testRuntimeConfirmBeforeLoadAndStaleToken() async {
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18083,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        let state = GatewayB2State(enabled: true)
+        _ = await runtime.setEnabled(true, state: state)
+        // 模拟 WebSeat：应用成功 -> confirm -> loadHome 判定。
+        let token = UUID()
+        var decisionInApplier: GatewayB2LoadGate.Decision?
+        runtime.registerStoreApplier(id: "seat-a", token: token) {
+            port, _ in
+            guard port != nil else { return false }
+            XCTAssertTrue(runtime.confirmStoreApplied(
+                id: "seat-a", token: token))
+            decisionInApplier = runtime.loadDecision(
+                host: "www.doubao.com", storeId: "seat-a")
+            return true
+        }
+        XCTAssertEqual(decisionInApplier, .viaProxy(port: 18083))
+        // 同 id 新 Session 替换注册（尚未确认）：旧 token 的
+        // 注销与迟到确认都不得动新注册。
+        let newToken = UUID()
+        runtime.registerStoreApplier(id: "seat-a", token: newToken) {
+            _, _ in false
+        }
+        XCTAssertTrue(runtime.snapshot.appliedStoreIds.isEmpty)
+        runtime.unregisterStoreApplier(id: "seat-a", token: token)
+        XCTAssertFalse(runtime.confirmStoreApplied(
+            id: "seat-a", token: token))
+        if case .failClosed = runtime.loadDecision(
+            host: "www.doubao.com", storeId: "seat-a") {
+        } else {
+            XCTFail("stale token must not release the load gate")
+        }
+        // 新 token 确认后放行；注销新 token 后 fail-closed。
+        XCTAssertTrue(runtime.confirmStoreApplied(
+            id: "seat-a", token: newToken))
+        XCTAssertEqual(
+            runtime.loadDecision(host: "www.doubao.com", storeId: "seat-a"),
+            .viaProxy(port: 18083))
+        runtime.unregisterStoreApplier(id: "seat-a", token: newToken)
         if case .failClosed = runtime.loadDecision(
             host: "www.doubao.com", storeId: "seat-a") {
         } else {

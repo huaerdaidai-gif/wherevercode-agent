@@ -2114,8 +2114,15 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private var config = GatewayB2State()
     private var kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
     private var handle: GatewayB2ProxyHandle?
-    private var appliers: [String: StoreApplier] = [:]
-    private var appliedStores: Set<String> = []
+    /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
+    /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
+    private struct Registration {
+        let token: UUID
+        let applier: StoreApplier
+    }
+    private var appliers: [String: Registration] = [:]
+    /// 已确认应用的数据仓 id -> 当次注册 token。
+    private var appliedStores: [String: UUID] = [:]
     private var current = Snapshot()
     private let starter:
         @Sendable (@escaping @Sendable (String, UInt16, Bool)
@@ -2162,34 +2169,66 @@ public final class GatewayB2Runtime: @unchecked Sendable {
 
     /// 调用方须持 lock。全局 proxyApplied = 有注册且全部应用成功。
     private func refreshProxyAppliedLocked() {
-        current.appliedStoreIds = appliedStores
+        current.appliedStoreIds = Set(appliedStores.keys)
         current.proxyApplied = !appliers.isEmpty
-            && appliedStores.isSuperset(of: appliers.keys)
+            && appliers.allSatisfy {
+                appliedStores[$0.key] == $0.value.token
+            }
     }
 
     /// 注册 WebView 数据仓 applier；若代理已在跑立刻应用当前配置。
-    public func registerStoreApplier(id: String, applier: @escaping StoreApplier) {
+    /// token 标识本次注册：调用方可预生成（applier 回调里要用它
+    /// 先确认应用再 load），缺省生成并返回。
+    @discardableResult
+    public func registerStoreApplier(
+        id: String, token: UUID = UUID(),
+        applier: @escaping StoreApplier
+    ) -> UUID {
         lock.lock()
-        appliers[id] = applier
+        appliers[id] = Registration(token: token, applier: applier)
+        // 新注册尚未确认应用，旧确认不继承。
+        appliedStores.removeValue(forKey: id)
+        refreshProxyAppliedLocked()
         let port = current.enabled ? handle?.port : nil
         let credential = current.enabled ? handle?.credential : nil
         lock.unlock()
         let applied = applier(port, credential)
         lock.lock()
-        if port != nil, applied {
-            appliedStores.insert(id)
-        } else {
-            appliedStores.remove(id)
+        // 迟到回调：注册已被新 Session 替换时不得污染新状态。
+        if appliers[id]?.token == token {
+            if port != nil, applied {
+                appliedStores[id] = token
+            } else {
+                appliedStores.removeValue(forKey: id)
+            }
+            refreshProxyAppliedLocked()
         }
-        refreshProxyAppliedLocked()
         lock.unlock()
+        return token
     }
 
-    public func unregisterStoreApplier(id: String) {
-        lock.lock()
-        appliers.removeValue(forKey: id)
-        appliedStores.remove(id)
+    /// 数据仓代理应用成功后、触发 load 前同步确认（GPT P1
+    /// 时序）：确认落账后加载门才放行，不再先 load 后登记。
+    /// token 与当前注册不一致（旧 Session 迟到回调）拒绝确认。
+    @discardableResult
+    public func confirmStoreApplied(id: String, token: UUID) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard current.enabled, handle?.port != nil,
+              appliers[id]?.token == token else { return false }
+        appliedStores[id] = token
         refreshProxyAppliedLocked()
+        return true
+    }
+
+    /// 只注销 token 对应的那次注册：旧 Session 延迟 deinit
+    /// 不得注销同 id 的新 Session（GPT P2 竞态）。
+    public func unregisterStoreApplier(id: String, token: UUID) {
+        lock.lock()
+        if appliers[id]?.token == token {
+            appliers.removeValue(forKey: id)
+            appliedStores.removeValue(forKey: id)
+            refreshProxyAppliedLocked()
+        }
         lock.unlock()
     }
 
@@ -2227,7 +2266,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         lock.lock()
         var snap = current
         if let storeId {
-            snap.proxyApplied = appliedStores.contains(storeId)
+            snap.proxyApplied = appliedStores[storeId] != nil
+                && appliedStores[storeId] == appliers[storeId]?.token
         }
         let state = config
         let kernelAvailable = kernel.isAvailable
@@ -2291,15 +2331,18 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             current.generation += 1
             let registered = appliers
             lock.unlock()
-            var appliedIds: Set<String> = []
-            for (id, applier) in registered {
-                if applier(started.port, started.credential) {
-                    appliedIds.insert(id)
+            var appliedIds: [String: UUID] = [:]
+            for (id, registration) in registered {
+                if registration.applier(started.port, started.credential) {
+                    appliedIds[id] = registration.token
                 }
             }
             lock.lock()
-            // 只记仍注册着的数据仓，注销掉的不复活。
-            appliedStores = appliedIds.intersection(appliers.keys)
+            // 只记 token 仍是当前注册的数据仓，旧 Session 的
+            // 迟到成功不复活、不污染新注册。
+            appliedStores = appliedIds.filter {
+                appliers[$0.key]?.token == $0.value
+            }
             refreshProxyAppliedLocked()
             lock.unlock()
             return nil
@@ -2331,7 +2374,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         refreshProxyAppliedLocked()
         current.lastError = reason
         current.generation += 1
-        let registered = Array(appliers.values)
+        let registered = appliers.values.map(\.applier)
         lock.unlock()
         old?.stop()
         for applier in registered {

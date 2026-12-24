@@ -3428,6 +3428,9 @@ public final class WebSeatSession {
     public private(set) var webView: WebSeatWebView
     private var gatewayDataStore: WKWebsiteDataStore?
     private var gatewayApplierArmed = false
+    /// 本 Session 的网关注册 token：注销/确认都带它，旧
+    /// Session 延迟 deinit 不注销新 Session（GPT P2）。
+    private let gatewayRegistrationToken = UUID()
     /// The site this session points at (built-in or custom).
     public let resolved: WebSeatResolvedSite
     /// The page scripts this session runs (built-in defaults
@@ -3471,7 +3474,8 @@ public final class WebSeatSession {
         GatewayB2WebViewWiring.applyCurrent(to: config.websiteDataStore)
         self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
-        GatewayB2Runtime.shared.registerStoreApplier(id: seat.seatId) {
+        GatewayB2Runtime.shared.registerStoreApplier(
+            id: seat.seatId, token: gatewayRegistrationToken) {
             [weak self] port, credential in
             guard let self else { return false }
             return self.applyGatewayProxy(port: port, credential: credential)
@@ -3489,7 +3493,8 @@ public final class WebSeatSession {
 
     deinit {
         // 生命周期结束注销 applier，不留泄漏注册（GPT 阻断）。
-        GatewayB2Runtime.shared.unregisterStoreApplier(id: seat.seatId)
+        GatewayB2Runtime.shared.unregisterStoreApplier(
+            id: seat.seatId, token: gatewayRegistrationToken)
     }
 
     /// 网关启停回调（任意队列调用，切主线程执行）：设置/清除
@@ -3520,6 +3525,16 @@ public final class WebSeatSession {
         guard let store = gatewayDataStore else { return false }
         let applied = GatewayB2WebViewWiring.apply(
             port: port, credential: credential, to: store)
+        // GPT P1 时序：先确认数据仓代理应用成功并落账，
+        // 再重建/loadHome；应用失败或注册已过期（旧 Session
+        // 迟到回调）一律不 load，fail-closed 不留空白页重试。
+        if port != nil {
+            guard applied, GatewayB2Runtime.shared.confirmStoreApplied(
+                id: seat.seatId, token: gatewayRegistrationToken)
+            else { return applied }
+        } else if !applied {
+            return applied
+        }
         // init 注册时的首次应用只设配置不重建（WebView 刚建）。
         guard gatewayApplierArmed else { return applied }
         // 重建 WebView 使新代理配置对全部页面生效（关闭清配置
