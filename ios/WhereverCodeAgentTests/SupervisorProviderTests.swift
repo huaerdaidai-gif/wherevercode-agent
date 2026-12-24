@@ -570,4 +570,39 @@ final class SupervisorProviderTests: XCTestCase {
         }
         XCTAssertTrue(recorder.calls.isEmpty)
     }
+
+    func testTaskCountsFiveCategoriesParseFallbacksAndSummary() {
+        let root: [String: Any] = [
+            "seat_count": 2, "stalled_count": 1,
+            "task_counts": ["queued_work": 2, "pending_review": 3, "zombie_subtask": 1,
+                            "in_progress": 4, "needs_decision": 5],
+            "cards": [
+                ["agent_id": "a", "name": "A", "queued_count": 99, "reviewing_count": 99,
+                 "task_counts": ["queued_work": 1, "pending_review": 2, "zombie_subtask": 1,
+                                 "in_progress": 1, "needs_decision": 1]] as [String: Any],
+                ["agent_id": "b", "name": "B", "queued_work_count": 1, "pending_review_count": 1,
+                 "zombie_subtask_count": 0, "in_progress_count": 3,
+                 "needs_decision_count": 4] as [String: Any],
+                ["agent_id": "c", "name": "C", "queued_count": 7, "reviewing_count": 2,
+                 "current_task": ["task_id": "t", "title": "T", "state": "claimed"]] as [String: Any],
+                ["agent_id": "d", "name": "D",
+                 "task_counts": ["queued_work": "x", "pending_review": -2]] as [String: Any],
+            ],
+        ]
+        let seats = SupervisorSeat.list(from: root)
+        XCTAssertEqual(seats[0].taskCounts, SupervisorTaskCounts(
+            queuedWork: 1, pendingReview: 2, zombieSubtask: 1, inProgress: 1, needsDecision: 1))
+        XCTAssertEqual(seats[0].queuedCount, 1); XCTAssertEqual(seats[0].reviewingCount, 2)
+        XCTAssertEqual(seats[1].taskCounts, SupervisorTaskCounts(
+            queuedWork: 1, pendingReview: 1, zombieSubtask: 0, inProgress: 3, needsDecision: 4))
+        XCTAssertEqual(seats[2].taskCounts, SupervisorTaskCounts(
+            queuedWork: 7, pendingReview: 2, zombieSubtask: 0, inProgress: 1, needsDecision: 0))
+        XCTAssertEqual(seats[3].taskCounts, SupervisorTaskCounts())
+        let summary = SupervisorSummary.from(dict: root)
+        XCTAssertEqual(summary?.queuedTasks, 2); XCTAssertEqual(summary?.reviewingTasks, 3)
+        XCTAssertEqual(summary?.zombieTasks, 1); XCTAssertEqual(summary?.workingTasks, 4)
+        XCTAssertEqual(summary?.needsDecisionTasks, 5); XCTAssertEqual(summary?.hasTaskCounts, true)
+        XCTAssertEqual(SupervisorSummaryItem.working.label, "在办")
+        XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
+    }
 }
