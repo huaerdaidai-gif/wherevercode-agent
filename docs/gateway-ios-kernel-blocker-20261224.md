@@ -139,3 +139,36 @@ ETIMEDOUT 致 SPM job 与 Gate failure，属基础设施故障
 非代码失败；rerun 被 GitHub 403 拒，故以本补记推新头
 重触发 CI。Settings「网关（App 内）」入口亦已补
 （accessibilityIdentifier `settings.gateway`）。
+
+## E 单 round3 返工状态（2026-12-24）
+
+审查 CHANGES_REQUESTED 三阻断处置：
+
+1. 节点出站内核（仍未完成，等内核单）：iOS 内核
+   xcframework 正式单 `79db48d37ee64fe1b05c649f84379072`
+   已派 muse3（频道登记，Funk 已批准口径以主对话为准）。
+   内核交付前本单不冒充可用：`GatewayB2MissingKernel`
+   恒不可用、NODE 路由 fail-closed 502 明确拒绝，
+   绝不直连兜底。内核落地后实现
+   `GatewayB2OutboundKernel` 接线再验。
+2. App 内全部 WKWebView 覆盖（本轮已盘点+统一）：
+   全仓实查 import WebKit / WKWebViewConfiguration /
+   SFSafariViewController / ASWebAuthenticationSession，
+   生产代码只有两个 WKWebView 创建点——网页腿席位
+   `WebSeatSession`（登录浏览器与隐藏宿主同一实例，
+   `WebSeatViews` 只包装不新建）与网关探针页
+   `GatewayProbeModel.runWebViewProbe`；无通用内嵌
+   浏览器、无打开链接 WebView、无 SafariServices。
+   两处统一经 `GatewayB2WebViewWiring` 应用
+   proxyConfigurations（allowFailover=false）+
+   `GatewayB2LoadGate` 加载门 fail-closed；覆盖清单
+   登记于 `GatewayWebViewCoverage` 注册表并有单测
+   `testWebViewCoverageRegistry` /
+   `testProbeLoadGateParity`。附件 URL 预览走
+   `UIApplication.shared.open` 离开 App 到系统浏览器，
+   不在 App 内、proxyConfigurations 无法覆盖，
+   注册表如实登记 externalOpen 未覆盖，不冒充。
+3. 运行验收（仍 NOT_RUN）：真机 WKWebView
+   proxyConfigurations 覆盖、真实订阅拉取、节点出站/
+   出口 IP、iOS arm64 内核构建均未验，模拟器/纯逻辑
+   测试不替代。未合 main、未出包、未部署。
