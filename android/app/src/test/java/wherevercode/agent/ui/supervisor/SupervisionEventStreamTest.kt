@@ -13,11 +13,30 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import wherevercode.agent.core.agent.PlatformHttpException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SupervisionEventStreamTest {
+    @Before fun clearCache() { SupervisorSnapshotCache.clearForTest() }
+
+    @Test
+    fun controllerSeedsFromCacheWithoutFullReload() = runTest {
+        SupervisorSnapshotCache.lastState = SupervisorUiState(
+            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, queuedCount = 0)),
+            summary = SupervisorSummary(totalSeats = 1),
+        )
+        SupervisorSnapshotCache.lastSeq = 42L
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot = SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary())
+        }
+        val controller = SupervisorRealtimeController(provider = provider, scope = backgroundScope, onStateChange = {})
+        assertEquals(1, controller.currentState.seats.size)
+        assertFalse(controller.currentState.isLoading)
+        assertEquals(42L, controller.currentCursor)
+    }
+
 
     @Test
     fun buildStreamUrlDerivesEventsEndpointAndQueryParams() {

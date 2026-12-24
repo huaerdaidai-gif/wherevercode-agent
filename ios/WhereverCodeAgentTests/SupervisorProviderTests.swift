@@ -12,6 +12,22 @@ import XCTest
 @testable import WhereverCodeAgent
 
 final class SupervisorProviderTests: XCTestCase {
+    @MainActor
+    func testViewModelSeedsFromCacheWithoutFullReload() {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        let seat = SupervisorSeat(id: "agy", name: "AGY", presenceState: "online", lastActionAt: nil, currentTask: nil, queuedCount: 0)
+        SupervisorSnapshotCache.lastSnapshot = SupervisorSnapshot(seats: [seat], summary: SupervisorSummary(totalSeats: 1, workingTasks: 0, reviewingTasks: 0, needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0))
+        SupervisorSnapshotCache.lastSeq = 42
+        struct EmptyProvider: SupervisorDataProvider {
+            func loadSnapshot() async throws -> SupervisorSnapshot { SupervisorSnapshot(seats: [], summary: .empty) }
+        }
+        let vm = SupervisorDashboardViewModel(provider: EmptyProvider())
+        XCTAssertEqual(vm.seats.count, 1)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertEqual(vm.lastSeq, 42)
+    }
+
 
     private struct RecordedMcpCall {
         let token: String
@@ -253,6 +269,7 @@ final class SupervisorProviderTests: XCTestCase {
     // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理
     @MainActor
     func testScopeVisibilityAndAgentRejectionHandling() async throws {
+        SupervisorSnapshotCache.clearForTest()
         let visiblePayload: [String: Any] = [
             "cards": [["agent_id": "agy", "name": "AGY", "queued_count": 0] as [String: Any]],
             "device_groups": [],

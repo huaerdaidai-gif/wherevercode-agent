@@ -578,6 +578,14 @@ object SupervisionEventStreamClient {
  *    冷却期内压制并发轮询/事件刷新与过早重连，静默保留已有快照不弹红错并在退避到期后自动重试；成功后立即清零退避。
  * 6) 页面不可见时立即取消订阅、轮询与退避重试任务，保留游标供回到页面时续接。
  */
+/** 进程级监督快照缓存：离开再进入监督面先显上次数据静默增量刷新，不整页重载。 */
+object SupervisorSnapshotCache {
+    @Volatile var lastState: SupervisorUiState? = null
+    @Volatile var lastSeq: Long = 0L
+    @Volatile var lastToolSeq: Long = 0L
+    fun clearForTest() { lastState = null; lastSeq = 0L; lastToolSeq = 0L }
+}
+
 class SupervisorRealtimeController(
     private val provider: SupervisorDataProvider,
     private val scope: CoroutineScope,
@@ -596,13 +604,16 @@ class SupervisorRealtimeController(
             SupervisionRateLimitPolicy.DEFAULT_MIN_AUTO_REFRESH_INTERVAL_MS
         }
 
-    private var uiState: SupervisorUiState = SupervisorUiState(
+    private var uiState: SupervisorUiState = SupervisorSnapshotCache.lastState?.copy(
+        isLoading = false,
+        connectionState = SupervisorConnectionState.CONNECTING,
+    ) ?: SupervisorUiState(
         isLoading = true,
         connectionState = SupervisorConnectionState.CONNECTING,
     )
     private var visible: Boolean = false
-    private var lastSeq: Long = 0L
-    private var lastToolSeq: Long = 0L
+    private var lastSeq: Long = SupervisorSnapshotCache.lastSeq
+    private var lastToolSeq: Long = SupervisorSnapshotCache.lastToolSeq
     private var reconnectAttempt: Int = 0
     private var rateLimitAttempt: Int = 0
     private var rateLimitUntilMs: Long = 0L
@@ -683,6 +694,11 @@ class SupervisorRealtimeController(
 
     private fun updateState(next: SupervisorUiState) {
         uiState = next
+        if (next.seats.isNotEmpty() || next.pendingDecisions.isNotEmpty()) {
+            SupervisorSnapshotCache.lastState = next.copy(isLoading = false)
+            SupervisorSnapshotCache.lastSeq = lastSeq
+            SupervisorSnapshotCache.lastToolSeq = lastToolSeq
+        }
         onStateChange(next)
     }
 
@@ -970,6 +986,9 @@ class SupervisorRealtimeController(
                         uiState.copy(
                             isLoading = false,
                         )
+                    } else if (uiState.seats.isNotEmpty() || uiState.pendingDecisions.isNotEmpty()) {
+                        // 增量刷新失败保留上次快照，只报错误不整页清空重载。
+                        uiState.copy(errorText = e.message ?: "取数失败", isLoading = false)
                     } else {
                         uiState.copy(
                             seats = emptyList(),

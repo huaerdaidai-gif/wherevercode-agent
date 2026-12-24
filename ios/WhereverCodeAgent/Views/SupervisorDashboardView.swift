@@ -100,6 +100,16 @@ public extension SupervisorDataProvider {
     }
 }
 
+/// 进程级监督快照缓存：离开再进入先显上次数据静默增量刷新，不整页重载。
+@MainActor
+public enum SupervisorSnapshotCache {
+    public static var lastSnapshot: SupervisorSnapshot?
+    public static var lastSeq: Int64 = 0
+    public static var lastToolSeq: Int64 = 0
+    public static var lastLiveFeed: [SupervisionLiveFeedItem] = []
+    public static func clearForTest() { lastSnapshot = nil; lastSeq = 0; lastToolSeq = 0; lastLiveFeed = [] }
+}
+
 @MainActor
 public final class SupervisorDashboardViewModel: ObservableObject {
     @Published public private(set) var snapshot: SupervisorSnapshot?
@@ -152,6 +162,12 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             ?? (eventRefreshDebounceNs == 0 ? 0 : SupervisionRateLimitPolicy.defaultMinAutoRefreshIntervalNs)
         self.rateLimitBackoffDelaysNs = rateLimitBackoffDelaysNs
         self.clockNs = clockNs
+        self.snapshot = SupervisorSnapshotCache.lastSnapshot
+        self.sourceMode = SupervisorSnapshotCache.lastSnapshot?.sourceMode ?? .platform
+        self.lastSeq = SupervisorSnapshotCache.lastSeq
+        self.lastToolSeq = SupervisorSnapshotCache.lastToolSeq
+        self.liveFeed = SupervisorSnapshotCache.lastLiveFeed
+        self.isLoading = false
     }
 
     deinit {
@@ -214,6 +230,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             rateLimitRetryTask?.cancel()
             rateLimitRetryTask = nil
             snapshot = loaded
+            SupervisorSnapshotCache.lastSnapshot = loaded
             sourceMode = loaded.sourceMode
             errorText = nil
         } catch is CancellationError {
@@ -225,8 +242,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 scheduleRateLimitSilentRetry(waitNs: waitNs)
             } else {
                 errorText = (error as? McpError)?.message ?? error.localizedDescription
-                snapshot = nil
-                sourceMode = .platform
+                if snapshot == nil { sourceMode = .platform }
             }
         }
         isLoading = false
@@ -562,6 +578,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                     self.rateLimitRetryTask?.cancel()
                     self.rateLimitRetryTask = nil
                     self.snapshot = loaded
+                    SupervisorSnapshotCache.lastSnapshot = loaded
                     self.sourceMode = loaded.sourceMode
                     self.errorText = nil
                 } catch is CancellationError {
@@ -573,8 +590,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                         self.scheduleRateLimitSilentRetry(waitNs: waitNs)
                     } else {
                         self.errorText = (error as? McpError)?.message ?? error.localizedDescription
-                        self.snapshot = nil
-                        self.sourceMode = .platform
+                        if self.snapshot == nil { self.sourceMode = .platform }
                     }
                 }
                 self.isLoading = false
