@@ -224,8 +224,9 @@ object SupervisorSeatJson {
             queuedWork = pick("queued_work", "queued_work_count") {
                 firstInt(obj, listOf("queued_count", "queued")) },
             pendingReview = pick("pending_review", "pending_review_count") {
-                firstInt(obj, listOf("reviewing_count")).takeIf { it > 0 }
-                    ?: (obj.optJSONArray("reviewing_tasks")?.length() ?: 0) },
+                maxOf(firstInt(obj, listOf("reviewing_count")),
+                    obj.optJSONArray("reviewing_tasks")?.length() ?: 0,
+                    if (task?.status == "reviewing") 1 else 0) },
             zombieSubtask = pick("zombie_subtask", "zombie_subtask_count") { 0 },
             inProgress = pick("in_progress", "in_progress_count") {
                 if (task?.status == "claimed") 1 else 0 },
