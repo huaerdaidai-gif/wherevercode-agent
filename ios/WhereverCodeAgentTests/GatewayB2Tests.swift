@@ -451,10 +451,11 @@ final class GatewayB2Tests: XCTestCase {
             entries.map(\.surface).sorted { $0.rawValue < $1.rawValue },
             GatewayWebViewCoverage.Surface.allCases
                 .sorted { $0.rawValue < $1.rawValue })
-        // App 内两个创建点：网页腿 + 探针页，均接线+加载门。
+        // App 内三个创建点：网页腿 + 探针页 + 附件预览，均接线+加载门。
         let inApp = entries.filter(\.isInAppWebView)
         XCTAssertEqual(
-            Set(inApp.map(\.surface)), [.webSeat, .gatewayProbe])
+            Set(inApp.map(\.surface)),
+            [.webSeat, .gatewayProbe, .attachmentPreview])
         for entry in inApp {
             XCTAssertTrue(entry.usesGatewayWiring, "\(entry.surface)")
             XCTAssertTrue(entry.usesLoadGate, "\(entry.surface)")
@@ -463,16 +464,16 @@ final class GatewayB2Tests: XCTestCase {
         }
         XCTAssertEqual(
             GatewayWebViewCoverage.uncoveredInAppSurfaces, [])
-        // 系统打开离开 App：未覆盖，如实登记。
-        let external = entries.first { $0.surface == .externalOpen }
-        XCTAssertEqual(external?.isInAppWebView, false)
-        XCTAssertEqual(external?.covered, false)
-        XCTAssertEqual(external?.usesGatewayWiring, false)
-        XCTAssertEqual(external?.usesLoadGate, false)
+        // 附件预览改 App 内浏览器：已覆盖，不再系统打开绕过。
+        let preview = entries.first { $0.surface == .attachmentPreview }
+        XCTAssertEqual(preview?.isInAppWebView, true)
+        XCTAssertEqual(preview?.covered, true)
+        XCTAssertEqual(preview?.usesGatewayWiring, true)
+        XCTAssertEqual(preview?.usesLoadGate, true)
         // 创建点登记须指向真实文件，审查可逐一核对。
         XCTAssertTrue(entries[0].creationSite.hasPrefix("WebSeat.swift:"))
         XCTAssertTrue(entries[1].creationSite.hasPrefix("GatewayProbeView.swift:"))
-        XCTAssertTrue(entries[2].creationSite.hasPrefix("FlagshipRouteDestinations.swift:"))
+        XCTAssertTrue(entries[2].creationSite.hasPrefix("GatewayAttachmentPreview.swift:"))
     }
 
     /// 探针页加载门同口径：配置未应用成功即 fail-closed，
@@ -981,4 +982,92 @@ final class GatewayB2Tests: XCTestCase {
         }
     }
 
+
+    // MARK: E 返修：kernel 生命周期 / Keychain 更新
+
+    func testInjectedKernelSurvivesSetEnabled() async {
+        final class FakeKernel: GatewayB2OutboundKernel,
+            @unchecked Sendable {
+            var isAvailable: Bool { true }
+            var unavailableReason: String { "" }
+            private(set) var startedNode: String?
+            private(set) var stopCount = 0
+            func start(node: GatewayB2NodeConfig) async throws -> UInt16 {
+                startedNode = node.server
+                return 19090
+            }
+            func stop() { stopCount += 1 }
+        }
+        let kernel = FakeKernel()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18090,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test-only"),
+                stop: {})
+        })
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser
+            .parse(anyTLSLink()).nodes
+        state.subscription.manualName = "JP-01"
+        runtime.injectKernel(kernel)
+        // setEnabled/configure 默认路径不得覆盖注入内核。
+        runtime.configure(state: state)
+        XCTAssertTrue(runtime.kernelAvailable)
+        let error = await runtime.setEnabled(true, state: state)
+        XCTAssertNil(error)
+        XCTAssertTrue(runtime.kernelAvailable)
+        XCTAssertNotNil(kernel.startedNode)
+        runtime.registerStoreApplier(id: "seat-k") { port, credential, _ in
+            port != nil && credential != nil
+        }
+        // 节点路由经注入内核放行（不再 502 内核缺失）。
+        XCTAssertEqual(
+            runtime.loadDecision(host: "chatgpt.com"),
+            .viaProxy(port: 18090))
+        XCTAssertEqual(
+            GatewayB2Runtime.proxyRoute(
+                host: "chatgpt.com", state: state,
+                kernelAvailable: true, kernelSocksPort: 19090),
+            .viaKernelSocks(port: 19090))
+        // 关开关停内核，再开仍保留注入（不被 Missing 覆盖）。
+        _ = await runtime.setEnabled(false, state: state)
+        XCTAssertGreaterThan(kernel.stopCount, 0)
+        XCTAssertTrue(runtime.kernelAvailable)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertTrue(runtime.kernelAvailable)
+        _ = await runtime.setEnabled(false, state: state)
+    }
+
+    func testKeychainSaveUpdateFailureKeepsOldData() throws {
+        final class Box: @unchecked Sendable {
+            var stored: Data? = Data("old".utf8)
+            var failUpdate = true
+        }
+        let box = Box()
+        let backend = GatewayB2KeychainStore.Backend(
+            update: { data, _ in
+                if box.failUpdate { return errSecAuthFailed }
+                if box.stored == nil { return errSecItemNotFound }
+                box.stored = data
+                return errSecSuccess
+            },
+            add: { data, _ in
+                box.stored = data
+                return errSecSuccess
+            })
+        // 更新失败抛错且旧数据原样可读（不先删）。
+        XCTAssertThrowsError(try GatewayB2KeychainStore.save(
+            data: Data("new".utf8), account: "a", backend: backend))
+        XCTAssertEqual(box.stored, Data("old".utf8))
+        // 更新成功替换；不存在时走 Add。
+        box.failUpdate = false
+        try GatewayB2KeychainStore.save(
+            data: Data("new".utf8), account: "a", backend: backend)
+        XCTAssertEqual(box.stored, Data("new".utf8))
+        box.stored = nil
+        try GatewayB2KeychainStore.save(
+            data: Data("first".utf8), account: "a", backend: backend)
+        XCTAssertEqual(box.stored, Data("first".utf8))
+    }
 }
