@@ -189,6 +189,10 @@ class WebSeatSession(
     }
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
+    // B2 重建回调稳定实例：注册/注销必须同一实例才幂等，不能每次
+    // 建 WebView 新建 lambda（旧写法注册只增不减、session 被回调
+    // 捕获泄漏）。destroyWebView 注销，下次 webViewOnMain 重建再注册。
+    private val rebuildCallback: () -> Unit = { destroyWebView() }
     // One ask at a time per seat session: concurrent App
     // conversations (different threadKeys) share this WebView,
     // so NAV/TYPE/EXTRACT must never interleave or they would
@@ -274,7 +278,7 @@ class WebSeatSession(
         host.attachBackground(created)
         // B2 关开关重建：清覆盖后销毁本 WebView，下次取用重建，
         // 不自动降级直连复用旧页面。
-        GatewayB2Runtime.onRebuildWebViews = { destroyWebView() }
+        GatewayB2Runtime.registerRebuildCallback(rebuildCallback)
         // 首次加载生命周期入口（GPT 三轮 P1）：席位创建即加载
         // 主页一次，与登录探测分离；幂等靠 webViewRef 单例，
         // 重复初始化不重复导航。
@@ -290,6 +294,9 @@ class WebSeatSession(
 
     /** Tear down this session's WebView (Activity onDestroy). */
     fun destroyWebView() {
+        // 生命周期结束先注销重建回调（幂等）：即使 WebView 已销毁
+        // 也不残留注册持有本 session；重建时 webViewOnMain 再注册。
+        GatewayB2Runtime.unregisterRebuildCallback(rebuildCallback)
         val view = webViewRef ?: return
         webViewRef = null
         try { host.detach(view) } catch (_: Throwable) {}
@@ -3106,7 +3113,10 @@ class WebSeatEngine(
         heartbeatDiagnostics.remove(seat.seatId)
         heartbeatDiagStates.remove(seat.seatId)
         runtimes.remove(seat.seatId)
-        sessions.remove(seat.seatId)?.existingWebView()?.let { host.detach(it) }
+        // 删席位是 session 生命周期终点：走 destroyWebView 注销
+        // B2 重建回调并销毁 WebView（旧写法只 detach 不销毁，
+        // 回调注册残留持有已删 session）。
+        sessions.remove(seat.seatId)?.destroyWebView()
         statuses.remove(seat.seatId)
         store.deleteSeat(seat.seatId)
         removeAgentRecord(seat)

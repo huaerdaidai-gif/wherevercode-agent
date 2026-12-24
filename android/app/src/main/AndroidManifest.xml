@@ -142,19 +142,25 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/screen_leg_accessibility_service" />
         </service>
-            <!-- 网关形态二 TUN 全局模式：VpnService 系统授权一次，全手机流量
-             走网关规则；与 Tailscale 等已有 VPN 系统级互斥。 -->
+        <!-- 网关一包 C：TUN 全局 VpnService。exported=true + BIND_VPN_SERVICE
+             为系统绑定 VPN 服务的硬性要求；intent-filter 声明 VpnService。
+             foregroundServiceType=specialUse 与现有 AgentService 同口径
+             （targetSdk 28 不强制，Android 14+ 设备合规；权限
+             FOREGROUND_SERVICE_SPECIAL_USE 已在上方声明）。转发组件
+             tun2socks 缺失时 TUN 流量 fail-closed 丢弃，见
+             docs/gateway-tun-20261224.md。 -->
         <service
-            android:name="wherevercode.agent.core.gateway.GatewayTunService"
+            android:name=".core.gateway.GatewayTunService"
             android:exported="true"
-            android:permission="android.permission.BIND_VPN_SERVICE"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse"
+            android:label="WhereverCode 网关 TUN"
+            android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled VPN gateway routing device traffic through a user-configured proxy node" />
+                android:value="User-enabled gateway TUN global mode routing other apps via local gateway" />
         </service>
     </application>
 </manifest>

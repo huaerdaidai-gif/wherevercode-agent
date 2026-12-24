@@ -1,6 +1,8 @@
 package wherevercode.agent.ui
 
 import wherevercode.agent.R
+import wherevercode.agent.core.gateway.GatewayTrafficDiag
+import wherevercode.agent.core.gateway.GatewayTrafficSource
 import wherevercode.agent.ui.common.CommonTokens
 
 import android.app.Activity
@@ -576,6 +578,9 @@ class ChatTurnView(
                 it.name.substringAfterLast('/') == fileName
             }
             val url = attachment?.url?.takeIf { it.isNotBlank() } ?: return@dmArtifactChipRow
+            // 一包 C 诊断：打开链接走外部浏览器，形态一不覆盖、
+            // TUN 下被捕获（转发缺失时 fail-closed），按来源计数。
+            GatewayTrafficDiag.recordSurface(GatewayTrafficSource.OPEN_LINK, url)
             try {
                 val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                 // 本地附件是 FileProvider content URI，接收方需要

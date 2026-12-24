@@ -10,6 +10,7 @@ package wherevercode.agent.core.gateway
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,9 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import kotlin.concurrent.thread
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class GatewayB2Test {
 
@@ -240,6 +244,101 @@ class GatewayB2Test {
         }
     }
 
+    /** 假 SOCKS5 内核：握手成功后按 [reset] 决定 RST 中断或正常关闭。 */
+    private fun fakeCore(reset: Boolean): Pair<ServerSocket, Thread> {
+        val core = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        val t = thread {
+            runCatching {
+                core.accept().use { socket ->
+                    val input = socket.getInputStream()
+                    fun readN(n: Int): ByteArray {
+                        val buf = ByteArray(n); var off = 0
+                        while (off < n) {
+                            val r = input.read(buf, off, n - off)
+                            if (r < 0) break
+                            off += r
+                        }
+                        return buf
+                    }
+                    readN(3)
+                    socket.getOutputStream().write(byteArrayOf(0x05, 0x00))
+                    val head = readN(5)
+                    val len = head[4].toInt() and 0xff
+                    readN(len + 2)
+                    socket.getOutputStream().write(
+                        byteArrayOf(0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0),
+                    )
+                    socket.getOutputStream().flush()
+                    Thread.sleep(150)
+                    if (reset) socket.setSoLinger(true, 0)
+                }
+            }
+        }
+        return core to t
+    }
+
+    private fun connectTunnel(port: Int, credential: GatewayCallerCredential?): Socket {
+        val socket = Socket("127.0.0.1", port)
+        socket.soTimeout = 5_000
+        val auth = credential?.let { "Proxy-Authorization: ${it.headerValue}\r\n" } ?: ""
+        socket.getOutputStream().write(
+            ("CONNECT gemini.google.com:443 HTTP/1.1\r\n" +
+                "Host: gemini.google.com:443\r\n$auth\r\n").toByteArray(),
+        )
+        socket.getOutputStream().flush()
+        val buf = ByteArray(4096)
+        val n = socket.getInputStream().read(buf)
+        assertTrue(n > 0 && String(buf, 0, n).contains("200"))
+        return socket
+    }
+
+    @Test
+    fun establishedTunnelResetTriggersNodeFailure() {
+        val (core, coreThread) = fakeCore(reset = true)
+        val latch = CountDownLatch(1)
+        val reason = AtomicReference<String?>(null)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { reason.set(it); latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                // 已建立隧道被上游 RST 中断 -> 触发 failover 回调，
+                // 且隧道被关闭（不改直连兜底）。
+                assertTrue(latch.await(5, TimeUnit.SECONDS))
+                assertNotNull(reason.get())
+            }
+            coreThread.join(5_000)
+            assertEquals(1, proxy.nodeCount.get())
+            assertEquals(0, proxy.directCount.get())
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
+    @Test
+    fun establishedTunnelNormalCloseDoesNotTriggerNodeFailure() {
+        val (core, coreThread) = fakeCore(reset = false)
+        val latch = CountDownLatch(1)
+        val proxy = GatewayB2Proxy(
+            nodeProvider = { node(corePort = core.localPort) },
+            onNodeFailure = { latch.countDown() },
+        )
+        try {
+            val port = proxy.start()
+            connectTunnel(port, proxy.credential).use { client ->
+                // 上游正常 EOF 关闭：客户端读到结束，且不误触发切换。
+                val buf = ByteArray(1024)
+                runCatching { while (client.getInputStream().read(buf) >= 0) { } }
+                assertFalse(latch.await(700, TimeUnit.MILLISECONDS))
+            }
+            coreThread.join(5_000)
+        } finally {
+            proxy.stop(); runCatching { core.close() }
+        }
+    }
+
     @Test
     fun dropUpstreamsKeepsPort() {
         val proxy = GatewayB2Proxy(nodeProvider = { node() })
@@ -434,65 +533,73 @@ class GatewayB2Test {
         assertNull(core.readyPort)
         assertFalse(File(dir, "gateway-b2-core.yaml").exists())
     }
-
     @Test
-    fun routePolicyByteDomainsDirectWithNegatives() {
-        assertEquals(GatewayRoute.DOUBAO_DIRECT,
-            GatewayB2RoutePolicy.decide("p3-flow-imagex-sign.byteimg.com"))
-        assertEquals(GatewayRoute.DOUBAO_DIRECT,
-            GatewayB2RoutePolicy.decide("mon.zijieapi.com"))
-        assertEquals(GatewayRoute.DOUBAO_DIRECT,
-            GatewayB2RoutePolicy.decide("moment.bytedance.com"))
-        assertEquals(GatewayRoute.NODE,
-            GatewayB2RoutePolicy.decide("evilbyteimg.com"))
-        assertEquals(GatewayRoute.NODE,
-            GatewayB2RoutePolicy.decide("byteimg.com.evil.example"))
+    fun rebuildCallbackRegisterUnregisterReregister() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        val callback: () -> Unit = { calls++ }
+        assertTrue(registry.register(callback))
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls)
+        assertTrue(registry.unregister(callback))
+        assertEquals(0, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls) // 注销后不再通知
+        assertTrue(registry.register(callback)) // 再注册恢复通知
+        registry.notifyAllCallbacks()
+        assertEquals(2, calls)
     }
 
     @Test
-    fun routePolicyUserRulesWinAndReject() {
-        val rules = listOf(
-            GatewayRule(GatewayRuleKind.DOMAIN_SUFFIX, "example.com",
-                GatewayRuleAction.DIRECT),
-            GatewayRule(GatewayRuleKind.DOMAIN_KEYWORD, "ads",
-                GatewayRuleAction.REJECT),
-        )
-        val (route, hit) = GatewayB2RoutePolicy.decideWithRules(
-            "www.example.com", rules, adBlockEnabled = false)
-        assertEquals(GatewayRoute.DOUBAO_DIRECT, route)
-        assertEquals("example.com", hit?.value)
-        val (rejectRoute, _) = GatewayB2RoutePolicy.decideWithRules(
-            "ads.example.org", rules, adBlockEnabled = false)
-        assertEquals(GatewayRoute.REJECT, rejectRoute)
-        // 内置国内直连、国外走节点。
-        val (cnRoute, _) = GatewayB2RoutePolicy.decideWithRules(
-            "www.baidu.com", emptyList(), adBlockEnabled = false)
-        assertEquals(GatewayRoute.DOUBAO_DIRECT, cnRoute)
-        val (nodeRoute, _) = GatewayB2RoutePolicy.decideWithRules(
-            "chatgpt.com", emptyList(), adBlockEnabled = false)
-        assertEquals(GatewayRoute.NODE, nodeRoute)
+    fun rebuildCallbackDuplicateRegisterUnregisterIdempotent() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        val callback: () -> Unit = { calls++ }
+        assertTrue(registry.register(callback))
+        assertFalse(registry.register(callback)) // 重复注册幂等
+        assertEquals(1, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls) // 不重复通知
+        assertTrue(registry.unregister(callback))
+        assertFalse(registry.unregister(callback)) // 重复注销幂等
+        assertFalse(registry.unregister { }) // 未注册注销幂等
+        assertEquals(0, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls)
     }
 
     @Test
-    fun subscriptionStateJsonRoundTripAndSelection() {
-        val state = GatewaySubscriptionState(
-            url = "https://example.com/sub?token=fake",
-            nodes = listOf(
-                GatewaySubscriptionNode("日本 01", anyTlsNode()),
-                GatewaySubscriptionNode("香港 01", anyTlsNode()),
-            ),
-            manualName = null,
-            autoName = "香港 01",
-            intervalHours = 12,
-            lastUpdatedAtMs = 123L,
-            latenciesMs = mapOf("日本 01" to 80L, "香港 01" to 40L),
-        )
-        val restored = GatewaySubscriptionState.fromJson(state.toJson())
-        assertEquals(2, restored?.nodes?.size)
-        assertEquals("香港 01", restored?.activeNode()?.name)
-        assertEquals(40L, restored?.latenciesMs?.get("香港 01"))
-        assertFalse(state.toString().contains("token=fake"))
-        val manual = state.copy(manualName = "日本 01")
-        assertEquals("日本 01", manual.activeNode()?.name)
+    fun rebuildCallbackNoLeakAfterSelfUnregisterDuringNotify() {
+        // 泄漏负例：回调内自注销（destroyWebView 形态）走快照
+        // 不漏其余回调，且自注销后注册不残留、下一轮不再通知，
+        // 注册表不再持有已销毁 session 的回调。
+        val registry = GatewayRebuildCallbackRegistry()
+        var selfCalls = 0
+        var otherCalls = 0
+        lateinit var self: () -> Unit
+        self = {
+            selfCalls++
+            registry.unregister(self)
+        }
+        val other: () -> Unit = { otherCalls++ }
+        registry.register(self)
+        registry.register(other)
+        registry.notifyAllCallbacks()
+        assertEquals(1, selfCalls)
+        assertEquals(1, otherCalls)
+        assertEquals(1, registry.size())
+        registry.notifyAllCallbacks()
+        assertEquals(1, selfCalls)
+        assertEquals(2, otherCalls)
+    }
+
+    @Test
+    fun rebuildCallbackThrowingDoesNotBlockOthers() {
+        val registry = GatewayRebuildCallbackRegistry()
+        var calls = 0
+        registry.register { throw IllegalStateException("boom") }
+        registry.register { calls++ }
+        registry.notifyAllCallbacks()
+        assertEquals(1, calls)
     }
 }

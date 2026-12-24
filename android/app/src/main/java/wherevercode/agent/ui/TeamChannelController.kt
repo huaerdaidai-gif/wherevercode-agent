@@ -18,6 +18,8 @@ import wherevercode.agent.core.agent.ChannelConnectionState
 import wherevercode.agent.core.agent.channelConnectionStateLabel
 import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.PlatformChannelMessage
+import wherevercode.agent.core.gateway.GatewayTrafficDiag
+import wherevercode.agent.core.gateway.GatewayTrafficSource
 import wherevercode.agent.core.team.ChannelExtras
 import wherevercode.agent.core.team.ChannelTaskCard
 import wherevercode.agent.core.team.MessageCenter
@@ -2343,6 +2345,10 @@ class TeamChannelController(
         labels += "打开引用"
         actions += {
             if (entry.linkUrl != null) {
+                // 一包 C 诊断：打开链接外部进程，形态一不覆盖、TUN 捕获。
+                GatewayTrafficDiag.recordSurface(
+                    GatewayTrafficSource.OPEN_LINK, entry.linkUrl,
+                )
                 runCatching {
                     context.startActivity(
                         android.content.Intent(
@@ -2404,6 +2410,8 @@ class TeamChannelController(
 
     private fun downloadChannelFile(entry: ChannelFileEntry) {
         val url = entry.linkUrl ?: return
+        // 一包 C 诊断：DownloadManager 系统进程下载，形态一不覆盖、TUN 捕获。
+        GatewayTrafficDiag.recordSurface(GatewayTrafficSource.DOWNLOAD, url)
         runCatching {
             val request = android.app.DownloadManager.Request(android.net.Uri.parse(url))
                 .setTitle(entry.name)

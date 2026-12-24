@@ -1,10 +1,9 @@
 // WhereverCode Agent — Android
 //
-// 网关阶段 B2 安卓（2026-12-24 Funk 令一次搞定）：正式版进四腿主进程。
-// 开关默认关；手填一个节点或订阅链接导入全部节点（base64/anytls:///
-// vless:// reality/Clash YAML，节点列表测速、自动选最快、故障切换、
-// 订阅定时更新；不内置节点/密钥，订阅链接与节点参数 Keystore 加密
-// 存、不进日志）；豆包及字节系域名直连、其余（Gemini 等）
+// 网关阶段 B2 安卓最小交付（2026-12-24）：正式版进四腿主进程。
+// 开关默认关；手填一个节点（VLESS+REALITY 或 AnyTLS，Funk
+// 2026-12-24 批准加 AnyTLS 用其现有机场节点；不内置节点/订阅/密钥，
+// 节点参数 Keystore 加密存、不进日志）；豆包直连、其余（Gemini 等）
 // 走节点，绝不直连兜底。本地 loopback CONNECT 代理做路由：
 // bypass/doubao-direct 直连，node 经本地内核 SOCKS5 上游
 // （域名 ATYP=domain 透传、远端解析）；内核/节点不可用 502
@@ -49,10 +48,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.concurrent.TimeUnit
-import org.json.JSONArray
 import org.json.JSONObject
 
 /** 节点协议类型：旧存量 JSON 无 type 字段时按 VLESS+REALITY 兼容。 */
@@ -151,59 +146,55 @@ data class GatewayNodeConfig(
     }
 }
 
-enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, NODE, REJECT }
+enum class GatewayRoute { BYPASS, DOUBAO_DIRECT, DIRECT, NODE, REJECT }
 
-/** B2 路由（与 B1 RoutePolicy 同口径，纯逻辑可单测）。 */
+/** B2 路由（纯逻辑可单测）：私网/回环 bypass 先行不被自定义劫持，
+ * 其余经规则引擎（自定义最高、字节系直连、规则集开关、final NODE）。 */
 object GatewayB2RoutePolicy {
-    /** 带规则判定：返回路由与命中规则（诊断可见）。 */
-    fun decideWithRules(
-        host: String,
-        userRules: List<GatewayRule>,
-        adBlockEnabled: Boolean,
-    ): Pair<GatewayRoute, GatewayRule?> {
-        val base = decide(host)
-        if (base == GatewayRoute.BYPASS) return base to null
-        val hit = GatewayRuleEngine.decide(host, userRules, adBlockEnabled)
-            ?: return base to null
-        val route = when (hit.action) {
-            GatewayRuleAction.DIRECT -> GatewayRoute.DOUBAO_DIRECT
-            GatewayRuleAction.NODE -> GatewayRoute.NODE
-            GatewayRuleAction.REJECT -> GatewayRoute.REJECT
-        }
-        return route to hit.rule
-    }
+    fun decide(host: String): GatewayRoute =
+        decideWithHit(host, GatewayRuleSettings()).first
 
-    fun decide(host: String): GatewayRoute {
+    fun decide(host: String, settings: GatewayRuleSettings): GatewayRoute =
+        decideWithHit(host, settings).first
+
+    /** 返回路由 + 命中规则说明（诊断显示；bypass 时为 builtin:bypass）。 */
+    fun decideWithHit(
+        host: String,
+        settings: GatewayRuleSettings,
+    ): Pair<GatewayRoute, String> {
         val h = GatewayDestinationPolicy.normalizeHost(host)
-        if (h.isEmpty()) return GatewayRoute.NODE
+        if (h.isEmpty()) return GatewayRoute.NODE to "final:NODE(empty-host)"
         if (h == "localhost" || h.endsWith(".local") || h.endsWith(".ts.net") ||
             h == "cococolo.xyz" || h.endsWith(".cococolo.xyz")
-        ) return GatewayRoute.BYPASS
+        ) return GatewayRoute.BYPASS to "builtin:bypass:$h"
         parseIpv4(h)?.let { b ->
             val a = b[0].toInt() and 0xff
             val c = b[1].toInt() and 0xff
             if (a == 127 || a == 10 || (a == 172 && c in 16..31) ||
                 (a == 192 && c == 168) || (a == 100 && c in 64..127) ||
                 a == 0 || (a == 169 && c == 254)
-            ) return GatewayRoute.BYPASS
-            return GatewayRoute.NODE
+            ) return GatewayRoute.BYPASS to "builtin:bypass:$h"
+            // 公网 IP 字面量：自定义 IP-CIDR 可命中，否则 final NODE。
+            val hit = GatewayRules.decide(h, settings)
+            return routeOf(hit) to hit.rule
         }
-        if (h.contains(':')) return GatewayRoute.NODE // IPv6 字面量走节点，不直连兜底
-        if (GatewayDoubaoDirectPolicy.isDirect(h)) return GatewayRoute.DOUBAO_DIRECT
-        return GatewayRoute.NODE
+        if (h.contains(':')) return GatewayRoute.NODE to "final:NODE(ipv6)"
+        val hit = GatewayRules.decide(h, settings)
+        return routeOf(hit) to hit.rule
     }
 
-    private fun parseIpv4(h: String): ByteArray? {
-        val parts = h.split('.')
-        if (parts.size != 4) return null
-        val out = ByteArray(4)
-        for ((i, p) in parts.withIndex()) {
-            val v = p.toIntOrNull() ?: return null
-            if (v !in 0..255 || (p.length > 1 && p.startsWith("0"))) return null
-            out[i] = v.toByte()
-        }
-        return out
+    private fun routeOf(hit: GatewayRuleHit): GatewayRoute = when (hit.action) {
+        GatewayRuleAction.DIRECT ->
+            if (hit.rule.startsWith("builtin:bytedance-direct")) {
+                GatewayRoute.DOUBAO_DIRECT
+            } else {
+                GatewayRoute.DIRECT
+            }
+        GatewayRuleAction.NODE -> GatewayRoute.NODE
+        GatewayRuleAction.REJECT -> GatewayRoute.REJECT
     }
+
+    private fun parseIpv4(h: String): ByteArray? = GatewayRules.parseIpv4(h)
 }
 
 /** 加载门：开关关=正常直连四腿；开关开=代理设置成功前不许 load。 */
@@ -330,11 +321,15 @@ class GatewayB2CoreLifecycle(
 
     @Volatile var state: State = State.Stopped
         private set
+
+    /**
+     * 内核最近输出（脱敏后，封顶 20 行）：诊断透出真实错误用，
+     * 不落日志文件、不含节点密钥（已知密钥值先抹掉）。
+     */
+    @Volatile var lastCoreOutput: List<String> = emptyList()
+        private set
     private var process: Process? = null
     private var configFile: File? = null
-    /** 内核最近一行输出（已脱敏），诊断透出真实错误而非泛称上游失败。 */
-    @Volatile var lastCoreLine: String? = null
-        private set
 
     val readyPort: Int? get() = (state as? State.Ready)?.socksPort
 
@@ -369,15 +364,21 @@ class GatewayB2CoreLifecycle(
             val proc = launcher(binary, cfg)
             process = proc
             // 排空子进程输出：redirectErrorStream 合并后无人读会堵满管道
-            // 把内核挂死。守护线程只排空不落日志（配置含节点参数）。
-            val secrets = listOf(validNode.password, validNode.uuid,
-                validNode.realityPublicKey).filter { it.isNotBlank() }
+            // 把内核挂死。守护线程排空并保留脱敏尾行供诊断透出真实
+            // 错误（证书校验失败等），不落日志文件、密钥值先抹掉。
+            val secrets = listOf(
+                validNode.password, validNode.uuid,
+                validNode.realityPublicKey, validNode.shortId,
+            )
             Thread {
                 runCatching {
                     proc.inputStream.bufferedReader().forEachLine { line ->
-                        var safe = line.trim()
-                        secrets.forEach { safe = safe.replace(it, "<redacted>") }
-                        if (safe.isNotEmpty()) lastCoreLine = safe.take(300)
+                        val clean = GatewayCoreError.sanitize(line, secrets)
+                        if (clean != "-") {
+                            synchronized(this@GatewayB2CoreLifecycle) {
+                                lastCoreOutput = (lastCoreOutput + clean).takeLast(20)
+                            }
+                        }
                     }
                 }
             }.apply { isDaemon = true; name = "gateway-b2-core-drain"; start() }
@@ -389,10 +390,16 @@ class GatewayB2CoreLifecycle(
                 Thread.sleep(100)
             }
             if (!ready) {
-                val detail = lastCoreLine
+                val exited = !proc.isAlive
+                // 给排空线程一点时间收尾行，真实错误进诊断不只写上游失败。
+                Thread.sleep(200)
+                val tail = lastCoreOutput.lastOrNull()
                 stopLocked()
-                return fail("内核启动后 SOCKS 入站未就绪（fail-closed）" +
-                    (detail?.let { "：$it" } ?: ""))
+                return fail(
+                    (if (exited) "内核进程已退出" else "内核启动后 SOCKS 入站未就绪") +
+                        (tail?.let { "：${GatewayCoreError.display(it)}" } ?: "") +
+                        "（fail-closed）",
+                )
             }
             val childPid = childPidProvider(proc)
             state = State.Ready(socksPort, childPid, hostPid())
@@ -450,26 +457,24 @@ data class GatewayB2Diagnostics(
     val nodeCount: Int = 0,
     val directCount: Int = 0,
     val exitIp: String? = null,
-    val activeNodeName: String? = null,
-    val subscriptionNodeCount: Int = 0,
-    val subscriptionError: String? = null,
-    val coreErrorLine: String? = null,
-    val switchLines: List<String> = emptyList(),
-    val lastRuleHit: String? = null,
+    val lastRule: String? = null,
+    val rejectCount: Int = 0,
+    val ruleSummary: String? = null,
+    /** 内核最近输出尾行（已脱敏），诊断透出真实错误。 */
+    val coreOutput: List<String> = emptyList(),
 ) {
     fun lines(): List<String> = listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
             "节点：${if (nodeConfigured) "已手填 ${nodeType ?: ""}（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
-        "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}" +
-            (lastRuleHit?.let { "（命中规则 $it）" } ?: ""),
-        "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount",
+        "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
+        "命中规则：${lastRule ?: "-"}",
+        "规则集：${ruleSummary ?: "-"}",
+        "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount reject=$rejectCount",
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
-        "最近错误：${lastError ?: "-"}",
-        "当前节点：${activeNodeName ?: "手填节点"}；订阅节点数=$subscriptionNodeCount" +
-            (subscriptionError?.let { "；订阅更新错误：$it" } ?: ""),
-        "内核最近输出：${coreErrorLine ?: "-"}",
-    ) + switchLines.map { "切换记录：$it" }
+        "最近错误：${GatewayCoreError.display(lastError)}",
+        "内核最近输出：${coreOutput.lastOrNull() ?: "-"}",
+    )
 }
 
 /**
@@ -483,10 +488,10 @@ class GatewayB2Proxy(
     private val corePortProvider: () -> Int? = { nodeProvider()?.coreSocksPort?.takeIf { it > 0 } },
     private val onEvent: (String) -> Unit = {},
     private val onNodeFailure: (String) -> Unit = {},
-    private val ruleProvider: () -> Pair<List<GatewayRule>, Boolean> =
-        { emptyList<GatewayRule>() to false },
     private val resolveDirect: (String, Int) -> GatewayDestinationPolicy.Resolution =
         { host, port -> GatewayDestinationPolicy.resolve(host, port) },
+    private val ruleSettingsProvider: () -> GatewayRuleSettings =
+        { GatewayRuleSettings() },
 ) {
     private val running = AtomicBoolean(false)
     private var server: ServerSocket? = null
@@ -502,13 +507,14 @@ class GatewayB2Proxy(
     val connectCount = AtomicInteger(0)
     val nodeCount = AtomicInteger(0)
     val directCount = AtomicInteger(0)
+    val rejectCount = AtomicInteger(0)
     @Volatile var lastHost: String? = null
         private set
     @Volatile var lastRoute: GatewayRoute? = null
         private set
-    @Volatile var lastError: String? = null
+    @Volatile var lastRule: String? = null
         private set
-    @Volatile var lastRuleHit: String? = null
+    @Volatile var lastError: String? = null
         private set
 
     fun start(preferredPort: Int = 0): Int {
@@ -598,25 +604,31 @@ class GatewayB2Proxy(
                     return
                 }
             }
-            val (userRules, adBlock) = ruleProvider()
-            val (route, hitRule) =
-                GatewayB2RoutePolicy.decideWithRules(host, userRules, adBlock)
-            lastHost = host; lastRoute = route
-            lastRuleHit = hitRule?.let { "${it.toLine()} [${it.source}]" }
+            val (route, rule) = GatewayB2RoutePolicy.decideWithHit(
+                host, ruleSettingsProvider(),
+            )
+            lastHost = host; lastRoute = route; lastRule = rule
             if (route == GatewayRoute.REJECT) {
-                reject(client, "403 Forbidden",
-                    "规则拒绝 $host（${lastRuleHit ?: "REJECT"}）")
+                rejectCount.incrementAndGet()
+                reject(client, "403 Forbidden", "规则拒绝 $host（$rule）")
                 return
             }
+            // 一包 C 诊断：ProxyController 覆盖的 CONNECT 按内嵌
+            // WebView 来源计数（网页腿与通用内嵌在 CONNECT 层不可分）。
+            GatewayTrafficDiag.counters.record(
+                GatewayTrafficSource.EMBEDDED_WEBVIEW,
+                GatewayCoverage.VIA_EMBEDDED_PROXY,
+            )
             target = when (route) {
-                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT ->
+                GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT,
+                GatewayRoute.DIRECT ->
                     dialDirect(client, host, destPort)
                 GatewayRoute.NODE -> dialNode(client, host, destPort)
                 GatewayRoute.REJECT -> null
             } ?: return
             connectCount.incrementAndGet()
             if (route == GatewayRoute.NODE) nodeCount.incrementAndGet() else directCount.incrementAndGet()
-            onEvent("B2 ${route.name} $host:$destPort")
+            onEvent("B2 ${route.name} $host:$destPort rule=$rule")
             val out = client.getOutputStream()
             if (plainHead == null) {
                 out.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
@@ -625,7 +637,7 @@ class GatewayB2Proxy(
                 target.getOutputStream().write(plainHead)
                 target.getOutputStream().flush()
             }
-            relayBoth(client, input, target)
+            relayBoth(client, input, target, route)
         } catch (e: Exception) {
             if (running.get()) {
                 lastError = e.message
@@ -744,99 +756,79 @@ class GatewayB2Proxy(
         return null
     }
 
-    private fun relayBoth(client: Socket, clientIn: InputStream, target: Socket) {
+    /**
+     * 双向转发。已建立隧道异常中断（上游读 reset/超时、写上游
+     * broken pipe 等，非正常 EOF、非本端主动关闭/切网/停止）且路由
+     * 为 NODE 时，经 [onNodeFailure] 触发节点 failover；正常 EOF 与
+     * 客户端主动断开不触发，避免每次正常关隧道都误切换。失败后
+     * 隧道直接关闭，绝不改直连兜底（fail-closed）。
+     */
+    private fun relayBoth(
+        client: Socket,
+        clientIn: InputStream,
+        target: Socket,
+        route: GatewayRoute,
+    ) {
         target.soTimeout = 120_000
+        val closing = AtomicBoolean(false)
+        val upstreamFailure = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        fun noteUpstreamFailure(e: Exception) {
+            if (route == GatewayRoute.NODE && running.get() && !closing.get()) {
+                upstreamFailure.compareAndSet(
+                    null, e.message ?: e.javaClass.simpleName,
+                )
+            }
+        }
         val up = Thread {
-            pump(clientIn, target.getOutputStream())
+            // 客户端 -> 上游：写上游失败 = 隧道中断；读客户端失败
+            // 多为客户端主动断开，不算节点故障。
+            pump(
+                clientIn, target.getOutputStream(),
+                onWriteFailure = { noteUpstreamFailure(it) },
+            )
             runCatching { target.shutdownOutput() }
         }.apply { isDaemon = true }
         up.start()
-        pump(BufferedInputStream(target.getInputStream()), client.getOutputStream())
+        // 上游 -> 客户端：读上游失败 = 隧道中断；写客户端失败 =
+        // 客户端已走，不算节点故障。
+        pump(
+            BufferedInputStream(target.getInputStream()),
+            client.getOutputStream(),
+            onReadFailure = { noteUpstreamFailure(it) },
+        )
+        closing.set(true)
         runCatching { client.close() }
         runCatching { target.close() }
+        up.join(1_000)
+        upstreamFailure.get()?.let { reason ->
+            lastError = "已建立隧道中断：$reason"
+            onEvent("B2 已建立隧道中断，触发节点 failover（不直连）：$reason")
+            onNodeFailure(reason)
+        }
     }
 
-    private fun pump(input: InputStream, output: OutputStream) {
+    private fun pump(
+        input: InputStream,
+        output: OutputStream,
+        onReadFailure: (Exception) -> Unit = {},
+        onWriteFailure: (Exception) -> Unit = {},
+    ) {
         val buf = ByteArray(65_536)
-        try {
-            while (true) {
-                val n = input.read(buf)
-                if (n < 0) break
+        while (true) {
+            val n = try {
+                input.read(buf)
+            } catch (e: Exception) {
+                onReadFailure(e)
+                break
+            }
+            if (n < 0) break
+            try {
                 output.write(buf, 0, n); output.flush()
+            } catch (e: Exception) {
+                onWriteFailure(e)
+                break
             }
-        } catch (_: Exception) {
-            // 对端关闭即结束；失败已记诊断，不静默直连。
         }
-    }
-}
-
-/** 订阅状态：链接与节点凭据只进 Keystore 加密存储，不进日志。 */
-data class GatewaySubscriptionState(
-    val url: String = "",
-    val nodes: List<GatewaySubscriptionNode> = emptyList(),
-    val manualName: String? = null,
-    val autoName: String? = null,
-    val intervalHours: Int = 24,
-    val lastUpdatedAtMs: Long = 0,
-    val lastError: String? = null,
-    val latenciesMs: Map<String, Long> = emptyMap(),
-) {
-    override fun toString(): String =
-        "GatewaySubscriptionState(nodes=${nodes.size}, manual=$manualName, " +
-            "auto=$autoName, intervalHours=$intervalHours, url=<redacted>)"
-
-    fun activeNode(): GatewaySubscriptionNode? {
-        val name = GatewayNodeSelection.resolve(
-            manualName, autoName, nodes.map { it.name }.toSet(),
-        ) ?: return null
-        return nodes.firstOrNull { it.name == name }
-    }
-
-    fun toJson(): String {
-        val arr = JSONArray()
-        nodes.forEach { n ->
-            arr.put(JSONObject().put("name", n.name)
-                .put("config", JSONObject(n.config.toJson())))
-        }
-        val lat = JSONObject()
-        latenciesMs.forEach { (k, v) -> lat.put(k, v) }
-        return JSONObject()
-            .put("url", url).put("nodes", arr)
-            .put("manualName", manualName ?: JSONObject.NULL)
-            .put("autoName", autoName ?: JSONObject.NULL)
-            .put("intervalHours", intervalHours)
-            .put("lastUpdatedAtMs", lastUpdatedAtMs)
-            .put("lastError", lastError ?: JSONObject.NULL)
-            .put("latenciesMs", lat)
-            .toString()
-    }
-
-    companion object {
-        fun fromJson(text: String): GatewaySubscriptionState? = runCatching {
-            val o = JSONObject(text)
-            val arr = o.optJSONArray("nodes") ?: JSONArray()
-            val nodes = mutableListOf<GatewaySubscriptionNode>()
-            for (i in 0 until arr.length()) {
-                val item = arr.getJSONObject(i)
-                val cfg = GatewayNodeConfig.fromJson(
-                    item.getJSONObject("config").toString(),
-                ) ?: continue
-                nodes.add(GatewaySubscriptionNode(item.optString("name"), cfg))
-            }
-            val latObj = o.optJSONObject("latenciesMs") ?: JSONObject()
-            val lat = mutableMapOf<String, Long>()
-            latObj.keys().forEach { k -> lat[k] = latObj.optLong(k) }
-            GatewaySubscriptionState(
-                url = o.optString("url", ""),
-                nodes = nodes,
-                manualName = o.optString("manualName").ifBlank { null },
-                autoName = o.optString("autoName").ifBlank { null },
-                intervalHours = o.optInt("intervalHours", 24),
-                lastUpdatedAtMs = o.optLong("lastUpdatedAtMs", 0),
-                lastError = o.optString("lastError").ifBlank { null },
-                latenciesMs = lat,
-            )
-        }.getOrNull()
     }
 }
 
@@ -845,9 +837,7 @@ object GatewayB2Store {
     private const val PREFS = "gateway_b2"
     private const val KEY_ENABLED = "enabled"
     private const val KEY_NODE = "node_enc"
-    private const val KEY_SUBSCRIPTION = "subscription_enc"
-    private const val KEY_RULES = "user_rules"
-    private const val KEY_ADBLOCK = "adblock_enabled"
+    private const val KEY_RULES = "rule_settings"
     private const val KEY_ALIAS = "wherevercode-gateway-b2"
 
     fun isEnabled(context: Context): Boolean =
@@ -859,69 +849,38 @@ object GatewayB2Store {
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
-    private fun encryptText(plain: String): String {
+    fun saveNode(context: Context, node: GatewayNodeConfig) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv + ct, Base64.NO_WRAP)
-    }
-
-    private fun decryptText(packed: String): String? = runCatching {
-        val raw = Base64.decode(packed, Base64.NO_WRAP)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(),
-            GCMParameterSpec(128, raw.copyOfRange(0, 12)))
-        String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
-    }.getOrNull()
-
-    fun saveNode(context: Context, node: GatewayNodeConfig) {
+        val iv = cipher.iv
+        val ct = cipher.doFinal(node.toJson().toByteArray(Charsets.UTF_8))
+        val packed = Base64.encodeToString(iv + ct, Base64.NO_WRAP)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_NODE, encryptText(node.toJson())).apply()
+            .edit().putString(KEY_NODE, packed).apply()
     }
 
     fun loadNode(context: Context): GatewayNodeConfig? {
         val packed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(KEY_NODE, null) ?: return null
-        return decryptText(packed)?.let { GatewayNodeConfig.fromJson(it) }
+        return runCatching {
+            val raw = Base64.decode(packed, Base64.NO_WRAP)
+            val iv = raw.copyOfRange(0, 12)
+            val ct = raw.copyOfRange(12, raw.size)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            GatewayNodeConfig.fromJson(String(cipher.doFinal(ct), Charsets.UTF_8))
+        }.getOrNull()
     }
 
-    /** 订阅状态（链接+全部节点+选择+更新间隔）同 Keystore 加密存。 */
-    fun saveSubscription(context: Context, state: GatewaySubscriptionState) {
+    fun loadRuleSettings(context: Context): GatewayRuleSettings =
+        GatewayRuleSettings.decode(
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_RULES, null),
+        )
+
+    fun saveRuleSettings(context: Context, settings: GatewayRuleSettings) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putString(KEY_SUBSCRIPTION, encryptText(state.toJson())).apply()
-    }
-
-    fun loadSubscription(context: Context): GatewaySubscriptionState? {
-        val packed = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_SUBSCRIPTION, null) ?: return null
-        return decryptText(packed)?.let { GatewaySubscriptionState.fromJson(it) }
-    }
-
-    fun saveUserRules(context: Context, rules: List<GatewayRule>) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putString(KEY_RULES, rules.joinToString("\n") { it.toLine() })
-            .apply()
-    }
-
-    fun loadUserRules(context: Context): List<GatewayRule> {
-        val text = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getString(KEY_RULES, "") ?: ""
-        if (text.isBlank()) return emptyList()
-        return GatewayRuleTextParser.parse(text).rules
-    }
-
-    fun isAdBlockEnabled(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ADBLOCK, false)
-
-    fun setAdBlockEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(KEY_ADBLOCK, enabled).apply()
-    }
-
-    fun clearSubscription(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().remove(KEY_SUBSCRIPTION).apply()
+            .edit().putString(KEY_RULES, settings.encode()).apply()
     }
 
     fun clearNode(context: Context) {
@@ -944,6 +903,32 @@ object GatewayB2Store {
                 .build(),
         )
         return gen.generateKey()
+    }
+}
+
+/**
+ * WebView 重建回调注册表（纯逻辑可单测）：每席位 session 持一个
+ * 稳定回调实例注册，生命周期结束注销。重复注册/注销幂等；
+ * 通知走快照，回调内注销自身（destroyWebView）不影响本轮其余
+ * 回调；注销后不再被通知、不再持有 session 引用，防注册泄漏。
+ */
+class GatewayRebuildCallbackRegistry {
+    private val callbacks = mutableSetOf<() -> Unit>()
+
+    /** @return true=新注册；同一实例重复注册 false（幂等，不重复通知）。 */
+    fun register(callback: () -> Unit): Boolean =
+        synchronized(callbacks) { callbacks.add(callback) }
+
+    /** @return true=已移除；未注册/重复注销 false（幂等）。 */
+    fun unregister(callback: () -> Unit): Boolean =
+        synchronized(callbacks) { callbacks.remove(callback) }
+
+    fun size(): Int = synchronized(callbacks) { callbacks.size }
+
+    /** 快照通知：单个回调抛错不阻断其余回调。 */
+    fun notifyAllCallbacks() {
+        val snapshot = synchronized(callbacks) { callbacks.toList() }
+        snapshot.forEach { runCatching { it() } }
     }
 }
 
@@ -975,29 +960,22 @@ object GatewayB2Runtime {
     private val coreExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gateway-b2-core").apply { isDaemon = true }
     }
-    /** 关开关/切网后 WebView 重建回调注册表（每席位 session 注册一个，
-     *  关开关时全部销毁，防存量页面在覆盖清除后变直连）。 */
-    private val rebuildCallbacks = mutableSetOf<() -> Unit>()
-    var onRebuildWebViews: (() -> Unit)?
-        get() = null
-        set(value) {
-            if (value != null) synchronized(rebuildCallbacks) {
-                rebuildCallbacks.add(value)
-            }
-        }
+    /** 关开关/切网后 WebView 重建回调注册表（每席位 session 注册一个
+     *  稳定实例，destroyWebView 时注销，防 session 泄漏/重复通知）。 */
+    private val rebuildCallbacks = GatewayRebuildCallbackRegistry()
 
-    private fun rebuildAllWebViews() {
-        val callbacks = synchronized(rebuildCallbacks) { rebuildCallbacks.toList() }
-        callbacks.forEach { runCatching { it() } }
+    /** 注册重建回调：同一实例重复注册幂等。 */
+    fun registerRebuildCallback(callback: () -> Unit) {
+        rebuildCallbacks.register(callback)
     }
+
+    /** 注销重建回调：未注册/重复注销幂等，注销后不再通知。 */
+    fun unregisterRebuildCallback(callback: () -> Unit) {
+        rebuildCallbacks.unregister(callback)
+    }
+
+    private fun rebuildAllWebViews() = rebuildCallbacks.notifyAllCallbacks()
     private val events = mutableListOf<String>()
-    private val switchLog = GatewaySwitchLog()
-    private val failedNames = mutableSetOf<String>()
-    @Volatile private var lastSwitchAtMs = 0L
-    private val subExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "gateway-b2-subscription").apply { isDaemon = true }
-    }
-    private var autoUpdateScheduler: java.util.concurrent.ScheduledExecutorService? = null
 
     fun events(): List<String> = synchronized(events) { events.toList() }
 
@@ -1013,12 +991,26 @@ object GatewayB2Runtime {
 
     fun credential(): GatewayCallerCredential? = proxy?.credential
 
+    /** 规则设置保存即生效（代理每次连接读 provider），无需重启。 */
+    fun updateRuleSettings(context: Context, settings: GatewayRuleSettings) {
+        appContext = context.applicationContext
+        GatewayB2Store.saveRuleSettings(context, settings)
+        log("规则设置已更新：${settings.summary()}")
+    }
+
+    /** 一包 C TUN 用：本地代理/内核 SOCKS 端口与事件日志入口。 */
+    fun proxyPort(): Int? = proxy?.port
+
+    fun coreSocksPort(): Int? = core.readyPort
+
+    fun logTunEvent(text: String) = log(text)
+
     fun loadDecision(): GatewayB2LoadGate.Decision =
         GatewayB2LoadGate.decision(isEnabled(), proxy?.port, proxyApplied)
 
     fun diagnostics(): GatewayB2Diagnostics {
         val ctx = appContext
-        val node = ctx?.let { activeNodeConfig(it) }
+        val node = ctx?.let { GatewayB2Store.loadNode(it) }
         val p = proxy
         return GatewayB2Diagnostics(
             enabled = isEnabled(),
@@ -1040,18 +1032,10 @@ object GatewayB2Runtime {
             nodeCount = p?.nodeCount?.get() ?: 0,
             directCount = p?.directCount?.get() ?: 0,
             exitIp = null,
-            activeNodeName = ctx?.let {
-                GatewayB2Store.loadSubscription(it)?.activeNode()?.name
-            },
-            subscriptionNodeCount = ctx?.let {
-                GatewayB2Store.loadSubscription(it)?.nodes?.size ?: 0
-            } ?: 0,
-            subscriptionError = ctx?.let {
-                GatewayB2Store.loadSubscription(it)?.lastError
-            },
-            coreErrorLine = core.lastCoreLine,
-            switchLines = switchLog.lines(),
-            lastRuleHit = p?.lastRuleHit,
+            lastRule = p?.lastRule,
+            rejectCount = p?.rejectCount?.get() ?: 0,
+            ruleSummary = ctx?.let { GatewayB2Store.loadRuleSettings(it).summary() },
+            coreOutput = core.lastCoreOutput,
         )
     }
 
@@ -1060,179 +1044,6 @@ object GatewayB2Runtime {
     fun init(context: Context) {
         appContext = context.applicationContext
         if (isEnabled()) startLocked()
-        scheduleAutoUpdate()
-    }
-
-    /** 当前活动节点：订阅选择优先，无订阅时手填节点。 */
-    fun activeNodeConfig(context: Context): GatewayNodeConfig? =
-        GatewayB2Store.loadSubscription(context)?.activeNode()?.config
-            ?: GatewayB2Store.loadNode(context)
-
-    /** 保存/导入/选择后自动重启内核生效，不用手动关开开关。 */
-    fun onNodeConfigChanged(context: Context) {
-        appContext = context.applicationContext
-        if (!isEnabled()) return
-        coreExecutor.execute {
-            val node = activeNodeConfig(context)
-            if (core.state is GatewayB2CoreLifecycle.State.Stopped) {
-                core.start(node)
-            } else {
-                core.restart(node)
-            }
-            log("节点配置已更新，内核已自动重启生效")
-        }
-    }
-
-    fun selectManualNode(context: Context, name: String?, onResult: (String?) -> Unit) {
-        val state = GatewayB2Store.loadSubscription(context)
-        if (state == null) { onResult("尚无订阅节点"); return }
-        GatewayB2Store.saveSubscription(context, state.copy(manualName = name))
-        synchronized(failedNames) { failedNames.clear() }
-        switchLog.record(System.currentTimeMillis(), state.activeNode()?.name,
-            name ?: state.autoName, if (name != null) "手动选择" else "切回自动")
-        onNodeConfigChanged(context)
-        onResult(null)
-    }
-
-    /** 导入/更新订阅：拉取->解析->测速选最快->保存->重启内核。失败保留旧节点。 */
-    fun importSubscription(
-        context: Context,
-        url: String,
-        intervalHours: Int,
-        onResult: (String?) -> Unit,
-    ) {
-        appContext = context.applicationContext
-        subExecutor.execute {
-            val old = GatewayB2Store.loadSubscription(context)
-            try {
-                val text = fetchSubscription(url)
-                val parsed = GatewaySubscriptionParser.parse(text)
-                if (parsed.nodes.isEmpty()) {
-                    val err = "订阅解析无可用节点" +
-                        parsed.errors.firstOrNull()?.let { "：$it" }.orEmpty()
-                    if (old != null) {
-                        GatewayB2Store.saveSubscription(context,
-                            old.copy(lastError = err))
-                    }
-                    onResult(err)
-                    return@execute
-                }
-                val latencies = GatewayNodeSpeedTest.measureAll(parsed.nodes)
-                val fastest = GatewayNodeSelection.pickFastest(latencies)
-                val state = GatewaySubscriptionState(
-                    url = url,
-                    nodes = parsed.nodes,
-                    manualName = old?.manualName?.takeIf { m ->
-                        parsed.nodes.any { it.name == m }
-                    },
-                    autoName = fastest ?: parsed.nodes.first().name,
-                    intervalHours = intervalHours,
-                    lastUpdatedAtMs = System.currentTimeMillis(),
-                    lastError = parsed.errors.firstOrNull()
-                        ?.let { "部分节点解析失败（${parsed.errors.size} 条）：$it" },
-                    latenciesMs = latencies.mapNotNull { l ->
-                        l.latencyMs?.let { l.nodeName to it }
-                    }.toMap(),
-                )
-                GatewayB2Store.saveSubscription(context, state)
-                synchronized(failedNames) { failedNames.clear() }
-                log("订阅已导入 ${parsed.nodes.size} 个节点，自动选 ${state.autoName}")
-                onNodeConfigChanged(context)
-                onResult(null)
-            } catch (e: Exception) {
-                val err = "订阅更新失败：${e.message}（保留旧节点）"
-                if (old != null) {
-                    GatewayB2Store.saveSubscription(context,
-                        old.copy(lastError = err))
-                }
-                log(err)
-                onResult(err)
-            }
-        }
-    }
-
-    /** 一键测速全部订阅节点并自动选最快（手动选择不被覆盖）。 */
-    fun speedTestAll(context: Context, onResult: (String?) -> Unit) {
-        subExecutor.execute {
-            val state = GatewayB2Store.loadSubscription(context)
-            if (state == null || state.nodes.isEmpty()) {
-                onResult("尚无订阅节点，先导入订阅")
-                return@execute
-            }
-            val latencies = GatewayNodeSpeedTest.measureAll(state.nodes)
-            val fastest = GatewayNodeSelection.pickFastest(latencies)
-            GatewayB2Store.saveSubscription(context, state.copy(
-                autoName = fastest ?: state.autoName,
-                latenciesMs = latencies.mapNotNull { l ->
-                    l.latencyMs?.let { l.nodeName to it }
-                }.toMap(),
-            ))
-            if (state.manualName == null) onNodeConfigChanged(context)
-            log("测速完成，最快节点 ${fastest ?: "无可用"}")
-            onResult(if (fastest == null) "全部节点测速失败" else null)
-        }
-    }
-
-    private fun fetchSubscription(url: String): String {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 15_000
-        conn.setRequestProperty("User-Agent", "WhereverCode/1.0")
-        try {
-            val code = conn.responseCode
-            if (code !in 200..299) error("订阅拉取 HTTP $code")
-            val bytes = conn.inputStream.use { it.readBytes() }
-            if (bytes.size > 4 * 1024 * 1024) error("订阅内容过大")
-            return String(bytes, Charsets.UTF_8)
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun scheduleAutoUpdate() {
-        if (autoUpdateScheduler != null) return
-        val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "gateway-b2-autoupdate").apply { isDaemon = true }
-        }
-        autoUpdateScheduler = scheduler
-        scheduler.scheduleWithFixedDelay({
-            val ctx = appContext ?: return@scheduleWithFixedDelay
-            val state = GatewayB2Store.loadSubscription(ctx)
-                ?: return@scheduleWithFixedDelay
-            if (state.url.isNotBlank() && GatewaySubscriptionSchedule.isDue(
-                    state.lastUpdatedAtMs, state.intervalHours,
-                    System.currentTimeMillis(),
-                )
-            ) {
-                importSubscription(ctx, state.url, state.intervalHours) { }
-            }
-        }, 5, 60, TimeUnit.MINUTES)
-    }
-
-    /** 节点上游失败：自动切下一个最快可用节点并重启内核，记录切换。 */
-    private fun onNodeFailure(reason: String) {
-        val ctx = appContext ?: return
-        val now = System.currentTimeMillis()
-        if (now - lastSwitchAtMs < 15_000) return
-        val state = GatewayB2Store.loadSubscription(ctx) ?: return
-        val current = state.activeNode()?.name ?: return
-        synchronized(failedNames) { failedNames.add(current) }
-        val latencies = state.nodes.map { n ->
-            GatewayNodeLatency(n.name, state.latenciesMs[n.name], null)
-        }
-        val next = GatewayNodeSelection.nextAfterFailure(
-            current, latencies,
-            synchronized(failedNames) { failedNames.toSet() },
-        ) ?: run {
-            log("节点 $current 失败且无可用备选，fail-closed 不直连兜底")
-            return
-        }
-        lastSwitchAtMs = now
-        GatewayB2Store.saveSubscription(ctx,
-            state.copy(manualName = null, autoName = next))
-        switchLog.record(now, current, next, "上游失败自动切换：$reason")
-        log("节点故障切换 $current -> $next")
-        onNodeConfigChanged(ctx)
     }
 
     @Synchronized
@@ -1240,11 +1051,14 @@ object GatewayB2Runtime {
         appContext = context.applicationContext
         GatewayB2Store.setEnabled(context, enabled)
         if (!enabled) {
+            // 一包 C：全关先停 TUN（回 OFF），不留无上游 TUN 黑洞。
+            GatewayTunRuntime.stop(context, returnToEmbedded = false)
             stopLocked()
             rebuildAllWebViews()
             onResult(null)
             return
         }
+        GatewayTunRuntime.syncEmbedded(true)
         val error = startLocked()
         if (error != null) {
             // 启动失败保持开关开但 fail-closed，不降级直连。
@@ -1253,6 +1067,28 @@ object GatewayB2Runtime {
             return
         }
         applyProxyOverride(onResult)
+    }
+
+    /**
+     * 保存后自动重启内核生效（D 模块）：网关开着才重启，
+     * 关着返回 false 由开启流程按新配置启动。不降级直连。
+     */
+    fun restartCoreIfEnabled(reason: String): Boolean {
+        if (!isEnabled()) return false
+        coreExecutor.execute {
+            val ctx = appContext ?: return@execute
+            val node = GatewayB2Store.loadNode(ctx)
+            val state = if (core.state is GatewayB2CoreLifecycle.State.Stopped) {
+                core.start(node)
+            } else {
+                core.restart(node)
+            }
+            log("保存自动重启内核（$reason）：$state")
+            if (state is GatewayB2CoreLifecycle.State.Failed) {
+                lastError = state.reason
+            }
+        }
+        return true
     }
 
     /** 代理覆盖未设置时补设置（WebView 首次 load 前调用）。 */
@@ -1288,18 +1124,14 @@ object GatewayB2Runtime {
         if (proxy?.port != null) return null
         return try {
             val started = GatewayB2Proxy(
-                nodeProvider = { activeNodeConfig(ctx) },
+                nodeProvider = { GatewayB2Store.loadNode(ctx) },
                 corePortProvider = { core.readyPort },
                 onEvent = { log(it) },
-                onNodeFailure = { onNodeFailure(it) },
-                ruleProvider = {
-                    GatewayB2Store.loadUserRules(ctx) to
-                        GatewayB2Store.isAdBlockEnabled(ctx)
-                },
+                ruleSettingsProvider = { GatewayB2Store.loadRuleSettings(ctx) },
             )
             started.start()
             proxy = started
-            coreExecutor.execute { core.start(activeNodeConfig(ctx)) }
+            coreExecutor.execute { core.start(GatewayB2Store.loadNode(ctx)) }
             acquireLocks(ctx)
             registerNetworkCallback(ctx)
             log("B2 已启动（主进程/specialUse FGS 宿主）")
@@ -1359,7 +1191,7 @@ object GatewayB2Runtime {
                     // 切网：断旧上游、保留本地端口、按需重连，绝不直连兜底。
                     proxy?.dropUpstreams()
                     coreExecutor.execute {
-                        appContext?.let { core.restart(activeNodeConfig(it)) }
+                        appContext?.let { core.restart(GatewayB2Store.loadNode(it)) }
                     }
                     log("切网 onAvailable：旧上游已断，本地端口保留，内核重启")
                 }
@@ -1367,7 +1199,7 @@ object GatewayB2Runtime {
                 override fun onLost(network: Network) {
                     proxy?.dropUpstreams()
                     coreExecutor.execute {
-                        appContext?.let { core.restart(activeNodeConfig(it)) }
+                        appContext?.let { core.restart(GatewayB2Store.loadNode(it)) }
                     }
                     log("切网 onLost：旧上游已断，本地端口保留，内核重启")
                 }

@@ -1,441 +1,244 @@
+// WhereverCode Agent — Android tests
+//
+// 网关一包模块 B 规则引擎单测：规则集开关、自定义规则
+// 匹配/优先级、Clash/sing-box 粘贴导入逐条报错、豆包字节系
+// 直连补全 + 负例防误伤、fail-closed final NODE、诊断命中。
+// 纯逻辑，不连真实节点；真机/出口 NOT_RUN。
+
 package wherevercode.agent.core.gateway
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/**
- * Pure-logic tests for [GatewayRuleEngine] and friends. All hosts are fake
- * or well-known public service names used only as matching fixtures; no
- * network, Android runtime or repository code is involved.
- */
 class GatewayRulesTest {
 
-    private fun rule(
-        kind: GatewayRuleKind,
-        value: String,
-        action: GatewayRuleAction = GatewayRuleAction.DIRECT,
-    ) = GatewayRule(kind = kind, value = value, action = action)
-
-    // ------------------------------------------------------------------
-    // matches(): normalisation and per-kind semantics
-    // ------------------------------------------------------------------
+    private fun act(host: String, s: GatewayRuleSettings = GatewayRuleSettings()) =
+        GatewayRules.decide(host, s).action
 
     @Test
-    fun domainMatchesExactlyAndNormalisesCaseAndTrailingDot() {
-        val r = rule(GatewayRuleKind.DOMAIN, "www.example.com")
-        assertTrue(r.matches("www.example.com"))
-        assertTrue(r.matches("WWW.Example.COM."))
-        assertTrue(r.matches("  www.example.com  "))
-        assertFalse(r.matches("example.com"))
-        assertFalse(r.matches("sub.www.example.com"))
-        assertFalse(r.matches("www.example.com.evil.com"))
+    fun byteDanceDirectAndNegatives() {
+        for (h in listOf(
+            "www.doubao.com", "doubao.cn", "p1.byteimg.com",
+            "api.zijieapi.com", "www.bytedance.com", "x.bytecdn.cn",
+            "sf1.pstatp.com", "api.snssdk.com",
+            "ark.cn-beijing.volces.com", "www.volcengine.com",
+        )) {
+            assertEquals(h, GatewayRuleAction.DIRECT, act(h))
+            assertEquals(
+                h, GatewayRoute.DOUBAO_DIRECT,
+                GatewayB2RoutePolicy.decide(h),
+            )
+        }
+        // 负例：仿冒后缀/前缀不直连，走节点 fail-closed。
+        for (h in listOf(
+            "doubao.com.evil.example", "notdoubao.com",
+            "fakebyteimg.com", "byteimg.com.evil.example",
+            "evilzijieapi.com", "bytedance.com.attacker.example",
+        )) {
+            assertEquals(h, GatewayRuleAction.NODE, act(h))
+            assertEquals(h, GatewayRoute.NODE, GatewayB2RoutePolicy.decide(h))
+        }
     }
 
     @Test
-    fun suffixMatchesBareDomainAndSubdomainsOnly() {
-        val r = rule(GatewayRuleKind.DOMAIN_SUFFIX, "byteimg.com")
-        assertTrue(r.matches("byteimg.com"))
-        assertTrue(r.matches("p1.byteimg.com"))
-        assertTrue(r.matches("a.b.byteimg.com"))
-        assertTrue(r.matches("P1.BYTEIMG.COM."))
-        // Negative cases: label-boundary anchoring must not over-match.
-        assertFalse(r.matches("evilbyteimg.com"))
-        assertFalse(r.matches("byteimg.com.evil.com"))
-        assertFalse(r.matches("notbyteimg.com"))
-        assertFalse(r.matches("byteimg.co"))
-    }
-
-    @Test
-    fun singleLabelSuffixMatchesWholeTld() {
-        val r = rule(GatewayRuleKind.DOMAIN_SUFFIX, "cn")
-        assertTrue(r.matches("example.cn"))
-        assertTrue(r.matches("www.example.cn"))
-        assertTrue(r.matches("cn"))
-        assertFalse(r.matches("example.com"))
-        assertFalse(r.matches("cn.example.com"))
-        assertFalse(r.matches("evilcn.com"))
-    }
-
-    @Test
-    fun keywordMatchesSubstringCaseInsensitively() {
-        val r = rule(GatewayRuleKind.DOMAIN_KEYWORD, "ads", GatewayRuleAction.REJECT)
-        assertTrue(r.matches("ads.example.com"))
-        assertTrue(r.matches("example-ads.com"))
-        assertTrue(r.matches("ADS.example.com"))
-        assertFalse(r.matches("example.com"))
-    }
-
-    @Test
-    fun emptyHostOrValueNeverMatches() {
-        assertFalse(rule(GatewayRuleKind.DOMAIN_SUFFIX, "example.com").matches(""))
-        assertFalse(rule(GatewayRuleKind.DOMAIN_SUFFIX, "").matches("example.com"))
-        assertFalse(rule(GatewayRuleKind.DOMAIN_KEYWORD, "").matches("example.com"))
-        assertFalse(rule(GatewayRuleKind.DOMAIN, "example.com").matches("   "))
-    }
-
-    // ------------------------------------------------------------------
-    // IP-CIDR boundaries
-    // ------------------------------------------------------------------
-
-    @Test
-    fun ipCidrMatchesInsideNetworkIncludingBoundaries() {
-        val r = rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/24")
-        assertTrue(r.matches("203.0.113.0"))
-        assertTrue(r.matches("203.0.113.1"))
-        assertTrue(r.matches("203.0.113.255"))
-        assertFalse(r.matches("203.0.114.1"))
-        assertFalse(r.matches("203.0.112.255"))
-    }
-
-    @Test
-    fun ipCidrSlash32IsExactAndSlash0MatchesAnyIpv4() {
-        val exact = rule(GatewayRuleKind.IP_CIDR, "192.0.2.7/32")
-        assertTrue(exact.matches("192.0.2.7"))
-        assertFalse(exact.matches("192.0.2.8"))
-
-        val all = rule(GatewayRuleKind.IP_CIDR, "0.0.0.0/0")
-        assertTrue(all.matches("1.2.3.4"))
-        assertTrue(all.matches("255.255.255.255"))
-        assertFalse(all.matches("example.com"))
-    }
-
-    @Test
-    fun ipCidrNonByteAlignedPrefix() {
-        // /25 splits 198.51.100.0-127 from 198.51.100.128-255.
-        val low = rule(GatewayRuleKind.IP_CIDR, "198.51.100.0/25")
-        assertTrue(low.matches("198.51.100.127"))
-        assertFalse(low.matches("198.51.100.128"))
-        val high = rule(GatewayRuleKind.IP_CIDR, "198.51.100.128/25")
-        assertTrue(high.matches("198.51.100.128"))
-        assertFalse(high.matches("198.51.100.127"))
-    }
-
-    @Test
-    fun ipCidrRejectsHostnamesIpv6AndMalformedCidr() {
-        val r = rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/24")
-        assertFalse(r.matches("example.com"))
-        assertFalse(r.matches("::1"))
-        assertFalse(r.matches("203.0.113.999"))
-        assertFalse(r.matches("203.0.113"))
-        assertFalse(r.matches("203.0.113.1.5"))
-
-        assertFalse(rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/33").matches("203.0.113.1"))
-        assertFalse(rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/-1").matches("203.0.113.1"))
-        assertFalse(rule(GatewayRuleKind.IP_CIDR, "203.0.113.0").matches("203.0.113.1"))
-        assertFalse(rule(GatewayRuleKind.IP_CIDR, "not-a-cidr").matches("203.0.113.1"))
-        assertFalse(rule(GatewayRuleKind.IP_CIDR, "999.0.0.0/8").matches("203.0.113.1"))
-        assertFalse(rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/").matches("203.0.113.1"))
-    }
-
-    // ------------------------------------------------------------------
-    // Engine priority: user > ad > doubao > china > null (default NODE)
-    // ------------------------------------------------------------------
-
-    @Test
-    fun userRuleBeatsAdBlockAndBuiltinDirect() {
-        // User explicitly proxies an ad domain: user wins over ad blocking.
-        val user = listOf(
-            rule(GatewayRuleKind.DOMAIN_SUFFIX, "doubleclick.net", GatewayRuleAction.NODE),
-        )
-        val hit = GatewayRuleEngine.decide("ads.doubleclick.net", user, adBlockEnabled = true)
-        assertEquals(GatewayRuleAction.NODE, hit?.action)
-        assertEquals("user", hit?.rule?.source)
-
-        // User explicitly proxies a builtin-direct domain: user wins.
-        val userProxy = listOf(
-            rule(GatewayRuleKind.DOMAIN_SUFFIX, "taobao.com", GatewayRuleAction.NODE),
-        )
-        val hit2 = GatewayRuleEngine.decide("www.taobao.com", userProxy, adBlockEnabled = true)
-        assertEquals(GatewayRuleAction.NODE, hit2?.action)
-    }
-
-    @Test
-    fun userRulesAreFirstMatchInListOrder() {
-        val user = listOf(
-            rule(GatewayRuleKind.DOMAIN, "www.example.com", GatewayRuleAction.REJECT),
-            rule(GatewayRuleKind.DOMAIN_SUFFIX, "example.com", GatewayRuleAction.DIRECT),
-        )
+    fun ruleSetSwitches() {
+        // 国内直连开/关。
+        assertEquals(GatewayRuleAction.DIRECT, act("www.baidu.com"))
+        assertEquals(GatewayRuleAction.DIRECT, act("example.com.cn"))
         assertEquals(
-            GatewayRuleAction.REJECT,
-            GatewayRuleEngine.decide("www.example.com", user, adBlockEnabled = false)?.action,
+            GatewayRuleAction.NODE,
+            act("www.baidu.com", GatewayRuleSettings(cnDirect = false)),
         )
+        // 仿冒国内后缀不直连。
+        assertEquals(GatewayRuleAction.NODE, act("baidu.com.evil.example"))
+        assertEquals(GatewayRuleAction.NODE, act("notbaidu.com"))
+        // 国外节点开/关（关=已知国外直连，未知仍 NODE）。
+        assertEquals(GatewayRuleAction.NODE, act("gemini.google.com"))
         assertEquals(
             GatewayRuleAction.DIRECT,
-            GatewayRuleEngine.decide("other.example.com", user, adBlockEnabled = false)?.action,
-        )
-    }
-
-    @Test
-    fun adBlockBeatsBuiltinDirect() {
-        // pos.baidu.com is an ad endpoint under the china-direct baidu.com.
-        val hit = GatewayRuleEngine.decide("pos.baidu.com", emptyList(), adBlockEnabled = true)
-        assertEquals(GatewayRuleAction.REJECT, hit?.action)
-        assertEquals("ad", hit?.rule?.source)
-    }
-
-    @Test
-    fun adBlockOffDoesNotReject() {
-        // With the switch off the ad domain falls through to china-direct.
-        val hit = GatewayRuleEngine.decide("pos.baidu.com", emptyList(), adBlockEnabled = false)
-        assertEquals(GatewayRuleAction.DIRECT, hit?.action)
-
-        // And a pure ad domain with no direct rule falls through to null.
-        assertNull(
-            GatewayRuleEngine.decide("ads.doubleclick.net", emptyList(), adBlockEnabled = false),
-        )
-    }
-
-    @Test
-    fun adBlockRejectsWellKnownAdDomainsWhenOn() {
-        for (host in listOf(
-            "ads.doubleclick.net",
-            "pagead2.googlesyndication.com",
-            "www.googleadservices.com",
-            "aax.amazon-adsystem.com",
-            "ads.yahoo.com",
-            "adservice.google.com",
-        )) {
-            val hit = GatewayRuleEngine.decide(host, emptyList(), adBlockEnabled = true)
-            assertEquals(host, GatewayRuleAction.REJECT, hit?.action)
-        }
-    }
-
-    @Test
-    fun doubaoBuiltinDirectBeatsChinaDirectAndIsDirect() {
-        for (host in listOf(
-            "www.doubao.com",
-            "api.doubao.cn",
-            "p1.byteimg.com",
-            "api.zijieapi.com",
-            "www.bytedance.com",
-        )) {
-            val hit = GatewayRuleEngine.decide(host, emptyList(), adBlockEnabled = true)
-            assertEquals(host, GatewayRuleAction.DIRECT, hit?.action)
-            assertEquals(host, "builtin", hit?.rule?.source)
-        }
-        // doubao.cn is in the doubao group, not merely the generic .cn rule:
-        // the doubao group is consulted before china-direct.
-        val hit = GatewayRuleEngine.decide("www.doubao.cn", emptyList(), adBlockEnabled = false)
-        assertEquals("doubao.cn", hit?.rule?.value)
-    }
-
-    @Test
-    fun chinaDirectCoversMainstreamServicesAndDotCn() {
-        for (host in listOf(
-            "www.qq.com",
-            "mp.weixin.qq.com",
-            "www.taobao.com",
-            "www.tmall.com",
-            "www.jd.com",
-            "www.bilibili.com",
-            "www.zhihu.com",
-            "weibo.com",
-            "www.baidu.com",
-            "mail.163.com",
-            "mail.126.com",
-            "www.aliyun.com",
-            "www.tencent.com",
-            "www.douyin.com",
-            "www.kuaishou.com",
-            "www.xiaohongshu.com",
-            "www.meituan.com",
-            "www.ele.me",
-            "www.didi.com",
-            "www.ctrip.com",
-            "www.12306.cn",
-            "www.gov.cn",
-            "www.edu.cn",
-            "anything.example.cn",
-            "deep.sub.domain.example.cn",
-        )) {
-            val hit = GatewayRuleEngine.decide(host, emptyList(), adBlockEnabled = true)
-            assertEquals(host, GatewayRuleAction.DIRECT, hit?.action)
-        }
-    }
-
-    @Test
-    fun foreignServicesDoNotHitDirect() {
-        for (host in listOf(
-            "www.google.com",
-            "www.youtube.com",
-            "chatgpt.com",
-            "api.openai.com",
-            "www.github.com",
-            "en.wikipedia.org",
-            "www.netflix.com",
-            // Lookalikes must not be swept up by suffix rules either.
-            "evilbyteimg.com",
-            "byteimg.com.evil.com",
-            "nottaobao.com",
-            "taobao.com.evil.com",
-            "fakecn.com",
-        )) {
-            assertNull(host, GatewayRuleEngine.decide(host, emptyList(), adBlockEnabled = true))
-        }
-    }
-
-    @Test
-    fun unmatchedHostReturnsNullForCallerDefaultNode() {
-        assertNull(GatewayRuleEngine.decide("example.org", emptyList(), adBlockEnabled = true))
-        assertNull(GatewayRuleEngine.decide("203.0.113.9", emptyList(), adBlockEnabled = true))
-    }
-
-    @Test
-    fun builtinSetsHaveNoForeignDirectOrDuplicateEntries() {
-        val directSuffixes = GatewayBuiltinRules.chinaDirectSuffixes +
-            GatewayBuiltinRules.doubaoDirect.map { it.value }
-        for (foreign in listOf("google.com", "youtube.com", "chatgpt.com", "openai.com")) {
-            assertFalse(foreign, directSuffixes.contains(foreign))
-        }
-        assertEquals(
-            GatewayBuiltinRules.chinaDirectSuffixes.size,
-            GatewayBuiltinRules.chinaDirectSuffixes.toSet().size,
+            act("gemini.google.com", GatewayRuleSettings(foreignNode = false)),
         )
         assertEquals(
-            GatewayBuiltinRules.adSuffixes.size,
-            GatewayBuiltinRules.adSuffixes.toSet().size,
+            GatewayRuleAction.NODE,
+            act("unknown.example", GatewayRuleSettings(foreignNode = false)),
         )
-        assertTrue(GatewayBuiltinRules.chinaDirectRules().all {
-            it.action == GatewayRuleAction.DIRECT && it.source == "builtin"
-        })
-        assertTrue(GatewayBuiltinRules.adRules().all {
-            it.action == GatewayRuleAction.REJECT && it.source == "ad"
-        })
+        // 广告拦截默认关、开后 REJECT。
+        assertEquals(GatewayRuleAction.NODE, act("pagead2.googlesyndication.com"))
+        assertEquals(
+            GatewayRuleAction.REJECT,
+            act("pagead2.googlesyndication.com", GatewayRuleSettings(adBlock = true)),
+        )
+        // 未知域名 final NODE，不直连兜底。
+        val hit = GatewayRules.decide("whatever.example.org", GatewayRuleSettings())
+        assertEquals(GatewayRuleAction.NODE, hit.action)
+        assertEquals("final:NODE", hit.rule)
     }
 
-    // ------------------------------------------------------------------
-    // Clash text import
-    // ------------------------------------------------------------------
+    @Test
+    fun customRulesHighestPriorityAndOrder() {
+        val s = GatewayRuleSettings(
+            adBlock = true,
+            customRules = listOf(
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN_SUFFIX, "doubao.com",
+                    GatewayRuleAction.NODE,
+                ),
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN_SUFFIX, "googlesyndication.com",
+                    GatewayRuleAction.DIRECT,
+                ),
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN, "www.baidu.com",
+                    GatewayRuleAction.REJECT,
+                ),
+            ),
+        )
+        // 自定义压过字节系直连/广告拦截/国内直连。
+        assertEquals(GatewayRuleAction.NODE, act("www.doubao.com", s))
+        assertEquals(
+            GatewayRuleAction.DIRECT, act("pagead2.googlesyndication.com", s),
+        )
+        assertEquals(GatewayRuleAction.REJECT, act("www.baidu.com", s))
+        // DOMAIN 精确：子域不命中，落回国内直连。
+        assertEquals(GatewayRuleAction.DIRECT, act("api.baidu.com", s))
+        // 列表顺序首命中。
+        val ordered = GatewayRuleSettings(
+            customRules = listOf(
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN_KEYWORD, "example",
+                    GatewayRuleAction.REJECT,
+                ),
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN_SUFFIX, "example.com",
+                    GatewayRuleAction.DIRECT,
+                ),
+            ),
+        )
+        assertEquals(GatewayRuleAction.REJECT, act("www.example.com", ordered))
+        // 诊断命中规则文本。
+        val hit = GatewayRules.decide("www.doubao.com", s)
+        assertEquals("custom:DOMAIN-SUFFIX,doubao.com,NODE", hit.rule)
+    }
 
     @Test
-    fun parseSupportsAllClashKindsAndActionAliases() {
-        val result = GatewayRuleTextParser.parse(
+    fun customKeywordAndIpCidr() {
+        val s = GatewayRuleSettings(
+            customRules = listOf(
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN_KEYWORD, "tracker",
+                    GatewayRuleAction.REJECT,
+                ),
+                GatewayCustomRule(
+                    GatewayRuleType.IP_CIDR, "203.0.113.0/24",
+                    GatewayRuleAction.DIRECT,
+                ),
+                GatewayCustomRule(
+                    GatewayRuleType.IP_CIDR, "198.51.100.7/32",
+                    GatewayRuleAction.REJECT,
+                ),
+            ),
+        )
+        assertEquals(GatewayRuleAction.REJECT, act("ads.tracker.example", s))
+        assertEquals(GatewayRuleAction.DIRECT, act("203.0.113.9", s))
+        assertEquals(GatewayRuleAction.NODE, act("203.0.114.9", s))
+        assertEquals(GatewayRuleAction.REJECT, act("198.51.100.7", s))
+        assertEquals(GatewayRuleAction.NODE, act("198.51.100.8", s))
+        // 路由层：公网 IP 自定义直连走 DIRECT，私网仍 BYPASS 不被劫持。
+        assertEquals(GatewayRoute.DIRECT, GatewayB2RoutePolicy.decide("203.0.113.9", s))
+        assertEquals(GatewayRoute.BYPASS, GatewayB2RoutePolicy.decide("192.168.1.1", s))
+        assertEquals(GatewayRoute.BYPASS, GatewayB2RoutePolicy.decide("localhost", s))
+    }
+
+    @Test
+    fun importClashLinesWithPerLineErrors() {
+        val r = GatewayRules.parseImport(
             """
-            # a comment
-
-            DOMAIN,example.com,DIRECT
-            DOMAIN-SUFFIX,example.org,PROXY
+            # comment
+            DOMAIN,exact.example.com,DIRECT
+            - DOMAIN-SUFFIX,example.org,PROXY
             DOMAIN-KEYWORD,ads,REJECT
-            IP-CIDR,203.0.113.0/24,DIRECT
-            """.trimIndent(),
-        )
-        assertTrue(result.errors.toString(), result.errors.isEmpty())
-        assertEquals(4, result.rules.size)
-        assertEquals(
-            GatewayRule(GatewayRuleKind.DOMAIN, "example.com", GatewayRuleAction.DIRECT),
-            result.rules[0],
-        )
-        assertEquals(GatewayRuleAction.NODE, result.rules[1].action)
-        assertEquals(GatewayRuleKind.DOMAIN_KEYWORD, result.rules[2].kind)
-        assertEquals(GatewayRuleAction.REJECT, result.rules[2].action)
-        assertEquals(GatewayRuleKind.IP_CIDR, result.rules[3].kind)
-        assertTrue(result.rules.all { it.source == "user" })
-    }
-
-    @Test
-    fun parseIsCaseInsensitiveAndSkipsCommentsAndBlankLines() {
-        val result = GatewayRuleTextParser.parse(
-            "\n  # comment with leading spaces\n\ndomain-suffix,Example.COM,proxy\n",
-        )
-        assertTrue(result.errors.toString(), result.errors.isEmpty())
-        assertEquals(1, result.rules.size)
-        assertEquals("example.com", result.rules[0].value)
-        assertEquals(GatewayRuleAction.NODE, result.rules[0].action)
-    }
-
-    @Test
-    fun parseReportsEachBadLineWithoutDroppingGoodOnes() {
-        val result = GatewayRuleTextParser.parse(
-            """
-            DOMAIN,good.example.com,DIRECT
+            IP-CIDR,203.0.113.5/24,DIRECT,no-resolve
+            DOMAIN-SUFFIX,bad_domain!,DIRECT
             GEOIP,CN,DIRECT
-            DOMAIN-SUFFIX,example.com,MAYBE
-            IP-CIDR,999.0.0.0/8,DIRECT
-            DOMAIN-KEYWORD,,REJECT
-            not-a-rule
-            DOMAIN-SUFFIX,also-good.example.com,PROXY
+            DOMAIN-SUFFIX,example.net,策略组A
+            MATCH,PROXY
+            example.com
+            DOMAIN-SUFFIX,only-two
+            IP-CIDR,999.0.0.0/24,DIRECT
+            IP-CIDR,203.0.113.0/33,DIRECT
             """.trimIndent(),
         )
-        assertEquals(2, result.rules.size)
-        assertEquals("good.example.com", result.rules[0].value)
-        assertEquals("also-good.example.com", result.rules[1].value)
-        assertEquals(5, result.errors.size)
-        // Errors carry their 1-based line numbers.
-        assertTrue(result.errors[0].contains("line 2"))
-        assertTrue(result.errors[1].contains("line 3"))
-        assertTrue(result.errors[2].contains("line 4"))
-        assertTrue(result.errors[3].contains("line 5"))
-        assertTrue(result.errors[4].contains("line 6"))
+        assertEquals(4, r.rules.size)
+        assertEquals(GatewayRuleAction.NODE, r.rules[1].action) // PROXY 别名
+        assertEquals("203.0.113.0/24", r.rules[3].value) // 主机位清零
+        // 逐条报错带行号，不静默吞。
+        assertEquals(8, r.errors.size)
+        assertTrue(r.errors[0].startsWith("第6行"))
+        assertTrue(r.errors.any { it.contains("GEOIP") || it.contains("不支持") })
+        assertTrue(r.errors.any { it.contains("策略组") })
     }
 
     @Test
-    fun parseIgnoresTrailingClashOptions() {
-        val result = GatewayRuleTextParser.parse("IP-CIDR,203.0.113.0/24,DIRECT,no-resolve")
-        assertTrue(result.errors.toString(), result.errors.isEmpty())
-        assertEquals(1, result.rules.size)
-        assertEquals("203.0.113.0/24", result.rules[0].value)
-    }
-
-    // ------------------------------------------------------------------
-    // Serialisation round-trip
-    // ------------------------------------------------------------------
-
-    @Test
-    fun toLineWritesClashFormWithProxyForNode() {
-        assertEquals(
-            "DOMAIN,example.com,DIRECT",
-            rule(GatewayRuleKind.DOMAIN, "example.com", GatewayRuleAction.DIRECT).toLine(),
+    fun importSingBoxLines() {
+        val r = GatewayRules.parseImport(
+            """
+            {"domain_suffix":["example.com","example.org"],"outbound":"direct"}
+            {"domain":["exact.example.net"],"outbound":"block"}
+            {"ip_cidr":"203.0.113.0/24","outbound":"proxy"}
+            {"domain_keyword":["tracker"],"outbound":"unknown-out"}
+            {"outbound":"direct"}
+            {"domain_suffix":["bad_domain!"],"outbound":"direct"}
+            """.trimIndent(),
         )
-        assertEquals(
-            "DOMAIN-SUFFIX,example.com,PROXY",
-            rule(GatewayRuleKind.DOMAIN_SUFFIX, "example.com", GatewayRuleAction.NODE).toLine(),
-        )
-        assertEquals(
-            "DOMAIN-KEYWORD,ads,REJECT",
-            rule(GatewayRuleKind.DOMAIN_KEYWORD, "ads", GatewayRuleAction.REJECT).toLine(),
-        )
-        assertEquals(
-            "IP-CIDR,203.0.113.0/24,DIRECT",
-            rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/24", GatewayRuleAction.DIRECT).toLine(),
-        )
+        assertEquals(4, r.rules.size)
+        assertEquals(GatewayRuleAction.DIRECT, r.rules[0].action)
+        assertEquals(GatewayRuleAction.REJECT, r.rules[2].action)
+        assertEquals(GatewayRuleAction.NODE, r.rules[3].action)
+        assertEquals(3, r.errors.size)
     }
 
     @Test
-    fun parseAndToLineRoundTrip() {
-        val original = listOf(
-            rule(GatewayRuleKind.DOMAIN, "example.com", GatewayRuleAction.DIRECT),
-            rule(GatewayRuleKind.DOMAIN_SUFFIX, "example.org", GatewayRuleAction.NODE),
-            rule(GatewayRuleKind.DOMAIN_SUFFIX, "cn", GatewayRuleAction.DIRECT),
-            rule(GatewayRuleKind.DOMAIN_KEYWORD, "ads", GatewayRuleAction.REJECT),
-            rule(GatewayRuleKind.IP_CIDR, "203.0.113.0/24", GatewayRuleAction.NODE),
-            rule(GatewayRuleKind.IP_CIDR, "0.0.0.0/0", GatewayRuleAction.REJECT),
+    fun settingsEncodeDecodeRoundTrip() {
+        val s = GatewayRuleSettings(
+            cnDirect = false, foreignNode = true, adBlock = true,
+            customRules = listOf(
+                GatewayCustomRule(
+                    GatewayRuleType.DOMAIN_SUFFIX, "example.com",
+                    GatewayRuleAction.DIRECT,
+                ),
+                GatewayCustomRule(
+                    GatewayRuleType.IP_CIDR, "203.0.113.0/24",
+                    GatewayRuleAction.REJECT,
+                ),
+            ),
         )
-        val text = original.joinToString("\n") { it.toLine() }
-        val reparsed = GatewayRuleTextParser.parse(text)
-        assertTrue(reparsed.errors.toString(), reparsed.errors.isEmpty())
-        assertEquals(original, reparsed.rules)
-        // Serialising the reparsed rules reproduces the same text.
-        assertEquals(text, reparsed.rules.joinToString("\n") { it.toLine() })
+        assertEquals(s, GatewayRuleSettings.decode(s.encode()))
+        assertEquals(GatewayRuleSettings(), GatewayRuleSettings.decode(null))
+        assertEquals(GatewayRuleSettings(), GatewayRuleSettings.decode(""))
+        // 损坏行跳过不崩。
+        val broken = GatewayRuleSettings.decode(
+            "cnDirect=0 foreignNode=1 adBlock=1\nGARBAGE\n" +
+                "DOMAIN-SUFFIX,example.com,DIRECT",
+        )
+        assertFalse(broken.cnDirect)
+        assertTrue(broken.adBlock)
+        assertEquals(1, broken.customRules.size)
     }
 
     @Test
-    fun importedUserRulesDriveEngineDecision() {
-        val imported = GatewayRuleTextParser.parse(
-            "DOMAIN-SUFFIX,example.com,REJECT\nIP-CIDR,203.0.113.0/24,DIRECT",
+    fun diagnosticsShowsHitRule() {
+        val (route, rule) = GatewayB2RoutePolicy.decideWithHit(
+            "p1.byteimg.com", GatewayRuleSettings(),
         )
-        assertTrue(imported.errors.isEmpty())
-        assertEquals(
-            GatewayRuleAction.REJECT,
-            GatewayRuleEngine.decide("www.example.com", imported.rules, adBlockEnabled = false)
-                ?.action,
+        assertEquals(GatewayRoute.DOUBAO_DIRECT, route)
+        assertEquals("builtin:bytedance-direct:byteimg.com", rule)
+        val diag = GatewayB2Diagnostics(
+            lastHost = "p1.byteimg.com", lastRoute = route, lastRule = rule,
+            ruleSummary = GatewayRuleSettings().summary(),
         )
-        assertEquals(
-            GatewayRuleAction.DIRECT,
-            GatewayRuleEngine.decide("203.0.113.9", imported.rules, adBlockEnabled = false)
-                ?.action,
-        )
+        assertTrue(diag.lines().any { it.contains("命中规则") && it.contains(rule) })
+        assertTrue(diag.lines().any { it.contains("规则集") })
     }
 }
