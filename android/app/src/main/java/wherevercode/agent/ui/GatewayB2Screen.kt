@@ -258,7 +258,10 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
                         )
                         val next = uiState.subscription.copy(
                             url = mergedUrl,
-                            intervalHours = subInterval.toIntOrNull() ?: 0,
+                            // 间隔框留空保留已存间隔，不写 0 挡 URL 保存
+                            // （自动更新关时 validate 也不校验间隔）。
+                            intervalHours = subInterval.toIntOrNull()
+                                ?: uiState.subscription.intervalHours,
                         )
                         val error = next.validate()
                         if (error != null) {
