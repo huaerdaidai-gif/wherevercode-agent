@@ -1,3 +1,4 @@
+// 五类监督面分类：排队/待审/僵尸/在办/待决（与 Android 同口径）
 // WhereverCode Agent — iOS
 //
 // 监督 provider 契约单测（审计跟进 F-1）：

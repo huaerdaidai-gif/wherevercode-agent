@@ -1,3 +1,4 @@
+// 五类监督面分类：排队/待审/僵尸/在办/待决（与 iOS 同口径）
 package wherevercode.agent.ui.supervisor
 
 import org.junit.Assert.assertEquals
