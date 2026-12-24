@@ -2200,7 +2200,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
 
     private let lock = NSLock()
     private var config = GatewayB2State()
-    private var kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+    private var kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
     private var handle: GatewayB2ProxyHandle?
     /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
     /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
@@ -2253,7 +2253,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 配置实时更新（开关状态以 setEnabled 为准，此处只换路由配置）。
     public func configure(
         state: GatewayB2State,
-        kernel: GatewayB2OutboundKernel = GatewayB2MissingKernel()
+        kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
     ) {
         lock.lock()
         config = state
