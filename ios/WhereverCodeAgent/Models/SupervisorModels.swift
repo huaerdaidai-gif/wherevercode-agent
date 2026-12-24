@@ -249,7 +249,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         cardLeaseExpiring: Bool? = nil,
         lastToolName: String? = nil,
         activitySummary: String? = nil,
-        reportStatus: String? = nil
+        reportStatus: String? = nil,
+        taskCounts: SupervisorTaskCounts? = nil
     ) {
         self.id = id
         self.name = name
@@ -280,6 +281,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.lastToolName = lastToolName
         self.activitySummary = activitySummary
         self.reportStatus = reportStatus
+        self.taskCounts = taskCounts ?? SupervisorTaskCounts(
+            queuedWork: queuedCount, pendingReview: reviewingCount)
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
@@ -319,11 +322,12 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         } else {
             self.currentTask = nil
         }
-        self.queuedCount = SupervisorJson.int(dict, keys: ["queued_count", "queued"])
+        let counts = SupervisorTaskCounts.parse(dict, task: self.currentTask)
+        self.taskCounts = counts
+        self.queuedCount = counts.queuedWork
         let reviewing = SupervisorJson.array(dict, keys: ["reviewing_tasks"]) ?? []
         self.reviewingTasks = reviewing.compactMap(SupervisorCurrentTask.init(dict:))
-        let declaredReviewing = SupervisorJson.int(dict, keys: ["reviewing_count"])
-        self.reviewingCount = declaredReviewing > 0 ? declaredReviewing : reviewing.count
+        self.reviewingCount = counts.pendingReview
         self.turnState = SupervisorJson.string(turn, keys: ["state"])
         self.stage = SupervisorJson.string(turn, keys: ["stage"])
         self.deviceId = SupervisorJson.string(turn, keys: ["device_id"])
