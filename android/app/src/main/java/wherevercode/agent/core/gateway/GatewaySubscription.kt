@@ -504,17 +504,40 @@ object GatewayLimitedUtf8Reader {
 data class GatewayTlsProbePlan(
     val sniHostName: String?,
     val endpointIdentificationAlgorithm: String?,
+    /** SSLSocket peerHost：HTTPS 身份校验目标（非 TCP 连接目标）。 */
+    val peerHost: String,
 )
 
 object GatewayTlsProbeParameters {
-    fun plan(sni: String, tlsVerify: Boolean): GatewayTlsProbePlan =
-        GatewayTlsProbePlan(
-            sniHostName = sni.takeIf {
-                it.isNotBlank() && !isIpLiteral(it)
-            },
+    /**
+     * TCP 仍连接 server；TLS peerHost/HTTPS 身份校验采用有效
+     * DNS SNI（server 为 IP/接入地址、SNI 为证书域名时按 SNI
+     * 校验），SNI 为 IP/空/非法主机名时回退 server。JSSE 的
+     * HTTPS 主机名校验使用 peerHost 而非 serverNames，故
+     * createSocket 必须传 peerHost，不能传 server。
+     */
+    fun plan(
+        server: String,
+        sni: String,
+        tlsVerify: Boolean,
+    ): GatewayTlsProbePlan {
+        val dnsSni = sni.trim().takeIf {
+            it.isNotBlank() && !isIpLiteral(it) && isDnsHostName(it)
+        }
+        return GatewayTlsProbePlan(
+            sniHostName = dnsSni,
             endpointIdentificationAlgorithm =
                 if (tlsVerify) "HTTPS" else null,
+            peerHost = dnsSni ?: server,
         )
+    }
+
+    private fun isDnsHostName(host: String): Boolean =
+        host.length <= 253 && host.split('.').all { label ->
+            label.isNotEmpty() && label.length <= 63 &&
+                label.all { it.isLetterOrDigit() || it == '-' } &&
+                !label.startsWith('-') && !label.endsWith('-')
+        }
 
     private fun isIpLiteral(host: String): Boolean =
         host.contains(':') || host.all { it.isDigit() || it == '.' }
