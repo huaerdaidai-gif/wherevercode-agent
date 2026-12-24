@@ -109,6 +109,48 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     }
 }
 
+/// 服务端五类任务计数：排队/待审/僵尸/在办/待决，互不串算。
+public struct SupervisorTaskCounts: Equatable, Sendable {
+    public let queuedWork: Int
+    public let pendingReview: Int
+    public let zombieSubtask: Int
+    public let inProgress: Int
+    public let needsDecision: Int
+    public init(queuedWork: Int = 0, pendingReview: Int = 0, zombieSubtask: Int = 0,
+                inProgress: Int = 0, needsDecision: Int = 0) {
+        self.queuedWork = queuedWork; self.pendingReview = pendingReview
+        self.zombieSubtask = zombieSubtask; self.inProgress = inProgress
+        self.needsDecision = needsDecision
+    }
+    public static func + (a: SupervisorTaskCounts, b: SupervisorTaskCounts) -> SupervisorTaskCounts {
+        SupervisorTaskCounts(queuedWork: a.queuedWork + b.queuedWork,
+            pendingReview: a.pendingReview + b.pendingReview,
+            zombieSubtask: a.zombieSubtask + b.zombieSubtask,
+            inProgress: a.inProgress + b.inProgress,
+            needsDecision: a.needsDecision + b.needsDecision)
+    }
+    /// task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。
+    public static func parse(_ dict: [String: Any], task: SupervisorCurrentTask? = nil) -> SupervisorTaskCounts {
+        let counts = SupervisorJson.object(dict, keys: ["task_counts"])
+        func pick(_ key: String, _ flat: String, _ legacy: () -> Int) -> Int {
+            let raw = counts.flatMap { SupervisorJson.optionalInt($0, keys: [key]) }
+                ?? SupervisorJson.optionalInt(dict, keys: [flat])
+            return max(0, raw ?? legacy())
+        }
+        return SupervisorTaskCounts(
+            queuedWork: pick("queued_work", "queued_work_count") {
+                SupervisorJson.int(dict, keys: ["queued_count", "queued"]) },
+            pendingReview: pick("pending_review", "pending_review_count") {
+                let d = SupervisorJson.int(dict, keys: ["reviewing_count"])
+                return d > 0 ? d : (SupervisorJson.array(dict, keys: ["reviewing_tasks"])?.count ?? 0) },
+            zombieSubtask: pick("zombie_subtask", "zombie_subtask_count") { 0 },
+            inProgress: pick("in_progress", "in_progress_count") {
+                task?.status == "claimed" ? 1 : 0 },
+            needsDecision: pick("needs_decision", "needs_decision_count") {
+                task?.isNeedsDecision == true ? 1 : 0 })
+    }
+}
+
 public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -139,6 +181,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let lastToolName: String?
     public let activitySummary: String?
     public let reportStatus: String?
+    public let taskCounts: SupervisorTaskCounts
 
     /// 实时展示该席位当前在干什么；无任何汇报时返回 nil（绝不编造）。
     public func liveDoingText(liveItem: SupervisionLiveFeedItem? = nil) -> String? {
