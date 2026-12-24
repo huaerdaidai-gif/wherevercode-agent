@@ -165,7 +165,9 @@ object GatewaySubscriptionParser {
                 else -> nodes += entry
             }
         }
-        return GatewayParseResult(nodes, errors)
+        return GatewayParseResult(
+            GatewayNodeEntry.disambiguate(nodes), errors,
+        )
     }
 
     private fun parseUri(line: String): GatewayNodeEntry {
@@ -314,7 +316,9 @@ object GatewaySubscriptionParser {
                 else -> nodes += entry
             }
         }
-        return GatewayParseResult(nodes, errors)
+        return GatewayParseResult(
+            GatewayNodeEntry.disambiguate(nodes), errors,
+        )
     }
 
     private fun parseClashEntry(body: List<String>): GatewayNodeEntry {
@@ -468,6 +472,53 @@ object GatewaySubscriptionParser {
         "name", "type", "server", "port", "password", "uuid",
         "sni", "servername", "flow", "skip-cert-verify", "udp", "tls",
     )
+}
+
+/**
+ * 按字节数限流读取 UTF-8 文本：先在 InputStream 层累计实际
+ * 读取字节，超过 [maxBytes] 立即中止（多字节字符不按字符数
+ * 放行），再整体按 UTF-8 解码。纯逻辑可单测。
+ */
+object GatewayLimitedUtf8Reader {
+    fun read(input: InputStream, maxBytes: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) {
+                throw IOException("订阅内容过大，已拒绝")
+            }
+            out.write(buf, 0, n)
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
+    }
+}
+
+/**
+ * 测速 TLS 握手参数（纯逻辑可单测）：非 IP 的 SNI 写入
+ * serverNames（List<SNIServerName>，SNIHostName 为子类）；
+ * tlsVerify=true 时启用 HTTPS 主机名验证
+ * （endpointIdentificationAlgorithm），证书链可信但主机名
+ * 不匹配的端点会被 JSSE 拒绝；显式 skip-cert-verify
+ * （tlsVerify=false）保持明确例外，不设主机名验证。
+ */
+object GatewayTlsProbeParameters {
+    fun create(sni: String, tlsVerify: Boolean): SSLParameters {
+        val params = SSLParameters()
+        if (sni.isNotBlank() && !isIpLiteral(sni)) {
+            params.serverNames = listOf<SNIServerName>(SNIHostName(sni))
+        }
+        if (tlsVerify) {
+            params.endpointIdentificationAlgorithm = "HTTPS"
+        }
+        return params
+    }
+
+    private fun isIpLiteral(host: String): Boolean =
+        host.contains(':') || host.all { it.isDigit() || it == '.' }
 }
 
 // ---- 测速 ----
