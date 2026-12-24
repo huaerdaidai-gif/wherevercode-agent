@@ -831,6 +831,90 @@ object GatewayB2Store {
  * 设置成功前 [loadDecision] fail-closed。关开关清覆盖、停代理、
  * 释放锁，并通知 WebView 重建（不自动降级）。
  */
+
+/**
+ * 可注入依赖的 failover 运行时核心：生产 GatewayB2Runtime 与单测
+ * 共用同一接线（协调器构建/刷新、故障入口、切换后双持久化+
+ * dropUpstreams+内核重启）。Android 存储/内核经 lambda 注入。
+ */
+class GatewayFailoverRuntimeCore(
+    private val loadState: () -> GatewaySubscriptionState?,
+    private val saveState: (GatewaySubscriptionState) -> Unit,
+    private val saveNodeSlot: (GatewayNodeConfig) -> Unit,
+    private val fallbackNode: () -> GatewayNodeConfig?,
+    private val prober: GatewayLatencyProber,
+    private val dropUpstreams: () -> Unit,
+    private val restartCore: (GatewayNodeConfig) -> Unit,
+    private val log: (String) -> Unit = {},
+    private val executor: java.util.concurrent.Executor =
+        java.util.concurrent.Executor { it.run() },
+) {
+    @Volatile private var coordinator: GatewayNodeFailoverCoordinator? = null
+    private val lock = Any()
+
+    fun currentId(): String? = coordinator?.currentId()
+    fun manualId(): String? = coordinator?.manualId()
+
+    fun currentNodeConfig(): GatewayNodeConfig? {
+        val state = loadState()
+        if (state == null || state.nodes.isEmpty()) {
+            synchronized(lock) { coordinator = null }
+            return fallbackNode()
+        }
+        val coord = synchronized(lock) {
+            val existing = coordinator
+            if (existing == null) {
+                GatewayNodeFailoverCoordinator(
+                    entries = state.nodes,
+                    manualId = state.manualId,
+                    currentId = state.currentId,
+                    prober = prober,
+                    onApplyNode = { entry, manual, current ->
+                        applyFailoverNode(state, entry, manual, current)
+                    },
+                    onEvent = log,
+                ).also { coordinator = it }
+            } else {
+                existing.refresh(state.nodes, state.manualId, state.currentId)
+                existing
+            }
+        }
+        return coord.current()?.config ?: fallbackNode()
+    }
+
+    private fun applyFailoverNode(
+        stateAtBuild: GatewaySubscriptionState,
+        entry: GatewayNodeEntry,
+        manualId: String?,
+        currentId: String?,
+    ) {
+        runCatching {
+            val latest = loadState() ?: stateAtBuild
+            saveState(latest.copy(manualId = manualId, currentId = currentId))
+            saveNodeSlot(entry.config)
+        }.onFailure { log("failover 持久化失败（运行时已切换）：${it.message}") }
+        dropUpstreams()
+        restartCore(entry.config)
+        log("failover 内核重启走新节点 ${entry.id}（手动偏好=${manualId ?: "-"} 保留）")
+    }
+
+    fun handleNodeFailure(reason: String) {
+        val failedId = coordinator?.currentId() ?: run {
+            currentNodeConfig(); coordinator?.currentId()
+        }
+        executor.execute {
+            val coord = synchronized(lock) {
+                currentNodeConfig(); coordinator
+            }
+            if (coord == null) {
+                log("节点故障但无订阅备选节点，保持当前 fail-closed 不直连：$reason")
+                return@execute
+            }
+            coord.handleNodeFailure(reason, failedId)
+        }
+    }
+}
+
 object GatewayB2Runtime {
     @Volatile private var appContext: Context? = null
     @Volatile private var proxy: GatewayB2Proxy? = null
@@ -857,8 +941,17 @@ object GatewayB2Runtime {
     private val failoverExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "gateway-failover").apply { isDaemon = true }
     }
-    @Volatile private var failoverCoordinator: GatewayNodeFailoverCoordinator? = null
-    private val failoverLock = Any()
+    private val failoverCore = GatewayFailoverRuntimeCore(
+        loadState = { appContext?.let { GatewaySubscriptionStore.load(it) } },
+        saveState = { st -> appContext?.let { GatewaySubscriptionStore.save(it, st) } },
+        saveNodeSlot = { cfg -> appContext?.let { GatewayB2Store.saveNode(it, cfg) } },
+        fallbackNode = { appContext?.let { GatewayB2Store.loadNode(it) } },
+        prober = GatewayTcpTlsLatencyProber(),
+        dropUpstreams = { proxy?.dropUpstreams() },
+        restartCore = { cfg -> coreExecutor.execute { core.restart(cfg) } },
+        log = { log(it) },
+        executor = failoverExecutor,
+    )
     /** 关开关/切网后 WebView 重建回调（WebSeatEngine 注册）。 */
     @Volatile var onRebuildWebViews: (() -> Unit)? = null
     private val events = mutableListOf<String>()
