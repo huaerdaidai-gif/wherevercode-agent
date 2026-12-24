@@ -565,4 +565,36 @@ class TeamChannelControllerTest {
         assertEquals(listOf("root1", "m2", "m3"), map.keys.toList())
         assertTrue(map["m2"] === fallback)
     }
+
+    @Test
+    fun `loading frame keeps conversation and draft instead of hiding composer`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val snapshot = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "草稿保护消息")),
+        )
+        controller.render(snapshot)
+        val composer = allViews(controller.root).filterIsInstance<EditText>()
+            .first { it.hint?.contains("给频道发一条消息") == true }
+        composer.setText("正在输入的草稿")
+        composer.setSelection(composer.text.length)
+        // MainActivity refreshTeamChannel 的 loading 帧形状。
+        controller.render(
+            snapshot.copy(
+                listMode = true, loading = true, messages = emptyList(),
+                channels = emptyList(), members = emptyList(),
+                connectionState = ChannelConnectionState.STOPPED,
+            ),
+        )
+        assertEquals("正在输入的草稿", composer.text.toString())
+        assertTrue(composer.isShown)
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("草稿保护消息") },
+        )
+    }
 }

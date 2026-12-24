@@ -828,6 +828,16 @@ class TeamChannelController(
     }
 
     fun render(rawSnapshot: TeamChannelSnapshot) {
+        // 紧急修复（Funk 2026-12-24）：feed 每条消息/typing/连接变化都
+        // 触发 refreshTeamChannel，调用方先渲染 loading+listMode 空快照。
+        // 已有真实快照时这帧会整页重建、藏输入栏丢焦点，表现为自动
+        // 刷屏、打字回退无法输入。已有内容时直接忽略 loading 帧，
+        // 保持当前界面与草稿，等真实快照增量替换；首次进入无快照
+        // 时仍正常显示加载态。
+        val previous = snapshot
+        if (rawSnapshot.loading && previous != null && previous.configured &&
+            !previous.loading
+        ) return
         // 270 缓存优先 + 增量不先清空：加载中的空列表不覆盖上一帧
         // 非空缓存（同频道消息/文件、频道/私聊名单）；先显缓存，
         // 网络回来后新快照自然增量替换。权威空结果照常生效。
