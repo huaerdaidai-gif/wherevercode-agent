@@ -668,8 +668,9 @@ class GatewayB2Test {
         )
         val proxy = GatewayB2Proxy(
             nodeProvider = { coordinator.current()?.config },
-            onNodeFailure = { reason ->
-                coordinator.handleNodeFailure(reason, failedId = a.id)
+            nodeIdProvider = { coordinator.currentId() },
+            onNodeFailure = { event ->
+                coordinator.handleNodeFailure(event.reason, failedId = event.nodeId)
             },
         )
         try {
@@ -719,8 +720,9 @@ class GatewayB2Test {
         )
         val proxy = GatewayB2Proxy(
             nodeProvider = { coordinator.current()?.config },
-            onNodeFailure = { reason ->
-                coordinator.handleNodeFailure(reason, failedId = a.id)
+            nodeIdProvider = { coordinator.currentId() },
+            onNodeFailure = { event ->
+                coordinator.handleNodeFailure(event.reason, failedId = event.nodeId)
             },
         )
         try {
@@ -760,8 +762,9 @@ class GatewayB2Test {
         )
         val proxy = GatewayB2Proxy(
             nodeProvider = { coordinator.current()?.config },
-            onNodeFailure = { reason ->
-                coordinator.handleNodeFailure(reason, failedId = a.id)
+            nodeIdProvider = { coordinator.currentId() },
+            onNodeFailure = { event ->
+                coordinator.handleNodeFailure(event.reason, failedId = event.nodeId)
             },
         )
         try {
