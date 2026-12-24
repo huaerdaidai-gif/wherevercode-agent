@@ -774,17 +774,26 @@ class GatewayNodeFailoverCoordinator(
     clock: () -> Long = System::currentTimeMillis,
 ) {
     val selector = GatewayNodeSelector(entries, manualId, currentId, clock)
-    private val handling = java.util.concurrent.atomic.AtomicBoolean(false)
+    // 串行化故障处理与状态读取：切换与 onApplyNode 应用在同一临界区
+    // 内完成，外部读到新 currentId 时应用回调必已完成，不出现
+    // current 已切但持久化/重启尚未应用的中间态。重入锁允许
+    // onApplyNode 回调内读 currentId/manualId。
+    private val lock = java.util.concurrent.locks.ReentrantLock()
 
-    fun current(): GatewayNodeEntry? = selector.current()
-    fun currentId(): String? = selector.currentId
-    fun manualId(): String? = selector.manualId
+    fun current(): GatewayNodeEntry? =
+        lock.let { it.lock(); try { selector.current() } finally { it.unlock() } }
+    fun currentId(): String? =
+        lock.let { it.lock(); try { selector.currentId } finally { it.unlock() } }
+    fun manualId(): String? =
+        lock.let { it.lock(); try { selector.manualId } finally { it.unlock() } }
 
     fun refresh(
         entries: List<GatewayNodeEntry>,
         manualId: String?,
         currentId: String?,
     ) {
+        lock.lock()
+        try {
         if (entries.map { it.id } != selector.entries.map { it.id }) {
             selector.replaceEntries(entries)
         }
@@ -795,6 +804,7 @@ class GatewayNodeFailoverCoordinator(
         } else if (manualId != selector.manualId) {
             selector.syncPreferences(manualId, selector.currentId)
         }
+        } finally { lock.unlock() }
     }
 
     /**
@@ -802,17 +812,15 @@ class GatewayNodeFailoverCoordinator(
      * 当前节点 id；与当前不一致视为过期重复事件，忽略。
      * 返回处理后的当前节点（未切换时为原当前）。
      */
-    fun handleNodeFailure(reason: String, failedId: String? = selector.currentId): GatewayNodeEntry? {
-        val before = selector.currentId
-        if (failedId != null && before != null && failedId != before) {
-            onEvent("failover 忽略过期故障事件 failed=$failedId current=$before")
-            return selector.current()
-        }
-        if (!handling.compareAndSet(false, true)) {
-            onEvent("failover 正在处理，合并重复故障事件 current=$before")
-            return selector.current()
-        }
+    fun handleNodeFailure(reason: String, failedId: String? = null): GatewayNodeEntry? {
+        lock.lock()
         try {
+        val before = selector.currentId
+        val failed = failedId ?: before
+        if (failed != null && before != null && failed != before) {
+            onEvent("failover 忽略过期故障事件 failed=$failed current=$before")
+            return selector.current()
+        }
             if (selector.currentId != before) return selector.current()
             val others = selector.entries.filter { it.id != before }
             val measured = if (others.isEmpty()) emptyList()
@@ -835,7 +843,7 @@ class GatewayNodeFailoverCoordinator(
             }
             return selector.current()
         } finally {
-            handling.set(false)
+            lock.unlock()
         }
     }
 }
