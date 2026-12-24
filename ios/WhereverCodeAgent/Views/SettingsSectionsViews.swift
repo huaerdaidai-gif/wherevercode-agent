@@ -226,6 +226,15 @@ struct ConnectionManagementView: View {
                 } label: { Text("仓库授权") }
             } header: { Text("代码仓授权").textCase(nil) }
             Section {
+                NavigationLink {
+                    GatewayB2View()
+                } label: { Text("网关（形态一）") }
+                .accessibilityIdentifier("connections.gateway")
+                Text("App 内网关：订阅、节点测速、规则与诊断。出站内核缺失时节点路由 fail-closed 明说拒绝，不静默直连。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } header: { Text("网关").textCase(nil) }
+            Section {
                 Button("扫码连接") { showMoreWays = true }
                 Button("粘贴配对链接") { showMoreWays = true }
             } header: { Text("更多方式").textCase(nil) }
