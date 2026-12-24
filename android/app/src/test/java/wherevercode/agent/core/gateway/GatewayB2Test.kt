@@ -440,14 +440,14 @@ class GatewayB2Test {
         var calls = 0
         val callback: () -> Unit = { calls++ }
         assertTrue(registry.register(callback))
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, calls)
         assertTrue(registry.unregister(callback))
         assertEquals(0, registry.size())
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, calls) // 注销后不再通知
         assertTrue(registry.register(callback)) // 再注册恢复通知
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(2, calls)
     }
 
@@ -459,13 +459,13 @@ class GatewayB2Test {
         assertTrue(registry.register(callback))
         assertFalse(registry.register(callback)) // 重复注册幂等
         assertEquals(1, registry.size())
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, calls) // 不重复通知
         assertTrue(registry.unregister(callback))
         assertFalse(registry.unregister(callback)) // 重复注销幂等
         assertFalse(registry.unregister { }) // 未注册注销幂等
         assertEquals(0, registry.size())
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, calls)
     }
 
@@ -485,11 +485,11 @@ class GatewayB2Test {
         val other: () -> Unit = { otherCalls++ }
         registry.register(self)
         registry.register(other)
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, selfCalls)
         assertEquals(1, otherCalls)
         assertEquals(1, registry.size())
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, selfCalls)
         assertEquals(2, otherCalls)
     }
@@ -500,7 +500,7 @@ class GatewayB2Test {
         var calls = 0
         registry.register { throw IllegalStateException("boom") }
         registry.register { calls++ }
-        registry.notifyAll()
+        registry.notifyAllCallbacks()
         assertEquals(1, calls)
     }
 }
