@@ -42,7 +42,7 @@ import wherevercode.agent.core.gateway.GatewayB2Store
 import wherevercode.agent.core.gateway.GatewayCoreError
 import wherevercode.agent.core.gateway.GatewayCustomRules
 import wherevercode.agent.core.gateway.GatewayNodeConfig
-import wherevercode.agent.core.gateway.GatewayNodeEntry
+import wherevercode.agent.core.gateway.GatewayUiNodeEntry
 import wherevercode.agent.core.gateway.GatewayNodeSelection
 import wherevercode.agent.core.gateway.GatewayNodeType
 import wherevercode.agent.core.gateway.GatewayRouteExplain
@@ -53,7 +53,7 @@ import wherevercode.agent.core.gateway.GatewaySubIntegration
 import wherevercode.agent.core.gateway.GatewaySubUiState
 import wherevercode.agent.core.gateway.GatewaySubUiStore
 import wherevercode.agent.core.gateway.GatewaySwitchHistory
-import wherevercode.agent.core.gateway.GatewaySwitchRecord
+import wherevercode.agent.core.gateway.GatewayUiSwitchRecord
 import wherevercode.agent.core.gateway.GatewayUiCopy
 import wherevercode.agent.core.gateway.GatewayUiSection
 
@@ -117,15 +117,15 @@ fun GatewayB2Screen(modifier: Modifier = Modifier) {
             uiState.copy(
                 switchHistory = GatewaySwitchHistory.append(
                     uiState.switchHistory,
-                    GatewaySwitchRecord(System.currentTimeMillis(), from, to, reason),
+                    GatewayUiSwitchRecord(System.currentTimeMillis(), from, to, reason),
                 ),
             ),
         )
     }
 
-    fun nodeEntries(): List<GatewayNodeEntry> {
+    fun nodeEntries(): List<GatewayUiNodeEntry> {
         val manual = existing?.let {
-            GatewayNodeEntry(
+            GatewayUiNodeEntry(
                 id = "manual",
                 name = "手填节点",
                 typeLabel = it.type.name,
