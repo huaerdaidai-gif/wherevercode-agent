@@ -611,3 +611,4 @@ final class SupervisorProviderTests: XCTestCase {
 // SPM排队取消后双端重跑
 // WebSeat偶发失败/SPM取消后重跑
 // Xcode排队取消后重跑
+// Xcode再次排队取消后重跑
