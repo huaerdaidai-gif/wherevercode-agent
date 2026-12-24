@@ -143,7 +143,7 @@ class SupervisorSummaryFilterTest {
         assertEquals(5, summary.needsDecisionTasks); assertTrue(summary.hasTaskCounts)
         assertEquals("在办", SupervisorSummaryItem.WORKING.label)
         assertEquals(1, SupervisorSummaryItem.ZOMBIE.count(summary))
-        assertEquals("在办", seats[2].copy(displayTurnState = "running").turnStateLabel())
+        assertEquals("在办", seats[2].copy(displayTurnState = "RUNNING").turnStateLabel())
     }
 
     private fun seat(
