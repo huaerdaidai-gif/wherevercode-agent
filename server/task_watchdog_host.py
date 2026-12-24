@@ -314,9 +314,34 @@ class WatchdogHost:
                     # it here too would reassign twice per scan.
                     continue
                 if a.kind == "cancel_zombie":
-                    self.store.coordinator_cancel_task(
-                        CHAIR_SEAT, a.task_id, a.text or a.cause,
-                        unrestricted=True)
+                    snap = next((s for s in snaps
+                                 if s.task_id == a.task_id), None)
+                    if snap is None:
+                        # No snapshot version to fence on: fail closed
+                        # instead of an unfenced cancel.
+                        _log.warning(
+                            "autopilot cancel_zombie task=%s skipped: "
+                            "no snapshot for CAS fence", a.task_id)
+                        continue
+                    try:
+                        self.store.coordinator_cancel_task(
+                            CHAIR_SEAT, a.task_id, a.text or a.cause,
+                            expected_version=snap.version,
+                            unrestricted=True)
+                    except Exception as exc:
+                        if getattr(exc, "code", None) == "stale_version" \
+                                or "stale_version" in str(exc):
+                            # Task moved after the planner snapshot
+                            # (claimed / requeued / decided): record
+                            # the CAS conflict and skip. Never re-read
+                            # and blindly retry -- the next scan
+                            # re-plans from fresh state.
+                            _log.info(
+                                "autopilot cancel_zombie task=%s CAS "
+                                "conflict (snapshot v%s): %s; skipped",
+                                a.task_id, snap.version, exc)
+                            continue
+                        raise
                 elif a.kind == "reassign":
                     snap = next(s for s in snaps if s.task_id == a.task_id)
                     moved = False

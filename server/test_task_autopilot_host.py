@@ -34,6 +34,7 @@ class _FakeStore:
         self.posts = []
         self.reassigns = []
         self.cancels = []
+        self.cancel_attempts = []  # (task_id, expected_version)
         self.order = []
         # channel -> member seat ids; None = everyone member
         self.members = None
@@ -101,7 +102,16 @@ class _FakeStore:
         return {"ok": True}
 
     def coordinator_cancel_task(self, agent_id, task_id, reason,
-                                unrestricted=False):
+                                expected_version=None, unrestricted=False):
+        self.cancel_attempts.append((task_id, expected_version))
+        row = self._conn.execute(
+            "SELECT version FROM tasks WHERE task_id=?",
+            (task_id,)).fetchone()
+        if expected_version is not None and \
+                row["version"] != expected_version:
+            err = RuntimeError("stale_version")
+            err.code = "stale_version"
+            raise err
         self.cancels.append(task_id)
         self._conn.execute(
             "UPDATE tasks SET state='cancelled', version=version+1"
@@ -256,6 +266,41 @@ class AutopilotHost(unittest.TestCase):
             self.assertEqual(store.cancels, ["z"])
         finally:
             runner.stop()
+
+    def test_cancel_zombie_cas_race_skips_live_task(self):
+        # Deterministic race: planner snapshots the zombie review
+        # child at v7, then before the cancel lands the task is
+        # claimed (state + version move). The CAS fence must reject
+        # the cancel, leave the live task untouched, and not retry.
+        store = _FakeStore()
+        store.add("p", state="approved", assignee="muse1")
+        store.add("r", state="queued", kind="review", parent_id="p",
+                  assignee="chatgpt", version=7)
+        host = _host(store)
+        orig = store.coordinator_cancel_task
+        def racing(*args, **kw):
+            store._conn.execute(
+                "UPDATE tasks SET state='claimed',"
+                " claimed_by_id='chatgpt', version=version+1"
+                " WHERE task_id='r'")
+            store._conn.commit()
+            return orig(*args, **kw)
+        store.coordinator_cancel_task = racing
+        with self.assertLogs("task_watchdog_host", level="INFO") as logs:
+            done = host._autopilot_once(T0)
+        self.assertEqual(store.cancels, [])
+        # Exactly one attempt, fenced on the snapshot version: no
+        # re-read-and-retry after the conflict.
+        self.assertEqual(store.cancel_attempts, [("r", 7)])
+        self.assertEqual(
+            [a for a in done if a.kind == "cancel_zombie"], [])
+        row = store._conn.execute(
+            "SELECT state, claimed_by_id, version FROM tasks"
+            " WHERE task_id='r'").fetchone()
+        self.assertEqual(
+            (row["state"], row["claimed_by_id"], row["version"]),
+            ("claimed", "chatgpt", 8))
+        self.assertTrue(any("CAS conflict" in m for m in logs.output))
 
     def test_zombie_cleanup_idempotent(self):
         store = _FakeStore()
