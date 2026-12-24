@@ -151,48 +151,110 @@ final class GatewayShoesKernelTests: XCTestCase {
         let manifest = goodManifest()
         // xcframework 未链入。
         if case .available = GatewayShoesKernelAvailability.decide(
-            frameworkLinked: false, manifest: manifest,
-            ffiWired: true) {
+            frameworkLinked: false, ffiVersion: "0.3.8",
+            manifest: manifest) {
             XCTFail("unlinked framework must be unavailable")
         }
-        // 清单缺失。
+        // FFI 版本不符 / 缺失：拒绝加载。
         if case .available = GatewayShoesKernelAvailability.decide(
-            frameworkLinked: true, manifest: nil, ffiWired: true) {
-            XCTFail("missing manifest must be unavailable")
+            frameworkLinked: true, ffiVersion: "0.3.7",
+            manifest: manifest) {
+            XCTFail("wrong ffi version must be unavailable")
         }
-        // FFI 未接通（当前阶段）：打包齐也不报可用。
         if case .available = GatewayShoesKernelAvailability.decide(
-            frameworkLinked: true, manifest: manifest,
-            ffiWired: false) {
-            XCTFail("unwired FFI must be unavailable")
+            frameworkLinked: true, ffiVersion: nil,
+            manifest: manifest) {
+            XCTFail("missing ffi version must be unavailable")
         }
-        // 三者齐才可用。
+        // 清单随包但哈希/版本不符：拒绝。
+        var bad = goodManifest()
+        bad.version = "9.9.9"
+        if case .available = GatewayShoesKernelAvailability.decide(
+            frameworkLinked: true, ffiVersion: "0.3.8",
+            manifest: bad) {
+            XCTFail("bad manifest must be unavailable")
+        }
+        // 链入 + 版本钉版一致（清单不随包亦可，运行时以
+        // FFI version 为准）。
         XCTAssertEqual(
             GatewayShoesKernelAvailability.decide(
-                frameworkLinked: true, manifest: manifest,
-                ffiWired: true),
+                frameworkLinked: true, ffiVersion: "0.3.8",
+                manifest: manifest),
+            .available)
+        XCTAssertEqual(
+            GatewayShoesKernelAvailability.decide(
+                frameworkLinked: true, ffiVersion: "0.3.8"),
             .available)
     }
 
-    func testKernelUnavailableUntilFFIWired() async {
-        XCTAssertFalse(GatewayShoesKernel.ffiWired)
+    func testKernelAvailabilityMatchesLinkState() async {
+        // SPM 纯逻辑构建无 xcframework：恒不可用、start 抛
+        // kernelMissing；Xcode 构建链入且版本一致才可用。
         let kernel = GatewayShoesKernel(manifest: goodManifest())
-        XCTAssertFalse(kernel.isAvailable)
-        XCTAssertFalse(kernel.unavailableReason.isEmpty)
-        do {
-            _ = try await kernel.start(node: anyTLSNode())
-            XCTFail("kernel must throw before FFI is wired")
-        } catch let error as GatewayB2KernelError {
-            if case .kernelMissing = error {
-                // expected: fail-closed, never direct fallback
-            } else {
-                XCTFail("expected kernelMissing, got \(error)")
+        XCTAssertEqual(
+            kernel.isAvailable,
+            GatewayShoesKernel.frameworkLinked
+                && GatewayShoesKernel.ffiVersion == "0.3.8")
+        if !kernel.isAvailable {
+            XCTAssertFalse(kernel.unavailableReason.isEmpty)
+            do {
+                _ = try await kernel.start(node: anyTLSNode())
+                XCTFail("unavailable kernel must throw")
+            } catch let error as GatewayB2KernelError {
+                if case .kernelMissing = error {
+                    // expected: fail-closed, never direct fallback
+                } else {
+                    XCTFail("expected kernelMissing, got \(error)")
+                }
+            } catch {
+                XCTFail("unexpected error \(error)")
             }
-        } catch {
-            XCTFail("unexpected error \(error)")
         }
         kernel.stop()
         kernel.stop()
+    }
+
+    // MARK: SOCKS5 上游编解码
+
+    func testSocks5ConnectRequestDomainAndIPv4() {
+        let domain = GatewaySocks5Client.connectRequest(
+            host: "chatgpt.com", port: 443)
+        XCTAssertEqual(
+            domain.map { [UInt8]($0) },
+            [0x05, 0x01, 0x00, 0x03, 11]
+                + Array("chatgpt.com".utf8) + [0x01, 0xBB])
+        let v4 = GatewaySocks5Client.connectRequest(
+            host: "1.2.3.4", port: 80)
+        XCTAssertEqual(
+            v4.map { [UInt8]($0) },
+            [0x05, 0x01, 0x00, 0x01, 1, 2, 3, 4, 0x00, 0x50])
+        XCTAssertNil(GatewaySocks5Client.connectRequest(
+            host: "", port: 443))
+        XCTAssertTrue(GatewaySocks5Client.isGreetingReply(
+            Data([0x05, 0x00])))
+        XCTAssertFalse(GatewaySocks5Client.isGreetingReply(
+            Data([0x05, 0xFF])))
+    }
+
+    func testSocks5ParseReply() {
+        // 成功应答（IPv4 bound）+ 隧道数据同包：consumed 精确。
+        let ok = Data([0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1,
+                       0x46, 0xA0, 0x16, 0x03])
+        let parsed = GatewaySocks5Client.parseReply(ok)
+        XCTAssertEqual(parsed?.ok, true)
+        XCTAssertEqual(parsed?.consumed, 10)
+        // 域名 bound。
+        let dom = Data([0x05, 0x00, 0x00, 0x03, 3]
+            + Array("a.b".utf8) + [0x00, 0x50])
+        XCTAssertEqual(
+            GatewaySocks5Client.parseReply(dom)?.consumed, 10)
+        // REP 拒绝 / 数据不足 / 版本错。
+        XCTAssertEqual(GatewaySocks5Client.parseReply(
+            Data([0x05, 0x05, 0x00, 0x01]))?.ok, false)
+        XCTAssertNil(GatewaySocks5Client.parseReply(
+            Data([0x05, 0x00, 0x00])))
+        XCTAssertEqual(GatewaySocks5Client.parseReply(
+            Data([0x04, 0x00, 0x00, 0x01]))?.ok, false)
     }
 
     func testKernelRejectsInvalidNodeBeforeAvailability() async {
