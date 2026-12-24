@@ -609,7 +609,7 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         switch self {
         case .all: return "全部"
         case .abnormal: return "异常"
-        case .working: return "执行中"
+        case .working: return "在办"
         case .waiting: return "等待"
         case .reviewing: return "待审"
         case .needsDecision: return "待决"
@@ -643,17 +643,19 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
 /// 顶部汇总行可点项与看板筛选的双向映射口径。
 public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
     case totalSeats
-    case working
-    case reviewing
-    case needsDecision
     case queued
+    case reviewing
+    case zombie
+    case working
+    case needsDecision
     case stalled
 
     public var label: String {
         switch self {
         case .totalSeats: return "总席位"
-        case .working: return "执行中"
+        case .working: return "在办"
         case .reviewing: return "待审"
+        case .zombie: return "僵尸"
         case .needsDecision: return "待决"
         case .queued: return "排队"
         case .stalled: return "停摆"
@@ -667,6 +669,7 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .reviewing: return .reviewing
         case .needsDecision: return .needsDecision
         case .queued: return .waiting
+        case .zombie: return .waiting
         case .stalled: return .abnormal
         }
     }
@@ -678,12 +681,13 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .reviewing: return summary.reviewingTasks
         case .needsDecision: return summary.needsDecisionTasks
         case .queued: return summary.queuedTasks
+        case .zombie: return summary.zombieTasks
         case .stalled: return summary.stalledSeats
         }
     }
 
     public func isSelected(for activeFilter: SupervisorFilter) -> Bool {
-        activeFilter == targetFilter
+        self != .zombie && activeFilter == targetFilter
     }
 
     public static func forFilter(_ filter: SupervisorFilter) -> SupervisorSummaryItem {
@@ -941,6 +945,7 @@ public struct SupervisorSummaryView: View {
         case .reviewing: return SupervisorSeatState.reviewing.color
         case .needsDecision: return SupervisorSeatState.needsDecision.color
         case .queued: return SupervisorSeatState.queued.color
+        case .zombie: return Color(red: 0.48, green: 0.29, blue: 0.13)
         case .stalled: return SupervisorSeatState.stalled.color
         }
     }
@@ -982,6 +987,7 @@ public struct SupervisorSummaryView: View {
             (summary.reviewingTasks, SupervisorSeatState.reviewing.color),
             (summary.needsDecisionTasks, SupervisorSeatState.needsDecision.color),
             (summary.queuedTasks, SupervisorSeatState.queued.color),
+            (summary.zombieTasks, Color(red: 0.48, green: 0.29, blue: 0.13)),
         ]
         let total = parts.reduce(0) { $0 + $1.0 }
         return GeometryReader { proxy in
@@ -1124,7 +1130,10 @@ public struct SupervisorSeatDetailView: View {
                 if let message = seat.progressMessage, !message.isEmpty { dataRow("进度说明", message) }
                 dataRow("租约剩余", leaseText)
                 dataRow("排队数", "\(seat.queuedCount)")
-                dataRow("待审数", "\(seat.reviewingCount)")
+                dataRow("待审数", "\(seat.taskCounts.pendingReview)")
+                dataRow("僵尸数", "\(seat.taskCounts.zombieSubtask)")
+                dataRow("在办数", "\(seat.taskCounts.inProgress)")
+                dataRow("待决数", "\(seat.taskCounts.needsDecision)")
                 ForEach(seat.reviewingTasks) { task in dataRow("待审", task.title.isEmpty ? task.id : task.title) }
             }
 
@@ -2036,13 +2045,16 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             seats: seats
         )
 
+        let seatCounts = seats.reduce(SupervisorTaskCounts()) { $0 + $1.taskCounts }
         let summary = SupervisorSummary.from(dict: cardResult) ?? SupervisorSummary(
             totalSeats: seats.count,
-            workingTasks: seats.filter { $0.currentTask?.status == "claimed" || $0.displayTurnState == "running" }.count,
-            reviewingTasks: seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count,
-            needsDecisionTasks: pendingDecisions.count,
-            queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
-            stalledSeats: seats.filter { $0.stalled }.count)
+            workingTasks: seatCounts.inProgress,
+            reviewingTasks: seatCounts.pendingReview,
+            needsDecisionTasks: seatCounts.needsDecision,
+            queuedTasks: seatCounts.queuedWork,
+            stalledSeats: seats.filter { $0.stalled }.count,
+            zombieTasks: seatCounts.zombieSubtask,
+            hasTaskCounts: true)
         let sourceMode = SupervisorSourceMode.from(dict: cardResult, fallbackLocal: isLocalSource)
         return SupervisorSnapshot(
             seats: seats,
