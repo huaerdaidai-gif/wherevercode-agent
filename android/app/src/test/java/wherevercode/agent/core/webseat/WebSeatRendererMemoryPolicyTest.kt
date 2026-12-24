@@ -16,7 +16,7 @@ class WebSeatRendererMemoryPolicyTest {
     @Test
     fun askingNeverRecyclesOrFreezes() {
         assertEquals(
-            policy.Action.NONE,
+            WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
                 nowMs = created + policy.IDLE_RECYCLE_MS * 3,
                 webViewCreatedAtMs = created,
@@ -30,7 +30,7 @@ class WebSeatRendererMemoryPolicyTest {
     @Test
     fun criticalPressureRecyclesIdleSeat() {
         assertEquals(
-            policy.Action.RECYCLE,
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
                 nowMs = created + 60_000L,
                 webViewCreatedAtMs = created,
@@ -40,7 +40,7 @@ class WebSeatRendererMemoryPolicyTest {
             ),
         )
         assertEquals(
-            policy.Action.RECYCLE,
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
                 nowMs = created + 60_000L,
                 webViewCreatedAtMs = created,
@@ -55,7 +55,7 @@ class WebSeatRendererMemoryPolicyTest {
     fun uiHiddenNeverRecyclesDutySeat() {
         // 熄屏/退后台值班腿要答话，已通路径不动。
         assertEquals(
-            policy.Action.NONE,
+            WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
                 nowMs = created + 60_000L,
                 webViewCreatedAtMs = created,
@@ -69,7 +69,7 @@ class WebSeatRendererMemoryPolicyTest {
     @Test
     fun moderatePressureFreezesOnly() {
         assertEquals(
-            policy.Action.FREEZE,
+            WebSeatRendererMemoryPolicy.Action.FREEZE,
             policy.decide(
                 nowMs = created + 60_000L,
                 webViewCreatedAtMs = created,
@@ -83,7 +83,7 @@ class WebSeatRendererMemoryPolicyTest {
     @Test
     fun idleBeyondLimitRecyclesFreshUseKeeps() {
         assertEquals(
-            policy.Action.RECYCLE,
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
                 nowMs = created + policy.IDLE_RECYCLE_MS,
                 webViewCreatedAtMs = created,
@@ -92,7 +92,7 @@ class WebSeatRendererMemoryPolicyTest {
             ),
         )
         assertEquals(
-            policy.Action.NONE,
+            WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
                 nowMs = created + policy.IDLE_RECYCLE_MS,
                 webViewCreatedAtMs = created,
@@ -105,7 +105,7 @@ class WebSeatRendererMemoryPolicyTest {
     @Test
     fun noWebViewNoAction() {
         assertEquals(
-            policy.Action.NONE,
+            WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
                 nowMs = created,
                 webViewCreatedAtMs = 0L,
