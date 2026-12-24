@@ -303,6 +303,75 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
                          "秘密任务")
         self.assertIn(self.out_id, owner_cards)
 
+    def test_task_categories_and_actual_reviewer(self):
+        """排队 work / 待审子单 / 僵尸子单 / 在办 / 待决分开计数，
+        代审按最新审查子单而不是父单旧 reviewer_id。"""
+        new_id, _ = self.make_agent(name="newreviewer")
+        # dev: one claimed (in progress), one queued work, one
+        # dispatched work, one needs_decision.
+        self._open(self.dev_id, "dev", "在办")
+        self.store.create_task("proj-x", "g", self.dev_id, "dev",
+                               title="排队work")
+        disp = self.store.create_task("proj-x", "g", self.dev_id, "dev",
+                                      title="已下发work")
+        self.store._update(disp["task_id"], state="dispatched")
+        nd = self.store.create_task("proj-x", "g", self.dev_id, "dev",
+                                    title="待决")
+        self.store._update(nd["task_id"], state="needs_decision")
+        # Reviewing parent: stale reviewer_id=idle, older review subtask
+        # queued to idle, latest dispatched to the new reviewer.
+        parent = self.store.create_task("proj-x", "g", self.dev_id, "dev",
+                                        title="待审父单")
+        self.store._update(parent["task_id"], state="reviewing",
+                           reviewer_id=self.idle_id)
+        old_sub = self.store.create_task("proj-x", "g", self.idle_id,
+                                         "idle", title="旧审查子单")
+        self.store._update(old_sub["task_id"], kind="review",
+                           parent_id=parent["task_id"], state="queued")
+        new_sub = self.store.create_task("proj-x", "g", new_id,
+                                         "newreviewer", title="新审查子单")
+        self.store._update(new_sub["task_id"], kind="review",
+                           parent_id=parent["task_id"], state="dispatched")
+        # Zombie: review subtask whose parent is already cancelled.
+        dead = self.store.create_task("proj-x", "g", self.dev_id, "dev",
+                                      title="已取消父单")
+        self.store._update(dead["task_id"], state="cancelled")
+        zombie = self.store.create_task("proj-x", "g", new_id,
+                                        "newreviewer", title="僵尸子单")
+        self.store._update(zombie["task_id"], kind="review",
+                           parent_id=dead["task_id"], state="queued")
+        self.store._conn.commit()
+
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        cards = self._by_id(payload)
+        dev = cards[self.dev_id]
+        self.assertEqual(dev["task_counts"], {
+            "queued_work": 2, "pending_review": 0, "zombie_subtask": 0,
+            "in_progress": 1, "needs_decision": 1})
+        self.assertEqual(dev["queued_count"], 2)
+        new = cards[new_id]
+        self.assertEqual(new["pending_review_count"], 1)
+        self.assertEqual(new["zombie_subtask_count"], 1)
+        self.assertEqual(new["queued_count"], 0)
+        idle = cards[self.idle_id]
+        self.assertEqual(idle["pending_review_count"], 1)
+        # 代审 follows the latest subtask (dispatched, new reviewer);
+        # the stale parent reviewer_id must not put idle on the card
+        # as reviewer of this parent.
+        new_reviewing = {t["task_id"]: t for t in new["reviewing_tasks"]}
+        self.assertIn(parent["task_id"], new_reviewing)
+        entry = new_reviewing[parent["task_id"]]
+        self.assertEqual(entry["role"], "reviewer")
+        self.assertEqual(entry["reviewer_id"], new_id)
+        self.assertEqual(entry["review_task_id"], new_sub["task_id"])
+        self.assertEqual(entry["review_state"], "dispatched")
+        idle_reviewing = {t["task_id"]: t for t in idle["reviewing_tasks"]}
+        self.assertNotIn(parent["task_id"], idle_reviewing)
+        self.assertEqual(payload["task_counts"]["zombie_subtask"], 1)
+        self.assertEqual(payload["task_counts"]["needs_decision"], 1)
+        self.assertEqual(payload["task_counts"]["pending_review"], 2)
+
     def test_merged_web_seat_alias_rows_are_hidden(self):
         alias_id, _ = self.make_agent(name="claude-chat")
         self.store._conn.execute(

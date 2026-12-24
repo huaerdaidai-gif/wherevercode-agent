@@ -8367,6 +8367,9 @@ class Store:
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
                  "executing_count": 0, "stalled_count": 0, "reviewing_count": 0,
+                 "task_counts": {"queued_work": 0, "pending_review": 0,
+                                 "zombie_subtask": 0, "in_progress": 0,
+                                 "needs_decision": 0},
                  "cards": [], "device_groups": []}
         if not ids:
             return empty
@@ -8377,13 +8380,14 @@ class Store:
                 " last_seen FROM seat_instances WHERE agent_id IN (%s)"
                 " ORDER BY agent_id, instance_id" % marks, tuple(ids)).fetchall()
             open_rows = self._conn.execute(
-                "SELECT task_id, title, state, assignee_id, claimed_by_id,"
+                "SELECT task_id, title, state, kind, assignee_id, claimed_by_id,"
                 " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id"
-                " FROM tasks WHERE state IN (?,?,?)"
+                " FROM tasks WHERE state IN (?,?,?,?,?,?)"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
                 " OR reviewer_id IN (%s))"
                 % (marks, marks, marks),
-                (CLAIMED, QUEUED, REVIEWING, *ids, *ids, *ids)).fetchall()
+                (CLAIMED, QUEUED, REVIEWING, DISPATCHED, NEEDS_DECISION,
+                 BLOCKED, *ids, *ids, *ids)).fetchall()
         open_rows = [dict(r) for r in open_rows]
         if task_visible is not None:
             open_rows = [r for r in open_rows if task_visible(r)]
@@ -8428,18 +8432,89 @@ class Store:
                 "accepting": bool(r["accepting"]),
                 "last_seen": r["last_seen"],
             })
-        queued = {}
-        for r in open_rows:
-            if r["state"] == QUEUED and r["assignee_id"] in ids:
-                queued[r["assignee_id"]] = queued.get(r["assignee_id"], 0) + 1
+        # Category counts (Funk 2026-12-24: 排队和待审混一坨). Queued work,
+        # pending review subtasks, zombie subtasks (parent no longer
+        # reviewing), in-progress claims and needs_decision are counted
+        # separately; a review/pack subtask never inflates queued work.
+        parent_ids = sorted({r["parent_id"] for r in open_rows
+                             if r.get("parent_id")})
+        parent_state = {}
+        reviewing_parent_ids = [r["task_id"] for r in open_rows
+                                if r["state"] == REVIEWING]
+        latest_review = {}
+        with self._lock:
+            if parent_ids:
+                pmarks = ",".join("?" for _ in parent_ids)
+                for pr in self._conn.execute(
+                        "SELECT task_id, state FROM tasks"
+                        " WHERE task_id IN (%s)" % pmarks,
+                        tuple(parent_ids)).fetchall():
+                    parent_state[pr["task_id"]] = pr["state"]
+            if reviewing_parent_ids:
+                rmarks = ",".join("?" for _ in reviewing_parent_ids)
+                for rr in self._conn.execute(
+                        "SELECT task_id, parent_id, state, assignee_id,"
+                        " claimed_by_id, updated_at, project_id, channel_id"
+                        " FROM tasks WHERE kind='review'"
+                        " AND state IN (?,?,?) AND parent_id IN (%s)"
+                        % rmarks,
+                        (QUEUED, DISPATCHED, CLAIMED,
+                         *reviewing_parent_ids)).fetchall():
+                    rr = dict(rr)
+                    if task_visible is not None and not task_visible(rr):
+                        continue
+                    prev = latest_review.get(rr["parent_id"])
+                    rank = (rr["updated_at"] or 0, rr["task_id"])
+                    if prev is None or rank > prev[0]:
+                        latest_review[rr["parent_id"]] = (rank, rr)
         id_set = set(ids)
+        categories = {aid: {"queued_work": 0, "pending_review": 0,
+                            "zombie_subtask": 0, "in_progress": 0,
+                            "needs_decision": 0} for aid in ids}
+        for r in open_rows:
+            kind = r.get("kind") or "work"
+            state = r["state"]
+            assignee = r.get("assignee_id")
+            holder = r.get("claimed_by_id") or assignee
+            if kind in ("review", "pack"):
+                live = parent_state.get(r.get("parent_id")) == REVIEWING
+                if not live and state in (QUEUED, DISPATCHED, CLAIMED,
+                                          BLOCKED):
+                    seat, cat = holder, "zombie_subtask"
+                elif kind == "review" and state in (QUEUED, DISPATCHED):
+                    seat, cat = assignee, "pending_review"
+                elif state == CLAIMED:
+                    seat, cat = holder, "in_progress"
+                else:
+                    continue
+            elif state in (QUEUED, DISPATCHED):
+                seat, cat = assignee, "queued_work"
+            elif state == CLAIMED:
+                seat, cat = holder, "in_progress"
+            elif state == NEEDS_DECISION:
+                seat, cat = holder, "needs_decision"
+            else:
+                continue
+            if seat in categories:
+                categories[seat][cat] += 1
         reviewing_by_seat = {}
         reviewing_task_ids = set()
         for r in open_rows:
             if r["state"] != REVIEWING:
                 continue
             reviewing_task_ids.add(r["task_id"])
-            for seat, role in ((r.get("reviewer_id"), "reviewer"),
+            # 代审 is whoever holds the latest live review subtask, not
+            # the parent row's stale reviewer_id after a reassignment.
+            latest = latest_review.get(r["task_id"])
+            if latest is not None:
+                sub = latest[1]
+                actual_reviewer = (sub.get("claimed_by_id")
+                                   or sub.get("assignee_id"))
+                review_task_id, review_state = sub["task_id"], sub["state"]
+            else:
+                actual_reviewer = r.get("reviewer_id")
+                review_task_id = review_state = None
+            for seat, role in ((actual_reviewer, "reviewer"),
                                (r.get("assignee_id"), "executor"),
                                (r.get("claimed_by_id"), "executor")):
                 if seat not in id_set:
@@ -8451,7 +8526,9 @@ class Store:
                         "state": r["state"], "role": role,
                         "updated_at": r["updated_at"],
                         "assignee_id": r.get("assignee_id"),
-                        "reviewer_id": r.get("reviewer_id"),
+                        "reviewer_id": actual_reviewer,
+                        "review_task_id": review_task_id,
+                        "review_state": review_state,
                     }
         id_set = set(ids)
         chosen = {}
@@ -8546,7 +8623,13 @@ class Store:
                     "instances": seat_instances,
                 },
                 "current_task": current,
-                "queued_count": queued.get(aid, 0),
+                "queued_count": categories[aid]["queued_work"],
+                "task_counts": dict(categories[aid]),
+                "queued_work_count": categories[aid]["queued_work"],
+                "pending_review_count": categories[aid]["pending_review"],
+                "zombie_subtask_count": categories[aid]["zombie_subtask"],
+                "in_progress_count": categories[aid]["in_progress"],
+                "needs_decision_count": categories[aid]["needs_decision"],
                 "reviewing_count": len(reviewing_by_seat.get(aid, {})),
                 "reviewing_tasks": sorted(
                     reviewing_by_seat.get(aid, {}).values(),
@@ -8570,6 +8653,15 @@ class Store:
             base["name"] = MACHINE_OWNER_DISPLAY_NAME
             base["aliases"] = [c["agent_id"] for c in owner_cards]
             base["queued_count"] = sum(c["queued_count"] for c in owner_cards)
+            base["task_counts"] = {
+                cat: sum(c["task_counts"][cat] for c in owner_cards)
+                for cat in base["task_counts"]}
+            for field, cat in (("queued_work_count", "queued_work"),
+                               ("pending_review_count", "pending_review"),
+                               ("zombie_subtask_count", "zombie_subtask"),
+                               ("in_progress_count", "in_progress"),
+                               ("needs_decision_count", "needs_decision")):
+                base[field] = base["task_counts"][cat]
             reviewing = {}
             for c in owner_cards:
                 for t in c["reviewing_tasks"]:
@@ -8606,6 +8698,11 @@ class Store:
                 "executing_count": executing_count,
                 "stalled_count": stalled_count,
                 "reviewing_count": len(reviewing_task_ids),
+                "task_counts": {
+                    cat: sum(c["task_counts"][cat] for c in cards)
+                    for cat in ("queued_work", "pending_review",
+                                "zombie_subtask", "in_progress",
+                                "needs_decision")},
                 "cards": cards,
                 "device_groups": device_groups}
 
