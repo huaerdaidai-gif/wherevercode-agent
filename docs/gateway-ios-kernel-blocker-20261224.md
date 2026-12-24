@@ -172,3 +172,24 @@ ETIMEDOUT 致 SPM job 与 Gate failure，属基础设施故障
    proxyConfigurations 覆盖、真实订阅拉取、节点出站/
    出口 IP、iOS arm64 内核构建均未验，模拟器/纯逻辑
    测试不替代。未合 main、未出包、未部署。
+
+## 内核单 79db48d3 进展（2026-12-24）
+
+- CI：ios.yml 新增 shoes-kernel job（主席位落，分支
+  `feat/gateway-ios-kernel-20261224` 头 `0222ea8c`）：钉
+  shoes v0.3.8 tag 编 aarch64-apple-ios +
+  aarch64-apple-ios-sim static lib，xcodebuild 打
+  Shoes.xcframework，manifest 记 commit/sha256；
+  gate-run/package-ipa 下载到 ios/Frameworks 并校验
+  存在，缺失 fail-closed。iOS run 51556571296 已触发。
+- Swift/pbxproj 接线（muse3，头 `9f6fb701`）：
+  `GatewayShoesKernel.swift` 配置渲染（与安卓
+  GatewayB2CoreConfig 同形）+ manifest 解析/哈希校验 +
+  可用性判定；project.pbxproj 把 Shoes.xcframework 链入
+  App target Frameworks 阶段并加 FRAMEWORK_SEARCH_PATHS；
+  `GatewayShoesKernelTests` 覆盖渲染/清单负例/判定矩阵。
+- 仍阻塞（如实）：v0.3.8 的 include/shoes.h 本地未核实
+  ——github.com 下载 cfal/shoes 审批卡待 wesly 批，未批
+  不冒充已下载、不猜 FFI 符号。FFI 接通前
+  GatewayShoesKernel 恒不可用、节点路由 fail-closed，
+  不报可用。真机/真实订阅/真实节点 NOT_RUN，未合 main。
