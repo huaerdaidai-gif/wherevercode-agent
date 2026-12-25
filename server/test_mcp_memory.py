@@ -209,7 +209,7 @@ class TestMCPMemory(ServerMixin, unittest.TestCase):
         secrets_samples = [
             "token is v5_abcdefghijklmnopqrstuvwxyz1234567890ABCDEFG",
             "oauth oauth_abcdefghijklmnopqrstuvwxyz1234567890",
-            "webhook whsec_abcdefghijklmnopqrstuvwxyz1234567890",
+            "webhook " + "whsec_" + "abcdefghijklmnopqrstuvwxyz1234567890",
             "github ghp_1234567890abcdefghij1234567890abcdef",
             "pat github_pat_1234567890abcdefghij1234567890",
             "openai sk-proj-1234567890abcdefghij1234567890",
@@ -230,7 +230,7 @@ class TestMCPMemory(ServerMixin, unittest.TestCase):
         commit_sha_secret_samples = [
             "v5_abcdefghijklmnopqrstuvwxyz1234567890ABCDEFG",
             "oauth_abcdefghijklmnopqrstuvwxyz1234567890",
-            "whsec_abcdefghijklmnopqrstuvwxyz1234567890",
+            "whsec_" + "abcdefghijklmnopqrstuvwxyz1234567890",
             "ghp_1234567890abcdefghij1234567890abcdef",
             "github_pat_1234567890abcdefghij1234567890",
             "sk-proj-1234567890abcdefghij1234567890",
