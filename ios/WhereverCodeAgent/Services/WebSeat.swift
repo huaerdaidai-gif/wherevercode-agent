@@ -3550,7 +3550,13 @@ public final class WebSeatSession {
     /// （healthGate/probeLogin/提问）才恢复原站点。
     public private(set) var memoryRecycled = false
     /// 用户正在看的登录/浏览器页：不被串行驱逐/闲置回收。
-    public var browserVisible = false
+    public var browserVisible = false {
+        didSet {
+            // 可见页豁免期间停用：页面离开视野后
+            // 立刻补卸，不留孤儿页。
+            if !browserVisible { unloadSealedOffIfNeeded() }
+        }
+    }
     /// UI_HIDDEN（退后台）：终止回调不复活本腿、退后台
     /// 扫掠即时回收非提问非可见腿（与 Android 同口径）。
     public private(set) var uiHidden = false
@@ -3560,7 +3566,21 @@ public final class WebSeatSession {
     /// 停用/删除封死标记：holder 后续恢复/提问不得
     /// 复活孤儿页；重新启用/手动打开时清。
     public private(set) var sealedOff = false
-    public func clearSealedOff() { sealedOff = false }
+    private var sealedOffReason: String?
+    public func clearSealedOff() {
+        sealedOff = false
+        sealedOffReason = nil
+    }
+    /// 提问中停用/删除的退出回收（与 Android
+    /// withActivation finally sealedOff 分支同口径）：
+    /// 提问不中断，提问结束/页面离开视野后自动卸页；
+    /// 已卸/可见页由 forceRecyclePage 守卫挡住。
+    @discardableResult
+    func unloadSealedOffIfNeeded() -> Bool {
+        guard sealedOff, !askingNow else { return false }
+        return forceRecyclePage(
+            reason: sealedOffReason ?? "disabled")
+    }
     public func setUiHidden(_ hidden: Bool) {
         uiHidden = hidden
     }
@@ -3570,6 +3590,7 @@ public final class WebSeatSession {
     @discardableResult
     public func disableAndUnload(reason: String) -> Bool {
         sealedOff = true
+        sealedOffReason = reason
         askGate.cancelWaiters(owner: seat.seatId)
         activationGate?.cancelWaiters(owner: seat.seatId)
         return forceRecyclePage(reason: reason)
@@ -3632,7 +3653,10 @@ public final class WebSeatSession {
         _ body: () async throws -> T
     ) async throws -> T {
         if sealedOff { throw CancellationError() }
-        guard let activationGate else { return try await body() }
+        guard let activationGate else {
+            defer { unloadSealedOffIfNeeded() }
+            return try await body()
+        }
         if Self.activationLeaseSeatId == seat.seatId {
             return try await body()
         }
@@ -3652,7 +3676,9 @@ public final class WebSeatSession {
                     url: self.resolved.homeURL))
             }
             defer {
-                if activationGate.waitingCount > 0 {
+                if self.sealedOff {
+                    self.unloadSealedOffIfNeeded()
+                } else if activationGate.waitingCount > 0 {
                     self.forceRecyclePage(
                         reason: "serial_handoff")
                 }
@@ -3762,6 +3788,9 @@ public final class WebSeatSession {
     /// 显式 loadHome 默认算真实使用（用户手动打开）；
     /// 纯 probe 路径传 countsAsUse=false 不刷新闲置计时。
     public func loadHome(countsAsUse: Bool = true) {
+        // 停用/删除封死后不得复活孤儿页；重新启用/
+        // 手动打开先 clearSealedOff（引擎入口）。
+        guard !sealedOff else { return }
         // 显式导航重新武装自动 reload 上限。
         contentProcessReloads.removeAll()
         memoryRecycled = false
@@ -3778,6 +3807,8 @@ public final class WebSeatSession {
     ) {
         guard terminated === webView else { return }
         contentProcessTerminationCount += 1
+        // 停用/删除封死：终止回调不 reload 复活。
+        guard !sealedOff else { return }
         // 已回收卸页/UI_HIDDEN 非提问非可见腿：只计数
         // 不 reload 复活，保串行存活上限，等真实需求恢复。
         guard WebSeatRendererMemoryPolicy

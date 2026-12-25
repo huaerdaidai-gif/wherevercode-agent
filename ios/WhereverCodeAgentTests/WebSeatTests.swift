@@ -5124,6 +5124,46 @@ final class RendererMemoryLifecycleTests: XCTestCase {
             reason: "disabled"))
     }
 
+    // 承接单审查缺陷：提问中停用不中断当前提问，
+    // 提问结束自动卸页且不复活（Android sealedOff
+    // 退出回收同口径）。
+    @MainActor
+    func testDisableDuringAskUnloadsAfterAskEnds() async {
+        let session = makeSession(
+            seatId: "claude-web-mem-sealed",
+            home: "about:blank")
+        let ask = Task {
+            try? await session.askGeneric(
+                question: "hi", target: "new")
+        }
+        for _ in 0..<100 where !session.askingNow {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(session.askingNow)
+        // 提问中停用：不卸页、不中断。
+        XCTAssertFalse(session.disableAndUnload(
+            reason: "disabled"))
+        XCTAssertTrue(session.sealedOff)
+        XCTAssertFalse(session.memoryRecycled)
+        XCTAssertEqual(session.memoryRecycleCount, 0)
+        ask.cancel()
+        _ = await ask.value
+        // 提问结束自动卸页。
+        XCTAssertFalse(session.askingNow)
+        XCTAssertTrue(session.memoryRecycled)
+        XCTAssertEqual(session.memoryRecycleCount, 1)
+        XCTAssertNil(session.lastUseAt)
+        // 不复活：恢复/loadHome/终止回调都不带回页面。
+        XCTAssertFalse(
+            session.restoreAfterMemoryRecycleIfNeeded())
+        session.loadHome()
+        XCTAssertTrue(session.memoryRecycled)
+        XCTAssertNil(session.lastUseAt)
+        session.handleContentProcessTerminated(session.webView)
+        XCTAssertEqual(session.contentProcessReloadCount, 0)
+        XCTAssertTrue(session.memoryRecycled)
+    }
+
     // round3 缺口4：闸门等待者取消/关闭/按席取消。
     @MainActor
     func testGateWaiterCancelCloseAndOwnerCancel() async {
