@@ -148,7 +148,7 @@ object GatewayTunConfig {
         // 5. 国内主流域名直连。
         lines += ruleLines(
             predicate = "domain_suffix",
-            values = GatewayRules.cnDirectSuffixes,
+            values = GatewayRules.cnDirectSuffixes + "cn",
             action = GatewayRuleAction.DIRECT,
             node = node,
         )
