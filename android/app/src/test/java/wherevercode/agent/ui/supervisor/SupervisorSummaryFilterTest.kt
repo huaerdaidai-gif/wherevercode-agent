@@ -204,3 +204,4 @@ class SupervisorSummaryFilterTest {
 // twelve-grid dual-platform CI trigger
 // twelve-grid b598 dual CI
 // twelve-grid b598 dual CI r2
+// b598 twelve-grid dual CI final
