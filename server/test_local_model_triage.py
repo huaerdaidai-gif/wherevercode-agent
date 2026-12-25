@@ -234,6 +234,20 @@ class TriageTest(unittest.TestCase):
             judge=judge_returning({"seat": "muse2", "confidence": 0.9}),
             now=NOW)
         self.assertEqual((d.action, d.mentions), ("wake", ["muse2"]))
+    def test_unknown_body_mention_waits_without_model(self):
+        for kw in ({"text": "@claude 看一下"},
+                   {"mentions": [], "text": "@muse3 看一下"}):
+            called = []
+            d = triage_message(
+                self.msg(sender="muse", **kw),
+                judge=lambda p: called.append(p) or json.dumps(
+                    {"seat": "muse2", "confidence": 0.99}),
+                now=NOW)
+            self.assertEqual((d.action, d.reason, d.mentions),
+                             ("wait", "explicit_mentions_no_wake", []),
+                             repr(kw))
+            self.assertEqual(called, [], repr(kw))
+
     def test_missing_or_stale_fetched_at_wakes_nobody(self):
         for kw in ({"fetched_at": NOW - 3600}, {"fetched_at": None}):
             d = triage_message(
