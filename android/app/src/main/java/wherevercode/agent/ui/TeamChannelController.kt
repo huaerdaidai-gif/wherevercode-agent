@@ -1915,7 +1915,7 @@ class TeamChannelController(
 
     private fun smallChip(label: String, first: Boolean = false, onClick: () -> Unit): TextView =
         UiKit.text(context, label, 11f, CommonTokens.link).apply {
-            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
