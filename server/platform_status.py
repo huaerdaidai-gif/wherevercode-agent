@@ -26,7 +26,8 @@ PROCESS_STARTED_AT = time.time()
 _WINDOW_SECONDS = 24 * 3600
 _MAX_EVENTS = 100000
 _lock = threading.Lock()
-_http_5xx_events = deque()  # (epoch_seconds, status_code), 5xx only
+_http_5xx_events = deque()
+_dropped = 0
 
 
 def record_http_status(status, now=None):
@@ -57,8 +58,9 @@ def _prune_locked(now):
     if len(kept) != len(_http_5xx_events):
         _http_5xx_events.clear()
         _http_5xx_events.extend(kept)
+    global _dropped
     while len(_http_5xx_events) > _MAX_EVENTS:
-        _http_5xx_events.popleft()
+        _http_5xx_events.popleft(); _dropped += 1
 
 
 def http_error_counts_24h(now=None):
@@ -69,14 +71,15 @@ def http_error_counts_24h(now=None):
     return {
         "window_hours": 24,
         "count_530": sum(1 for _, code in events if code == 530),
-        "count_5xx": len(events), "source": "in_process", "complete": False,
+        "count_5xx": len(events), "source": "origin_in_process", "complete": False, "reset_on_restart": True, "capacity": _MAX_EVENTS, "dropped": _dropped, "edge_530_covered": False,
     }
 
 
 def _reset_http_error_events():
     """Test hook: clear the in-process 5xx ring."""
+    global _dropped
     with _lock:
-        _http_5xx_events.clear()
+        _http_5xx_events.clear(); _dropped = 0
 
 
 def _iso(epoch):
