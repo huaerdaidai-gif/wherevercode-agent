@@ -844,8 +844,11 @@ class TeamChannelController(
         // 首次进入 previous 为空同样放行显示加载态。
         fun channelIdentityOf(snap: TeamChannelSnapshot): String =
             snap.activeChannelId.ifBlank { snap.channelId }
+        // 只拦会藏输入栏的形状：同频道对话层被 loading 帧翻成列表层。
+        // 同层级 loading 帧走下方缓存优先路径（typing/连接等易变头部
+        // 与分段切换照常更新），不一律 return 吞掉。
         if (rawSnapshot.loading && previous != null && previous.configured &&
-            !previous.loading &&
+            !previous.loading && rawSnapshot.listMode && !previous.listMode &&
             channelIdentityOf(rawSnapshot).isNotBlank() &&
             channelIdentityOf(rawSnapshot) == channelIdentityOf(previous)
         ) return

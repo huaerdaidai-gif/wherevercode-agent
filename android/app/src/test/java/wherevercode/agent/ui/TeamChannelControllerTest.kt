@@ -592,7 +592,11 @@ class TeamChannelControllerTest {
             ),
         )
         assertEquals("正在输入的草稿", composer.text.toString())
-        assertTrue(composer.isShown)
+        // Robolectric 未挂载根上 isShown 不可靠，改查祖先链全 VISIBLE。
+        assertTrue(
+            generateSequence(composer as View) { it.parent as? View }
+                .all { it.visibility == View.VISIBLE },
+        )
         assertTrue(
             visibleTexts(controller.root).any { it.text.contains("草稿保护消息") },
         )
