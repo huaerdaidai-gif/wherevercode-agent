@@ -297,9 +297,10 @@ def triage_message(message: dict, *, judge: Optional[Judge] = None,
     for m in raw_mentions:
         if m in known and m != sender and m not in mentions:
             mentions.append(m)
+    body_tokens = [name.lower()
+                   for name in BODY_MENTION_RE.findall(text)]
     body_mentions = []
-    for name in BODY_MENTION_RE.findall(text):
-        seat = name.lower()
+    for seat in body_tokens:
         if seat in known and seat != sender and seat not in body_mentions:
             body_mentions.append(seat)
     if PLATFORM_MENTION in raw_mentions or PLATFORM_TEXT_RE.search(text):
@@ -329,6 +330,12 @@ def triage_message(message: dict, *, judge: Optional[Judge] = None,
     if body_mentions:
         return Decision("wake", "explicit_mention", "rule",
                         mentions=body_mentions, idempotency_key=key)
+    if body_tokens:
+        # An explicit body @signal naming no known seat (e.g. a sealed
+        # or unknown seat) is still explicit: wait, never let the
+        # model substitute an unrelated seat.
+        return Decision("wait", "explicit_mentions_no_wake", "rule",
+                        idempotency_key=key)
     if sender not in DISPATCH_SENDERS:
         return Decision("wait", "no_mention_no_wake", "rule",
                         idempotency_key=key)
