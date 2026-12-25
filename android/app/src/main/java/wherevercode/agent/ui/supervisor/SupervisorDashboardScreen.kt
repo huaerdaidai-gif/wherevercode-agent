@@ -542,6 +542,9 @@ private fun SupervisorSummaryView(
                 }
             }
             }
+            summary.missingTaskCountsText?.let { missing ->
+                Text(missing, fontSize = 11.sp, color = Color(0xFFB3261E))
+            }
             // 任务状态分段条（按任务数占比）。
             val parts = listOf(
                 summary.workingTasks to SupervisorSeatState.WORKING.color(),
