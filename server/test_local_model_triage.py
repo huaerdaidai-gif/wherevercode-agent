@@ -89,7 +89,7 @@ class WatchdogTest(unittest.TestCase):
 
 class TriageTest(unittest.TestCase):
     def msg(self, **kw):
-        base = {"id": "m1", "sender": "muse", "mentions": [],
+        base = {"id": "m1", "sender": "muse",
                 "text": "x", "fetched_at": NOW}
         base.update(kw)
         return base
@@ -151,6 +151,89 @@ class TriageTest(unittest.TestCase):
                          ("wait", "platform_gemini_only", []))
         self.assertEqual(called, [])
 
+    def test_platform_in_body_never_falls_through_to_model(self):
+        # Regression (round2 P1-1): real channel messages carry
+        # "@V5 Platform" in the body text with mentions=["gemini"] or
+        # no mentions field at all; there is no v5-platform member.
+        for text in ("@V5 Platform 请处理", "@v5  platform 请处理",
+                     "@ V5 Platform 请处理"):
+            called = []
+            d = triage_message(
+                self.msg(sender="muse", text=text),
+                judge=lambda p: called.append(p) or json.dumps(
+                    {"seat": "muse2", "confidence": 0.99}),
+                now=NOW)
+            self.assertEqual((d.action, d.reason, d.mentions),
+                             ("wait", "platform_gemini_only", []), text)
+            self.assertEqual(called, [], text)
+
+    def test_platform_in_body_with_explicit_mentions_gemini_only(self):
+        text = "@V5 Platform 请处理"
+        d = triage_message(self.msg(mentions=["gemini"], text=text),
+                           now=NOW)
+        self.assertEqual(d.mentions, ["gemini"])
+        d = triage_message(
+            self.msg(mentions=["gemini", "muse3"], text=text), now=NOW)
+        self.assertEqual(d.mentions, ["gemini"])
+        for mentions in (["muse3"], []):
+            called = []
+            d = triage_message(
+                self.msg(mentions=mentions, text=text),
+                judge=lambda p: called.append(p) or json.dumps(
+                    {"seat": "muse2", "confidence": 0.99}),
+                now=NOW)
+            self.assertEqual((d.action, d.reason, d.mentions),
+                             ("wait", "platform_gemini_only", []))
+            self.assertEqual(called, [])
+
+    def test_platform_in_body_wakes_gemini_only_on_body_gemini(self):
+        called = []
+        d = triage_message(
+            self.msg(sender="muse", text="@V5 Platform @gemini 请处理"),
+            judge=lambda p: called.append(p) or "{}",
+            now=NOW)
+        self.assertEqual((d.action, d.mentions), ("wake", ["gemini"]))
+        self.assertEqual(called, [])
+
+    def test_explicit_mentions_empty_after_filter_waits(self):
+        # Regression (round2 P1-2): a present mentions field is the
+        # sole authority; [] / unknown-only / sender-only must wait,
+        # never fall through to model triage.
+        for mentions in ([], ["claude"], ["nobody"], ["muse"], None):
+            called = []
+            d = triage_message(
+                self.msg(sender="muse", mentions=mentions),
+                judge=lambda p: called.append(p) or json.dumps(
+                    {"seat": "muse2", "confidence": 0.99}),
+                now=NOW)
+            self.assertEqual((d.action, d.reason, d.mentions),
+                             ("wait", "explicit_mentions_no_wake", []),
+                             repr(mentions))
+            self.assertEqual(called, [], repr(mentions))
+
+    def test_body_mentions_wake_exactly_those_without_model(self):
+        called = []
+        d = triage_message(
+            self.msg(sender="muse1", text="@Muse3 @muse2 看一下"),
+            judge=lambda p: called.append(p) or json.dumps(
+                {"seat": "muse4", "confidence": 0.99}),
+            now=NOW)
+        self.assertEqual((d.action, d.mentions),
+                         ("wake", ["muse3", "muse2"]))
+        self.assertEqual(called, [])
+
+    def test_agent_id_sender_field_compatible(self):
+        # Raw channel/store records carry agent_id, not sender.
+        d = triage_message(
+            self.msg(sender=None, agent_id="muse3",
+                     mentions=["muse3", "muse2"]),
+            now=NOW)
+        self.assertEqual(d.mentions, ["muse2"])  # sender excluded
+        d = triage_message(
+            self.msg(sender=None, agent_id="app"),
+            judge=judge_returning({"seat": "muse2", "confidence": 0.9}),
+            now=NOW)
+        self.assertEqual((d.action, d.mentions), ("wake", ["muse2"]))
     def test_missing_or_stale_fetched_at_wakes_nobody(self):
         for kw in ({"fetched_at": NOW - 3600}, {"fetched_at": None}):
             d = triage_message(
