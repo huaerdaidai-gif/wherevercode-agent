@@ -65,8 +65,10 @@ workflows:
           {
             echo "shoes_version=$SHOES_VERSION"
             echo "shoes_tag=$SHOES_TAG"
+            echo "shoes_commit=src-tarball-sha256:$SHOES_SRC_SHA256"
             echo "deployment_target=$IPHONEOS_DEPLOYMENT_TARGET"
             shasum -a 256 Cargo.lock include/shoes.h "$DEVICE_LIB" "$SIM_LIB"
+            find "$CM_BUILD_DIR/ios/Frameworks/Shoes.xcframework" -type f -exec shasum -a 256 {} +
           } > "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
           cat "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
       - name: Xcode build and simulator unit tests
