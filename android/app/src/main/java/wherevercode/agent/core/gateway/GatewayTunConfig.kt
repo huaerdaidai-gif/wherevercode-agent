@@ -33,9 +33,9 @@ package wherevercode.agent.core.gateway
  *  1. 私网/环回/链路本地/CGNAT 字面 IP 直连（局域网、tailnet 网段
  *     不送节点；形态一 BYPASS 的 TUN 对应物）；
  *  2. 用户规则（[userRules]，按列表顺序，DIRECT/NODE/REJECT）；
- *  3. 广告 REJECT（[adBlock] 开时，[GatewayBuiltinRules.adSuffixes]）；
+ *  3. 广告 REJECT（[adBlock] 开时，[GatewayRules.adBlockSuffixes]）；
  *  4. 豆包/字节系直连（[GatewayBuiltinRules.doubaoDirect]）；
- *  5. 国内主流域名直连（[GatewayBuiltinRules.chinaDirectSuffixes]，
+ *  5. 国内主流域名直连（[GatewayRules.cnDirectSuffixes]，
  *     含单标签 `cn`）；
  *  6. 其余全部（any_destination）走节点 client_chain。
  * 没有直连兜底规则：节点不可用时连接在内核内失败（fail-closed），
@@ -133,7 +133,7 @@ object GatewayTunConfig {
         if (adBlock) {
             lines += ruleLines(
                 predicate = "domain_suffix",
-                values = GatewayBuiltinRules.adSuffixes,
+                values = GatewayRules.adBlockSuffixes,
                 action = GatewayRuleAction.REJECT,
                 node = node,
             )
@@ -141,14 +141,14 @@ object GatewayTunConfig {
         // 4. 豆包/字节系直连。
         lines += ruleLines(
             predicate = "domain_suffix",
-            values = GatewayBuiltinRules.doubaoDirect.map { it.value },
+            values = GatewayRules.byteDanceDirectSuffixes,
             action = GatewayRuleAction.DIRECT,
             node = node,
         )
         // 5. 国内主流域名直连。
         lines += ruleLines(
             predicate = "domain_suffix",
-            values = GatewayBuiltinRules.chinaDirectSuffixes,
+            values = GatewayRules.cnDirectSuffixes,
             action = GatewayRuleAction.DIRECT,
             node = node,
         )
