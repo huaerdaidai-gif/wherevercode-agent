@@ -90,6 +90,7 @@ workflows:
           ")"
           test -n "$UDID"
           echo "Simulator UDID: $UDID"
+          set +e
           xcodebuild test \
             -project ios/WhereverCodeAgent.xcodeproj \
             -scheme WhereverCodeAgentUnitTests \
@@ -114,7 +115,10 @@ workflows:
             ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
-            CODE_SIGN_IDENTITY="-"
+            CODE_SIGN_IDENTITY="-" 2>&1 | tee /tmp/xcode-test.log
+          STATUS=${PIPESTATUS[0]}
+          grep -E "error: -\[|XCTAssert|Test Case .* failed" /tmp/xcode-test.log | head -20 || true
+          exit $STATUS
       - name: SPM pure-logic tests
         script: |
           set -o pipefail
