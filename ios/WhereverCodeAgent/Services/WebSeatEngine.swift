@@ -6,6 +6,9 @@
 // 状态如实变「休息中」——不冒充常驻（方案便签 №21 定版口径）。
 
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Seat heartbeat freshness policy (mirror of Android
 /// SeatHeartbeatPolicy). Root cause of the 2026-12-18 stale-duty
@@ -187,6 +190,7 @@ public final class WebSeatEngine: ObservableObject {
     /// 全引擎共享串行激活闸门：四腿重型加载/提问排队，
     /// 存活页面上限 1（激活时回收其他非提问腿）。
     private let activationGate = DirectDmSerialGate()
+    private var memoryWarningObserver: NSObjectProtocol?
     private var loops: [String: Task<Void, Never>] = [:]
     // Independent 15 s heartbeat per seat, decoupled from the
     // poll/answer loop so answering can never starve freshness.
@@ -276,6 +280,37 @@ public final class WebSeatEngine: ObservableObject {
                 try await WebSeatDiagnosticHTTPSender.send(
                     mcpEndpoint: endpoint, token: token, event: event)
             })
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default
+            .addObserver(
+                forName: UIApplication
+                    .didReceiveMemoryWarningNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleMemoryWarning()
+                }
+            }
+        #endif
+    }
+
+    /// 内存警告扫掠：回收全部非提问非可见腿页面
+    /// （登录态在数据仓），正在提问永不动。
+    public func handleMemoryWarning() {
+        for session in sessions.values {
+            session.forceRecyclePage(
+                reason: "memory_warning")
+        }
+    }
+
+    /// 退后台扫掠：锁存 UI_HIDDEN、关激活闸取消等待者、
+    /// 即时回收非提问非可见腿。回前台 start 清标记开闸。
+    public func sweepForBackground() {
+        activationGate.close()
+        for session in sessions.values {
+            session.setUiHidden(true)
+            session.forceRecyclePage(reason: "background")
+        }
     }
 
     // MARK: - Sessions (the UI attaches these web views)
@@ -348,6 +383,10 @@ public final class WebSeatEngine: ObservableObject {
     public func start() {
         guard !running else { return }
         running = true
+        activationGate.reopen()
+        for session in sessions.values {
+            session.setUiHidden(false)
+        }
         // 续传: flush diagnostics queued by a previous run.
         Task { await diagnostics.flush() }
         reloadSeats()
@@ -384,6 +423,7 @@ public final class WebSeatEngine: ObservableObject {
 
     public func stop() {
         running = false
+        sweepForBackground()
         for (_, task) in loops { task.cancel() }
         loops.removeAll()
         for (_, task) in heartbeatTasks { task.cancel() }
@@ -731,6 +771,8 @@ public final class WebSeatEngine: ObservableObject {
         heartbeatDiagnostics.removeValue(forKey: seat.seatId)
         heartbeatDiagStates.removeValue(forKey: seat.seatId)
         runtimes.removeValue(forKey: seat.seatId)
+        sessions[seat.seatId]?.disableAndUnload(
+            reason: "deleted")
         sessions.removeValue(forKey: seat.seatId)
         statuses.removeValue(forKey: seat.seatId)
         try? store.deleteSeat(seatId: seat.seatId)
@@ -750,6 +792,8 @@ public final class WebSeatEngine: ObservableObject {
             loops.removeValue(forKey: seat.seatId)
             heartbeatTasks[seat.seatId]?.cancel()
             heartbeatTasks.removeValue(forKey: seat.seatId)
+            sessions[seat.seatId]?.disableAndUnload(
+                reason: "disabled")
             statuses[seat.seatId] = .off
             if store.hasToken(seatId: seat.seatId) {
                 let transport = self.transport(for: seat)

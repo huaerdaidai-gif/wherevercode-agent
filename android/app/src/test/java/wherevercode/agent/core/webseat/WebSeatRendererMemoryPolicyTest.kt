@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import org.junit.Test
 
@@ -235,5 +236,74 @@ class WebSeatRendererMemoryPolicyTest {
         assertEquals(4, order.size)
         assertEquals(0, gate.waitingCount)
         assertEquals(0, gate.activeCount)
+    }
+
+    // round3 缺口5：已提交未知宽限。
+    @Test
+    fun submittedUnknownGrace() {
+        assertFalse(policy.inSubmittedUnknownGrace(created, 0L))
+        assertTrue(policy.inSubmittedUnknownGrace(
+            created + 59_999L, created))
+        assertFalse(policy.inSubmittedUnknownGrace(
+            created + 60_000L, created))
+    }
+
+    // round3 缺口4：等待者按席取消、关闸、任务取消摘除。
+    @Test
+    fun gateWaiterCancelCloseOwner() = runBlocking {
+        val gate = WebSeatActivationGate()
+        val holder = async {
+            gate.run("seat-holder") { delay(300) }
+        }
+        delay(30)
+        val waiter = async {
+            try {
+                gate.run("seat-a") { 1 }
+                "ran"
+            } catch (e: CancellationException) {
+                "cancelled"
+            }
+        }
+        delay(30)
+        assertEquals(1, gate.waitingCount)
+        gate.cancelWaiters("seat-a")
+        assertEquals("cancelled", waiter.await())
+        assertEquals(0, gate.waitingCount)
+        holder.await()
+        // 关闸新入队抛错，reopen 后可入。
+        gate.close()
+        assertTrue(gate.isClosed)
+        var closedThrew = false
+        try {
+            gate.run { 2 }
+        } catch (e: CancellationException) {
+            closedThrew = true
+        }
+        assertTrue(closedThrew)
+        gate.reopen()
+        assertEquals(3, gate.run { 3 })
+        // 等待者任务取消摘除，不留僵尸、不卡 busy。
+        val gate2 = WebSeatActivationGate()
+        val holder2 = async {
+            gate2.run("h") { delay(300) }
+        }
+        delay(30)
+        val waiter2 = async {
+            gate2.run("seat-b") { 1 }
+        }
+        delay(30)
+        assertEquals(1, gate2.waitingCount)
+        waiter2.cancel()
+        var waiterCancelled = false
+        try {
+            waiter2.await()
+        } catch (e: CancellationException) {
+            waiterCancelled = true
+        }
+        assertTrue(waiterCancelled)
+        holder2.await()
+        assertEquals(0, gate2.waitingCount)
+        assertEquals(0, gate2.activeCount)
+        assertEquals(4, gate2.run { 4 })
     }
 }

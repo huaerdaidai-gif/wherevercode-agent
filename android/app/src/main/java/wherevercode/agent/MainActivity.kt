@@ -19849,6 +19849,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onLowMemory() {
+        super.onLowMemory()
+        // 内存警告扫掠：回收非提问非可见网页腿。
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.handleMemoryWarning() }
+        }
+    }
+
     override fun onDestroy() {
         // The turn lives in ChatViewModel, not the Activity: detaching the
         // gate must not stop an in-flight turn during a theme/config change.

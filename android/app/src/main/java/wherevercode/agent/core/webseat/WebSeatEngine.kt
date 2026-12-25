@@ -237,6 +237,26 @@ class WebSeatSession(
     /** 当前串行闸门 holder（健康门→claim 窗口保护）。 */
     @Volatile var activationHolder: Boolean = false
         private set
+    /** 已提交未知单调戳（SEND 确认后 EXTRACT 未知）：
+     * 宽限内不串行交接回收。0=无。 */
+    @Volatile var submittedUnknownAtMs: Long = 0L
+        private set
+
+    /** 停用/删除本席：取消本席闸门等待者并销毁
+     * WebView 卸页。提问中/可见页不销毁（守卫），
+     * 登录态在 Cookie 仓保留。主线程调用。 */
+    fun disableAndUnload(reason: String): Boolean {
+        activationGate?.cancelWaiters(seat.seatId)
+        if (askingNow || browserVisible ||
+            existingWebView() == null
+        ) return false
+        memoryRecycleCount += 1
+        Log.w(TAG, "renderer memory recycle " +
+            "driverId=${resolved.driverId} reason=$reason " +
+            "count=$memoryRecycleCount; unload on disable")
+        destroyWebView()
+        return true
+    }
     /** 内存冻结状态与冻结/解冻计数（恢复证据）。 */
     @Volatile var memoryFrozen: Boolean = false
         private set
@@ -273,7 +293,7 @@ class WebSeatSession(
         ) {
             return block()
         }
-        return gate.run {
+        return gate.run(seat.seatId) {
             activationHolder = true
             try {
             onActivate?.invoke()
@@ -455,8 +475,16 @@ class WebSeatSession(
         try { view.destroy() } catch (_: Throwable) {}
     }
 
-    fun loadHome() {
+    /** 显式 loadHome 默认算真实使用；纯 probe 路径
+     * countsAsUse=false 不刷新闲置计时。 */
+    fun loadHome(countsAsUse: Boolean = true) {
+        val before = lastUseAtMs
         gatedLoad(webViewOnMain(), resolved.homeUrl)
+        lastUseAtMs = if (countsAsUse) {
+            monotonicMs()
+        } else {
+            before
+        }
     }
 
     /**
@@ -704,6 +732,15 @@ class WebSeatSession(
     /** 主线程回收本腿（调用方保证主线程或经 applyMemoryAction）。 */
     private fun recycleForMemory(reason: String) {
         if (existingWebView() == null || askingNow) return
+        // 已提交未知宽限只挡交接/激活/闲置/超龄回收；
+        // 退后台、内存警告、停用删除、trim 硬回收不挡。
+        val hard = reason in setOf(
+            "background", "memory_warning", "disabled",
+            "deleted") || reason.startsWith("trim_")
+        if (!hard && WebSeatRendererMemoryPolicy
+                .inSubmittedUnknownGrace(
+                    monotonicMs(), submittedUnknownAtMs)
+        ) return
         memoryRecycleCount += 1
         val nowMs = monotonicMs()
         Log.w(TAG, "renderer memory recycle " +
@@ -948,9 +985,18 @@ class WebSeatSession(
         // 后台 probe/probeLogin 不算真实使用：绝不刷新
         // lastUseAtMs，否则周期探测让闲置回收永不触发
         // （审查 daf896c6 P1）。真实使用只有提问
-        // （withAskKeepAlive 起止刷新）。
+        // （withAskKeepAlive 起止刷新）。回收后 probe
+        // 懒重建 WebView 会把 lastUse 设为创建时间，
+        // 恢复为 probe 前旧值，不续命闲置期。
+        val beforeUse = lastUseAtMs
+        val hadView = existingWebView() != null
         wakeWebView()
         val parsed = parseProbe(evalString(scripts.probe))
+        if (!askingNow && !hadView &&
+            existingWebView() != null
+        ) {
+            lastUseAtMs = beforeUse
+        }
         lastProbe = parsed
         return parsed
     }
@@ -1430,7 +1476,17 @@ class WebSeatSession(
     ): Pair<String, String> = withActivation("ask") {
         askMutex.withLock {
             withAskKeepAlive {
-                askLocked(question, target, onSubmitted, marks, diagRef)
+                submittedUnknownAtMs = 0L
+                val result = askLocked(
+                    question, target,
+                    onSubmitted = {
+                        submittedUnknownAtMs = monotonicMs()
+                        onSubmitted?.invoke()
+                    },
+                    marks, diagRef)
+                // 成功提取=答完，清已提交未知标记。
+                submittedUnknownAtMs = 0L
+                result
             }
         }
     }
@@ -1806,9 +1862,16 @@ class WebSeatSession(
     ): GenericAskOutcome = withActivation("askGeneric") {
         askMutex.withLock {
             withAskKeepAlive {
-                askSiteLocked(question,
+                submittedUnknownAtMs = 0L
+                val result = askSiteLocked(question,
                     WebSeatVerifyPolicy.effectiveTarget(target),
-                    onSubmitted, marks, diagRef)
+                    onSubmitted = {
+                        submittedUnknownAtMs = monotonicMs()
+                        onSubmitted?.invoke()
+                    },
+                    marks, diagRef)
+                submittedUnknownAtMs = 0L
+                result
             }
         }
     }
@@ -2999,6 +3062,7 @@ class WebSeatEngine(
         // 回前台清 UI_HIDDEN 日志标记（与 onForeground
         // 同口径，覆盖非 MainActivity 宿主的 start 路径）。
         sessions.values.forEach { it.uiHidden = false }
+        activationGate.reopen()
         dutyLifecycle.onHostForeground()
         dutyEngine = this
         if (engineId > highestDutyEngineId) {
@@ -3067,6 +3131,23 @@ class WebSeatEngine(
         // 不再豁免（373 守卫 0 触发教训），心跳扫闲置
         // 超限回收非提问腿，@ 到时串行重建。
         sessions.values.forEach { it.uiHidden = true }
+        // 退后台/熄屏扫掠：即时回收非提问非可见腿
+        // （串行存活上限1，@ 到时串行重建，登录态在
+        // Cookie 仓）；poll/心跳不停，提问腿永不动。
+        sessions.values.forEach { session ->
+            if (!session.askingNow &&
+                !session.browserVisible
+            ) {
+                scope.launch {
+                    runCatching {
+                        session.applyMemoryAction(
+                            WebSeatRendererMemoryPolicy
+                                .Action.RECYCLE,
+                            "background")
+                    }
+                }
+            }
+        }
         dutyLifecycle.onHostBackground()
         if (dutyLifecycle.pollShouldRun) {
             running = true
@@ -3114,6 +3195,19 @@ class WebSeatEngine(
     }
 
     private fun haltDuty(reportResting: Boolean) {
+        // 关激活闸取消全部等待者、扫掠卸页非提问非
+        // 可见腿；回前台 start 开闸。提问腿不打断。
+        activationGate.close()
+        sessions.values.forEach { session ->
+            session.uiHidden = true
+            if (!session.askingNow &&
+                !session.browserVisible
+            ) {
+                runCatching {
+                    session.disableAndUnload("background")
+                }
+            }
+        }
         dutyLifecycle.stopDuty()
         // Latch every existing session's ask keep-alive gate
         // shut: a mid-ask duty stop ends periodic waking and
@@ -3209,6 +3303,26 @@ class WebSeatEngine(
     /** 回前台：清 UI_HIDDEN 日志标记。 */
     fun onForeground() {
         sessions.values.forEach { it.uiHidden = false }
+        activationGate.reopen()
+    }
+
+    /** 内存警告扫掠（onLowMemory）：回收全部非提问
+     * 非可见腿，登录态在 Cookie 仓。 */
+    fun handleMemoryWarning() {
+        sessions.values.forEach { session ->
+            if (!session.askingNow &&
+                !session.browserVisible
+            ) {
+                scope.launch {
+                    runCatching {
+                        session.applyMemoryAction(
+                            WebSeatRendererMemoryPolicy
+                                .Action.RECYCLE,
+                            "memory_warning")
+                    }
+                }
+            }
+        }
     }
 
     fun shutdown() {
@@ -3519,6 +3633,7 @@ class WebSeatEngine(
         // 删席位是 session 生命周期终点：走 destroyWebView 注销
         // B2 重建回调并销毁 WebView（旧写法只 detach 不销毁，
         // 回调注册残留持有已删 session）。
+        sessions[seat.seatId]?.disableAndUnload("deleted")
         sessions.remove(seat.seatId)?.destroyWebView()
         statuses.remove(seat.seatId)
         store.deleteSeat(seat.seatId)
@@ -3544,6 +3659,8 @@ class WebSeatEngine(
         } else {
             loops.remove(seat.seatId)?.cancel()
             heartbeatJobs.remove(seat.seatId)?.cancel()
+            sessions[seat.seatId]
+                ?.disableAndUnload("disabled")
             statuses[seat.seatId] = WebSeatStatus.OFF
             if (store.hasToken(seat.seatId)) {
                 val transport = transportFor(seat)

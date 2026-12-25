@@ -4958,15 +4958,12 @@ final class RendererMemoryLifecycleTests: XCTestCase {
             .idleRecycleSeconds
         XCTAssertTrue(session.recycleIdlePage(
             now: base.addingTimeInterval(idle)))
-        // 真实需求恢复原站点：清标记、重置闲置计时，
-        // 防恢复后被下一拍心跳立刻再回收。
+        // 纯 probe 恢复原站点：清标记但不刷新闲置计时
+        // （round3 缺口2），恢复不续命。
         XCTAssertTrue(
             session.restoreAfterMemoryRecycleIfNeeded())
         XCTAssertFalse(session.memoryRecycled)
-        XCTAssertNotNil(session.lastUseAt)
-        XCTAssertFalse(session.recycleIdlePage(
-            now: session.lastUseAt!
-                .addingTimeInterval(idle - 1)))
+        XCTAssertNil(session.lastUseAt)
         // 已恢复再调恢复不重复导航。
         XCTAssertFalse(
             session.restoreAfterMemoryRecycleIfNeeded())
@@ -5048,6 +5045,163 @@ final class RendererMemoryLifecycleTests: XCTestCase {
         ask.cancel()
         _ = await ask.value
         XCTAssertFalse(session.askingNow)
+    }
+
+    // round3 缺口1：已回收/UI_HIDDEN 腿终止不复活。
+    @MainActor
+    func testTerminationDoesNotReviveRecycledOrHidden() {
+        let session = makeSession(
+            seatId: "claude-web-mem-term")
+        XCTAssertTrue(session.forceRecyclePage(
+            reason: "serial_activation"))
+        session.handleContentProcessTerminated(session.webView)
+        XCTAssertEqual(
+            session.contentProcessTerminationCount, 1)
+        XCTAssertEqual(session.contentProcessReloadCount, 0)
+        XCTAssertTrue(session.memoryRecycled)
+        XCTAssertNil(session.lastUseAt)
+        // UI_HIDDEN 非回收腿同样不 reload。
+        let hidden = makeSession(
+            seatId: "claude-web-mem-hidden")
+        hidden.setUiHidden(true)
+        hidden.handleContentProcessTerminated(hidden.webView)
+        XCTAssertEqual(hidden.contentProcessReloadCount, 0)
+        // 纯策略：提问中/可见页照常 reload。
+        XCTAssertTrue(WebSeatRendererMemoryPolicy
+            .shouldReloadAfterTermination(
+                memoryRecycled: true, uiHidden: true,
+                asking: true, browserVisible: false))
+        XCTAssertTrue(WebSeatRendererMemoryPolicy
+            .shouldReloadAfterTermination(
+                memoryRecycled: true, uiHidden: true,
+                asking: false, browserVisible: true))
+        XCTAssertFalse(WebSeatRendererMemoryPolicy
+            .shouldReloadAfterTermination(
+                memoryRecycled: false, uiHidden: true,
+                asking: false, browserVisible: false))
+    }
+
+    // round3 缺口2：probe 恢复/loadHome 不刷新闲置。
+    @MainActor
+    func testProbeRestoreDoesNotRefreshIdle() {
+        let session = makeSession(
+            seatId: "claude-web-mem-probe")
+        XCTAssertTrue(session.forceRecyclePage(
+            reason: "idle"))
+        XCTAssertTrue(
+            session.restoreAfterMemoryRecycleIfNeeded())
+        XCTAssertNil(session.lastUseAt)
+        session.loadHome(countsAsUse: false)
+        XCTAssertNil(session.lastUseAt)
+        session.loadHome()
+        XCTAssertNotNil(session.lastUseAt)
+    }
+
+    // round3 缺口3/6：退后台与内存警告扫掠、停用卸页。
+    @MainActor
+    func testBackgroundMemoryWarningDisableUnload() {
+        let bg = makeSession(seatId: "claude-web-mem-bg")
+        bg.setUiHidden(true)
+        XCTAssertTrue(bg.forceRecyclePage(
+            reason: "background"))
+        XCTAssertTrue(bg.memoryRecycled)
+        let warn = makeSession(
+            seatId: "claude-web-mem-warn")
+        XCTAssertTrue(warn.forceRecyclePage(
+            reason: "memory_warning"))
+        let dis = makeSession(
+            seatId: "claude-web-mem-dis")
+        XCTAssertTrue(dis.disableAndUnload(
+            reason: "disabled"))
+        XCTAssertTrue(dis.memoryRecycled)
+        // 可见页豁免全部扫掠。
+        let vis = makeSession(
+            seatId: "claude-web-mem-vis")
+        vis.browserVisible = true
+        XCTAssertFalse(vis.forceRecyclePage(
+            reason: "background"))
+        XCTAssertFalse(vis.disableAndUnload(
+            reason: "disabled"))
+    }
+
+    // round3 缺口4：闸门等待者取消/关闭/按席取消。
+    @MainActor
+    func testGateWaiterCancelCloseAndOwnerCancel() async {
+        let gate = DirectDmSerialGate()
+        let holder = Task { @MainActor in
+            try? await gate.run {
+                try? await Task.sleep(
+                    nanoseconds: 300_000_000)
+            }
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let waiter = Task { @MainActor in
+            try await gate.run(owner: "seat-a") { 1 }
+        }
+        for _ in 0..<100 where gate.waitingCount == 0 {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(gate.waitingCount, 1)
+        gate.cancelWaiters(owner: "seat-a")
+        do {
+            _ = try await waiter.value
+            XCTFail("cancelled waiter must throw")
+        } catch is CancellationError {
+        } catch { XCTFail("wrong error \(error)") }
+        XCTAssertEqual(gate.waitingCount, 0)
+        // 关闸：新入队直接抛错；reopen 后可入。
+        gate.close()
+        XCTAssertTrue(gate.isClosed)
+        do {
+            _ = try await gate.run { 2 }
+            XCTFail("closed gate must throw")
+        } catch is CancellationError {
+        } catch { XCTFail("wrong error \(error)") }
+        _ = await holder.value
+        gate.reopen()
+        let value = try? await gate.run { 3 }
+        XCTAssertEqual(value, 3)
+        // 等待者任务取消摘除，不留僵尸。
+        let gate2 = DirectDmSerialGate()
+        let holder2 = Task { @MainActor in
+            try? await gate2.run {
+                try? await Task.sleep(
+                    nanoseconds: 300_000_000)
+            }
+        }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+        let waiter2 = Task { @MainActor in
+            try await gate2.run(owner: "seat-b") { 1 }
+        }
+        for _ in 0..<100 where gate2.waitingCount == 0 {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        waiter2.cancel()
+        do {
+            _ = try await waiter2.value
+            XCTFail("task-cancelled waiter must throw")
+        } catch is CancellationError {
+        } catch { XCTFail("wrong error \(error)") }
+        _ = await holder2.value
+        XCTAssertEqual(gate2.waitingCount, 0)
+    }
+
+    // round3 缺口5：已提交未知宽限策略。
+    func testSubmittedUnknownGracePolicy() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        XCTAssertFalse(WebSeatRendererMemoryPolicy
+            .inSubmittedUnknownGrace(
+                now: now, submittedUnknownAt: nil))
+        XCTAssertTrue(WebSeatRendererMemoryPolicy
+            .inSubmittedUnknownGrace(
+                now: now,
+                submittedUnknownAt:
+                    now.addingTimeInterval(-59)))
+        XCTAssertFalse(WebSeatRendererMemoryPolicy
+            .inSubmittedUnknownGrace(
+                now: now,
+                submittedUnknownAt:
+                    now.addingTimeInterval(-60)))
     }
 }
 

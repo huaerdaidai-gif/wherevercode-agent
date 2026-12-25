@@ -294,4 +294,58 @@ class WebSeatRendererMemoryLifecycleTest {
             assertNull(seat.existingWebView())
             assertEquals(1, host.createdCount)
         }
+
+    // round3 缺口2：回收后 probe 重建不续命闲置期。
+    @Test
+    fun probeRecreateDoesNotRefreshIdle() = runBlocking {
+        val host = FakeHost(activity())
+        val seat = session(host)
+        val t0 = nowMs
+        seat.webViewOnMain()
+        nowMs = t0 +
+            WebSeatRendererMemoryPolicy.IDLE_RECYCLE_MS
+        assertTrue(seat.recycleIfIdle())
+        assertNull(seat.existingWebView())
+        // probe 懒重建恢复，但 lastUse 保持旧值，
+        // 下一拍心跳扫闲置立刻再回收，不驻留满 5 分钟。
+        assertNotNull(seat.probe())
+        assertNotNull(seat.existingWebView())
+        assertEquals(t0, seat.lastUseAtMs)
+        assertTrue(seat.recycleIfIdle())
+        assertNull(seat.existingWebView())
+        // loadHome 纯 probe 口径不刷新，显式口径刷新。
+        seat.loadHome(countsAsUse = false)
+        assertEquals(t0, seat.lastUseAtMs)
+        seat.loadHome()
+        assertEquals(nowMs, seat.lastUseAtMs)
+    }
+
+    // round3 缺口3/6：停用卸页、可见豁免、终止不复活。
+    @Test
+    fun disableUnloadVisibleExemptTerminationNoRevive() {
+        val host = FakeHost(activity())
+        val seat = session(host)
+        seat.webViewOnMain()
+        val view = host.lastCreated!!
+        // 可见页停用不卸。
+        seat.browserVisible = true
+        assertFalse(seat.disableAndUnload("disabled"))
+        assertNotNull(seat.existingWebView())
+        seat.browserVisible = false
+        assertTrue(seat.disableAndUnload("disabled"))
+        assertNull(seat.existingWebView())
+        assertTrue(view.events.contains("destroy"))
+        // 渲染进程终止只销毁本腿不自动重建复活：
+        // 回收后无 WebView，心跳唤醒不重建。
+        val host2 = FakeHost(activity())
+        val seat2 = session(host2)
+        seat2.webViewOnMain()
+        val view2 = host2.lastCreated!!
+        assertTrue(handleRenderProcessGone(
+            view2, seat2.existingWebView()) {
+            seat2.destroyWebView()
+        })
+        assertNull(seat2.existingWebView())
+        assertEquals(1, host2.createdCount)
+    }
 }

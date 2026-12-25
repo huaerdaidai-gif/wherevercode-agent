@@ -11,10 +11,12 @@
 
 package wherevercode.agent.core.webseat
 
-import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
-import kotlinx.coroutines.sync.withLock
+import kotlin.coroutines.resumeWithException
 
 object WebSeatRendererMemoryPolicy {
     /** 闲置超过此值回收 WebView（心跳唤醒不算使用）。 */
@@ -66,7 +68,14 @@ object WebSeatRendererMemoryPolicy {
         ) {
             return Action.FREEZE
         }
-        val lastUse = maxOf(lastUseAtMs, webViewCreatedAtMs)
+        // probe 重建恢复会把 lastUse 恢复为旧值：以
+        // lastUse 为准（创建时 lastUse=created 保基线），
+        // 不用新 created 续命闲置期。
+        val lastUse = if (lastUseAtMs > 0L) {
+            lastUseAtMs
+        } else {
+            webViewCreatedAtMs
+        }
         if (nowMs - lastUse >= IDLE_RECYCLE_MS) {
             return Action.RECYCLE
         }
@@ -80,6 +89,19 @@ object WebSeatRendererMemoryPolicy {
     ): Boolean =
         webViewCreatedAtMs > 0L &&
             nowMs - webViewCreatedAtMs >= MAX_AGE_AFTER_ASK_MS
+
+    /** 已提交未知宽限（与 iOS 同口径）：SEND 已确认但
+     * EXTRACT 未知时宽限内不串行交接回收；答完成功
+     * 无宽限，有等待者交接、无等待者闲置回收。 */
+    const val SUBMITTED_UNKNOWN_GRACE_MS: Long = 60_000L
+
+    fun inSubmittedUnknownGrace(
+        nowMs: Long,
+        submittedUnknownAtMs: Long,
+    ): Boolean =
+        submittedUnknownAtMs > 0L &&
+            nowMs - submittedUnknownAtMs in
+            0 until SUBMITTED_UNKNOWN_GRACE_MS
 }
 
 /**
@@ -91,30 +113,129 @@ object WebSeatRendererMemoryPolicy {
  * 只做并发协调，不碰各家提取/脚本。
  */
 class WebSeatActivationGate {
-    private val mutex = Mutex()
+    private val lock = Any()
+    private var busy = false
+    private var closed = false
+
+    private class Waiter(
+        val owner: String?,
+        val cont: CancellableContinuation<Unit>,
+    ) {
+        @Volatile var granted: Boolean = false
+    }
+
+    private val waiters = ArrayDeque<Waiter>()
     @Volatile var waitingCount: Int = 0
         private set
     @Volatile var activeCount: Int = 0
         private set
+    val isClosed: Boolean get() = synchronized(lock) { closed }
 
-    suspend fun <T> run(block: suspend () -> T): T {
-        waitingCount += 1
-        var acquired = false
-        try {
-            return mutex.withLock {
-                acquired = true
-                waitingCount -= 1
-                activeCount += 1
-                try {
-                    block()
-                } finally {
-                    activeCount -= 1
-                }
+    /** 取消等待者（退后台/停用，可按席）：立刻抛
+     * CancellationException 摘除，不等 holder、不留僵尸。
+     * holder 本人不受影响（提问永不打断）。 */
+    fun cancelWaiters(owner: String? = null) {
+        val hit: List<Waiter>
+        synchronized(lock) {
+            hit = waiters.filter {
+                owner == null || it.owner == owner
             }
-        } catch (t: Throwable) {
-            // 未取得锁就取消：只扣自己的等待计数，不误扣他人。
-            if (!acquired && waitingCount > 0) waitingCount -= 1
-            throw t
+            waiters.removeAll(hit.toSet())
+            waitingCount = waiters.size
+        }
+        hit.forEach {
+            it.cont.resumeWithException(
+                CancellationException("gate waiter cancelled"))
+        }
+    }
+
+    /** 关闸（退后台）：取消全部等待者且新入队直接抛错，
+     * 回前台 reopen。holder 跑完后 busy 正常释放。 */
+    fun close() {
+        synchronized(lock) { closed = true }
+        cancelWaiters()
+    }
+
+    fun reopen() {
+        synchronized(lock) { closed = false }
+    }
+
+    private fun releaseNext() {
+        while (true) {
+            val next: Waiter?
+            synchronized(lock) {
+                activeCount = 0
+                next = waiters.removeFirstOrNull()
+                waitingCount = waiters.size
+                if (next == null) {
+                    busy = false
+                    return
+                }
+                next.granted = true
+                activeCount = 1
+            }
+            val token = next!!.cont.tryResume(Unit)
+            if (token != null) {
+                next.cont.completeResume(token)
+                return
+            }
+            // 等待者已取消且未被摘除竞态：继续放下一位，
+            // 绝不让 busy 卡死。
+        }
+    }
+
+    suspend fun <T> run(
+        owner: String? = null,
+        block: suspend () -> T,
+    ): T {
+        var waiter: Waiter? = null
+        val needWait = synchronized(lock) {
+            if (closed) {
+                throw CancellationException("gate closed")
+            }
+            if (!busy) {
+                busy = true
+                activeCount = 1
+                false
+            } else {
+                true
+            }
+        }
+        if (needWait) {
+            try {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val w = Waiter(owner, cont)
+                    waiter = w
+                    synchronized(lock) {
+                        if (closed) {
+                            cont.resumeWithException(
+                                CancellationException(
+                                    "gate closed"))
+                        } else {
+                            waiters.addLast(w)
+                            waitingCount = waiters.size
+                            cont.invokeOnCancellation {
+                                synchronized(lock) {
+                                    if (waiters.remove(w)) {
+                                        waitingCount =
+                                            waiters.size
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (t: Throwable) {
+                // 已放行后被取消：归还所有权放下一位，
+                // 不留 busy 僵尸。未放行取消已摘除。
+                if (waiter?.granted == true) releaseNext()
+                throw t
+            }
+        }
+        try {
+            return block()
+        } finally {
+            releaseNext()
         }
     }
 }
