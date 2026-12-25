@@ -1,16 +1,3 @@
-    case totalSeats
-    case working
-    case reviewing
-    case needsDecision
-    case queued
-    case stalled
-    case blocked
-    case zombie
-    case lease
-    case quota
-    case wake
-    case anomaly
-
 // WhereverCode Agent — iOS
 //
 // 席位监督看板（定稿设计：GPT 信息架构 + 图形化卡面）。
@@ -685,12 +672,17 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
 /// 顶部汇总行可点项与看板筛选的双向映射口径。
 public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
     case totalSeats
-    case queued
-    case reviewing
-    case zombie
     case working
+    case reviewing
     case needsDecision
+    case queued
     case stalled
+    case blocked
+    case zombie
+    case lease
+    case quota
+    case wake
+    case anomaly
 
     public var label: String {
         switch self {
