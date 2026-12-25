@@ -7,8 +7,13 @@
 // aarch64-apple-ios 真机 + aarch64/x86_64 apple-ios-sim
 // （lipo 合并）static lib 并打包
 // Shoes.xcframework，gate-run / package-ipa 下载到
-// ios/Frameworks 后校验存在、缺失 fail-closed；本文件与
-// project.pbxproj 把该 xcframework 链进 App target。
+// ios/Frameworks 后，App target 首个 Run Script build phase
+// （ios/tools/verify-shoes-kernel-manifest.sh）在编译/链接前
+// 按 shoes-kernel-manifest.txt 逐文件校验 xcframework 哈希
+// （含双 slice libshoes.a、无未清单文件），不符即构建失败；
+// 同一份 manifest 随包进 App 资源，运行时默认构造读取它，
+// 缺失/不符 fail-closed。本文件与 project.pbxproj 把该
+// xcframework 链进 App target。
 //
 // v0.3.8 的 C FFI 头（include/shoes.h）已核实：shoes_init /
 // shoes_start(config_yaml, protect_callback) / shoes_stop /
@@ -120,25 +125,34 @@ public enum GatewayShoesCoreConfig {
 // MARK: - 内核清单校验（CI manifest，哈希不符拒绝）
 
 /// CI shoes-kernel job 产出的 shoes-kernel-manifest.txt 解析与
-/// 校验：钉版 version/tag/commit 必须与期望一致，清单里每个
-/// sha256 条目必须是合法 64 位 hex。任一不符即不可用
-/// （fail-closed），不链接、不加载、不报可用。
+/// 校验：钉版 version/tag/源码包 archive sha256 必须与期望
+/// 一致，清单须含真机+模拟器双 slice 的 libshoes.a 哈希条目
+/// 且每个 sha256 条目为合法 64 位 hex。任一不符即不可用
+/// （fail-closed），不加载、不报可用。下载后逐文件哈希校验
+/// 由构建期 verify-shoes-kernel-manifest.sh 在链接前执行，
+/// 校验的正是随包的同一份 manifest，运行时可用性与受校验
+/// 产物由此绑定。
 public struct GatewayShoesKernelManifest: Equatable, Sendable {
     public var version: String?
     public var tag: String?
-    public var commit: String?
+    /// 钉版源码包（tag tarball）的 sha256，清单字段
+    /// shoes_archive_sha256。旧清单写
+    /// shoes_commit=src-tarball-sha256:<hex>，解析时归一到
+    /// 本字段；它不是上游 commit，不再冒充 commit 语义。
+    public var archiveSHA256: String?
     public var deploymentTarget: String?
-    /// sha256 -> 文件路径（清单中 `shasum -a 256` 输出行）。
+    /// 文件路径 -> sha256（清单中 `shasum -a 256` 输出行）。
     public var fileHashes: [String: String]
 
     public init(
         version: String? = nil, tag: String? = nil,
-        commit: String? = nil, deploymentTarget: String? = nil,
+        archiveSHA256: String? = nil,
+        deploymentTarget: String? = nil,
         fileHashes: [String: String] = [:]
     ) {
         self.version = version
         self.tag = tag
-        self.commit = commit
+        self.archiveSHA256 = archiveSHA256
         self.deploymentTarget = deploymentTarget
         self.fileHashes = fileHashes
     }
@@ -146,6 +160,24 @@ public struct GatewayShoesKernelManifest: Equatable, Sendable {
     /// 与安卓 provision-shoes.sh / CI workflow 同一钉版。
     public static let pinnedVersion = "0.3.8"
     public static let pinnedTag = "v0.3.8"
+    /// cfal/shoes v0.3.8 源码包 sha256，与 CI workflow
+    /// SHOES_SRC_SHA256 及 verify 脚本钉版三处一致。
+    public static let pinnedArchiveSHA256 =
+        "253a428457731bbabfce80261a97d6f53b7d5ed7f959d62d831288e475461e19"
+
+    /// 随包 manifest（App 资源 shoes-kernel-manifest.txt，与
+    /// 构建期哈希校验同一份）。缺失/不可读返回 nil，调用方
+    /// 必须 fail-closed，不得当作无清单放行。
+    public static func bundled(
+        bundle: Bundle = .main
+    ) -> GatewayShoesKernelManifest? {
+        guard let url = bundle.url(
+            forResource: "shoes-kernel-manifest",
+            withExtension: "txt"),
+            let text = try? String(contentsOf: url, encoding: .utf8)
+        else { return nil }
+        return parse(text)
+    }
 
     public static func parse(_ text: String) -> GatewayShoesKernelManifest {
         var manifest = GatewayShoesKernelManifest()
@@ -159,7 +191,17 @@ public struct GatewayShoesKernelManifest: Equatable, Sendable {
                 switch key {
                 case "shoes_version": manifest.version = value
                 case "shoes_tag": manifest.tag = value
-                case "shoes_commit": manifest.commit = value
+                case "shoes_archive_sha256":
+                    manifest.archiveSHA256 = value.lowercased()
+                case "shoes_commit":
+                    // 旧格式：src-tarball-sha256:<hex> 是源码包
+                    // 哈希而非 commit，归一到 archiveSHA256；
+                    // 其他 shoes_commit 值不采信。
+                    let prefix = "src-tarball-sha256:"
+                    if value.hasPrefix(prefix) {
+                        manifest.archiveSHA256 = String(
+                            value.dropFirst(prefix.count)).lowercased()
+                    }
                 case "deployment_target":
                     manifest.deploymentTarget = value
                 default: break
@@ -201,12 +243,22 @@ public struct GatewayShoesKernelManifest: Equatable, Sendable {
             return "shoes 内核 tag 不符（期望 \(Self.pinnedTag)，"
                 + "清单 \(tag ?? "缺失")），拒绝加载（fail-closed）"
         }
-        guard let commit, commit.count >= 7,
-              commit.allSatisfy({ $0.isHexDigit }) else {
-            return "shoes 内核 commit 缺失或无效，拒绝加载（fail-closed）"
+        guard archiveSHA256 == Self.pinnedArchiveSHA256 else {
+            return "shoes 内核源码包 sha256 不符（期望钉版 "
+                + "\(Self.pinnedArchiveSHA256)，清单 "
+                + "\(archiveSHA256 ?? "缺失")），拒绝加载（fail-closed）"
         }
         guard !fileHashes.isEmpty else {
             return "shoes 内核清单无 sha256 条目，拒绝加载（fail-closed）"
+        }
+        let sliceCount = fileHashes.keys.filter {
+            $0.contains("Shoes.xcframework/")
+                && $0.hasSuffix("/libshoes.a")
+        }.count
+        guard sliceCount >= 2 else {
+            return "shoes 内核清单缺真机/模拟器双 slice "
+                + "libshoes.a 哈希条目（实测 \(sliceCount)），"
+                + "拒绝加载（fail-closed）"
         }
         for (path, hash) in fileHashes where !Self.isSHA256Hex(hash) {
             return "shoes 内核清单哈希无效（\(path)），拒绝加载（fail-closed）"
@@ -237,9 +289,9 @@ public enum GatewayShoesKernelAvailability {
 
     /// frameworkLinked = Shoes 模块可 import；ffiVersion =
     /// shoes_get_version() 实测值（未链入为 nil）；manifest
-    /// 为 CI 清单（随包时校验，不随包为 nil 不单独否决——
-    /// 运行时钉版以 FFI version 为准，源码哈希在 CI 构建时
-    /// 校验，见 workflow shoes-kernel job）。
+    /// 为随包 CI 清单（构建期已按它逐文件校验下载的
+    /// xcframework 哈希后才链接）。manifest 缺失即不可用，
+    /// 不得仅凭 FFI version 放行。
     public static func decide(
         frameworkLinked: Bool,
         ffiVersion: String?,
@@ -258,8 +310,12 @@ public enum GatewayShoesKernelAvailability {
                     + "\(GatewayShoesKernelManifest.pinnedVersion)，实测 "
                     + "\(ffiVersion ?? "无")），拒绝加载（fail-closed）")
         }
-        if let manifest,
-           let reason = manifest.rejectionReason(
+        guard let manifest else {
+            return .unavailable(
+                reason: "shoes 内核清单 shoes-kernel-manifest.txt "
+                    + "未随包或不可读，拒绝加载（fail-closed）")
+        }
+        if let reason = manifest.rejectionReason(
             expectedHashes: expectedHashes) {
             return .unavailable(reason: reason)
         }
@@ -300,7 +356,13 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
     private var runningPort: UInt16?
     private var handle: Int = 0
 
-    public init(manifest: GatewayShoesKernelManifest? = nil) {
+    /// 默认读随包 manifest（生产接线：GatewayB2Runtime /
+    /// GatewayB2Model 的默认构造即走此路）；随包缺失时
+    /// manifest 为 nil，可用性判定 fail-closed。测试可注入。
+    public init(
+        manifest: GatewayShoesKernelManifest? =
+            GatewayShoesKernelManifest.bundled()
+    ) {
         self.manifest = manifest
     }
 

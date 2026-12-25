@@ -23,6 +23,9 @@
 		DA0000000000000000006C04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C03; };
 		DA0000000000000000006C05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayShoesKernelTests.swift; sourceTree = "<group>"; };
 		DA0000000000000000006C06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C05; };
+		DA0000000000000000006C07 = {isa = PBXFileReference; lastKnownFileType = text; name = shoes-kernel-manifest.txt; path = Frameworks/shoes-kernel-manifest.txt; sourceTree = "<group>"; };
+		DA0000000000000000006C08 = {isa = PBXBuildFile; fileRef = DA0000000000000000006C07; };
+		DA0000000000000000006C09 = {isa = PBXShellScriptBuildPhase; alwaysOutOfDate = 1; buildActionMask = 2147483647; files = (); inputPaths = ("$(SRCROOT)/Frameworks/shoes-kernel-manifest.txt", "$(SRCROOT)/Frameworks/Shoes.xcframework", "$(SRCROOT)/tools/verify-shoes-kernel-manifest.sh", ); name = "Verify Shoes Kernel Manifest"; outputPaths = (); runOnlyForDeploymentPostprocessing = 0; shellPath = /bin/sh; shellScript = "bash \"$SRCROOT/tools/verify-shoes-kernel-manifest.sh\" \"$SRCROOT/Frameworks\"\n"; };
 		00600EE2EA71EC2F6623B155 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsKeychainTests.swift; sourceTree = "<group>"; };
 		0762E029FB342CB47C96D83A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		09B55E412B3CD3EA22477AB8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
@@ -51,6 +54,7 @@
 		1979B6204A28ED3B41351A82 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChannelTransport.swift; sourceTree = "<group>"; };
 		1A43B4FB7BCFBC9D8720311E = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (
 			623D5A4E16C91488EB97E424,
+			DA0000000000000000006C08,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		1D1884016C4723C9F758A1A1 = {isa = XCBuildConfiguration; buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
@@ -573,6 +577,7 @@
 		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		C83C56C58470393E35E1B586 = {isa = PBXGroup; children = (
 			DA0000000000000000006C03,
+			DA0000000000000000006C07,
 			BEB0DA9A7B8738232918BE47,
 			1D41BC56CCB553459BA17CCB,
 			A1B2C3D4E5F6000000000010,
@@ -585,7 +590,7 @@
 			}; name = Release; };
 		D2F8A62EC32897E7406C54CD = {isa = PBXBuildFile; fileRef = 09B55E412B3CD3EA22477AB8; };
 		DAA35294198AB5749AF56D9F = {isa = PBXNativeTarget; buildConfigurationList = C6036759D6AA8FB498EF9EC9; buildPhases = (
-			624CBBBAADC0F2E4F66F1DBB, 6E49E94E4D6DA0B155C63BBD, 1A43B4FB7BCFBC9D8720311E,
+			DA0000000000000000006C09, 624CBBBAADC0F2E4F66F1DBB, 6E49E94E4D6DA0B155C63BBD, 1A43B4FB7BCFBC9D8720311E,
 		); buildRules = (); dependencies = (); name = WhereverCodeAgent; productName = WhereverCodeAgent; productReference = 71E728FFB566FEED3128BAEF; productType = "com.apple.product-type.application"; };
 		DD5FF8DD89D9D8B920AF7867 = {isa = PBXBuildFile; fileRef = 0EC43C27AE6A9F51433ABA31; };
 		DE7EDA7845E668E233D95004 = {isa = PBXTargetDependency; target = DAA35294198AB5749AF56D9F; targetProxy = 8C26D4EE798CD10F2C32C5F2; };
