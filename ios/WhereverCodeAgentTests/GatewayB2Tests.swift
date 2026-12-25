@@ -707,6 +707,9 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertEqual(
             runtime.loadDecision(host: "www.doubao.com"), .directAllowed)
 
+        // 本例验内核缺失口径：显式注入缺失内核，不依赖构建环境
+        // 是否已打包 Shoes XCFramework（Codemagic 同头构建带内核）。
+        runtime.configure(state: state, kernel: GatewayB2MissingKernel())
         // 启用但尚无数据仓确认应用：加载门 fail-closed 不许 load。
         let error = await runtime.setEnabled(true, state: state)
         XCTAssertNil(error)
