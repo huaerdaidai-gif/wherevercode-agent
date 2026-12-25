@@ -23,11 +23,16 @@ Safety rules, in priority order:
    target seat's own connector prompt from ``SEAT_PROMPTS``; an unknown
    seat gets no prompt and the decision escalates instead of guessing.
    Dispatch through the ``@V5 Platform`` mention is Gemini-only.
-4. Message triage wakes nobody by default. Explicit mentions wake
-   exactly the mentioned seats (never the sender). Without mentions a
-   seat is woken only when the sender is a dispatching seat
-   (app/muse/chatgpt) *and* the model names a known seat with high
-   confidence; model unavailable means wake nobody.
+4. Message triage wakes nobody by default. An explicit ``mentions``
+    field (including ``[]``) is the sole wake authority: exactly the
+    mentioned known seats wake (never the sender), and a list that
+    filters to empty waits instead of falling through to the model.
+    Only when the field is absent may the body be read: a body
+    ``@V5 Platform`` is Gemini-only and never reaches model triage,
+    explicit body ``@seat`` mentions wake exactly those seats, and
+    otherwise a seat is woken only when the sender is a dispatching
+    seat (app/muse/chatgpt) *and* the model names a known seat with
+    high confidence; model unavailable means wake nobody.
 5. Patrol reports, never cancels. Stuck / duplicate / expired-
    prerequisite findings are report-only items for the chair.
 
@@ -37,6 +42,7 @@ here is wired into the running server by this change.
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
@@ -57,6 +63,11 @@ HIGH_CONFIDENCE = 0.8
 CHAIR_SEAT = "muse"
 PLATFORM_MENTION = "v5-platform"   # "@V5 Platform" dispatch mention
 PLATFORM_ONLY_SEAT = "gemini"      # ... may only dispatch Gemini
+# Real channel messages carry "@V5 Platform" in the body text; there is
+# no "v5-platform" channel member, so structured mentions never hold
+# it. Match the live spelling, tolerating case and spacing variants.
+PLATFORM_TEXT_RE = re.compile(r"@\s*V5\s+Platform\b", re.IGNORECASE)
+BODY_MENTION_RE = re.compile(r"@([A-Za-z][A-Za-z0-9_-]*)")
 DISPATCH_SENDERS = frozenset({"app", "local-app", "owner", "muse", "chatgpt"})
 
 # One connector prompt per seat. A message for seat X embeds only
@@ -253,37 +264,71 @@ def triage_message(message: dict, *, judge: Optional[Judge] = None,
     judged and returns ``wait``/``stale_state`` waking nobody. The host
     sets it at read time; it is not the message's own send time.
 
-    Explicit mentions wake exactly those seats. A ``@V5 Platform``
-    mention dispatches Gemini only: platform-only (or platform plus
-    non-Gemini seats) wakes nobody and never falls through to model
-    triage. No mentions: only a dispatching sender plus a
-    high-confidence model pick of a known seat wakes anyone; otherwise
-    nobody (无@不乱唤醒).
+    The sender id is read from ``sender`` or, for raw channel/store
+    records, ``agent_id``. An explicit ``mentions`` field -- present
+    even when empty (``[]`` means wake nobody) -- is the sole wake
+    authority and never falls through to model triage, even when
+    filtering (unknown seat, the sender themself) empties it. Only a
+    missing ``mentions`` field lets the body speak. A ``@V5 Platform``
+    dispatch, whether structured or written in the body text, is
+    Gemini-only: platform-only (or platform plus non-Gemini seats)
+    wakes nobody and never reaches the model; with no ``mentions``
+    field it wakes Gemini only on an explicit body ``@gemini``.
+    Explicit body ``@seat`` mentions wake exactly those seats. With
+    no mention signal at all, only a dispatching sender plus a
+    high-confidence model pick of a known seat wakes anyone;
+    otherwise nobody (无@不乱唤醒).
     """
     now = time.time() if now is None else now
     known = set(SEAT_PROMPTS if known_seats is None else known_seats)
-    sender = message.get("sender")
+    sender = message.get("sender") or message.get("agent_id")
     key = f"triage:{message.get('id') or ''}"
     if not _fresh(message.get("fetched_at"), now, max_state_age):
         return Decision("wait", "stale_state", "fallback",
                         idempotency_key=key)
-    raw_mentions = message.get("mentions") or []
-    mentions = [m for m in raw_mentions if m in known and m != sender]
-    if PLATFORM_MENTION in raw_mentions:
-        # @V5 Platform may only dispatch Gemini. This guard runs before
-        # the known-seat filter can empty the list, so a platform-only
-        # message waits here instead of falling through to the model
-        # triage below and waking some other seat.
-        mentions = [m for m in mentions
+    text = message.get("text") or ""
+    if not isinstance(text, str):
+        text = str(text)
+    mentions_present = "mentions" in message
+    raw_mentions = message.get("mentions")
+    if not isinstance(raw_mentions, (list, tuple, set)):
+        raw_mentions = []
+    mentions = []
+    for m in raw_mentions:
+        if m in known and m != sender and m not in mentions:
+            mentions.append(m)
+    body_mentions = []
+    for name in BODY_MENTION_RE.findall(text):
+        seat = name.lower()
+        if seat in known and seat != sender and seat not in body_mentions:
+            body_mentions.append(seat)
+    if PLATFORM_MENTION in raw_mentions or PLATFORM_TEXT_RE.search(text):
+        # @V5 Platform may only dispatch Gemini, in structured mentions
+        # or in the body text where real channel messages carry it.
+        # This guard runs before any known-seat filtering can empty a
+        # list, so a platform dispatch waits here instead of falling
+        # through to model triage and waking some other seat. With an
+        # explicit mentions field only it may name Gemini; without
+        # one, only an explicit body @gemini may.
+        candidates = mentions if mentions_present else body_mentions
+        mentions = [m for m in candidates
                     if validate_dispatch(PLATFORM_MENTION, m)]
         if not mentions:
             return Decision("wait", "platform_gemini_only", "rule",
                             idempotency_key=key)
         return Decision("wake", "explicit_mention", "rule",
                         mentions=mentions, idempotency_key=key)
-    if mentions:
+    if mentions_present:
+        # Explicit mentions (including []) are the sole authority:
+        # filtered to empty means wake nobody, never ask the model.
+        if not mentions:
+            return Decision("wait", "explicit_mentions_no_wake", "rule",
+                            idempotency_key=key)
         return Decision("wake", "explicit_mention", "rule",
                         mentions=mentions, idempotency_key=key)
+    if body_mentions:
+        return Decision("wake", "explicit_mention", "rule",
+                        mentions=body_mentions, idempotency_key=key)
     if sender not in DISPATCH_SENDERS:
         return Decision("wait", "no_mention_no_wake", "rule",
                         idempotency_key=key)
