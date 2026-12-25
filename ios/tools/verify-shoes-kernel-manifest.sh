@@ -153,9 +153,11 @@ verify() {
   unlisted="$(LC_ALL=C comm -23 "$actual_list" <(awk '{print $1}' "$listed" | LC_ALL=C sort))"
   [ -z "$unlisted" ] \
     || fail "downloaded xcframework contains files not in manifest: $unlisted"
+  local file_count
+  file_count="$(wc -l <"$listed" | tr -d ' ')"
   rm -f "$listed" "$actual_list"
 
-  echo "shoes kernel manifest verified: version=$version tag=$tag archive_sha256=$archive slices=$slices files=$(wc -l <"$listed" | tr -d ' ')"
+  echo "shoes kernel manifest verified: version=$version tag=$tag archive_sha256=$archive slices=$slices files=$file_count"
 }
 
 self_test() {

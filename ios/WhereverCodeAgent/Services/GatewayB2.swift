@@ -2275,10 +2275,29 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         config = state
         // kernel 为 nil 时保留现有实例：setEnabled 的
         // configure(state:) 不得把已接线的内核换回新实例
-        // （运行中 SOCKS 端口会与实例脱节）。
-        if let kernel { self.kernel = kernel }
+        // （运行中 SOCKS 端口会与实例脱节）。实例被换掉
+        // （页面重建新 Model）时旧实例仍在跑旧节点，须与
+        // 切节点同口径停旧、清端口、以新实例重启。
+        let previousKernel = self.kernel
+        var kernelChanged = false
+        if let kernel {
+            // 只对类实例比身份：结构体内核每次 cast 成
+            // AnyObject 都会装箱成新对象，误判实例变更。
+            if Mirror(reflecting: previousKernel).displayStyle
+                == .class,
+               Mirror(reflecting: kernel).displayStyle == .class,
+               let oldObject = previousKernel as? AnyObject,
+               let newObject = kernel as? AnyObject {
+                kernelChanged = oldObject !== newObject
+            } else {
+                kernelChanged =
+                    type(of: previousKernel) != type(of: kernel)
+            }
+            self.kernel = kernel
+        }
         let newNode = state.subscription.activeNode()?.config
-        guard current.enabled, newNode != kernelNode else {
+        guard current.enabled,
+              newNode != kernelNode || kernelChanged else {
             lock.unlock()
             return
         }
@@ -2290,14 +2309,16 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         current.lastError = nil
         let activeKernel = self.kernel
         // 重启任务同步落账并串行链在上一次之后：快速连切
-        // 时旧节点启动不得迟到反超新节点。
+        // 时旧节点启动不得迟到反超新节点。停旧内核也在
+        // 任务链内串行执行，不在 configure 里抢先 stop——
+        // 否则 stop 可能迟到杀掉刚以新节点起好的内核。
+        // 切换期间 kernelSocksPort 已同步清空，路由
+        // fail-closed，旧 SOCKS 入站不会被新流量使用。
         _ = scheduleKernelRestartLocked(
             node: newNode, kernel: activeKernel,
+            stopKernel: previousKernel,
             generation: generation)
         lock.unlock()
-        // 先停旧内核再起新节点：旧 SOCKS 入站不得在切换后
-        // 继续承接新节点流量。
-        activeKernel.stop()
     }
 
     /// 调用方须持 lock。串行排一次内核重启（node 为 nil =
@@ -2307,12 +2328,31 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private func scheduleKernelRestartLocked(
         node: GatewayB2NodeConfig?,
         kernel: GatewayB2OutboundKernel,
+        stopKernel: GatewayB2OutboundKernel,
         generation: Int
     ) -> Task<Void, Never> {
         let previous = kernelRestartTask
         let task = Task { [weak self] in
             await previous?.value
             guard let self else { return }
+            // 排队期间已被更新的切换/停止取代：不启动、不停
+            // 新内核。Task 取消是协作式的，排队任务醒来后
+            // 必须靠代次判定跳过，否则关开关后内核会复活。
+            self.lock.lock()
+            let stillCurrent = generation == self.kernelGeneration
+                && (node == nil || self.current.enabled)
+            self.lock.unlock()
+            guard stillCurrent else {
+                self.lock.lock()
+                if generation == self.kernelGeneration {
+                    self.kernelRestartTask = nil
+                }
+                self.lock.unlock()
+                return
+            }
+            // 串行停旧再起新：旧 SOCKS 入站不得在切换后
+            // 继续承接新节点流量，stop 也不得迟到杀新内核。
+            stopKernel.stop()
             if let node {
                 await self.restartKernel(
                     node: node, kernel: kernel,
@@ -2340,12 +2380,18 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         do {
             let socksPort = try await kernel.start(node: node)
             lock.lock()
-            if generation == kernelGeneration, current.enabled,
-               kernelNode == node {
+            let publish = generation == kernelGeneration
+                && current.enabled && kernelNode == node
+            if publish {
                 kernelSocksPort = socksPort
                 current.kernelSocksPort = socksPort
             }
+            // 启动期间被关开关取代：刚起的内核必须停掉，
+            // 不留幽灵 SOCKS。被更新切换取代时不停——下
+            // 一个串行任务会停旧起新，停在这里可能杀新。
+            let stopStale = !publish && !current.enabled
             lock.unlock()
+            if stopStale { kernel.stop() }
         } catch {
             lock.lock()
             if generation == kernelGeneration, current.enabled,
@@ -2542,6 +2588,7 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             current.kernelSocksPort = nil
             restartTask = scheduleKernelRestartLocked(
                 node: activeNode, kernel: kernel,
+                stopKernel: kernel,
                 generation: kernelGeneration)
         }
         lock.unlock()
@@ -2624,8 +2671,10 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         let kernel = self.kernel
         kernelGeneration += 1
         kernelNode = nil
+        // 取消排队重启但保留任务引用作串行链尾：随后重新
+        // 开开关排的重启必须等旧任务落定，不得与旧任务
+        // 并发启停同一内核。旧任务靠代次判定跳过启动。
         kernelRestartTask?.cancel()
-        kernelRestartTask = nil
         kernelSocksPort = nil
         current.kernelSocksPort = nil
         handle = nil

@@ -1067,4 +1067,54 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertEqual(kernel.starts.count, 3)
     }
 
+    /// 切节点重启还在排队时关开关：排队任务醒来必须靠
+    /// 代次判定跳过，不得把内核重新启动（幽灵 SOCKS）。
+    func testQueuedNodeSwitchDoesNotRestartAfterStop() async {
+        final class SlowKernel: GatewayB2OutboundKernel,
+            @unchecked Sendable {
+            let lock = NSLock()
+            var starts: [String] = []
+            var isAvailable: Bool { true }
+            var unavailableReason: String { "" }
+            func start(
+                node: GatewayB2NodeConfig
+            ) async throws -> UInt16 {
+                lock.lock()
+                starts.append(node.server)
+                lock.unlock()
+                try await Task.sleep(nanoseconds: 300_000_000)
+                return 19011
+            }
+            func stop() {}
+        }
+        let kernel = SlowKernel()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18087,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser.parse(
+            anyTLSLink(name: "JP-01", host: "jp.example.com") + "\n"
+                + anyTLSLink(name: "US-01", host: "us.example.com")
+        ).nodes
+        state.subscription.manualName = "JP-01"
+        runtime.configure(state: state, kernel: kernel)
+        let enableTask = Task {
+            await runtime.setEnabled(true, state: state)
+        }
+        // JP 启动在途时切 US（重启排队），随即关开关。
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        state.subscription.manualName = "US-01"
+        runtime.configure(state: state, kernel: kernel)
+        runtime.stop()
+        _ = await enableTask.value
+        try? await Task.sleep(nanoseconds: 500_000_000)
+        XCTAssertEqual(kernel.starts, ["jp.example.com"])
+        XCTAssertFalse(runtime.snapshot.enabled)
+        XCTAssertNil(runtime.snapshot.kernelSocksPort)
+    }
+
 }
