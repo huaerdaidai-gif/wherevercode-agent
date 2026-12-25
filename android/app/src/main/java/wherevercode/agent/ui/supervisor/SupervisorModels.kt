@@ -47,6 +47,20 @@ data class SupervisorCurrentTask(
         }
 }
 
+/** 服务端五类任务计数（与 iOS 同口径）：排队/待审/僵尸/在办/待决，互不串算。 */
+data class SupervisorTaskCounts(
+    val queuedWork: Int = 0,
+    val pendingReview: Int = 0,
+    val zombieSubtask: Int = 0,
+    val inProgress: Int = 0,
+    val needsDecision: Int = 0,
+) {
+    operator fun plus(o: SupervisorTaskCounts) = SupervisorTaskCounts(
+        queuedWork + o.queuedWork, pendingReview + o.pendingReview,
+        zombieSubtask + o.zombieSubtask, inProgress + o.inProgress,
+        needsDecision + o.needsDecision)
+}
+
 data class SupervisorSeat(
     val id: String,
     val name: String,
@@ -77,6 +91,15 @@ data class SupervisorSeat(
     val lastToolName: String? = null,
     val activitySummary: String? = null,
     val reportStatus: String? = null,
+    val taskCounts: SupervisorTaskCounts = SupervisorTaskCounts(
+        queuedWork = queuedCount, pendingReview = reviewingCount),
+    val blockedCount: Int = 0,
+    val quotaText: String? = null,
+    val wakeMethod: String? = null,
+    val latestDeliveryText: String? = null,
+    val anomalyCount: Int = 0,
+    val anomalyText: String? = null,
+    val reviewerText: String? = null,
 ) {
     /** 实时展示该席位当前在干什么；无任何汇报时返回 null（绝不编造）。 */
     fun liveDoingText(liveItem: SupervisionLiveFeedItem? = null): String? {
@@ -165,9 +188,9 @@ object SupervisorSeatJson {
                 .takeIf { !it.isNullOrBlank() } ?: turnOnline?.let { if (it) "online" else "offline" },
             lastActionAt = presence?.let { firstDouble(it, listOf("last_action_at", "last_seen", "last_action_at_epoch")) },
             currentTask = task,
-            queuedCount = firstInt(obj, listOf("queued_count", "queued")),
-            reviewingCount = firstInt(obj, listOf("reviewing_count")).takeIf { it > 0 }
-                ?: (obj.optJSONArray("reviewing_tasks")?.length() ?: 0),
+            queuedCount = parseTaskCounts(obj, task).queuedWork,
+            reviewingCount = parseTaskCounts(obj, task).pendingReview,
+            taskCounts = parseTaskCounts(obj, task),
             reviewingTasks = obj.optJSONArray("reviewing_tasks")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseTask) }
             } ?: emptyList(),
@@ -192,6 +215,57 @@ object SupervisorSeatJson {
             lastToolName = presence?.let { firstString(it, listOf("last_tool", "tool_name")) }?.ifBlank { null },
             activitySummary = firstString(obj, listOf("activity_summary")).ifBlank { null },
             reportStatus = firstString(obj, listOf("report_status")).ifBlank { null },
+            blockedCount = maxOf(0, firstNullableInt(obj, listOf("blocked_count"))
+                ?: obj.optJSONArray("blocked_tasks")?.length() ?: 0),
+            quotaText = obj.optJSONObject("quota")?.let {
+                firstString(it, listOf("quota_text")).ifBlank { null } },
+            wakeMethod = firstString(obj, listOf("wake_method")).ifBlank { null },
+            latestDeliveryText = obj.optJSONObject("latest_delivery")?.let { d ->
+                listOf(firstString(d, listOf("title")), firstString(d, listOf("verdict", "state")))
+                    .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { null } },
+            anomalyCount = maxOf(0, firstNullableInt(obj, listOf("anomaly_count"))
+                ?: obj.optJSONArray("anomalies")?.length() ?: 0),
+            anomalyText = obj.optJSONArray("anomalies")?.optJSONObject(0)?.let { a ->
+                listOf(firstString(a, listOf("type")), firstString(a, listOf("reason")))
+                    .filter { it.isNotBlank() }.joinToString(" · ").ifBlank { null } },
+            reviewerText = obj.optJSONArray("reviewing_tasks")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                    .firstNotNullOfOrNull { t ->
+                        firstString(t, listOf("reviewer_id")).ifBlank { null }?.let { r ->
+                            if (t.optBoolean("review_consistent", true)) r else "$r（不一致）" } } },
+        )
+    }
+
+
+    /** task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。 */
+    internal fun parseTaskCounts(obj: JSONObject, task: SupervisorCurrentTask? = null): SupervisorTaskCounts {
+        val counts = obj.optJSONObject("task_counts")
+        // 旧服务端可能只有 turn.state（无 task_counts/current_task）：running 计在办、
+        // reviewing 计待审；stale/paused 时 displayTurnState 已覆盖，不再计入。
+        val turn = obj.optJSONObject("turn")
+        val turnState = if (turn?.optBoolean("stale", false) == true ||
+            turn?.optBoolean("paused", false) == true) null
+            else (turn?.let { firstString(it, listOf("state")) }?.ifBlank { null }
+                ?: task?.turnState)?.lowercase()
+        fun pick(key: String, flat: String, legacy: () -> Int): Int {
+            val raw = counts?.let { firstNullableInt(it, listOf(key)) }
+                ?: firstNullableInt(obj, listOf(flat))
+            return maxOf(0, raw ?: legacy())
+        }
+        return SupervisorTaskCounts(
+            queuedWork = pick("queued_work", "queued_work_count") {
+                firstInt(obj, listOf("queued_count", "queued")) },
+            pendingReview = pick("pending_review", "pending_review_count") {
+                maxOf(firstInt(obj, listOf("reviewing_count")),
+                    obj.optJSONArray("reviewing_tasks")?.length() ?: 0,
+                    if (task?.status.equals("reviewing", ignoreCase = true) ||
+                        turnState == "reviewing") 1 else 0) },
+            zombieSubtask = pick("zombie_subtask", "zombie_subtask_count") { 0 },
+            inProgress = pick("in_progress", "in_progress_count") {
+                if (task?.status.equals("claimed", ignoreCase = true) ||
+                    turnState == "running") 1 else 0 },
+            needsDecision = pick("needs_decision", "needs_decision_count") {
+                if (task?.isNeedsDecision == true) 1 else 0 },
         )
     }
 
@@ -230,14 +304,62 @@ object SupervisorSeatJson {
     }
 
     fun parseSummary(root: JSONObject): SupervisorSummary? {
-        val obj = root.optJSONObject("summary") ?: return null
+        val obj = root.optJSONObject("summary")
+        val hasCounts = root.optJSONObject("task_counts") != null ||
+            obj?.optJSONObject("task_counts") != null ||
+            listOf("queued_work_count", "pending_review_count", "zombie_subtask_count",
+                "in_progress_count", "needs_decision_count").any {
+                root.has(it) || obj?.has(it) == true }
+        if (obj == null && !hasCounts && !root.has("seat_count")) return null
+        // 顶层 task_counts（服务端 supervision_card）优先于 summary 内嵌。
+        val flatKeys = listOf("queued_work_count", "pending_review_count", "zombie_subtask_count",
+            "in_progress_count", "needs_decision_count")
+        val counts = when {
+            root.optJSONObject("task_counts") != null || flatKeys.any { root.has(it) } ->
+                parseTaskCounts(root)
+            obj != null && (obj.optJSONObject("task_counts") != null ||
+                flatKeys.any { obj.has(it) }) ->
+                parseTaskCounts(obj)
+            else -> null
+        }
+        val s = obj ?: root
+        val countsSource = when {
+            root.optJSONObject("task_counts") != null || flatKeys.any { root.has(it) } -> root
+            obj != null && (obj.optJSONObject("task_counts") != null ||
+                flatKeys.any { obj.has(it) }) -> obj
+            else -> null
+        }
+        val missingFields = SupervisorSummary.ALL_TASK_COUNT_FIELDS.filter { key ->
+            val nested = countsSource?.optJSONObject("task_counts")
+                ?.let { firstNullableInt(it, listOf(key)) }
+            val flat = countsSource?.let { firstNullableInt(it, listOf(key + "_count")) }
+            (nested ?: flat)?.let { it < 0 } ?: true
+        }
         return SupervisorSummary(
-            totalSeats = firstInt(obj, listOf("total_seats")),
-            workingTasks = firstInt(obj, listOf("working_tasks")),
-            reviewingTasks = firstInt(obj, listOf("reviewing_tasks")),
-            needsDecisionTasks = firstInt(obj, listOf("needs_decision_tasks")),
-            queuedTasks = firstInt(obj, listOf("queued_tasks")),
-            stalledSeats = firstInt(obj, listOf("stalled_seats")),
+            totalSeats = firstInt(s, listOf("total_seats", "seat_count")),
+            workingTasks = counts?.inProgress ?: firstInt(s, listOf("working_tasks")),
+            reviewingTasks = counts?.pendingReview ?: firstInt(s, listOf("reviewing_tasks")),
+            needsDecisionTasks = counts?.needsDecision
+                ?: firstInt(s, listOf("needs_decision_tasks")),
+            queuedTasks = counts?.queuedWork ?: firstInt(s, listOf("queued_tasks")),
+            zombieTasks = counts?.zombieSubtask ?: 0,
+            stalledSeats = firstInt(s, listOf("stalled_seats", "stalled_count")),
+            blockedTasks = maxOf(0, firstNullableInt(root, listOf("blocked_count"))
+                ?: firstNullableInt(s, listOf("blocked_count")) ?: 0),
+            leaseExpiringSeats = maxOf(0, firstNullableInt(root, listOf("lease_expiring_count"))
+                ?: firstNullableInt(s, listOf("lease_expiring_count")) ?: 0),
+            quotaSeats = root.optJSONArray("cards")?.let { arr ->
+                (0 until arr.length()).count { i ->
+                    arr.optJSONObject(i)?.optJSONObject("quota")
+                        ?.let { firstString(it, listOf("quota_text")).isNotBlank() } == true } } ?: 0,
+            wakeSeats = root.optJSONArray("cards")?.let { arr ->
+                (0 until arr.length()).count { i ->
+                    arr.optJSONObject(i)?.let {
+                        firstString(it, listOf("wake_method")).isNotBlank() } == true } } ?: 0,
+            anomalyTasks = maxOf(0, firstNullableInt(root, listOf("anomaly_count"))
+                ?: firstNullableInt(s, listOf("anomaly_count")) ?: 0),
+            hasTaskCounts = counts != null,
+            missingTaskCountFields = missingFields,
         )
     }
 
@@ -362,7 +484,7 @@ fun SupervisorSeat.turnStateLabel(): String? = when (displayTurnState?.lowercase
     "dispatched" -> "已派发"
     "accepted" -> "已认领"
     "preparing" -> "准备中"
-    "running" -> "执行中"
+    "running" -> "在办"
     "waiting_blocked" -> "阻塞等待"
     "review_ready" -> "待审核/决策"
     "reviewing" -> "审核中"
@@ -383,7 +505,7 @@ enum class SupervisorSeatState(val label: String, val sortPriority: Int) {
     LEASE_EXPIRING("租约将尽", 1),
     NEEDS_DECISION("待决", 2),
     REVIEWING("待审", 3),
-    WORKING("执行中", 4),
+    WORKING("在办", 4),
     QUEUED("排队", 5),
     IDLE("闲置", 6);
 
@@ -428,10 +550,18 @@ fun sortedForBoard(seats: List<SupervisorSeat>, now: Double): List<SupervisorSea
 enum class SupervisorFilter(val label: String) {
     ALL("全部"),
     ABNORMAL("异常"),
-    WORKING("执行中"),
+    WORKING("在办"),
     WAITING("等待"),
     REVIEWING("待审"),
-    NEEDS_DECISION("待决");
+    ZOMBIE("僵尸"),
+    NEEDS_DECISION("待决"),
+    QUEUED("排队"),
+    STALLED("停摆"),
+    BLOCKED("阻塞"),
+    LEASE("租约"),
+    QUOTA("额度"),
+    WAKE("唤醒"),
+    ANOMALY("异常");
 
     fun includes(state: SupervisorSeatState): Boolean = when (this) {
         ALL -> true
@@ -441,15 +571,27 @@ enum class SupervisorFilter(val label: String) {
             state == SupervisorSeatState.NEEDS_DECISION ||
             state == SupervisorSeatState.QUEUED
         REVIEWING -> state == SupervisorSeatState.REVIEWING
+        ZOMBIE -> false
         NEEDS_DECISION -> state == SupervisorSeatState.NEEDS_DECISION
+        QUEUED -> state == SupervisorSeatState.QUEUED
+        STALLED -> state == SupervisorSeatState.STALLED
+        BLOCKED, LEASE, QUOTA, WAKE, ANOMALY -> false
     }
 
     fun includes(seat: SupervisorSeat, now: Double): Boolean = when (this) {
-        REVIEWING -> {
-            val status = seat.currentTask?.status?.lowercase()
-            status == "reviewing" || status == "review" || seat.displayTurnState?.lowercase() == "reviewing"
-        }
-        NEEDS_DECISION -> seat.currentTask?.status?.equals("needs_decision", ignoreCase = true) == true
+        // 五类筛选以 task_counts 为准：当前任务不一定是待审/待决任务，多任务不得漏筛。
+        REVIEWING -> seat.taskCounts.pendingReview > 0
+        ZOMBIE -> seat.taskCounts.zombieSubtask > 0
+        NEEDS_DECISION -> seat.taskCounts.needsDecision > 0
+        WAITING -> seat.taskCounts.pendingReview > 0 ||
+            seat.taskCounts.needsDecision > 0 || seat.taskCounts.queuedWork > 0
+        QUEUED -> seat.taskCounts.queuedWork > 0
+        STALLED -> seat.isStalled(now)
+        BLOCKED -> seat.blockedCount > 0
+        LEASE -> seat.isLeaseExpiring(now)
+        QUOTA -> seat.quotaText != null
+        WAKE -> seat.wakeMethod != null
+        ANOMALY -> seat.anomalyCount > 0
         else -> includes(seat.displayState(now))
     }
 
@@ -465,11 +607,17 @@ enum class SupervisorSummaryItem(
     val targetFilter: SupervisorFilter,
 ) {
     TOTAL_SEATS("总席位", SupervisorFilter.ALL),
-    WORKING("执行中", SupervisorFilter.WORKING),
+    WORKING("在办", SupervisorFilter.WORKING),
     REVIEWING("待审", SupervisorFilter.REVIEWING),
     NEEDS_DECISION("待决", SupervisorFilter.NEEDS_DECISION),
-    QUEUED("排队", SupervisorFilter.WAITING),
-    STALLED("停摆", SupervisorFilter.ABNORMAL);
+    QUEUED("排队", SupervisorFilter.QUEUED),
+    STALLED("停摆", SupervisorFilter.STALLED),
+    BLOCKED("阻塞", SupervisorFilter.BLOCKED),
+    ZOMBIE("僵尸", SupervisorFilter.ZOMBIE),
+    LEASE("租约", SupervisorFilter.LEASE),
+    QUOTA("额度", SupervisorFilter.QUOTA),
+    WAKE("唤醒", SupervisorFilter.WAKE),
+    ANOMALY("异常", SupervisorFilter.ANOMALY);
 
     fun count(summary: SupervisorSummary): Int = when (this) {
         TOTAL_SEATS -> summary.totalSeats
@@ -477,7 +625,13 @@ enum class SupervisorSummaryItem(
         REVIEWING -> summary.reviewingTasks
         NEEDS_DECISION -> summary.needsDecisionTasks
         QUEUED -> summary.queuedTasks
+        ZOMBIE -> summary.zombieTasks
         STALLED -> summary.stalledSeats
+        BLOCKED -> summary.blockedTasks
+        LEASE -> summary.leaseExpiringSeats
+        QUOTA -> summary.quotaSeats
+        WAKE -> summary.wakeSeats
+        ANOMALY -> summary.anomalyTasks
     }
 
     fun isSelected(activeFilter: SupervisorFilter): Boolean = activeFilter == targetFilter
@@ -487,9 +641,17 @@ enum class SupervisorSummaryItem(
             SupervisorFilter.ALL -> TOTAL_SEATS
             SupervisorFilter.WORKING -> WORKING
             SupervisorFilter.REVIEWING -> REVIEWING
+            SupervisorFilter.ZOMBIE -> ZOMBIE
             SupervisorFilter.NEEDS_DECISION -> NEEDS_DECISION
             SupervisorFilter.WAITING -> QUEUED
             SupervisorFilter.ABNORMAL -> STALLED
+            SupervisorFilter.QUEUED -> QUEUED
+            SupervisorFilter.STALLED -> STALLED
+            SupervisorFilter.BLOCKED -> BLOCKED
+            SupervisorFilter.LEASE -> LEASE
+            SupervisorFilter.QUOTA -> QUOTA
+            SupervisorFilter.WAKE -> WAKE
+            SupervisorFilter.ANOMALY -> ANOMALY
         }
     }
 }
@@ -507,8 +669,28 @@ data class SupervisorSummary(
     val reviewingTasks: Int = 0,
     val needsDecisionTasks: Int = 0,
     val queuedTasks: Int = 0,
+    val zombieTasks: Int = 0,
     val stalledSeats: Int = 0,
-)
+    val blockedTasks: Int = 0,
+    val leaseExpiringSeats: Int = 0,
+    val quotaSeats: Int = 0,
+    val wakeSeats: Int = 0,
+    val anomalyTasks: Int = 0,
+    val hasTaskCounts: Boolean = false,
+    /** 服务端五类计数中缺失/无效的字段；非空时对应格为未知，不得当完整计数。 */
+    val missingTaskCountFields: List<String> = ALL_TASK_COUNT_FIELDS,
+) {
+    val taskCounts: SupervisorTaskCounts get() = SupervisorTaskCounts(
+        queuedTasks, reviewingTasks, zombieTasks, workingTasks, needsDecisionTasks)
+    val missingTaskCountsText: String? get() = missingTaskCountFields
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("、", prefix = "服务端计数未知：", postfix = "（回退值不作完整计数）")
+
+    companion object {
+        val ALL_TASK_COUNT_FIELDS: List<String> = listOf(
+            "queued_work", "pending_review", "zombie_subtask", "in_progress", "needs_decision")
+    }
+}
 
 /** 监督数据源模式：如实区分平台连接（云端/自托管/局域网平台）与纯本地模式。 */
 enum class SupervisorSourceMode(val label: String) {

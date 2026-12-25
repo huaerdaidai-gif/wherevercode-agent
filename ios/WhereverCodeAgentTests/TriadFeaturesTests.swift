@@ -97,8 +97,8 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(SupervisorSummaryItem.working.targetFilter, .working)
         XCTAssertEqual(SupervisorSummaryItem.reviewing.targetFilter, .reviewing)
         XCTAssertEqual(SupervisorSummaryItem.needsDecision.targetFilter, .needsDecision)
-        XCTAssertEqual(SupervisorSummaryItem.queued.targetFilter, .waiting)
-        XCTAssertEqual(SupervisorSummaryItem.stalled.targetFilter, .abnormal)
+        XCTAssertEqual(SupervisorSummaryItem.queued.targetFilter, .queued)
+        XCTAssertEqual(SupervisorSummaryItem.stalled.targetFilter, .stalled)
 
         XCTAssertEqual(SupervisorSummaryItem.forFilter(.all), .totalSeats)
         XCTAssertEqual(SupervisorSummaryItem.forFilter(.abnormal), .stalled)
@@ -139,9 +139,17 @@ final class TriadFeaturesTests: XCTestCase {
                     lastProgressAt: lastProgressAt
                 )
             }
+            // 五类筛选以 taskCounts 为准（与 Android 夹具同口径）：status 只描述当前任务，
+            // 计数须整类派生，否则 reviewing/needs_decision 席位筛不入。
+            let counts = SupervisorTaskCounts(
+                queuedWork: queuedCount,
+                pendingReview: status == "reviewing" ? 1 : 0,
+                inProgress: status == "claimed" ? 1 : 0,
+                needsDecision: status == "needs_decision" ? 1 : 0
+            )
             return SupervisorSeat(
                 id: id, name: name, presenceState: "online", lastActionAt: now,
-                currentTask: task, queuedCount: queuedCount
+                currentTask: task, queuedCount: queuedCount, taskCounts: counts
             )
         }
 
@@ -185,20 +193,21 @@ final class TriadFeaturesTests: XCTestCase {
         XCTAssertEqual(vm.filter, .working)
         XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-working", "s-lease"]))
 
-        // 停摆 -> 异常筛选（停摆 + 租约将尽）
+        // 停摆 -> 精确停摆筛选（租约将尽单列租约格）
         vm.selectSummaryItem(.stalled)
-        XCTAssertEqual(vm.filter, .abnormal)
-        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-stalled", "s-stalled-review", "s-lease"]))
+        XCTAssertEqual(vm.filter, .stalled)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-stalled", "s-stalled-review"]))
 
-        // 筛选片切回全部/等待时，汇总行选中态双向同步
+        // 等待筛选片仍映射排队汇总项，但不与精确排队筛选混为同一选中态
         vm.filter = .waiting
-        XCTAssertTrue(SupervisorSummaryItem.queued.isSelected(for: vm.filter))
+        XCTAssertEqual(SupervisorSummaryItem.forFilter(vm.filter), .queued)
+        XCTAssertFalse(SupervisorSummaryItem.queued.isSelected(for: vm.filter))
         XCTAssertFalse(SupervisorSummaryItem.stalled.isSelected(for: vm.filter))
 
-        // 排队 -> 等待筛选（待审 + 待决 + 排队）
+        // 排队 -> 精确排队筛选（待审/待决单列）
         vm.selectSummaryItem(.queued)
-        XCTAssertEqual(vm.filter, .waiting)
-        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-review", "s-decision", "s-queued"]))
+        XCTAssertEqual(vm.filter, .queued)
+        XCTAssertEqual(Set(vm.filteredSeats.map(\.id)), Set(["s-queued"]))
 
         // 待审 -> 当前持有待审状态任务的席位（含停摆中的待审席位）
         vm.selectSummaryItem(.reviewing)

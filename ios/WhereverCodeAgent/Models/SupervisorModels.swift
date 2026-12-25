@@ -109,6 +109,56 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     }
 }
 
+/// 服务端五类任务计数：排队/待审/僵尸/在办/待决，互不串算。
+public struct SupervisorTaskCounts: Equatable, Sendable {
+    public let queuedWork: Int
+    public let pendingReview: Int
+    public let zombieSubtask: Int
+    public let inProgress: Int
+    public let needsDecision: Int
+    public init(queuedWork: Int = 0, pendingReview: Int = 0, zombieSubtask: Int = 0,
+                inProgress: Int = 0, needsDecision: Int = 0) {
+        self.queuedWork = queuedWork; self.pendingReview = pendingReview
+        self.zombieSubtask = zombieSubtask; self.inProgress = inProgress
+        self.needsDecision = needsDecision
+    }
+    public static func + (a: SupervisorTaskCounts, b: SupervisorTaskCounts) -> SupervisorTaskCounts {
+        SupervisorTaskCounts(queuedWork: a.queuedWork + b.queuedWork,
+            pendingReview: a.pendingReview + b.pendingReview,
+            zombieSubtask: a.zombieSubtask + b.zombieSubtask,
+            inProgress: a.inProgress + b.inProgress,
+            needsDecision: a.needsDecision + b.needsDecision)
+    }
+    /// task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。
+    public static func parse(_ dict: [String: Any], task: SupervisorCurrentTask? = nil) -> SupervisorTaskCounts {
+        let counts = SupervisorJson.object(dict, keys: ["task_counts"])
+        // 旧服务端可能只有 turn.state（无 task_counts/current_task）：running 计在办、
+        // reviewing 计待审；stale/paused 时 displayTurnState 已覆盖，不再计入。
+        let turn = SupervisorJson.object(dict, keys: ["turn"])
+        let turnState: String? = (SupervisorJson.bool(turn, key: "stale") == true
+            || SupervisorJson.bool(turn, key: "paused") == true)
+            ? nil
+            : (SupervisorJson.string(turn, keys: ["state"]) ?? task?.turnState)?.lowercased()
+        func pick(_ key: String, _ flat: String, _ legacy: () -> Int) -> Int {
+            let raw = counts.flatMap { SupervisorJson.optionalInt($0, keys: [key]) }
+                ?? SupervisorJson.optionalInt(dict, keys: [flat])
+            return max(0, raw ?? legacy())
+        }
+        return SupervisorTaskCounts(
+            queuedWork: pick("queued_work", "queued_work_count") {
+                SupervisorJson.int(dict, keys: ["queued_count", "queued"]) },
+            pendingReview: pick("pending_review", "pending_review_count") {
+                max(SupervisorJson.int(dict, keys: ["reviewing_count"]),
+                    SupervisorJson.array(dict, keys: ["reviewing_tasks"])?.count ?? 0,
+                    (task?.status.lowercased() == "reviewing" || turnState == "reviewing") ? 1 : 0) },
+            zombieSubtask: pick("zombie_subtask", "zombie_subtask_count") { 0 },
+            inProgress: pick("in_progress", "in_progress_count") {
+                (task?.status.lowercased() == "claimed" || turnState == "running") ? 1 : 0 },
+            needsDecision: pick("needs_decision", "needs_decision_count") {
+                task?.isNeedsDecision == true ? 1 : 0 })
+    }
+}
+
 public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -139,6 +189,14 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let lastToolName: String?
     public let activitySummary: String?
     public let reportStatus: String?
+    public let taskCounts: SupervisorTaskCounts
+    public let blockedCount: Int
+    public let quotaText: String?
+    public let wakeMethod: String?
+    public let latestDeliveryText: String?
+    public let anomalyCount: Int
+    public let anomalyText: String?
+    public let reviewerText: String?
 
     /// 实时展示该席位当前在干什么；无任何汇报时返回 nil（绝不编造）。
     public func liveDoingText(liveItem: SupervisionLiveFeedItem? = nil) -> String? {
@@ -206,7 +264,15 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         cardLeaseExpiring: Bool? = nil,
         lastToolName: String? = nil,
         activitySummary: String? = nil,
-        reportStatus: String? = nil
+        reportStatus: String? = nil,
+        taskCounts: SupervisorTaskCounts? = nil,
+        blockedCount: Int = 0,
+        quotaText: String? = nil,
+        wakeMethod: String? = nil,
+        latestDeliveryText: String? = nil,
+        anomalyCount: Int = 0,
+        anomalyText: String? = nil,
+        reviewerText: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -237,6 +303,15 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.lastToolName = lastToolName
         self.activitySummary = activitySummary
         self.reportStatus = reportStatus
+        self.taskCounts = taskCounts ?? SupervisorTaskCounts(
+            queuedWork: queuedCount, pendingReview: reviewingCount)
+        self.blockedCount = blockedCount
+        self.quotaText = quotaText
+        self.wakeMethod = wakeMethod
+        self.latestDeliveryText = latestDeliveryText
+        self.anomalyCount = anomalyCount
+        self.anomalyText = anomalyText
+        self.reviewerText = reviewerText
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
@@ -276,11 +351,12 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         } else {
             self.currentTask = nil
         }
-        self.queuedCount = SupervisorJson.int(dict, keys: ["queued_count", "queued"])
+        let counts = SupervisorTaskCounts.parse(dict, task: self.currentTask)
+        self.taskCounts = counts
+        self.queuedCount = counts.queuedWork
         let reviewing = SupervisorJson.array(dict, keys: ["reviewing_tasks"]) ?? []
         self.reviewingTasks = reviewing.compactMap(SupervisorCurrentTask.init(dict:))
-        let declaredReviewing = SupervisorJson.int(dict, keys: ["reviewing_count"])
-        self.reviewingCount = declaredReviewing > 0 ? declaredReviewing : reviewing.count
+        self.reviewingCount = counts.pendingReview
         self.turnState = SupervisorJson.string(turn, keys: ["state"])
         self.stage = SupervisorJson.string(turn, keys: ["stage"])
         self.deviceId = SupervisorJson.string(turn, keys: ["device_id"])
@@ -302,6 +378,25 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.lastToolName = SupervisorJson.string(presence, keys: ["last_tool", "tool_name"])
         self.activitySummary = SupervisorJson.string(dict, keys: ["activity_summary"])
         self.reportStatus = SupervisorJson.string(dict, keys: ["report_status"])
+        self.blockedCount = max(0, SupervisorJson.optionalInt(dict, keys: ["blocked_count"])
+            ?? SupervisorJson.array(dict, keys: ["blocked_tasks"])?.count ?? 0)
+        self.quotaText = SupervisorJson.object(dict, keys: ["quota"])
+            .flatMap { SupervisorJson.string($0, keys: ["quota_text"]) }
+        self.wakeMethod = SupervisorJson.string(dict, keys: ["wake_method"])
+        self.latestDeliveryText = SupervisorJson.object(dict, keys: ["latest_delivery"]).flatMap { d in
+            let parts = [SupervisorJson.string(d, keys: ["title"]),
+                         SupervisorJson.string(d, keys: ["verdict", "state"])].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ") }
+        self.anomalyCount = max(0, SupervisorJson.optionalInt(dict, keys: ["anomaly_count"])
+            ?? SupervisorJson.array(dict, keys: ["anomalies"])?.count ?? 0)
+        self.anomalyText = SupervisorJson.array(dict, keys: ["anomalies"])?.first.flatMap { a in
+            let parts = [SupervisorJson.string(a, keys: ["type"]),
+                         SupervisorJson.string(a, keys: ["reason"])].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ") }
+        self.reviewerText = reviewing.compactMap { t -> String? in
+            guard let r = SupervisorJson.string(t, keys: ["reviewer_id"]) else { return nil }
+            return SupervisorJson.bool(t, key: "review_consistent") == false ? "\(r)（不一致）" : r
+        }.first
     }
 
     public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
@@ -475,7 +570,7 @@ public enum SupervisorTurnMapping {
         case "dispatched": return "已派发"
         case "accepted": return "已认领"
         case "preparing": return "准备中"
-        case "running": return "执行中"
+        case "running": return "在办"
         case "waiting_blocked": return "阻塞等待"
         case "review_ready": return "待审核/决策"
         case "reviewing": return "审核中"
@@ -503,7 +598,7 @@ public enum SupervisorSeatState: String, Equatable, Sendable {
         switch self {
         case .stalled: return "停摆"
         case .leaseExpiring: return "租约将尽"
-        case .working: return "执行中"
+        case .working: return "在办"
         case .reviewing: return "待审"
         case .needsDecision: return "待决"
         case .queued: return "排队"
@@ -582,16 +677,49 @@ public struct SupervisorSummary: Equatable, Sendable {
     public let reviewingTasks: Int
     public let needsDecisionTasks: Int
     public let queuedTasks: Int
+    public let zombieTasks: Int
     public let stalledSeats: Int
+    public let blockedTasks: Int
+    public let leaseExpiringSeats: Int
+    public let quotaSeats: Int
+    public let wakeSeats: Int
+    public let anomalyTasks: Int
+    public let hasTaskCounts: Bool
+    /// 服务端五类计数中缺失/无效的字段；非空时对应格为未知。
+    public let missingTaskCountFields: [String]
+    public static let allTaskCountFields = ["queued_work", "pending_review",
+        "zombie_subtask", "in_progress", "needs_decision"]
+    public var missingTaskCountsText: String? {
+        missingTaskCountFields.isEmpty ? nil
+            : "服务端计数未知：" + missingTaskCountFields.joined(separator: "、")
+                + "（回退值不作完整计数）"
+    }
+    public var taskCounts: SupervisorTaskCounts {
+        SupervisorTaskCounts(queuedWork: queuedTasks, pendingReview: reviewingTasks,
+            zombieSubtask: zombieTasks, inProgress: workingTasks,
+            needsDecision: needsDecisionTasks)
+    }
 
     public init(totalSeats: Int, workingTasks: Int, reviewingTasks: Int,
-                needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int) {
+                needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int,
+                zombieTasks: Int = 0, hasTaskCounts: Bool = false,
+                blockedTasks: Int = 0, leaseExpiringSeats: Int = 0,
+                quotaSeats: Int = 0, wakeSeats: Int = 0, anomalyTasks: Int = 0,
+                missingTaskCountFields: [String] = SupervisorSummary.allTaskCountFields) {
         self.totalSeats = totalSeats
         self.workingTasks = workingTasks
         self.reviewingTasks = reviewingTasks
         self.needsDecisionTasks = needsDecisionTasks
         self.queuedTasks = queuedTasks
+        self.zombieTasks = zombieTasks
         self.stalledSeats = stalledSeats
+        self.hasTaskCounts = hasTaskCounts
+        self.blockedTasks = blockedTasks
+        self.leaseExpiringSeats = leaseExpiringSeats
+        self.quotaSeats = quotaSeats
+        self.wakeSeats = wakeSeats
+        self.anomalyTasks = anomalyTasks
+        self.missingTaskCountFields = missingTaskCountFields
     }
 
     public static let empty = SupervisorSummary(
@@ -599,14 +727,57 @@ public struct SupervisorSummary: Equatable, Sendable {
         needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0)
 
     public static func from(dict: [String: Any]) -> SupervisorSummary? {
-        guard let obj = SupervisorJson.object(dict, keys: ["summary"]) else { return nil }
+        let obj = SupervisorJson.object(dict, keys: ["summary"])
+        let flatKeys = ["queued_work_count", "pending_review_count", "zombie_subtask_count",
+                        "in_progress_count", "needs_decision_count"]
+        let hasCounts = SupervisorJson.object(dict, keys: ["task_counts"]) != nil
+            || (obj.flatMap { SupervisorJson.object($0, keys: ["task_counts"]) } != nil)
+            || flatKeys.contains { dict[$0] != nil || obj?[$0] != nil }
+        guard obj != nil || hasCounts || dict["seat_count"] != nil else { return nil }
+        let counts: SupervisorTaskCounts?
+        if SupervisorJson.object(dict, keys: ["task_counts"]) != nil
+            || flatKeys.contains(where: { dict[$0] != nil }) {
+            counts = SupervisorTaskCounts.parse(dict)
+        } else if let obj, SupervisorJson.object(obj, keys: ["task_counts"]) != nil
+                    || flatKeys.contains(where: { obj[$0] != nil }) {
+            counts = SupervisorTaskCounts.parse(obj)
+        } else { counts = nil }
+        let s = obj ?? dict
+        let countsSource: [String: Any]? = {
+            if SupervisorJson.object(dict, keys: ["task_counts"]) != nil
+                || flatKeys.contains(where: { dict[$0] != nil }) { return dict }
+            if let obj, SupervisorJson.object(obj, keys: ["task_counts"]) != nil
+                || flatKeys.contains(where: { obj[$0] != nil }) { return obj }
+            return nil
+        }()
+        let missingFields = allTaskCountFields.filter { key in
+            let nested = countsSource.flatMap { SupervisorJson.object($0, keys: ["task_counts"]) }
+                .flatMap { SupervisorJson.optionalInt($0, keys: [key]) }
+            let flat = countsSource.flatMap { SupervisorJson.optionalInt($0, keys: [key + "_count"]) }
+            guard let value = nested ?? flat else { return true }
+            return value < 0
+        }
         return SupervisorSummary(
-            totalSeats: SupervisorJson.int(obj, keys: ["total_seats"]),
-            workingTasks: SupervisorJson.int(obj, keys: ["working_tasks"]),
-            reviewingTasks: SupervisorJson.int(obj, keys: ["reviewing_tasks"]),
-            needsDecisionTasks: SupervisorJson.int(obj, keys: ["needs_decision_tasks"]),
-            queuedTasks: SupervisorJson.int(obj, keys: ["queued_tasks"]),
-            stalledSeats: SupervisorJson.int(obj, keys: ["stalled_seats"])
+            totalSeats: SupervisorJson.int(s, keys: ["total_seats", "seat_count"]),
+            workingTasks: counts?.inProgress ?? SupervisorJson.int(s, keys: ["working_tasks"]),
+            reviewingTasks: counts?.pendingReview ?? SupervisorJson.int(s, keys: ["reviewing_tasks"]),
+            needsDecisionTasks: counts?.needsDecision ?? SupervisorJson.int(s, keys: ["needs_decision_tasks"]),
+            queuedTasks: counts?.queuedWork ?? SupervisorJson.int(s, keys: ["queued_tasks"]),
+            stalledSeats: SupervisorJson.int(s, keys: ["stalled_seats", "stalled_count"]),
+            zombieTasks: counts?.zombieSubtask ?? 0,
+            hasTaskCounts: counts != nil,
+            blockedTasks: max(0, SupervisorJson.optionalInt(dict, keys: ["blocked_count"])
+                ?? SupervisorJson.optionalInt(s, keys: ["blocked_count"]) ?? 0),
+            leaseExpiringSeats: max(0, SupervisorJson.optionalInt(dict, keys: ["lease_expiring_count"])
+                ?? SupervisorJson.optionalInt(s, keys: ["lease_expiring_count"]) ?? 0),
+            quotaSeats: (SupervisorJson.array(dict, keys: ["cards"]) ?? []).filter {
+                SupervisorJson.object($0, keys: ["quota"])
+                    .flatMap { SupervisorJson.string($0, keys: ["quota_text"]) } != nil }.count,
+            wakeSeats: (SupervisorJson.array(dict, keys: ["cards"]) ?? []).filter {
+                SupervisorJson.string($0, keys: ["wake_method"]) != nil }.count,
+            anomalyTasks: max(0, SupervisorJson.optionalInt(dict, keys: ["anomaly_count"])
+                ?? SupervisorJson.optionalInt(s, keys: ["anomaly_count"]) ?? 0),
+            missingTaskCountFields: missingFields
         )
     }
 }
@@ -695,7 +866,7 @@ public struct SupervisorDecisionTask: Identifiable, Equatable, Sendable {
         case "needs_decision": return "待决"
         case "done": return "已完成"
         case "cancelled": return "已停止"
-        case "claimed": return "执行中"
+        case "claimed": return "在办"
         case "reviewing": return "待审"
         case "approved": return "已通过"
         case "queued": return "排队"

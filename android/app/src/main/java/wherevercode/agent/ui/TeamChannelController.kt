@@ -18,6 +18,8 @@ import wherevercode.agent.core.agent.ChannelConnectionState
 import wherevercode.agent.core.agent.channelConnectionStateLabel
 import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.PlatformChannelMessage
+import wherevercode.agent.core.gateway.GatewayTrafficDiag
+import wherevercode.agent.core.gateway.GatewayTrafficSource
 import wherevercode.agent.core.team.ChannelExtras
 import wherevercode.agent.core.team.ChannelTaskCard
 import wherevercode.agent.core.team.MessageCenter
@@ -287,6 +289,10 @@ class TeamChannelController(
         LinkedHashMap<String, List<PlatformChannelMessage>>(16, 0.75f, true)
     private var cachedChannels: List<ChannelSummary> = emptyList()
     private var cachedDmChannels: List<ChannelSummary> = emptyList()
+
+    /** 草稿按频道隔离：切频道存旧取新，旧频道草稿不串到目标频道。 */
+    private val draftByChannel = mutableMapOf<String, String>()
+    private var composerChannelId: String? = null
 
     private fun putChannelCache(
         cache: LinkedHashMap<String, List<PlatformChannelMessage>>,
@@ -842,6 +848,38 @@ class TeamChannelController(
     }
 
     fun render(rawSnapshot: TeamChannelSnapshot) {
+        // 紧急修复（Funk 2026-12-24）：feed 每条消息/typing/连接变化都
+        // 触发 refreshTeamChannel，调用方先渲染 loading+listMode 空快照。
+        // 已有真实快照时这帧会整页重建、藏输入栏丢焦点，表现为自动
+        // 刷屏、打字回退无法输入。同频道已有内容时忽略 loading 帧，
+        // 保持当前界面与草稿，等真实快照增量替换；首次进入无快照
+        // 时仍正常显示加载态。
+        val previous = snapshot
+        // 只忽略同频道刷新帧：目标频道不同的 loading 帧是切频道，
+        // 必须放行显示目标频道加载态，不能被旧频道快照长期遮蔽；
+        // 首次进入 previous 为空同样放行显示加载态。
+        fun channelIdentityOf(snap: TeamChannelSnapshot): String =
+            snap.activeChannelId.ifBlank { snap.channelId }
+        // 只拦会藏输入栏的形状：同频道对话层被 loading 帧翻成列表层。
+        // 同层级 loading 帧走下方缓存优先路径（typing/连接等易变头部
+        // 与分段切换照常更新），不一律 return 吞掉。
+        if (rawSnapshot.loading && previous != null && previous.configured &&
+            !previous.loading && rawSnapshot.listMode && !previous.listMode &&
+            channelIdentityOf(rawSnapshot).isNotBlank() &&
+            channelIdentityOf(rawSnapshot) == channelIdentityOf(previous)
+        ) return
+        // 切频道草稿隔离：存回旧频道、取目标频道草稿（无则清空），
+        // 避免旧草稿在目标频道被误发；切回时原样恢复。
+        val incomingChannelId = channelIdentityOf(rawSnapshot)
+        if (incomingChannelId.isNotBlank() && incomingChannelId != composerChannelId) {
+            composerChannelId?.let { draftByChannel[it] = composer.input.text.toString() }
+            composerChannelId = incomingChannelId
+            val restored = draftByChannel[incomingChannelId].orEmpty()
+            if (composer.input.text.toString() != restored) {
+                composer.input.setText(restored)
+                composer.input.setSelection(restored.length)
+            }
+        }
         // 270 缓存优先 + 增量不先清空：加载中的空列表不覆盖上一帧
         // 非空缓存（同频道消息/文件、频道/私聊名单）；先显缓存，
         // 网络回来后新快照自然增量替换。权威空结果照常生效。
@@ -2355,6 +2393,10 @@ class TeamChannelController(
         labels += "打开引用"
         actions += {
             if (entry.linkUrl != null) {
+                // 一包 C 诊断：打开链接外部进程，形态一不覆盖、TUN 捕获。
+                GatewayTrafficDiag.recordSurface(
+                    GatewayTrafficSource.OPEN_LINK, entry.linkUrl,
+                )
                 runCatching {
                     context.startActivity(
                         android.content.Intent(
@@ -2416,6 +2458,8 @@ class TeamChannelController(
 
     private fun downloadChannelFile(entry: ChannelFileEntry) {
         val url = entry.linkUrl ?: return
+        // 一包 C 诊断：DownloadManager 系统进程下载，形态一不覆盖、TUN 捕获。
+        GatewayTrafficDiag.recordSurface(GatewayTrafficSource.DOWNLOAD, url)
         runCatching {
             val request = android.app.DownloadManager.Request(android.net.Uri.parse(url))
                 .setTitle(entry.name)

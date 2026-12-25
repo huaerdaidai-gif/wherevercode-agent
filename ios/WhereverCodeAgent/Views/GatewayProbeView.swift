@@ -112,12 +112,19 @@ final class GatewayProbeModel: ObservableObject {
 
     func runWebViewProbe() {
         guard let port = requirePort(), let credential = requireCredential() else { return }
-        // 顺序即证据：先建独立数据仓并设 proxyConfigurations，
-        // 再用它创建 WKWebView，最后才 load。
+        // E round3：与网页腿统一走 GatewayB2WebViewWiring
+        // 应用 proxyConfigurations（allowFailover=false），
+        // 再经 GatewayB2LoadGate 加载门；应用失败（旧系统
+        // 不支持）fail-closed 拒绝 load，绝不直连。
+        // 顺序即证据：先建独立数据仓并设配置，再创建
+        // WKWebView，最后过加载门才 load。
         let store = WKWebsiteDataStore.nonPersistent()
-        store.proxyConfigurations = [
-            GatewayProbeConfiguration.proxyConfiguration(port: port, credential: credential)
-        ]
+        let applied = GatewayB2WebViewWiring.apply(
+            port: port, credential: credential, to: store)
+        let decision = GatewayB2LoadGate.decision(
+            enabled: true, proxyPort: port, proxyApplied: applied,
+            route: .direct, kernelAvailable: false,
+            selectedNodeName: nil)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = store
         let view = WKWebView(frame: .zero, configuration: configuration)
@@ -133,8 +140,14 @@ final class GatewayProbeModel: ObservableObject {
         view.navigationDelegate = delegate
         webView = view
         let url = GatewayProbeToken.echoURL(token: token)
-        append("WebView 探针：proxyConfigurations 已设（127.0.0.1:\(port)，allowFailover=false）→ 创建 WKWebView → load \(url.absoluteString)")
-        view.load(URLRequest(url: url))
+        let loaded = GatewayB2LoadGate.guardLoad(decision) {
+            view.load(URLRequest(url: url))
+        }
+        if loaded {
+            append("WebView 探针：proxyConfigurations 已设（127.0.0.1:\(port)，allowFailover=false）→ 创建 WKWebView → 加载门放行 → load \(url.absoluteString)")
+        } else {
+            append("WebView 探针：代理配置未应用成功，加载门 fail-closed 拒绝 load，不改直连")
+        }
     }
 
     private func handleContentProcessTerminated(
