@@ -49,9 +49,12 @@ class SupervisorSummaryFilterTest {
         val working = seat(id = "s-working", name = "Working", status = "claimed", lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0)
         val leaseExpiring = seat(id = "s-lease", name = "Lease", status = "claimed", lastProgressAt = 1_950.0, leaseExpiresAt = 2_200.0)
         val stalled = seat(id = "s-stalled", name = "Stalled", status = "claimed", lastProgressAt = 500.0, leaseExpiresAt = 3_000.0)
-        val reviewing = seat(id = "s-review", name = "Review", status = "reviewing", lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0)
-        val stalledReviewing = seat(id = "s-stalled-review", name = "StalledReview", status = "reviewing", lastProgressAt = 500.0, leaseExpiresAt = 3_000.0)
-        val needsDecision = seat(id = "s-decision", name = "Decision", status = "needs_decision", lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0)
+        val reviewing = seat(id = "s-review", name = "Review", status = "reviewing", lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0,
+            taskCounts = SupervisorTaskCounts(pendingReview = 1))
+        val stalledReviewing = seat(id = "s-stalled-review", name = "StalledReview", status = "reviewing", lastProgressAt = 500.0, leaseExpiresAt = 3_000.0,
+            taskCounts = SupervisorTaskCounts(pendingReview = 2))
+        val needsDecision = seat(id = "s-decision", name = "Decision", status = "needs_decision", lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0,
+            taskCounts = SupervisorTaskCounts(needsDecision = 1))
         val queued = seat(id = "s-queued", name = "Queued", status = null, queuedCount = 2)
         val idle = seat(id = "s-idle", name = "Idle", status = null, queuedCount = 0)
         val allSeats = listOf(working, leaseExpiring, stalled, reviewing, stalledReviewing, needsDecision, queued, idle)
@@ -88,6 +91,20 @@ class SupervisorSummaryFilterTest {
             setOf("s-decision"),
             filterSeatsForBoard(allSeats, SupervisorSummaryItem.NEEDS_DECISION.targetFilter, now).map { it.id }.toSet(),
         )
+
+        // 多任务：当前任务 claimed，但 task_counts 有待审/待决，必须筛入；
+        // 当前任务 reviewing/needs_decision 但计数为 0，不得靠 currentTask 误筛入。
+        val mismatch = seat(id = "s-mismatch", name = "Mismatch", status = "claimed",
+            lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0,
+            taskCounts = SupervisorTaskCounts(pendingReview = 2, needsDecision = 1, inProgress = 1))
+        val zeroCounts = seat(id = "s-zero", name = "Zero", status = "reviewing",
+            lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0)
+        assertTrue(SupervisorFilter.REVIEWING.includes(mismatch, now))
+        assertTrue(SupervisorFilter.NEEDS_DECISION.includes(mismatch, now))
+        assertTrue(SupervisorFilter.WAITING.includes(mismatch, now))
+        assertFalse(SupervisorFilter.REVIEWING.includes(zeroCounts, now))
+        assertFalse(SupervisorFilter.NEEDS_DECISION.includes(
+            zeroCounts.copy(currentTask = zeroCounts.currentTask?.copy(status = "needs_decision")), now))
     }
 
     @Test
@@ -141,6 +158,8 @@ class SupervisorSummaryFilterTest {
         assertEquals(2, summary.queuedTasks); assertEquals(3, summary.reviewingTasks)
         assertEquals(1, summary.zombieTasks); assertEquals(4, summary.workingTasks)
         assertEquals(5, summary.needsDecisionTasks); assertTrue(summary.hasTaskCounts)
+        assertEquals(emptyList<String>(), summary.missingTaskCountFields)
+        assertEquals(null, summary.missingTaskCountsText)
         assertEquals("在办", SupervisorSummaryItem.WORKING.label)
         assertEquals(1, SupervisorSummaryItem.ZOMBIE.count(summary))
         assertEquals("在办", seats[2].copy(turnState = "RUNNING").turnStateLabel())
@@ -165,6 +184,15 @@ class SupervisorSummaryFilterTest {
                "in_progress_count":4,"needs_decision_count":5}}"""))!!
         assertEquals(1, flatSummary.zombieTasks); assertEquals(4, flatSummary.workingTasks)
         assertEquals(5, flatSummary.needsDecisionTasks); assertTrue(flatSummary.hasTaskCounts)
+        assertEquals(listOf("queued_work", "pending_review"), flatSummary.missingTaskCountFields)
+        assertTrue(flatSummary.missingTaskCountsText!!.contains("queued_work"))
+        val noCounts = SupervisorSeatJson.parseSummary(org.json.JSONObject(
+            """{"summary":{"total_seats":2,"working_tasks":1}}"""))!!
+        assertFalse(noCounts.hasTaskCounts)
+        assertEquals(SupervisorSummary.ALL_TASK_COUNT_FIELDS, noCounts.missingTaskCountFields)
+        val invalid = SupervisorSeatJson.parseSummary(org.json.JSONObject(
+            """{"seat_count":1,"task_counts":{"queued_work":"x","pending_review":-2}}"""))!!
+        assertEquals(SupervisorSummary.ALL_TASK_COUNT_FIELDS, invalid.missingTaskCountFields)
     }
 
     private fun seat(
@@ -174,6 +202,7 @@ class SupervisorSummaryFilterTest {
         lastProgressAt: Double? = null,
         leaseExpiresAt: Double? = null,
         queuedCount: Int = 0,
+        taskCounts: SupervisorTaskCounts = SupervisorTaskCounts(),
     ): SupervisorSeat {
         val task = status?.let {
             SupervisorCurrentTask(
@@ -192,6 +221,7 @@ class SupervisorSummaryFilterTest {
             lastActionAt = 1_990.0,
             currentTask = task,
             queuedCount = queuedCount,
+            taskCounts = taskCounts,
         )
     }
 }
