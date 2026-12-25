@@ -1547,6 +1547,48 @@ public enum GatewayB2NodeSelection {
     }
 }
 
+/// 运行时故障切换触发门（纯逻辑，可测）：节点路由 SOCKS
+/// 握手/CONNECT 失败或已建立隧道被上游中断计一次故障，
+/// 窗口内累计达阈值才触发切换（单目标不可达不误切）；
+/// 节点路由成功清零；触发后冷却期内不重复触发，避免
+/// 并发连接批量失败时连环切换。时间由调用方注入毫秒。
+public struct GatewayB2FailoverGate: Equatable, Sendable {
+    public var threshold: Int
+    public var windowMs: Int64
+    public var cooldownMs: Int64
+    private var failureTimesMs: [Int64] = []
+    private var lastTriggeredMs: Int64?
+
+    public init(
+        threshold: Int = 3, windowMs: Int64 = 60_000,
+        cooldownMs: Int64 = 30_000
+    ) {
+        self.threshold = max(1, threshold)
+        self.windowMs = max(1, windowMs)
+        self.cooldownMs = max(0, cooldownMs)
+    }
+
+    /// 记一次节点故障；返回 true 表示应立即故障切换。
+    public mutating func recordFailure(nowMs: Int64) -> Bool {
+        if let lastTriggeredMs, nowMs - lastTriggeredMs < cooldownMs {
+            return false
+        }
+        failureTimesMs = failureTimesMs.filter {
+            nowMs - $0 < windowMs && $0 <= nowMs
+        }
+        failureTimesMs.append(nowMs)
+        guard failureTimesMs.count >= threshold else { return false }
+        failureTimesMs.removeAll()
+        lastTriggeredMs = nowMs
+        return true
+    }
+
+    /// 节点路由成功：清累计故障（冷却不清除）。
+    public mutating func recordSuccess() {
+        failureTimesMs.removeAll()
+    }
+}
+
 /// 一次节点切换记录。reason 只写脱敏原因
 /// （manual / auto_fastest / failover / subscription_update）。
 public struct GatewayB2SwitchRecord: Codable, Equatable, Sendable {
@@ -1924,6 +1966,9 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
     public var nodes: [GatewayB2SubscriptionNode]
     public var manualName: String?
     public var autoName: String?
+    /// 运行时当前节点：故障切换后指向备选，manualName 保留待恢复
+    /// （与安卓 currentId/manualId 分离同口径）；nil 时按手动/自动解析。
+    public var currentName: String?
     public var intervalHours: Int
     public var lastUpdatedAtMs: Int64
     public var lastError: String?
@@ -1934,6 +1979,7 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
         nodes: [GatewayB2SubscriptionNode] = [],
         manualName: String? = nil,
         autoName: String? = nil,
+        currentName: String? = nil,
         intervalHours: Int = 24,
         lastUpdatedAtMs: Int64 = 0,
         lastError: String? = nil,
@@ -1943,6 +1989,7 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
         self.nodes = nodes
         self.manualName = manualName
         self.autoName = autoName
+        self.currentName = currentName
         self.intervalHours = intervalHours
         self.lastUpdatedAtMs = lastUpdatedAtMs
         self.lastError = lastError
@@ -1950,7 +1997,7 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
     }
 
     private enum CodingKeys: String, CodingKey {
-        case url, nodes, manualName, autoName, intervalHours
+        case url, nodes, manualName, autoName, currentName, intervalHours
         case lastUpdatedAtMs, lastError, latenciesMs
     }
 
@@ -1961,6 +2008,9 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
             [GatewayB2SubscriptionNode].self, forKey: .nodes) ?? []
         manualName = try box.decodeIfPresent(String.self, forKey: .manualName)
         autoName = try box.decodeIfPresent(String.self, forKey: .autoName)
+        // 旧存量无 currentName：nil 按手动/自动解析，兼容读回。
+        currentName = try box.decodeIfPresent(
+            String.self, forKey: .currentName)
         intervalHours = try box.decodeIfPresent(
             Int.self, forKey: .intervalHours) ?? 24
         lastUpdatedAtMs = try box.decodeIfPresent(
@@ -1976,11 +2026,17 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
             + "intervalHours=\(intervalHours), url=<redacted>)"
     }
 
-    /// 当前生效节点：手动优先，其次自动最快；都没有返回 nil。
+    /// 当前生效节点：运行时 currentName（故障切换结果）优先，
+    /// 其次手动，再自动最快；currentName 指向已删节点时回退
+    /// 手动/自动，不指向幽灵节点。都没有返回 nil。
     public func activeNode() -> GatewayB2SubscriptionNode? {
+        let names = Set(nodes.map { $0.name })
+        if let currentName, names.contains(currentName) {
+            return nodes.first { $0.name == currentName }
+        }
         guard let name = GatewayB2NodeSelection.resolve(
             manualName: manualName, autoName: autoName,
-            availableNames: Set(nodes.map { $0.name })) else {
+            availableNames: names) else {
             return nil
         }
         return nodes.first { $0.name == name }
@@ -2252,6 +2308,13 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     /// 启动）恢复后校验代次，失效的旧启动不得发布端口、不得
     /// 再起 proxy，且须停掉刚启动的内核（GPT P1 竞态）。
     private var enableGeneration = 0
+    /// 内核刷新代次：refreshKernel/stop/setEnabled 递增，锁外
+    /// await 后校验，旧刷新不得覆盖新状态或复活已停内核。
+    private var kernelGeneration = 0
+    private var failoverGate = GatewayB2FailoverGate()
+    /// 故障切换处理器（模型层注册）：门触发时以脱敏原因回调，
+    /// 模型测速备选、改 currentName 并 refreshKernel。
+    private var nodeFailureHandler: (@Sendable (String) -> Void)?
     private var handle: GatewayB2ProxyHandle?
     /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
     /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
@@ -2269,17 +2332,26 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     }
     private var appliedStores: [String: AppliedStore] = [:]
     private var current = Snapshot()
-    private let starter:
+    // 默认值使 init 内闭包可弱捕获 self（故障上报回调运行时）。
+    private var starter:
         @Sendable (@escaping @Sendable (String, UInt16, Bool)
-            -> GatewayProxyRouteDecision) async throws -> GatewayB2ProxyHandle
+            -> GatewayProxyRouteDecision) async throws
+            -> GatewayB2ProxyHandle = { _ in
+            throw GatewayProbeError.noPort
+        }
 
     public init(
         starter: (@Sendable (@escaping @Sendable (String, UInt16, Bool)
             -> GatewayProxyRouteDecision) async throws
             -> GatewayB2ProxyHandle)? = nil
     ) {
-        self.starter = starter ?? { routeHandler in
-            let proxy = GatewayLoopbackProxy(routeHandler: routeHandler)
+        self.starter = starter ?? { [weak self] routeHandler in
+            let proxy = GatewayLoopbackProxy(
+                routeHandler: routeHandler,
+                onNodeFailure: { reason in
+                    self?.noteNodeFailure(reason: reason)
+                },
+                onNodeSuccess: { self?.noteNodeSuccess() })
             let port = try await proxy.start()
             guard let credential = proxy.credential else {
                 proxy.stop()
@@ -2325,6 +2397,102 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     public var kernelAvailable: Bool {
         lock.lock(); defer { lock.unlock() }
         return kernel.isAvailable
+    }
+
+    /// 注册运行时故障切换处理器（nil 注销）。
+    public func setNodeFailureHandler(
+        _ handler: (@Sendable (String) -> Void)?
+    ) {
+        lock.lock()
+        nodeFailureHandler = handler
+        lock.unlock()
+    }
+
+    /// 代理上报一次节点路由故障（SOCKS 握手/CONNECT 失败或
+    /// 已建立隧道上游中断）：过触发门才回调处理器；开关关
+    /// 或无处理器时只计数不动作，绝不直连兜底。
+    public func noteNodeFailure(
+        reason: String,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        lock.lock()
+        let shouldFailover = current.enabled
+            && failoverGate.recordFailure(nowMs: nowMs)
+        let handler = nodeFailureHandler
+        if shouldFailover {
+            current.lastError = "节点路由故障触发切换判定：\(reason)"
+        }
+        lock.unlock()
+        if shouldFailover { handler?(reason) }
+    }
+
+    /// 节点路由成功：清故障累计。
+    public func noteNodeSuccess() {
+        lock.lock()
+        failoverGate.recordSuccess()
+        lock.unlock()
+    }
+
+    /// 已启用时按最新状态重启内核（保存/导入/选节点/故障
+    /// 切换后调用）：先停旧内核再以当前节点启动，代理与
+    /// proxyConfigurations 不动，路由判定实时读新 SOCKS 端口。
+    /// 未启用只更新配置返回 nil；无节点/内核不可用停内核后
+    /// 节点路由保持 502 fail-closed 并返回原因。
+    @discardableResult
+    public func refreshKernel(state: GatewayB2State) async -> String? {
+        configure(state: state)
+        lock.lock()
+        guard current.enabled, handle != nil else {
+            lock.unlock()
+            return nil
+        }
+        kernelGeneration += 1
+        let generation = kernelGeneration
+        let kernelToRestart = kernel
+        let selectedNode = state.subscription.activeNode()?.config
+        kernelSocksPort = nil
+        current.kernelSocksPort = nil
+        lock.unlock()
+        kernelToRestart.stop()
+        guard kernelToRestart.isAvailable, let selectedNode else {
+            let reason = selectedNode == nil
+                ? "未选中可用节点，内核已停，节点路由 fail-closed"
+                : kernelToRestart.unavailableReason
+            lock.lock()
+            if current.enabled, kernelGeneration == generation {
+                current.lastError = reason
+            }
+            lock.unlock()
+            return reason
+        }
+        do {
+            let socksPort = try await kernelToRestart.start(
+                node: selectedNode)
+            lock.lock()
+            guard current.enabled,
+                  kernelGeneration == generation else {
+                let superseded = current.enabled
+                lock.unlock()
+                if !superseded { kernelToRestart.stop() }
+                return nil
+            }
+            kernelSocksPort = socksPort
+            current.kernelSocksPort = socksPort
+            current.lastError = nil
+            lock.unlock()
+            return nil
+        } catch {
+            let reason =
+                "出站内核重启失败：\(error)（节点路由 502 fail-closed）"
+            lock.lock()
+            if current.enabled, kernelGeneration == generation {
+                kernelSocksPort = nil
+                current.kernelSocksPort = nil
+                current.lastError = reason
+            }
+            lock.unlock()
+            return reason
+        }
     }
 
     /// 调用方须持 lock。全局 proxyApplied = 有注册且全部应用成功。
@@ -2481,10 +2649,13 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         lock.lock()
         if current.enabled, handle != nil {
             lock.unlock()
-            return nil
+            // 已启用时再次 apply（保存/导入/选节点）：按最新
+            // 状态重启内核，不再静默沿用旧节点配置。
+            return await refreshKernel(state: state)
         }
         current.enabled = true
         enableGeneration += 1
+        kernelGeneration += 1
         let startGeneration = enableGeneration
         appliedStores.removeAll()
         refreshProxyAppliedLocked()
@@ -2624,6 +2795,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         handle = nil
         current.enabled = false
         enableGeneration += 1
+        kernelGeneration += 1
+        failoverGate = GatewayB2FailoverGate()
         current.proxyPort = nil
         appliedStores.removeAll()
         refreshProxyAppliedLocked()

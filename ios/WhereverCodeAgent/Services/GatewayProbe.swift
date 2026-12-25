@@ -427,12 +427,21 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     /// 网关路由判定注入（nil = 探针 allowlist 口径不变）。
     private let routeHandler:
         (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
+    /// 节点路由故障/成功上报（运行时故障切换接线）：SOCKS
+    /// 握手/CONNECT 失败、已建立节点隧道上游中断报故障；
+    /// SOCKS CONNECT 成功报成功。直连/bypass 不上报。
+    private let onNodeFailure: (@Sendable (String) -> Void)?
+    private let onNodeSuccess: (@Sendable () -> Void)?
 
     public init(
         routeHandler: (@Sendable (String, UInt16, Bool)
-            -> GatewayProxyRouteDecision)? = nil
+            -> GatewayProxyRouteDecision)? = nil,
+        onNodeFailure: (@Sendable (String) -> Void)? = nil,
+        onNodeSuccess: (@Sendable () -> Void)? = nil
     ) {
         self.routeHandler = routeHandler
+        self.onNodeFailure = onNodeFailure
+        self.onNodeSuccess = onNodeSuccess
     }
 
     public func currentSnapshot() -> Snapshot {
@@ -504,6 +513,8 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         let handler = GatewayProxyConnection(
             client: connection, queue: queue, credential: credential,
             routeHandler: routeHandler,
+            onNodeFailure: onNodeFailure,
+            onNodeSuccess: onNodeSuccess,
             onEvent: { [weak self] event in self?.record(event) },
             onFinish: { [weak self] finished in
                 guard let self else { return }
@@ -570,6 +581,10 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private let credential: GatewayCallerCredential
     private let routeHandler:
         (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
+    private let onNodeFailure: (@Sendable (String) -> Void)?
+    private let onNodeSuccess: (@Sendable () -> Void)?
+    /// 本连接是否走节点路由（已建立隧道中断上报判定）。
+    private var isNodeRoute = false
     private let onEvent: (GatewayProxyEvent) -> Void
     private let onFinish: (GatewayProxyConnection) -> Void
     private var target: NWConnection?
@@ -581,12 +596,16 @@ final class GatewayProxyConnection: @unchecked Sendable {
          credential: GatewayCallerCredential,
          routeHandler: (@Sendable (String, UInt16, Bool)
              -> GatewayProxyRouteDecision)? = nil,
+         onNodeFailure: (@Sendable (String) -> Void)? = nil,
+         onNodeSuccess: (@Sendable () -> Void)? = nil,
          onEvent: @escaping (GatewayProxyEvent) -> Void,
          onFinish: @escaping (GatewayProxyConnection) -> Void) {
         self.client = client
         self.queue = queue
         self.credential = credential
         self.routeHandler = routeHandler
+        self.onNodeFailure = onNodeFailure
+        self.onNodeSuccess = onNodeSuccess
         self.onEvent = onEvent
         self.onFinish = onFinish
     }
@@ -781,6 +800,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
         ready: @escaping (NWConnection, Data) -> Void
     ) {
         if case .viaKernelSocks(let socksPort) = decision {
+            isNodeRoute = true
             openSocksTarget(host: host, port: port,
                             socksPort: socksPort, ready: ready)
             return
@@ -869,6 +889,9 @@ final class GatewayProxyConnection: @unchecked Sendable {
             guard !settled else { return }
             settled = true
             target.cancel()
+            // 节点出站失败证据上报运行时故障切换门（脱敏原因，
+            // 不含目标域名/节点凭据）。
+            onNodeFailure?("shoes SOCKS 出站失败")
             fail("502 Bad Gateway", reason: reason)
         }
         func receive() {
@@ -904,6 +927,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
                         return
                     }
                     settled = true
+                    onNodeSuccess?()
                     ready(target, Data(buffer.dropFirst(reply.consumed)))
                     return
                 }
@@ -944,6 +968,12 @@ final class GatewayProxyConnection: @unchecked Sendable {
                                  completion: .contentProcessed { [weak self] sendError in
                                      guard let self else { return }
                                      if sendError != nil {
+                                         // 向节点上游发送失败（fromClient
+                                         // 方向目的地为 target）才算中断。
+                                         if fromClient, self.isNodeRoute {
+                                             self.onNodeFailure?(
+                                                 "已建立节点隧道上游中断")
+                                         }
                                          self.cancel()
                                      } else if !isComplete {
                                          self.relay(from: source, to: destination,
@@ -953,6 +983,11 @@ final class GatewayProxyConnection: @unchecked Sendable {
                 return
             }
             if isComplete || error != nil {
+                // 正常 EOF（isComplete 无 error）不算节点故障；
+                // 上游 receive error 才是隧道中断证据。
+                if error != nil, !fromClient, isNodeRoute {
+                    onNodeFailure?("已建立节点隧道上游中断")
+                }
                 self.cancel()
                 return
             }

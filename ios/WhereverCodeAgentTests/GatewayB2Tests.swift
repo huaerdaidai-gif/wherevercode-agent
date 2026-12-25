@@ -1141,6 +1141,144 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertNil(runtime.snapshot.proxyPort)
     }
 
+    // MARK: 缺项补码：failover 门 / currentName / 内核重启
+
+    func testFailoverGateThresholdWindowCooldownAndSuccessReset() {
+        var gate = GatewayB2FailoverGate(
+            threshold: 3, windowMs: 60_000, cooldownMs: 30_000)
+        XCTAssertFalse(gate.recordFailure(nowMs: 0))
+        XCTAssertFalse(gate.recordFailure(nowMs: 1_000))
+        gate.recordSuccess()
+        XCTAssertFalse(gate.recordFailure(nowMs: 2_000))
+        XCTAssertFalse(gate.recordFailure(nowMs: 3_000))
+        XCTAssertTrue(gate.recordFailure(nowMs: 4_000))
+        // 冷却内并发批量失败不重复触发。
+        XCTAssertFalse(gate.recordFailure(nowMs: 5_000))
+        XCTAssertFalse(gate.recordFailure(nowMs: 33_999))
+        // 冷却后窗口外旧故障不累计。
+        XCTAssertFalse(gate.recordFailure(nowMs: 100_000))
+        XCTAssertFalse(gate.recordFailure(nowMs: 161_000))
+        XCTAssertFalse(gate.recordFailure(nowMs: 162_000))
+        XCTAssertTrue(gate.recordFailure(nowMs: 163_000))
+    }
+
+    func testCurrentNamePrecedenceAndLegacyDecode() throws {
+        var sub = GatewayB2SubscriptionState()
+        sub.nodes = GatewayB2SubscriptionParser.parse(
+            anyTLSLink() + "\n" + anyTLSLink(
+                name: "US-01", host: "us.example.com")).nodes
+        sub.manualName = "JP-01"
+        sub.autoName = "US-01"
+        XCTAssertEqual(sub.activeNode()?.name, "JP-01")
+        // 故障切换后 current 指向备选，手动偏好保留。
+        sub.currentName = "US-01"
+        XCTAssertEqual(sub.activeNode()?.name, "US-01")
+        XCTAssertEqual(sub.manualName, "JP-01")
+        // current 指向已删节点回退手动，不指向幽灵。
+        sub.currentName = "ghost"
+        XCTAssertEqual(sub.activeNode()?.name, "JP-01")
+        // 旧存量 JSON 无 currentName 兼容读回。
+        let legacy = """
+        {"url":"","nodes":[],"manualName":"JP-01","autoName":null,
+         "intervalHours":24,"lastUpdatedAtMs":0,"lastError":null,
+         "latenciesMs":{}}
+        """
+        let decoded = try JSONDecoder().decode(
+            GatewayB2SubscriptionState.self, from: Data(legacy.utf8))
+        XCTAssertNil(decoded.currentName)
+        XCTAssertEqual(decoded.manualName, "JP-01")
+    }
+
+    /// 已启用保存/导入/切节点：setEnabled(true) 再次 apply
+    /// 必须停旧内核并以新节点重启，不沿用旧配置。
+    func testRefreshKernelRestartsWithNewNodeWhileEnabled() async {
+        final class FakeKernel: GatewayB2OutboundKernel,
+            @unchecked Sendable {
+            var isAvailable: Bool { true }
+            var unavailableReason: String { "" }
+            private(set) var startedServers: [String] = []
+            private(set) var stopCount = 0
+            func start(node: GatewayB2NodeConfig) async throws -> UInt16 {
+                startedServers.append(node.server)
+                return 19092
+            }
+            func stop() { stopCount += 1 }
+        }
+        let kernel = FakeKernel()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18092,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser.parse(
+            anyTLSLink() + "\n" + anyTLSLink(
+                name: "US-01", host: "us.example.com")).nodes
+        state.subscription.manualName = "JP-01"
+        state.subscription.currentName = "JP-01"
+        runtime.injectKernel(kernel)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertEqual(kernel.startedServers, ["jp.example.com"])
+        XCTAssertEqual(runtime.snapshot.kernelSocksPort, 19092)
+        // 故障切换/导入后再次 apply：停旧起新，代理端口不变。
+        state.subscription.currentName = "US-01"
+        let stopsBefore = kernel.stopCount
+        let error = await runtime.setEnabled(true, state: state)
+        XCTAssertNil(error)
+        XCTAssertEqual(
+            kernel.startedServers,
+            ["jp.example.com", "us.example.com"])
+        XCTAssertGreaterThan(kernel.stopCount, stopsBefore)
+        XCTAssertEqual(runtime.snapshot.proxyPort, 18092)
+        XCTAssertEqual(runtime.snapshot.kernelSocksPort, 19092)
+        _ = await runtime.setEnabled(false, state: state)
+    }
+
+    /// 运行时故障上报：阈值内不触发，达阈值回调一次，
+    /// 成功清零，关开关不上报触发。
+    func testNoteNodeFailureTriggersHandlerAtThreshold() async {
+        final class Box: @unchecked Sendable {
+            var reasons: [String] = []
+            let lock = NSLock()
+            func add(_ reason: String) {
+                lock.lock(); reasons.append(reason); lock.unlock()
+            }
+        }
+        let box = Box()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18093,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        runtime.setNodeFailureHandler { box.add($0) }
+        let state = GatewayB2State(enabled: true)
+        // 未启用：故障不触发。
+        runtime.noteNodeFailure(reason: "x", nowMs: 0)
+        runtime.noteNodeFailure(reason: "x", nowMs: 1)
+        runtime.noteNodeFailure(reason: "x", nowMs: 2)
+        XCTAssertTrue(box.reasons.isEmpty)
+        _ = await runtime.setEnabled(true, state: state)
+        runtime.noteNodeFailure(reason: "socks", nowMs: 10_000)
+        runtime.noteNodeFailure(reason: "socks", nowMs: 11_000)
+        XCTAssertTrue(box.reasons.isEmpty)
+        runtime.noteNodeSuccess()
+        runtime.noteNodeFailure(reason: "socks", nowMs: 12_000)
+        runtime.noteNodeFailure(reason: "socks", nowMs: 13_000)
+        XCTAssertTrue(box.reasons.isEmpty)
+        runtime.noteNodeFailure(reason: "socks", nowMs: 14_000)
+        XCTAssertEqual(box.reasons, ["socks"])
+        // 冷却内不重复触发。
+        runtime.noteNodeFailure(reason: "socks", nowMs: 15_000)
+        runtime.noteNodeFailure(reason: "socks", nowMs: 16_000)
+        runtime.noteNodeFailure(reason: "socks", nowMs: 17_000)
+        XCTAssertEqual(box.reasons, ["socks"])
+        _ = await runtime.setEnabled(false, state: state)
+    }
+
     func testKeychainSaveUpdateFailureKeepsOldData() throws {
         final class Box: @unchecked Sendable {
             var stored: Data? = Data("old".utf8)

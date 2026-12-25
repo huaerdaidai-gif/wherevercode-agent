@@ -105,4 +105,82 @@ class GatewaySubWiringTest {
         assertTrue(started)
         assertNull(core.applyTun(false))
     }
+
+    @Test
+    fun autoUpdateTriggersWhenDueAndSyncsSettings() {
+        val h = Harness(fetchBody = "$line1\n$line2")
+        var saved: GatewaySubscriptionSettings? = null
+        val settings = GatewaySubscriptionSettings(
+            url = "https://sub.example.com/x",
+            autoUpdate = true,
+            intervalHours = 12,
+            lastUpdatedAtMs = 1_700_000_000_000L - 13 * 3_600_000L,
+        )
+        val triggered = h.core.autoUpdateIfDue(
+            settings,
+            nowMs = 1_700_000_000_000L,
+            saveSettings = { saved = it },
+        )
+        assertTrue(triggered)
+        assertEquals(2, h.state?.nodes?.size)
+        assertEquals(12, h.state?.intervalHours)
+        assertEquals(1_700_000_000_000L, saved?.lastUpdatedAtMs)
+        assertNull(saved?.lastError)
+        assertEquals(1, h.refreshes)
+    }
+
+    @Test
+    fun autoUpdateSkipsWhenNotDueOrDisabled() {
+        var fetches = 0
+        val core = GatewaySubWiringCore(
+            loadState = { null },
+            saveState = {},
+            fetch = { fetches++; line1 },
+            clock = { 1_700_000_000_000L },
+        )
+        val fresh = GatewaySubscriptionSettings(
+            url = "https://sub.example.com/x",
+            autoUpdate = true,
+            intervalHours = 24,
+            lastUpdatedAtMs = 1_700_000_000_000L - 3_600_000L,
+        )
+        assertFalse(
+            core.autoUpdateIfDue(fresh, nowMs = 1_700_000_000_000L),
+        )
+        assertFalse(
+            core.autoUpdateIfDue(
+                fresh.copy(
+                    autoUpdate = false,
+                    lastUpdatedAtMs = 0L,
+                ),
+                nowMs = 1_700_000_000_000L,
+            ),
+        )
+        assertEquals(0, fetches)
+    }
+
+    @Test
+    fun autoUpdateFailureKeepsOldNodesAndRecordsError() {
+        val h = Harness(fetchBody = line1)
+        assertNull(h.core.importSubscription("https://sub.example.com/x"))
+        val oldIds = h.state!!.nodes.map { it.id }
+        h.fetchError = IOException("订阅拉取 HTTP 500")
+        var saved: GatewaySubscriptionSettings? = null
+        val settings = GatewaySubscriptionSettings(
+            url = "https://sub.example.com/x",
+            autoUpdate = true,
+            intervalHours = 24,
+            lastUpdatedAtMs = 1L,
+        )
+        val triggered = h.core.autoUpdateIfDue(
+            settings,
+            nowMs = 1_700_000_000_000L,
+            saveSettings = { saved = it },
+        )
+        assertTrue(triggered)
+        assertEquals(oldIds, h.state!!.nodes.map { it.id })
+        // 失败不推进 lastUpdatedAtMs，只记错误。
+        assertEquals(1L, saved?.lastUpdatedAtMs)
+        assertNotNull(saved?.lastError)
+    }
 }

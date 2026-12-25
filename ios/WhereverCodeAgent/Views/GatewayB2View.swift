@@ -35,6 +35,7 @@ final class GatewayB2Model: ObservableObject {
 
     let kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
     private let switchLog = GatewayB2SwitchLog()
+    private var isFailingOver = false
 
     init() {
         do {
@@ -56,6 +57,13 @@ final class GatewayB2Model: ObservableObject {
         // 存量开关为开：恢复运行时（起代理+应用配置），
         // 加载门在就绪前 fail-closed，不静默直连。
         GatewayB2Runtime.shared.configure(state: state, kernel: kernel)
+        // 运行时故障切换接线：代理节点路由故障过触发门后回调，
+        // 本模型测速备选、切 currentName 并重启内核。
+        GatewayB2Runtime.shared.setNodeFailureHandler { [weak self] reason in
+            Task { @MainActor in
+                self?.handleRuntimeNodeFailure(reason: reason)
+            }
+        }
         if state.enabled {
             Task { await applyRuntime(enabled: true) }
         }
@@ -78,9 +86,10 @@ final class GatewayB2Model: ObservableObject {
             appendStatus(error)
         } else if on {
             appendStatus(
-                "loopback 代理已启动 127.0.0.1:\(snap.proxyPort ?? 0)，"
-                    + "proxyConfigurations 已应用=\(snap.proxyApplied)；"
-                    + "节点路由内核缺失明确拒绝，直连类经代理出口。")
+                "loopback 代理 127.0.0.1:\(snap.proxyPort ?? 0)，"
+                    + "proxyConfigurations 已应用=\(snap.proxyApplied)，"
+                    + "内核 SOCKS=\(snap.kernelSocksPort.map(String.init) ?? "未就绪（节点路由 fail-closed）")，"
+                    + "当前节点=\(activeNodeName ?? "未选")。")
         } else {
             appendStatus(
                 "网关已关：代理已停止，proxyConfigurations 已清除，"
@@ -219,6 +228,10 @@ final class GatewayB2Model: ObservableObject {
         if let auto = subscription.autoName, !names.contains(auto) {
             subscription.autoName = nil
         }
+        if let current = subscription.currentName,
+           !names.contains(current) {
+            subscription.currentName = nil
+        }
         subscription.latenciesMs = subscription.latenciesMs.filter {
             names.contains($0.key)
         }
@@ -237,6 +250,12 @@ final class GatewayB2Model: ObservableObject {
                 reason: "subscription_update")
             objectWillChange.send()
         }
+        // 已启用时导入/更新自动重启内核到最新节点配置
+        // （凭据轮换同名节点也生效），不沿用旧内核。
+        if state.enabled {
+            appendStatus("网关已启用：按导入后节点重启内核中。")
+            Task { await applyRuntime(enabled: true) }
+        }
     }
 
     func clearSubscription() {
@@ -250,6 +269,9 @@ final class GatewayB2Model: ObservableObject {
             reason: "subscription_update")
         objectWillChange.send()
         appendStatus("订阅与节点已清除（Keychain 状态已更新）。")
+        if state.enabled {
+            Task { await applyRuntime(enabled: true) }
+        }
     }
 
     // MARK: 测速 / 选择 / 故障切换
@@ -287,6 +309,15 @@ final class GatewayB2Model: ObservableObject {
             let previousActive = activeNodeName
             subscription.autoName =
                 GatewayB2NodeSelection.pickFastest(results)
+            // 手动节点测速可达则恢复手动（故障切换保留的偏好）；
+            // 无手动时当前跟随自动最快；手动不可达保持当前备选。
+            let reachable = Set(results.filter { $0.ok }.map { $0.nodeName })
+            if let manual = subscription.manualName,
+               reachable.contains(manual) {
+                subscription.currentName = manual
+            } else if subscription.manualName == nil {
+                subscription.currentName = subscription.autoName
+            }
             state.subscription = subscription
             persist()
             let okCount = results.filter { $0.ok }.count
@@ -300,6 +331,9 @@ final class GatewayB2Model: ObservableObject {
                     fromName: previousActive, toName: activeNodeName,
                     reason: "auto_fastest")
                 objectWillChange.send()
+                if state.enabled {
+                    Task { await applyRuntime(enabled: true) }
+                }
             }
         }
     }
@@ -307,6 +341,7 @@ final class GatewayB2Model: ObservableObject {
     func selectManually(_ name: String) {
         let previousActive = activeNodeName
         state.subscription.manualName = name
+        state.subscription.currentName = name
         persist()
         switchLog.record(
             atMs: Int64(Date().timeIntervalSince1970 * 1000),
@@ -314,11 +349,15 @@ final class GatewayB2Model: ObservableObject {
             reason: "manual")
         objectWillChange.send()
         appendStatus("已手动选节点「\(name)」（手动优先于自动最快）。")
+        if state.enabled {
+            Task { await applyRuntime(enabled: true) }
+        }
     }
 
     func selectAutomatically() {
         let previousActive = activeNodeName
         state.subscription.manualName = nil
+        state.subscription.currentName = state.subscription.autoName
         persist()
         switchLog.record(
             atMs: Int64(Date().timeIntervalSince1970 * 1000),
@@ -327,33 +366,88 @@ final class GatewayB2Model: ObservableObject {
         objectWillChange.send()
         appendStatus(
             "已切回自动选最快：当前=\(activeNodeName ?? "无可用节点")")
+        if state.enabled {
+            Task { await applyRuntime(enabled: true) }
+        }
     }
 
-    /// 演示故障切换判定：把当前节点视为失败，按已有测速结果
-    /// 选下一个；无可用明说 fail-closed。只改选择，不假装流量已切。
-    func simulateFailover() {
-        let latencies = state.subscription.nodes.map { node in
-            GatewayB2NodeLatency(
-                nodeName: node.name,
-                latencyMs: state.subscription.latenciesMs[node.name],
-                error: state.subscription.latenciesMs[node.name] == nil
-                    ? "no_result" : nil)
-        }
+    /// 运行时故障入口（代理上报过触发门后回调）：当前节点
+    /// 视为失败，测速其余节点选最快可达备选，切 currentName
+    /// （manualName 保留待测速恢复）并重启内核；无备选保持
+    /// 当前 fail-closed，不直连。并发故障只处理一轮。
+    func handleRuntimeNodeFailure(reason: String) {
+        guard state.enabled, !isFailingOver else { return }
         let current = activeNodeName
-        guard let next = GatewayB2NodeSelection.nextAfterFailure(
-            currentName: current, latencies: latencies,
-            failedNames: []) else {
-            appendStatus("故障切换：无其他可用节点，fail-closed（不直连兜底）。")
+        guard current != nil,
+              state.subscription.nodes.count > 1 else {
+            appendStatus(
+                "节点故障（\(reason)）：无其他节点可切换，"
+                    + "保持当前 fail-closed（不直连兜底）。")
             return
         }
-        state.subscription.manualName = nil
-        state.subscription.autoName = next
-        persist()
-        switchLog.record(
-            atMs: Int64(Date().timeIntervalSince1970 * 1000),
-            fromName: current, toName: next, reason: "failover")
-        objectWillChange.send()
-        appendStatus("故障切换判定：\(current ?? "-") -> \(next)（仅选择层，内核缺失期间流量仍 fail-closed）。")
+        isFailingOver = true
+        appendStatus(
+            "节点故障（\(reason)）：测速备选节点并切换中，"
+                + "手动偏好保留。")
+        Task {
+            defer { isFailingOver = false }
+            var results: [GatewayB2NodeLatency] = []
+            for node in state.subscription.nodes
+            where node.name != current {
+                let latency = await Self.tcpLatencyMs(
+                    host: node.config.server, port: node.config.port,
+                    timeoutMs: GatewayB2NodeSpeedTest.defaultTimeoutMs)
+                results.append(GatewayB2NodeLatency(
+                    nodeName: node.name, latencyMs: latency,
+                    error: latency == nil ? "connect_failed" : nil))
+            }
+            // 测速期间用户已手动切换/关开关：不覆盖新选择。
+            guard state.enabled, activeNodeName == current else {
+                appendStatus("故障切换已取消：当前节点已被手动变更。")
+                return
+            }
+            for result in results {
+                if let latency = result.latencyMs {
+                    state.subscription.latenciesMs[result.nodeName] = latency
+                } else {
+                    state.subscription.latenciesMs.removeValue(
+                        forKey: result.nodeName)
+                }
+            }
+            guard let next = GatewayB2NodeSelection.nextAfterFailure(
+                currentName: current, latencies: results,
+                failedNames: Set([current].compactMap { $0 }))
+            else {
+                persist()
+                appendStatus(
+                    "故障切换：备选全部不可达，保持当前 "
+                        + "\(current ?? "-") fail-closed（不直连兜底）。")
+                return
+            }
+            state.subscription.currentName = next
+            if state.subscription.manualName == nil {
+                state.subscription.autoName = next
+            }
+            persist()
+            switchLog.record(
+                atMs: Int64(Date().timeIntervalSince1970 * 1000),
+                fromName: current, toName: next, reason: "failover")
+            objectWillChange.send()
+            appendStatus(
+                "故障切换：\(current ?? "-") -> \(next)，重启内核中"
+                    + "（手动偏好=\(state.subscription.manualName ?? "-") 保留）。")
+            await applyRuntime(enabled: true)
+        }
+    }
+
+    /// 手动触发同一故障切换路径（当前节点视为失败），
+    /// 与运行时上报共用测速备选+重启内核逻辑，不再是演示。
+    func simulateFailover() {
+        guard state.enabled else {
+            appendStatus("故障切换：网关未启用，先开开关再切换。")
+            return
+        }
+        handleRuntimeNodeFailure(reason: "手动触发故障切换")
     }
 
     private static func tcpLatencyMs(
@@ -643,7 +737,7 @@ struct GatewayB2View: View {
                 model.selectAutomatically()
             }
             .disabled(model.state.subscription.nodes.isEmpty)
-            Button("故障切换判定（当前视为失败）") {
+            Button("故障切换（当前视为失败，测速备选并重启内核）") {
                 model.simulateFailover()
             }
             .disabled(model.state.subscription.nodes.isEmpty)
@@ -652,7 +746,8 @@ struct GatewayB2View: View {
             LabeledContent(
                 "选择方式",
                 value: model.state.subscription.manualName != nil
-                    ? "手动" : "自动最快")
+                    ? "手动（偏好 \(model.state.subscription.manualName ?? "-")）"
+                    : "自动最快")
             Text("测速只连节点端口计时、不发凭据；测速通不等于出站可用（内核缺失）。")
                 .font(.caption)
                 .foregroundStyle(.secondary)

@@ -386,7 +386,23 @@ fun GatewayB2Screen(
                                 "订阅已保存（加密、不回显）；节点拉取/解析待 A 模块" +
                                     "整合接线，当前未拉取、不编造节点"
                             } else {
-                                importer(mergedUrl)?.let { "订阅导入失败：$it" }
+                                val error = importer(mergedUrl)
+                                // 手动导入结果回写自动更新口径：成功推进
+                                // lastUpdatedAtMs，失败只记错误不推进。
+                                persist(
+                                    uiState.copy(
+                                        subscription = if (error == null) {
+                                            next.copy(
+                                                lastUpdatedAtMs =
+                                                    System.currentTimeMillis(),
+                                                lastError = null,
+                                            )
+                                        } else {
+                                            next.copy(lastError = error)
+                                        },
+                                    ),
+                                )
+                                error?.let { "订阅导入失败：$it" }
                                     ?: "订阅已导入并保存"
                             }
                         }
@@ -398,9 +414,27 @@ fun GatewayB2Screen(
                             uiState.subscription.url.isBlank() -> "尚无订阅链接"
                             importer == null ->
                                 "立即更新待 A 模块整合接线，旧节点保留不变"
-                            else -> importer(uiState.subscription.url)
-                                ?.let { "更新失败（保留旧节点）：$it" }
-                                ?: "订阅已更新"
+                            else -> {
+                                val error =
+                                    importer(uiState.subscription.url)
+                                persist(
+                                    uiState.copy(
+                                        subscription = if (error == null) {
+                                            uiState.subscription.copy(
+                                                lastUpdatedAtMs =
+                                                    System.currentTimeMillis(),
+                                                lastError = null,
+                                            )
+                                        } else {
+                                            uiState.subscription.copy(
+                                                lastError = error,
+                                            )
+                                        },
+                                    ),
+                                )
+                                error?.let { "更新失败（保留旧节点）：$it" }
+                                    ?: "订阅已更新"
+                            }
                         }
                     }) { Text("立即更新订阅") }
                 }
