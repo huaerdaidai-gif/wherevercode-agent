@@ -574,11 +574,11 @@ final class SupervisorProviderTests: XCTestCase {
 
     func testTaskCountsFiveCategoriesParseFallbacksAndSummary() {
         let root: [String: Any] = [
-            "seat_count": 2, "stalled_count": 1,
+            "seat_count": 2, "stalled_count": 1, "blocked_count": 2, "lease_expiring_count": 1, "anomaly_count": 3,
             "task_counts": ["queued_work": 2, "pending_review": 3, "zombie_subtask": 1,
                             "in_progress": 4, "needs_decision": 5],
             "cards": [
-                ["agent_id": "a", "name": "A", "queued_count": 99, "reviewing_count": 99,
+                ["agent_id": "a", "name": "A", "queued_count": 99, "reviewing_count": 99, "blocked_count": 2, "quota": ["quota_text": "43%"], "wake_method": "instance", "latest_delivery": ["title": "T1", "verdict": "approve"], "anomaly_count": 1, "anomalies": [["type": "blocked", "reason": "r"]], "reviewing_tasks": [["task_id": "rt", "title": "R", "state": "reviewing", "reviewer_id": "chatgpt", "review_consistent": true]],
                  "task_counts": ["queued_work": 1, "pending_review": 2, "zombie_subtask": 1,
                                  "in_progress": 1, "needs_decision": 1]] as [String: Any],
                 ["agent_id": "b", "name": "B", "queued_work_count": 1, "pending_review_count": 1,
@@ -605,6 +605,16 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(summary?.needsDecisionTasks, 5); XCTAssertEqual(summary?.hasTaskCounts, true)
         XCTAssertEqual(SupervisorSummaryItem.working.label, "在办")
         XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
+        XCTAssertEqual(SupervisorSummaryItem.allCases.count, 12)
+        XCTAssertEqual(summary?.blockedTasks, 2); XCTAssertEqual(summary?.leaseExpiringSeats, 1)
+        XCTAssertEqual(summary?.anomalyTasks, 3); XCTAssertEqual(summary?.quotaSeats, 1)
+        XCTAssertEqual(summary?.wakeSeats, 1)
+        XCTAssertEqual(seats[0].blockedCount, 2); XCTAssertEqual(seats[0].quotaText, "43%")
+        XCTAssertEqual(seats[0].wakeMethod, "instance"); XCTAssertEqual(seats[0].reviewerText, "chatgpt")
+        XCTAssertTrue(seats[0].latestDeliveryText?.contains("approve") == true)
+        XCTAssertTrue(SupervisorFilter.blocked.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.quota.includes(seats[0]))
+        XCTAssertFalse(SupervisorFilter.anomaly.includes(seats[1]))
         XCTAssertEqual(SupervisorTurnMapping.label("Running"), "在办")
         XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("working"), "running")
         let flatTop = SupervisorSummary.from(dict: [
