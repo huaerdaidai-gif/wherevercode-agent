@@ -22,8 +22,9 @@ workflows:
           set -euo pipefail
           xcodebuild -version
           rm -rf /tmp/shoes-src /tmp/shoes-src.tar.gz
-          curl -fSL --retry 3 -o /tmp/shoes-src.tar.gz \
+          curl -fsSL --retry 3 -o /tmp/shoes-src.tar.gz \
             "https://github.com/cfal/shoes/archive/refs/tags/$SHOES_TAG.tar.gz"
+          ls -lh /tmp/shoes-src.tar.gz
           echo "$SHOES_SRC_SHA256  /tmp/shoes-src.tar.gz" | shasum -a 256 -c -
           mkdir -p /tmp/shoes-src
           tar xzf /tmp/shoes-src.tar.gz -C /tmp/shoes-src --strip-components=1
@@ -33,6 +34,10 @@ workflows:
           test -f include/shoes.h
           test -f LICENSE
           test -f THIRD_PARTY_NOTICES.md
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+          export PATH="$HOME/.cargo/bin:$PATH"
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           rustc --version
           cargo --version
