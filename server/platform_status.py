@@ -69,7 +69,7 @@ def http_error_counts_24h(now=None):
     return {
         "window_hours": 24,
         "count_530": sum(1 for _, code in events if code == 530),
-        "count_5xx": len(events),
+        "count_5xx": len(events), "source": "in_process", "complete": False,
     }
 
 
@@ -94,7 +94,7 @@ def _cpu_fields(getloadavg=os.getloadavg, cpu_count=os.cpu_count):
     count = cpu_count() or None
     percent = None
     if count:
-        percent = round(min(load1 / count, 1.0) * 100, 1)
+        percent = round(load1 / count, 3)
     return {"cpu_count": count, "load_1m": round(load1, 2),
             "load_5m": round(load5, 2), "load_15m": round(load15, 2),
             "load_ratio_1m": percent}
