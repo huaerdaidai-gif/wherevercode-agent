@@ -3468,12 +3468,22 @@ public final class WebSeatSession {
     /// 只发平台心跳、不 probe/不导航），真实需求
     /// （healthGate/probeLogin/提问）才恢复原站点。
     public private(set) var memoryRecycled = false
+    /// 用户正在看的登录/浏览器页：不被串行驱逐/闲置回收。
+    public var browserVisible = false
+    /// 当前串行闸门 holder（健康门→claim 窗口保护）。
+    public private(set) var activationHolder = false
+    /// 整轮租约标记：健康门→claim→提问同一租约，
+    /// 内层入口凭标记跳过重复取闸，防非重入死锁。
+    @TaskLocal public static var activationLeaseSeatId: String?
 
     /// 闲置回收本腿页面（about:blank 释放内容进程内存）；
     /// 登录态在数据仓不丢，下次真实需求恢复原站点。
     /// 正在提问永不回收。返回是否回收。
     @discardableResult
     public func recycleIdlePage(now: Date = Date()) -> Bool {
+        guard !activationHolder, !browserVisible else {
+            return false
+        }
         guard WebSeatRendererMemoryPolicy.shouldRecycleIdle(
             now: now, lastUseAt: lastUseAt, asking: askingNow)
         else { return false }
@@ -3485,7 +3495,8 @@ public final class WebSeatSession {
     /// 不丢，@ 唤醒时恢复原站点。正在提问永不回收。
     @discardableResult
     public func forceRecyclePage(reason: String) -> Bool {
-        guard !askingNow, !memoryRecycled else { return false }
+        guard !askingNow, !memoryRecycled,
+              !browserVisible else { return false }
         memoryRecycleCount += 1
         memoryRecycled = true
         NSLog("WebSeatEngine: renderer memory recycle "
@@ -3507,7 +3518,12 @@ public final class WebSeatSession {
         _ body: () async throws -> T
     ) async throws -> T {
         guard let activationGate else { return try await body() }
+        if Self.activationLeaseSeatId == seat.seatId {
+            return try await body()
+        }
         return try await activationGate.run {
+            self.activationHolder = true
+            defer { self.activationHolder = false }
             self.onActivate?()
             NSLog("WebSeatEngine: webseat activation acquire "
                 + "driverId=\(self.resolved.driverId) op=\(op) "
@@ -3526,8 +3542,18 @@ public final class WebSeatSession {
                         reason: "serial_handoff")
                 }
             }
-            return try await body()
+            return try await Self.$activationLeaseSeatId
+                .withValue(seat.seatId) {
+                    try await body()
+                }
         }
+    }
+
+    /// 整轮串行租约（健康门→claim→提问 / 单聊整轮）。
+    public func withActivationRound<T>(
+        _ body: () async throws -> T
+    ) async throws -> T {
+        try await withActivation("round", body)
     }
 
     /// 内存回收后真实需求恢复：确为内存回收卸页时加载

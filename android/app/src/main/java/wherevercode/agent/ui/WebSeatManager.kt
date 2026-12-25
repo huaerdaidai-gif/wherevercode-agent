@@ -971,6 +971,7 @@ class WebSeatManager(
         // 非提问腿，不与值班腿同开重型 SPA。
         engine.prepareManualActivation(seat)
         val session = engine.sessionFor(seat)
+        session.browserVisible = true
         val webView = session.webViewOnMain()
         host.detach(webView)
         webView.isFocusable = true
@@ -981,6 +982,7 @@ class WebSeatManager(
         }
         lateinit var browserDialog: Dialog
         bar.addView(actionButton("完成") {
+            session.browserVisible = false
             host.attachBackground(webView)
             browserDialog.dismiss()
             engine.refreshLogin(seat)
@@ -1002,7 +1004,10 @@ class WebSeatManager(
         )
         browserDialog = Dialog(activity)
         browserDialog.setContentView(root)
-        browserDialog.setOnDismissListener { host.attachBackground(webView) }
+        browserDialog.setOnDismissListener {
+            session.browserVisible = false
+            host.attachBackground(webView)
+        }
         if (webView.url.isNullOrBlank()) session.loadHome()
         browserDialog.show()
         browserDialog.window?.setLayout(

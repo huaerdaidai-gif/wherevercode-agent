@@ -12,6 +12,8 @@
 package wherevercode.agent.core.webseat
 
 import kotlinx.coroutines.sync.Mutex
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.sync.withLock
 
 object WebSeatRendererMemoryPolicy {
@@ -115,4 +117,12 @@ class WebSeatActivationGate {
             throw t
         }
     }
+}
+
+/** 整轮租约标记（协程上下文）：健康门→claim→提问同一
+ * 租约，内层入口凭标记跳过重复取闸，防非重入死锁。 */
+class WebSeatActivationLease(val seatId: String) :
+    AbstractCoroutineContextElement(Key) {
+    companion object Key :
+        CoroutineContext.Key<WebSeatActivationLease>
 }

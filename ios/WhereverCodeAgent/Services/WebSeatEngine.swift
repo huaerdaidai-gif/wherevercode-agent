@@ -1390,6 +1390,23 @@ public final class WebSeatEngine: ObservableObject {
                        outcome: "posted", submitted: true)
             return true
         }
+        // 串行整轮租约：健康门→claim→提问同一租约内，
+        // 排队发生在 claim 之前，不吃 claim 封顶。
+        return (try? await session(for: seat)
+            .withActivationRound {
+            await self.handleDutyHealthClaimAsk(
+                seat, site: site, runtime: runtime,
+                transport: transport, channelId: channelId,
+                message: message, rawRoot: rawRoot)
+            }) ?? false
+    }
+
+    private func handleDutyHealthClaimAsk(
+        _ seat: WebSeatRecord, site: WebSeatResolvedSite,
+        runtime: SeatRuntime, transport: ChannelTransport,
+        channelId: String, message: ChannelMessage,
+        rawRoot: String
+    ) async -> Bool {
         // Duty gate first: standby instances must not touch composer.
         guard let active = try? await transport.seatActiveInstance() else {
             return false
@@ -1686,6 +1703,19 @@ public final class WebSeatEngine: ObservableObject {
     /// honest notice and consumes the message (no retry loop that
     /// would re-ask the page).
     private func handleDirectDM(
+        _ seat: WebSeatRecord, runtime: SeatRuntime,
+        transport: ChannelTransport, channelId: String,
+        message: ChannelMessage
+    ) async -> Bool {
+        // 整轮租约在预算计时前取得：排队不吃健康预算。
+        (try? await session(for: seat).withActivationRound {
+            await self.handleDirectDMLocked(
+                seat, runtime: runtime, transport: transport,
+                channelId: channelId, message: message)
+        }) ?? false
+    }
+
+    private func handleDirectDMLocked(
         _ seat: WebSeatRecord, runtime: SeatRuntime,
         transport: ChannelTransport, channelId: String,
         message: ChannelMessage
