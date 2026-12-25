@@ -11,6 +11,20 @@ workflows:
         SHOES_SRC_SHA256: "253a428457731bbabfce80261a97d6f53b7d5ed7f959d62d831288e475461e19"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         CARGO_TARGET_DIR: /tmp/shoes-target
+    triggering:
+      events:
+        - push
+      branch_patterns:
+        - pattern: 'feat/*'
+          include: true
+          source: true
+        - pattern: 'fix/*'
+          include: true
+          source: true
+        - pattern: 'ci/*'
+          include: true
+          source: true
+      cancel_previous_builds: true
     cache:
       cache_paths:
         - $HOME/.cargo/registry
