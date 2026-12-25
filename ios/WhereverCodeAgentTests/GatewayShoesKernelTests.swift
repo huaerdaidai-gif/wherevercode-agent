@@ -2,7 +2,7 @@
 //
 // shoes 内核接线层纯逻辑（任务 79db48d3）：配置渲染与安卓
 // GatewayB2CoreConfig 同形、清单解析/哈希校验负例、可用性
-// 判定 fail-closed、FFI 未接通前内核恒不可用。不起真内核、
+// 判定 fail-closed、内核可用性与链入状态一致。不起真内核、
 // 不发真请求；真机/真实节点 NOT_RUN。
 
 import Foundation
