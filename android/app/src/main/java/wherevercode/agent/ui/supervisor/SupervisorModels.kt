@@ -314,6 +314,18 @@ object SupervisorSeatJson {
             else -> null
         }
         val s = obj ?: root
+        val countsSource = when {
+            root.optJSONObject("task_counts") != null || flatKeys.any { root.has(it) } -> root
+            obj != null && (obj.optJSONObject("task_counts") != null ||
+                flatKeys.any { obj.has(it) }) -> obj
+            else -> null
+        }
+        val missingFields = SupervisorSummary.ALL_TASK_COUNT_FIELDS.filter { key ->
+            val nested = countsSource?.optJSONObject("task_counts")
+                ?.let { firstNullableInt(it, listOf(key)) }
+            val flat = countsSource?.let { firstNullableInt(it, listOf(key + "_count")) }
+            (nested ?: flat)?.let { it < 0 } ?: true
+        }
         return SupervisorSummary(
             totalSeats = firstInt(s, listOf("total_seats", "seat_count")),
             workingTasks = counts?.inProgress ?: firstInt(s, listOf("working_tasks")),
@@ -338,6 +350,7 @@ object SupervisorSeatJson {
             anomalyTasks = maxOf(0, firstNullableInt(root, listOf("anomaly_count"))
                 ?: firstNullableInt(s, listOf("anomaly_count")) ?: 0),
             hasTaskCounts = counts != null,
+            missingTaskCountFields = missingFields,
         )
     }
 
@@ -557,12 +570,12 @@ enum class SupervisorFilter(val label: String) {
     }
 
     fun includes(seat: SupervisorSeat, now: Double): Boolean = when (this) {
-        REVIEWING -> {
-            val status = seat.currentTask?.status?.lowercase()
-            status == "reviewing" || status == "review" || seat.displayTurnState?.lowercase() == "reviewing"
-        }
+        // 五类筛选以 task_counts 为准：当前任务不一定是待审/待决任务，多任务不得漏筛。
+        REVIEWING -> seat.taskCounts.pendingReview > 0
         ZOMBIE -> seat.taskCounts.zombieSubtask > 0
-        NEEDS_DECISION -> seat.currentTask?.status?.equals("needs_decision", ignoreCase = true) == true
+        NEEDS_DECISION -> seat.taskCounts.needsDecision > 0
+        WAITING -> seat.taskCounts.pendingReview > 0 ||
+            seat.taskCounts.needsDecision > 0 || seat.taskCounts.queuedWork > 0
         QUEUED -> seat.taskCounts.queuedWork > 0
         STALLED -> seat.isStalled(now)
         BLOCKED -> seat.blockedCount > 0
@@ -655,9 +668,19 @@ data class SupervisorSummary(
     val wakeSeats: Int = 0,
     val anomalyTasks: Int = 0,
     val hasTaskCounts: Boolean = false,
+    /** 服务端五类计数中缺失/无效的字段；非空时对应格为未知，不得当完整计数。 */
+    val missingTaskCountFields: List<String> = ALL_TASK_COUNT_FIELDS,
 ) {
     val taskCounts: SupervisorTaskCounts get() = SupervisorTaskCounts(
         queuedTasks, reviewingTasks, zombieTasks, workingTasks, needsDecisionTasks)
+    val missingTaskCountsText: String? get() = missingTaskCountFields
+        .takeIf { it.isNotEmpty() }
+        ?.joinToString("、", prefix = "服务端计数未知：", postfix = "（回退值不作完整计数）")
+
+    companion object {
+        val ALL_TASK_COUNT_FIELDS: List<String> = listOf(
+            "queued_work", "pending_review", "zombie_subtask", "in_progress", "needs_decision")
+    }
 }
 
 /** 监督数据源模式：如实区分平台连接（云端/自托管/局域网平台）与纯本地模式。 */
