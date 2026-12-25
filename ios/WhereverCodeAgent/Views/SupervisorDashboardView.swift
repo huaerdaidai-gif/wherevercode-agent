@@ -1,3 +1,16 @@
+    case totalSeats
+    case working
+    case reviewing
+    case needsDecision
+    case queued
+    case stalled
+    case blocked
+    case zombie
+    case lease
+    case quota
+    case wake
+    case anomaly
+
 // WhereverCode Agent — iOS
 //
 // 席位监督看板（定稿设计：GPT 信息架构 + 图形化卡面）。
@@ -602,6 +615,13 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
     case reviewing
     case zombie
     case needsDecision
+    case queued
+    case stalled
+    case blocked
+    case lease
+    case quota
+    case wake
+    case anomaly
 
     /// 下方筛选片固定展示的 4 个选项，不改页面布局结构。
     public static let chipCases: [SupervisorFilter] = [.all, .abnormal, .working, .waiting]
@@ -615,6 +635,13 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .reviewing: return "待审"
         case .zombie: return "僵尸"
         case .needsDecision: return "待决"
+        case .queued: return "排队"
+        case .stalled: return "停摆"
+        case .blocked: return "阻塞"
+        case .lease: return "租约"
+        case .quota: return "额度"
+        case .wake: return "唤醒"
+        case .anomaly: return "异常"
         }
     }
 
@@ -627,6 +654,9 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .reviewing: return state == .reviewing
         case .zombie: return false
         case .needsDecision: return state == .needsDecision
+        case .queued: return state == .queued
+        case .stalled: return state == .stalled
+        case .blocked, .lease, .quota, .wake, .anomaly: return false
         }
     }
 
@@ -639,6 +669,13 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
             return seat.taskCounts.zombieSubtask > 0
         case .needsDecision:
             return seat.currentTask?.status.lowercased() == "needs_decision"
+        case .queued: return seat.taskCounts.queuedWork > 0
+        case .stalled: return seat.stalled
+        case .blocked: return seat.blockedCount > 0
+        case .lease: return seat.leaseExpiring
+        case .quota: return seat.quotaText != nil
+        case .wake: return seat.wakeMethod != nil
+        case .anomaly: return seat.anomalyCount > 0
         default:
             return includes(seat.displayState)
         }
@@ -664,6 +701,11 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .needsDecision: return "待决"
         case .queued: return "排队"
         case .stalled: return "停摆"
+        case .blocked: return "阻塞"
+        case .lease: return "租约"
+        case .quota: return "额度"
+        case .wake: return "唤醒"
+        case .anomaly: return "异常"
         }
     }
 
@@ -673,9 +715,14 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .working: return .working
         case .reviewing: return .reviewing
         case .needsDecision: return .needsDecision
-        case .queued: return .waiting
+        case .queued: return .queued
         case .zombie: return .zombie
-        case .stalled: return .abnormal
+        case .stalled: return .stalled
+        case .blocked: return .blocked
+        case .lease: return .lease
+        case .quota: return .quota
+        case .wake: return .wake
+        case .anomaly: return .anomaly
         }
     }
 
@@ -688,6 +735,11 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .queued: return summary.queuedTasks
         case .zombie: return summary.zombieTasks
         case .stalled: return summary.stalledSeats
+        case .blocked: return summary.blockedTasks
+        case .lease: return summary.leaseExpiringSeats
+        case .quota: return summary.quotaSeats
+        case .wake: return summary.wakeSeats
+        case .anomaly: return summary.anomalyTasks
         }
     }
 
@@ -704,6 +756,13 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .waiting: return .queued
         case .zombie: return .zombie
         case .abnormal: return .stalled
+        case .queued: return .queued
+        case .stalled: return .stalled
+        case .blocked: return .blocked
+        case .lease: return .lease
+        case .quota: return .quota
+        case .wake: return .wake
+        case .anomaly: return .anomaly
         }
     }
 }
@@ -932,9 +991,11 @@ public struct SupervisorSummaryView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 4) {
-                ForEach(SupervisorSummaryItem.allCases, id: \.self) { item in
-                    stat(item)
+            ForEach(Array(stride(from: 0, to: SupervisorSummaryItem.allCases.count, by: 6)), id: \.self) { start in
+                HStack(alignment: .top, spacing: 4) {
+                    ForEach(Array(SupervisorSummaryItem.allCases[start..<min(start + 6, SupervisorSummaryItem.allCases.count)]), id: \.self) { item in
+                        stat(item)
+                    }
                 }
             }
             segmentedBar
@@ -953,6 +1014,11 @@ public struct SupervisorSummaryView: View {
         case .queued: return SupervisorSeatState.queued.color
         case .zombie: return Color(red: 0.48, green: 0.29, blue: 0.13)
         case .stalled: return SupervisorSeatState.stalled.color
+        case .blocked: return Color(red: 0.70, green: 0.15, blue: 0.12)
+        case .lease: return Color.orange
+        case .quota: return Color.green
+        case .wake: return Color.blue
+        case .anomaly: return Color.purple
         }
     }
 
