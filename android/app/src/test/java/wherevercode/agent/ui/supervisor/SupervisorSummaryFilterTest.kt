@@ -147,7 +147,10 @@ class SupervisorSummaryFilterTest {
                "zombie_subtask_count":0,"in_progress_count":3,"needs_decision_count":4},
               {"agent_id":"c","name":"C","queued_count":7,"reviewing_count":2,
                "current_task":{"task_id":"t","title":"T","state":"claimed"}},
-              {"agent_id":"d","name":"D","task_counts":{"queued_work":"x","pending_review":-2}}
+              {"agent_id":"d","name":"D","task_counts":{"queued_work":"x","pending_review":-2}},
+              {"agent_id":"e","name":"E","turn":{"state":"running"}},
+              {"agent_id":"f","name":"F","turn":{"state":"reviewing"}},
+              {"agent_id":"g","name":"G","turn":{"state":"running","stale":true}}
             ]}""")
         val seats = SupervisorSeatJson.parseSeats(root)
         assertEquals(SupervisorTaskCounts(1, 2, 1, 1, 1), seats[0].taskCounts)
@@ -155,6 +158,10 @@ class SupervisorSummaryFilterTest {
         assertEquals(SupervisorTaskCounts(1, 1, 0, 3, 4), seats[1].taskCounts)
         assertEquals(SupervisorTaskCounts(7, 2, 0, 1, 0), seats[2].taskCounts)
         assertEquals(SupervisorTaskCounts(0, 0, 0, 0, 0), seats[3].taskCounts)
+        // 旧字段回退：仅 turn.state、无 task_counts/current_task 不得漏计。
+        assertEquals(SupervisorTaskCounts(0, 0, 0, 1, 0), seats[4].taskCounts)
+        assertEquals(SupervisorTaskCounts(0, 1, 0, 0, 0), seats[5].taskCounts)
+        assertEquals(SupervisorTaskCounts(0, 0, 0, 0, 0), seats[6].taskCounts)
         val summary = SupervisorSeatJson.parseSummary(root)!!
         assertEquals(2, summary.queuedTasks); assertEquals(3, summary.reviewingTasks)
         assertEquals(1, summary.zombieTasks); assertEquals(4, summary.workingTasks)

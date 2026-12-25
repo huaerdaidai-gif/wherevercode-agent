@@ -132,6 +132,13 @@ public struct SupervisorTaskCounts: Equatable, Sendable {
     /// task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。
     public static func parse(_ dict: [String: Any], task: SupervisorCurrentTask? = nil) -> SupervisorTaskCounts {
         let counts = SupervisorJson.object(dict, keys: ["task_counts"])
+        // 旧服务端可能只有 turn.state（无 task_counts/current_task）：running 计在办、
+        // reviewing 计待审；stale/paused 时 displayTurnState 已覆盖，不再计入。
+        let turn = SupervisorJson.object(dict, keys: ["turn"])
+        let turnState: String? = (SupervisorJson.bool(turn, key: "stale") == true
+            || SupervisorJson.bool(turn, key: "paused") == true)
+            ? nil
+            : (SupervisorJson.string(turn, keys: ["state"]) ?? task?.turnState)?.lowercased()
         func pick(_ key: String, _ flat: String, _ legacy: () -> Int) -> Int {
             let raw = counts.flatMap { SupervisorJson.optionalInt($0, keys: [key]) }
                 ?? SupervisorJson.optionalInt(dict, keys: [flat])
@@ -143,10 +150,10 @@ public struct SupervisorTaskCounts: Equatable, Sendable {
             pendingReview: pick("pending_review", "pending_review_count") {
                 max(SupervisorJson.int(dict, keys: ["reviewing_count"]),
                     SupervisorJson.array(dict, keys: ["reviewing_tasks"])?.count ?? 0,
-                    task?.status == "reviewing" ? 1 : 0) },
+                    (task?.status.lowercased() == "reviewing" || turnState == "reviewing") ? 1 : 0) },
             zombieSubtask: pick("zombie_subtask", "zombie_subtask_count") { 0 },
             inProgress: pick("in_progress", "in_progress_count") {
-                task?.status == "claimed" ? 1 : 0 },
+                (task?.status.lowercased() == "claimed" || turnState == "running") ? 1 : 0 },
             needsDecision: pick("needs_decision", "needs_decision_count") {
                 task?.isNeedsDecision == true ? 1 : 0 })
     }

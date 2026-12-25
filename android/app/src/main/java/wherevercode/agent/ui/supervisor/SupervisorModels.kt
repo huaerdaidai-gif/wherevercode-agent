@@ -240,6 +240,13 @@ object SupervisorSeatJson {
     /** task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。 */
     internal fun parseTaskCounts(obj: JSONObject, task: SupervisorCurrentTask? = null): SupervisorTaskCounts {
         val counts = obj.optJSONObject("task_counts")
+        // 旧服务端可能只有 turn.state（无 task_counts/current_task）：running 计在办、
+        // reviewing 计待审；stale/paused 时 displayTurnState 已覆盖，不再计入。
+        val turn = obj.optJSONObject("turn")
+        val turnState = if (turn?.optBoolean("stale", false) == true ||
+            turn?.optBoolean("paused", false) == true) null
+            else (turn?.let { firstString(it, listOf("state")) }?.ifBlank { null }
+                ?: task?.turnState)?.lowercase()
         fun pick(key: String, flat: String, legacy: () -> Int): Int {
             val raw = counts?.let { firstNullableInt(it, listOf(key)) }
                 ?: firstNullableInt(obj, listOf(flat))
@@ -251,10 +258,12 @@ object SupervisorSeatJson {
             pendingReview = pick("pending_review", "pending_review_count") {
                 maxOf(firstInt(obj, listOf("reviewing_count")),
                     obj.optJSONArray("reviewing_tasks")?.length() ?: 0,
-                    if (task?.status == "reviewing") 1 else 0) },
+                    if (task?.status.equals("reviewing", ignoreCase = true) ||
+                        turnState == "reviewing") 1 else 0) },
             zombieSubtask = pick("zombie_subtask", "zombie_subtask_count") { 0 },
             inProgress = pick("in_progress", "in_progress_count") {
-                if (task?.status == "claimed") 1 else 0 },
+                if (task?.status.equals("claimed", ignoreCase = true) ||
+                    turnState == "running") 1 else 0 },
             needsDecision = pick("needs_decision", "needs_decision_count") {
                 if (task?.isNeedsDecision == true) 1 else 0 },
         )

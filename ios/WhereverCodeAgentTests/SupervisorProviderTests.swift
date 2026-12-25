@@ -588,6 +588,12 @@ final class SupervisorProviderTests: XCTestCase {
                  "current_task": ["task_id": "t", "title": "T", "state": "claimed"]] as [String: Any],
                 ["agent_id": "d", "name": "D",
                  "task_counts": ["queued_work": "x", "pending_review": -2]] as [String: Any],
+                ["agent_id": "e", "name": "E",
+                 "turn": ["state": "running"]] as [String: Any],
+                ["agent_id": "f", "name": "F",
+                 "turn": ["state": "reviewing"]] as [String: Any],
+                ["agent_id": "g", "name": "G",
+                 "turn": ["state": "running", "stale": true]] as [String: Any],
             ],
         ]
         let seats = SupervisorSeat.list(from: root)
@@ -599,6 +605,10 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(seats[2].taskCounts, SupervisorTaskCounts(
             queuedWork: 7, pendingReview: 2, zombieSubtask: 0, inProgress: 1, needsDecision: 0))
         XCTAssertEqual(seats[3].taskCounts, SupervisorTaskCounts())
+        // 旧字段回退：仅 turn.state、无 task_counts/current_task 不得漏计。
+        XCTAssertEqual(seats[4].taskCounts, SupervisorTaskCounts(inProgress: 1))
+        XCTAssertEqual(seats[5].taskCounts, SupervisorTaskCounts(pendingReview: 1))
+        XCTAssertEqual(seats[6].taskCounts, SupervisorTaskCounts())
         let summary = SupervisorSummary.from(dict: root)
         XCTAssertEqual(summary?.queuedTasks, 2); XCTAssertEqual(summary?.reviewingTasks, 3)
         XCTAssertEqual(summary?.zombieTasks, 1); XCTAssertEqual(summary?.workingTasks, 4)
