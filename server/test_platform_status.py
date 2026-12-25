@@ -80,7 +80,7 @@ class PlatformStatusTest(unittest.TestCase):
                 ("disk", ("total_bytes", "used_bytes", "free_bytes",
                           "used_percent")),
                 ("backup", ("last_backup_at",)),
-                ("http_errors_24h", ("window_hours", "count_530",
+                ("http_errors_24h", ("window_hours", "origin_count_530",
                                      "count_5xx"))):
             self.assertIn(section, body)
             for key in keys:
@@ -102,7 +102,7 @@ class PlatformStatusTest(unittest.TestCase):
         platform_status.record_http_status(200, now - 30)
         platform_status.record_http_status(500, now - 25 * 3600)
         counts = platform_status.http_error_counts_24h(now)
-        self.assertEqual(counts["count_530"], 1)
+        self.assertEqual(counts["origin_count_530"], 1)
         self.assertEqual(counts["count_5xx"], 2)
 
     def test_backup_env_and_unconfigured(self):
