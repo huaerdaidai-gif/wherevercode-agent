@@ -33,11 +33,17 @@ Judge = Callable[[str], Optional[str]]  # prompt -> 原始文本(含一个JSON�
 2. **消息分拣** `triage_message(message, judge=...)`
    输入消息 dict 必须带 `fetched_at`（epoch 秒，宿主从库读出该消息
    的时刻，不是消息发送时刻）；缺失或超过 60 秒一律
-   wait/stale_state、不唤醒任何人。明确 mentions 只唤醒被 @ 的席位
-   （不含发送者）；`@V5 Platform` 只派 Gemini，platform-only 或
-   platform+非 Gemini 席位一律不唤醒、绝不落到模型分拣；无 @ 时仅
-   app/muse/chatgpt 等派单方发送、且模型高置信（≥0.8）点名已知
-   席位才唤醒，其余一律不唤醒。
+   wait/stale_state、不唤醒任何人。发送者 id 读 `sender` 或原始
+   频道/库记录的 `agent_id`。显式 `mentions` 字段（含 `[]`，契约=
+   明确不唤任何人）是唯一唤醒依据：只唤醒被 @ 的已知席位（不含
+   发送者），过滤后为空（未知席/只 @自己）直接
+   wait/explicit_mentions_no_wake，绝不落到模型分拣。仅字段缺失
+   时才读正文：正文 `@V5 Platform`（现网写法，频道无 v5-platform
+   成员）只派 Gemini——有显式 mentions 时只认其中 gemini，无
+   mentions 字段时只认正文显式 `@gemini`，其余一律
+   wait/platform_gemini_only、不进模型；正文显式 `@席位` 只唤醒
+   那些席位。无任何 mention 信号时，仅 app/muse/chatgpt 等派单
+   方发送、且模型高置信（≥0.8）点名已知席位才唤醒，其余不唤醒。
 3. **任务巡检** `patrol_tasks(tasks)`
    扫 claimed 卡死、queued 同题同席位疑似重复、返修预留过期、
    前置已完成/取消仍 queued。全部只生成给主席位的 report，
