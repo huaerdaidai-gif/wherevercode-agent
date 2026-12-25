@@ -603,6 +603,16 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(summary?.queuedTasks, 2); XCTAssertEqual(summary?.reviewingTasks, 3)
         XCTAssertEqual(summary?.zombieTasks, 1); XCTAssertEqual(summary?.workingTasks, 4)
         XCTAssertEqual(summary?.needsDecisionTasks, 5); XCTAssertEqual(summary?.hasTaskCounts, true)
+        XCTAssertEqual(summary?.missingTaskCountFields, [])
+        XCTAssertNil(summary?.missingTaskCountsText)
+        // 多任务不匹配：a 无 currentTask 但 pendingReview/needsDecision>0 须筛入；
+        // c 当前 claimed、pendingReview=2 须筛入待审，needsDecision=0 不得筛入待决。
+        XCTAssertTrue(SupervisorFilter.reviewing.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.needsDecision.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.waiting.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.reviewing.includes(seats[2]))
+        XCTAssertFalse(SupervisorFilter.needsDecision.includes(seats[2]))
+        XCTAssertFalse(SupervisorFilter.reviewing.includes(seats[3]))
         XCTAssertEqual(SupervisorSummaryItem.working.label, "在办")
         XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
         XCTAssertEqual(SupervisorSummaryItem.allCases.count, 12)
@@ -629,6 +639,15 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(flatSummary?.zombieTasks, 1); XCTAssertEqual(flatSummary?.workingTasks, 4)
         XCTAssertEqual(flatSummary?.needsDecisionTasks, 5)
         XCTAssertEqual(flatSummary?.hasTaskCounts, true)
+        XCTAssertEqual(flatSummary?.missingTaskCountFields, ["queued_work", "pending_review"])
+        XCTAssertTrue(flatSummary?.missingTaskCountsText?.contains("queued_work") == true)
+        let noCounts = SupervisorSummary.from(dict: ["summary": [
+            "total_seats": 2, "working_tasks": 1] as [String: Any]])
+        XCTAssertEqual(noCounts?.hasTaskCounts, false)
+        XCTAssertEqual(noCounts?.missingTaskCountFields, SupervisorSummary.allTaskCountFields)
+        let invalid = SupervisorSummary.from(dict: ["seat_count": 1,
+            "task_counts": ["queued_work": "x", "pending_review": -2] as [String: Any]])
+        XCTAssertEqual(invalid?.missingTaskCountFields, SupervisorSummary.allTaskCountFields)
     }
 }
 // iOS CI 排队取消后同SHA双端重跑
