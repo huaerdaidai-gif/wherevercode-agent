@@ -1645,23 +1645,90 @@ public func runDirectDmRound(
 @MainActor
 public final class DirectDmSerialGate {
     private var busy = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var closed = false
+    private var waiters: [(
+        id: UUID, owner: String?,
+        cont: CheckedContinuation<Void, Error>)] = []
+    /// 排队等待数（串行激活 handoff 回收判定用）。
+    public var waitingCount: Int { waiters.count }
+    public var isClosed: Bool { closed }
+    /// 所有权是否被占用（诊断/回归断言 busy 归零）。
+    public var isBusy: Bool { busy }
+    /// 确定性回归缝：取得所有权后、operation 前同步
+    /// 回调，测试在此取消/关闸复现移交后竞态。生产 nil。
+    var onOwnershipAcquiredForTest: (@MainActor () -> Void)?
     public init() {}
-    public func run<T>(_ operation: () async throws -> T) async throws -> T {
+    /// 取消全部等待者（退后台/停用）：等待者立刻抛
+    /// CancellationError 摘除，不等 holder 跑完、不留僵尸
+    /// 等待者。holder 本人不受影响（提问永不打断）。
+    public func cancelWaiters(owner: String? = nil) {
+        let hit = waiters.filter {
+            owner == nil || $0.owner == owner
+        }
+        waiters.removeAll {
+            owner == nil || $0.owner == owner
+        }
+        hit.forEach {
+            $0.cont.resume(throwing: CancellationError())
+        }
+    }
+    /// 关闸（退后台）：取消全部等待者且新入队直接抛错，
+    /// 回前台 reopen。holder 跑完后 busy 正常释放。
+    public func close() {
+        closed = true
+        cancelWaiters()
+    }
+    public func reopen() { closed = false }
+    private func removeWaiter(_ id: UUID) {
+        guard let idx = waiters.firstIndex(
+            where: { $0.id == id }) else { return }
+        waiters.remove(at: idx).cont.resume(
+            throwing: CancellationError())
+    }
+    /// 释放/移交所有权唯一收口：有等待者移交下一位
+    /// （busy 保持 true），无等待者 busy 归零。run 的
+    /// defer 无条件走这里，覆盖取得所有权后取消/关闸
+    /// 抛错、operation 抛错与正常完成全部路径，busy
+    /// 永不因移交后取消/关闸卡死。
+    private func releaseOwnership() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().cont.resume()
+        }
+    }
+    public func run<T>(
+        owner: String? = nil,
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        if closed { throw CancellationError() }
         if busy {
-            await withCheckedContinuation { waiters.append($0) }
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation {
+                    (cont: CheckedContinuation<Void, Error>) in
+                    if closed {
+                        cont.resume(
+                            throwing: CancellationError())
+                    } else {
+                        waiters.append((id, owner, cont))
+                    }
+                }
+            } onCancel: {
+                Task { @MainActor in self.removeWaiter(id) }
+            }
             // Ownership transferred: busy stays true.
         } else {
             busy = true
         }
-        defer {
-            if waiters.isEmpty {
-                busy = false
-            } else {
-                waiters.removeFirst().resume()
-            }
+        // defer 必须紧跟取得所有权注册：此后任何路径
+        // （含下方移交后取消/关闸抛错）都经
+        // releaseOwnership 释放或移交下一等待者。
+        defer { releaseOwnership() }
+        onOwnershipAcquiredForTest?()
+        if Task.isCancelled || closed {
+            throw CancellationError()
         }
-        if Task.isCancelled { throw CancellationError() }
         return try await operation()
     }
 }
@@ -3342,6 +3409,51 @@ public enum WebContentProcessTerminationPolicy {
     }
 }
 
+/// 渲染内存守卫（与 Android WebSeatRendererMemoryPolicy
+/// 同口径）：WKWebView 每视图独立内容进程，闲置超限把本腿
+/// 页面卸到 about:blank 释放内容进程内存，数据仓/登录态
+/// 不变，下次提问导航重载；正在提问永不回收。
+public enum WebSeatRendererMemoryPolicy {
+    public static let idleRecycleSeconds: TimeInterval = 5 * 60
+    public static func shouldRecycleIdle(
+        now: Date, lastUseAt: Date?, asking: Bool
+    ) -> Bool {
+        guard !asking, let lastUseAt else { return false }
+        return now.timeIntervalSince(lastUseAt) >= idleRecycleSeconds
+    }
+    /// 已提交未知宽限：SEND 已确认但 EXTRACT 未知时页面
+    /// 可能仍在生成，宽限内不串行交接回收；宽限外按
+    /// 闲置回收。答完（成功提取）无宽限，有等待者交接
+    /// 回收、无等待者闲置回收。
+    public static let submittedUnknownGraceSeconds:
+        TimeInterval = 60
+    public static func inSubmittedUnknownGrace(
+        now: Date, submittedUnknownAt: Date?
+    ) -> Bool {
+        guard let submittedUnknownAt else { return false }
+        return now.timeIntervalSince(submittedUnknownAt)
+            < submittedUnknownGraceSeconds
+    }
+    /// 硬回收理由：宽限不挡退后台/内存警告/停用删除；
+    /// askingNow 守卫在调用方，提问中永不回收。
+    public static func isHardRecycleReason(
+        _ reason: String
+    ) -> Bool {
+        ["background", "memory_warning",
+         "disabled", "deleted"].contains(reason)
+    }
+    /// 内容进程终止是否自动 reload：已内存回收卸页或
+    /// UI_HIDDEN 的非提问非可见腿不复活（串行峰值保护），
+    /// 只计数等真实需求恢复；提问中/可见页照常 reload。
+    public static func shouldReloadAfterTermination(
+        memoryRecycled: Bool, uiHidden: Bool,
+        asking: Bool, browserVisible: Bool
+    ) -> Bool {
+        if asking || browserVisible { return true }
+        return !memoryRecycled && !uiHidden
+    }
+}
+
 /// WKNavigationDelegate 只接内容进程终止一件事；其余导航
 /// 行为保持系统默认（不设 delegate 时的原行为不变）。
 /// WebKit 在主线程回调 navigation delegate，故
@@ -3429,6 +3541,11 @@ public enum GatewayB2WebViewWiring {
 public final class WebSeatSession {
     /// One ask at a time per seat session (see gate docs).
     private let askGate = DirectDmSerialGate()
+    /// 串行激活闸门（引擎共享）：同一时刻只一腿重型
+    /// 加载/探测/提问。nil（测试/单席）不串行。
+    private let activationGate: DirectDmSerialGate?
+    /// 取得闸门后回调（引擎回收其他非提问腿，存活上限 1）。
+    private let onActivate: (@MainActor () -> Void)?
     /// 328 ownership: exact failed-ask text; nil = unknown,
     /// never clear (user draft protection). Seeded from the
     /// persisted record field so a residual survives restart
@@ -3481,6 +3598,190 @@ public final class WebSeatSession {
     public private(set) var contentProcessTerminationCount = 0
     /// 已执行的自动 reload 次数（超限后不再增长）。
     public private(set) var contentProcessReloadCount = 0
+    /// 内存守卫：最近真实使用（提问；创建加载主页为基线，
+    /// 与 Android webViewCreatedAtMs=lastUse 同口径，否则
+    /// 从未提问的腿永不回收）与提问中标记、回收计数。
+    /// 后台 probe/心跳不刷新 lastUseAt。
+    public private(set) var lastUseAt: Date?
+    public private(set) var askingNow = false
+    public private(set) var memoryRecycleCount = 0
+    /// 已被内存守卫卸到 about:blank：心跳不重建（beatOnce
+    /// 只发平台心跳、不 probe/不导航），真实需求
+    /// （healthGate/probeLogin/提问）才恢复原站点。
+    public private(set) var memoryRecycled = false
+    /// 用户正在看的登录/浏览器页：不被串行驱逐/闲置回收。
+    public var browserVisible = false {
+        didSet {
+            // 可见页豁免期间停用：页面离开视野后
+            // 立刻补卸，不留孤儿页。
+            if !browserVisible { unloadSealedOffIfNeeded() }
+        }
+    }
+    /// UI_HIDDEN（退后台）：终止回调不复活本腿、退后台
+    /// 扫掠即时回收非提问非可见腿（与 Android 同口径）。
+    public private(set) var uiHidden = false
+    /// 已提交未知时刻（SEND 确认后 EXTRACT 失败/超时）：
+    /// 宽限内不交接回收，防掐断仍在生成的回复页。
+    public private(set) var submittedUnknownAt: Date?
+    /// 停用/删除封死标记：holder 后续恢复/提问不得
+    /// 复活孤儿页；重新启用/手动打开时清。
+    public private(set) var sealedOff = false
+    private var sealedOffReason: String?
+    public func clearSealedOff() {
+        sealedOff = false
+        sealedOffReason = nil
+    }
+    /// 提问中停用/删除的退出回收（与 Android
+    /// withActivation finally sealedOff 分支同口径）：
+    /// 提问不中断，提问结束/页面离开视野后自动卸页；
+    /// 已卸/可见页由 forceRecyclePage 守卫挡住。
+    @discardableResult
+    func unloadSealedOffIfNeeded() -> Bool {
+        guard sealedOff, !askingNow else { return false }
+        return forceRecyclePage(
+            reason: sealedOffReason ?? "disabled")
+    }
+    public func setUiHidden(_ hidden: Bool) {
+        uiHidden = hidden
+    }
+    /// 停用/删除本席：取消本席闸门等待者（ask+激活）并
+    /// 卸页。提问中不卸（forceRecyclePage asking 守卫），
+    /// 登录态在数据仓保留。
+    @discardableResult
+    public func disableAndUnload(reason: String) -> Bool {
+        sealedOff = true
+        sealedOffReason = reason
+        askGate.cancelWaiters(owner: seat.seatId)
+        activationGate?.cancelWaiters(owner: seat.seatId)
+        return forceRecyclePage(reason: reason)
+    }
+    /// 当前串行闸门 holder（健康门→claim 窗口保护）。
+    public private(set) var activationHolder = false
+    /// 整轮租约标记：健康门→claim→提问同一租约，
+    /// 内层入口凭标记跳过重复取闸，防非重入死锁。
+    @TaskLocal public static var activationLeaseSeatId: String?
+
+    /// 闲置回收本腿页面（about:blank 释放内容进程内存）；
+    /// 登录态在数据仓不丢，下次真实需求恢复原站点。
+    /// 正在提问永不回收。返回是否回收。
+    @discardableResult
+    public func recycleIdlePage(now: Date = Date()) -> Bool {
+        guard !activationHolder, !browserVisible else {
+            return false
+        }
+        guard WebSeatRendererMemoryPolicy.shouldRecycleIdle(
+            now: now, lastUseAt: lastUseAt, asking: askingNow)
+        else { return false }
+        return forceRecyclePage(reason: "idle")
+    }
+
+    /// 强制卸页回收（串行激活存活上限/handoff）：非提问
+    /// 腿卸到 about:blank 释放内容进程，登录态在数据仓
+    /// 不丢，@ 唤醒时恢复原站点。正在提问永不回收。
+    @discardableResult
+    public func forceRecyclePage(reason: String) -> Bool {
+        guard !askingNow, !memoryRecycled,
+              !browserVisible else { return false }
+        // 已提交未知宽限只挡串行交接/激活驱逐/闲置回收；
+        // 退后台、内存警告、停用删除是硬回收不挡。
+        if !WebSeatRendererMemoryPolicy
+            .isHardRecycleReason(reason),
+           WebSeatRendererMemoryPolicy
+            .inSubmittedUnknownGrace(
+                now: Date(),
+                submittedUnknownAt: submittedUnknownAt) {
+            return false
+        }
+        memoryRecycleCount += 1
+        memoryRecycled = true
+        NSLog("WebSeatEngine: renderer memory recycle "
+            + "driverId=\(resolved.driverId) reason=\(reason) "
+            + "host=\(resolved.homeURL.host ?? "") "
+            + "count=\(memoryRecycleCount)")
+        webView.stopLoading()
+        webView.load(URLRequest(
+            url: URL(string: "about:blank")!))
+        lastUseAt = nil
+        return true
+    }
+
+    /// 串行激活：重型入口统一过共享闸门排队；取得后先
+    /// 回收其他非提问腿，延迟加载的空白页此时才加载
+    /// 主页；结束时有下一腿排队则先卸本页再放行。
+    private func withActivation<T>(
+        _ op: String,
+        _ body: () async throws -> T
+    ) async throws -> T {
+        if sealedOff { throw CancellationError() }
+        guard let activationGate else {
+            defer { unloadSealedOffIfNeeded() }
+            return try await body()
+        }
+        if Self.activationLeaseSeatId == seat.seatId {
+            return try await body()
+        }
+        return try await activationGate.run(owner: seat.seatId) {
+            self.activationHolder = true
+            defer { self.activationHolder = false }
+            self.onActivate?()
+            NSLog("WebSeatEngine: webseat activation acquire "
+                + "driverId=\(self.resolved.driverId) op=\(op) "
+                + "host=\(self.resolved.homeURL.host ?? "") "
+                + "waiting=\(activationGate.waitingCount)")
+            if !self.memoryRecycled,
+               Self.needsInitialLoad(
+                   url: self.webView.url?.absoluteString) {
+                self.lastUseAt = Date()
+                self.webView.load(URLRequest(
+                    url: self.resolved.homeURL))
+            }
+            defer {
+                if self.sealedOff {
+                    self.unloadSealedOffIfNeeded()
+                } else if activationGate.waitingCount > 0 {
+                    self.forceRecyclePage(
+                        reason: "serial_handoff")
+                }
+            }
+            return try await Self.$activationLeaseSeatId
+                .withValue(seat.seatId) {
+                    try await body()
+                }
+        }
+    }
+
+    /// 整轮串行租约（健康门→claim→提问 / 单聊整轮）。
+    public func withActivationRound<T>(
+        _ body: () async throws -> T
+    ) async throws -> T {
+        try await withActivation("round", body)
+    }
+
+    /// 内存回收后真实需求恢复：确为内存回收卸页时加载
+    /// 原站点主页（登录态在数据仓），并重置闲置计时防
+    /// 恢复后被心跳立刻再回收。以 memoryRecycled 标记
+    /// 为准、不看 webView.url——about:blank 导航提交前
+    /// url 仍是旧站点，按 url 判定会漏恢复。非回收状态
+    /// 绝不导航（不打断用户对话页；loadHome/提问/内容
+    /// 进程终止 reload 都会清标记）。返回是否触发恢复
+    /// 加载；页面就绪由调用方 probe 轮询判定。
+    /// countsAsUse=false 为纯 probe/health 恢复：只导航
+    /// 恢复不刷新闲置计时，恢复后仍按原闲置口径回收，
+    /// 防周期 probe 让回收腿满驻留闲置期。真实提问
+    /// 入口自带 lastUseAt 刷新，不靠恢复续命。
+    @discardableResult
+    public func restoreAfterMemoryRecycleIfNeeded(
+        countsAsUse: Bool = false
+    ) -> Bool {
+        guard memoryRecycled, !sealedOff else { return false }
+        memoryRecycled = false
+        if countsAsUse { lastUseAt = Date() }
+        NSLog("WebSeatEngine: renderer memory restore "
+            + "driverId=\(resolved.driverId) "
+            + "count=\(memoryRecycleCount)")
+        webView.load(URLRequest(url: resolved.homeURL))
+        return true
+    }
     private var contentProcessReloads: [Date] = []
     /// The site this session points at (built-in or custom).
     public let resolved: WebSeatResolvedSite
@@ -3493,7 +3794,9 @@ public final class WebSeatSession {
     /// ContinuousClock (immune to clock jumps).
     public let monotonicNow: @Sendable () -> ContinuousClock.Instant
 
-    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil, monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now }) {
+    public init(seat: WebSeatRecord, resolved: WebSeatResolvedSite? = nil, scripts: WebSeatScriptSet? = nil, onFailedAskDraftChanged: (@MainActor (String?) -> Void)? = nil, monotonicNow: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock().now }, activationGate: DirectDmSerialGate? = nil, onActivate: (@MainActor () -> Void)? = nil, deferInitialLoad: Bool = false) {
+        self.activationGate = activationGate
+        self.onActivate = onActivate
         self.monotonicNow = monotonicNow
         self.seat = seat
         self.failedAskDraft = seat.failedAskDraft.isEmpty
@@ -3544,9 +3847,13 @@ public final class WebSeatSession {
         // First-load lifecycle entry (GPT round-3 P1): load home
         // once at seat creation, separate from login probing;
         // init runs once per session, so no repeat navigation.
-        // 网关加载门：开关开且代理/配置未就绪或节点路由内核
-        // 缺失时 fail-closed 不 load，绝不静默直连。
-        if Self.needsInitialLoad(url: webView.url?.absoluteString) {
+        // 引擎会话延迟加载：四腿 session 同建时不并发加载
+        // 重型 SPA，串行激活取得闸门时才加载主页。网关加载
+        // 门在 loadHome 内：开关开且代理/配置未就绪或节点
+        // 路由内核缺失时 fail-closed 不 load，绝不静默直连；
+        // loadHome 同时落内存守卫闲置基线 lastUseAt。
+        if !deferInitialLoad,
+           Self.needsInitialLoad(url: webView.url?.absoluteString) {
             loadHome()
         }
         gatewayApplierArmed = true
@@ -3628,9 +3935,16 @@ public final class WebSeatSession {
         return applied
     }
 
-    public func loadHome() {
+    /// 显式 loadHome 默认算真实使用（用户手动打开）；
+    /// 纯 probe 路径传 countsAsUse=false 不刷新闲置计时。
+    public func loadHome(countsAsUse: Bool = true) {
+        // 停用/删除封死后不得复活孤儿页；重新启用/
+        // 手动打开先 clearSealedOff（引擎入口）。
+        guard !sealedOff else { return }
         // 显式导航重新武装自动 reload 上限。
         contentProcessReloads.removeAll()
+        memoryRecycled = false
+        if countsAsUse { lastUseAt = Date() }
         loadHomeGated()
     }
 
@@ -3655,6 +3969,22 @@ public final class WebSeatSession {
     ) {
         guard terminated === webView else { return }
         contentProcessTerminationCount += 1
+        // 停用/删除封死：终止回调不 reload 复活。
+        guard !sealedOff else { return }
+        // 已回收卸页/UI_HIDDEN 非提问非可见腿：只计数
+        // 不 reload 复活，保串行存活上限，等真实需求恢复。
+        guard WebSeatRendererMemoryPolicy
+            .shouldReloadAfterTermination(
+                memoryRecycled: memoryRecycled,
+                uiHidden: uiHidden, asking: askingNow,
+                browserVisible: browserVisible)
+        else {
+            NSLog("WebSeatEngine: content process terminated "
+                + "driverId=\(resolved.driverId) "
+                + "recycled=\(memoryRecycled) "
+                + "uiHidden=\(uiHidden); no reload")
+            return
+        }
         guard WebContentProcessTerminationPolicy.shouldAutoReload(
             previousReloads: contentProcessReloads, now: now)
         else { return }
@@ -3663,6 +3993,10 @@ public final class WebSeatSession {
                 < WebContentProcessTerminationPolicy.windowSeconds
         } + [now]
         contentProcessReloadCount += 1
+        // 终止 reload 已把页面带回站点，清内存回收标记，
+        // 防后续真实需求重复导航主页打断对话。
+        memoryRecycled = false
+        lastUseAt = Date()
         if let url = webView.url,
            url.absoluteString != "about:blank" {
             // 同一视图/数据仓 reload，proxyConfigurations
@@ -3913,18 +4247,33 @@ public final class WebSeatSession {
     /// ~10 s like probeLogin). Serialized on the ask gate so it
     /// can never eat a question a first ask just typed.
     public func clearResidualDraftAtStartup() async {
-        try? await askGate.run {
-            for attempt in 0..<20 {
-                if attempt > 0 {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
-                    if Task.isCancelled { return }
+        try? await withActivation("clearDraft") {
+            try? await self.askGate.run {
+                for attempt in 0..<20 {
+                    if attempt > 0 {
+                        try? await Task.sleep(
+                            nanoseconds: 500_000_000)
+                        if Task.isCancelled { return }
+                    }
+                    if await self.clearAnyResidualDraft() {
+                        return
+                    }
                 }
-                if await self.clearAnyResidualDraft() { return }
             }
         }
     }
 
     public func probeLogin() async -> Bool {
+        (try? await withActivation("probeLogin") {
+            await self.probeLoginLocked()
+        }) ?? false
+    }
+
+    private func probeLoginLocked() async -> Bool {
+        // 内存回收卸页后登录探测先恢复原站点（blank 页
+        // 无对话可打断；本函数自带 20 轮 poll 等加载），
+        // 否则回收过的腿恒报未登录。非回收状态不导航。
+        restoreAfterMemoryRecycleIfNeeded()
         await clearResidualDraft()
         var polls = 0
         func finish(_ ok: Bool) -> Bool {
@@ -4172,9 +4521,31 @@ public final class WebSeatSession {
     }
 
     public func healthGate() async -> Health {
+        (try? await withActivation("healthGate") {
+            await self.healthGateLocked()
+        }) ?? .soft
+    }
+
+    private func healthGateLocked() async -> Health {
         // B1: diagnostics after this gate must describe THIS
         // gate's probe, never an older snapshot.
         lastProbe = nil
+        // 内存回收后真实需求恢复原站点：about:blank 上
+        // probe 恒 soft、席位永不认领（Android 靠 probe
+        // 懒重建 WebView 恢复，iOS 须显式导航）。恢复后
+        // 有界等页面到站再判定，防 SPA 加载中误判 soft
+        // 把消息让给别的席位；心跳路径不恢复，闲置仍卸页。
+        if restoreAfterMemoryRecycleIfNeeded() {
+            for _ in 0..<20 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if Task.isCancelled { break }
+                if let st = await probe(),
+                   WebSeatHostPolicy.isSameSite(
+                       homeURL: resolved.homeURL, href: st.href) {
+                    break
+                }
+            }
+        }
         await clearResidualDraft()
         if !resolved.usesClaudeDriver { return await genericHealthGate() }
         guard var st = await probe() else { return .soft }
@@ -4400,15 +4771,36 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> (text: String, href: String) {
-        try await askGate.run {
+        return try await withActivation("ask") {
+        // askingNow 只在取得串行闸门后置位：排队中的腿
+        // 仍可被激活腿回收，不占存活上限。
+        askingNow = true
+        submittedUnknownAt = nil
+        // 提问即真实需求：清内存回收标记，NAV 步
+        // navigateForAsk 从 about:blank 导航回原站点。
+        memoryRecycled = false
+        lastUseAt = Date()
+        defer { askingNow = false; lastUseAt = Date() }
+        return try await askGate.run(owner: seat.seatId) {
             do {
-                return try await self.askLocked(
+                let result = try await self.askLocked(
                     question: question, target: target,
-                    onSubmitted: onSubmitted, marks: marks)
+                    onSubmitted: { [weak self] in
+                    self?.submittedUnknownAt = Date()
+                    await onSubmitted?()
+                }, marks: marks)
+                // 成功提取=答完，清已提交未知标记，
+                // 交接/闲置回收按正常口径释放。
+                self.submittedUnknownAt = nil
+                return result
             } catch {
+                if self.submittedUnknownAt != nil {
+                    self.submittedUnknownAt = Date()
+                }
                 await self.clearDraftAfterFailedAsk(error)
                 throw error
             }
+        }
         }
     }
 
@@ -4439,7 +4831,10 @@ public final class WebSeatSession {
         // the candidate flow matching their site Spec formats;
         // only Claude runs the claude.ai row flow below.
         if resolved.askFlow == .site {
-            let outcome = try await askSiteLocked(question: question, target: target, onSubmitted: onSubmitted, marks: marks)
+            let outcome = try await askSiteLocked(question: question, target: target, onSubmitted: { [weak self] in
+                    self?.submittedUnknownAt = Date()
+                    await onSubmitted?()
+                }, marks: marks)
             return (outcome.text, outcome.href)
         }
         let want = (target == "new") ? resolved.homeURL.absoluteString : target
@@ -4625,15 +5020,32 @@ public final class WebSeatSession {
         onSubmitted: (() async -> Void)? = nil,
         marks: GenericAskMarks? = nil
     ) async throws -> GenericAskOutcome {
-        try await askGate.run {
+        return try await withActivation("askGeneric") {
+        askingNow = true
+        submittedUnknownAt = nil
+        // 提问即真实需求：清内存回收标记，NAV 步
+        // navigateForAsk 从 about:blank 导航回原站点。
+        memoryRecycled = false
+        lastUseAt = Date()
+        defer { askingNow = false; lastUseAt = Date() }
+        return try await askGate.run(owner: seat.seatId) {
             do {
-                return try await self.askSiteLocked(
+                let result = try await self.askSiteLocked(
                     question: question, target: target,
-                    onSubmitted: onSubmitted, marks: marks)
+                    onSubmitted: { [weak self] in
+                    self?.submittedUnknownAt = Date()
+                    await onSubmitted?()
+                }, marks: marks)
+                self.submittedUnknownAt = nil
+                return result
             } catch {
+                if self.submittedUnknownAt != nil {
+                    self.submittedUnknownAt = Date()
+                }
                 await self.clearDraftAfterFailedAsk(error)
                 throw error
             }
+        }
         }
     }
 

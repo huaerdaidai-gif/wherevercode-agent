@@ -35,6 +35,18 @@ class TeamChannelControllerTest {
     }
 
     @Test
+    fun `mention candidates list every channel seat without truncation`() {
+        val seats = (1..21).map { "seat$it" }
+        assertEquals(seats, mentionCandidateMatches(seats, ""))
+        assertEquals(10, mentionCandidateMatches(seats, "seat1").size)
+        assertEquals(seats, mentionCandidateMatches(listOf("") + seats, ""))
+        // 实际候选 chip 布局常量：大字 + 加大内边距（渲染处引用同一常量）。
+        assertEquals(16f, MENTION_CHIP_FONT_SP)
+        assertEquals(16, MENTION_CHIP_PADDING_H_DP)
+        assertEquals(10, MENTION_CHIP_PADDING_V_DP)
+    }
+
+    @Test
     fun `unconfigured channel hides dialog chrome and shows only guidance and agent management`() {
         var openedAgents = 0
         val controller = TeamChannelController(
