@@ -4,7 +4,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 40
     environment:
-      xcode: latest
+      xcode: 26.4
       vars:
         SHOES_VERSION: "0.3.8"
         SHOES_TAG: "v0.3.8"
@@ -69,20 +69,6 @@ workflows:
             shasum -a 256 Cargo.lock include/shoes.h "$DEVICE_LIB" "$SIM_LIB"
           } > "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
           cat "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
-      - name: SPM pure-logic tests
-        script: |
-          set -o pipefail
-          swift test --package-path ios --enable-code-coverage --parallel 2>&1 | tee /tmp/spm-test.log
-          CODECOV_JSON="$(swift test --package-path ios --show-codecov-path)"
-          if [ -f "$CODECOV_JSON" ]; then cp "$CODECOV_JSON" ios-spm-codecov.json; else echo "coverage json missing: $CODECOV_JSON"; ls ios/.build/out/Products/Debug/codecov/ 2>/dev/null || true; exit 1; fi
-          python3 scripts/check_coverage.py \
-            --format llvm-cov \
-            --input ios-spm-codecov.json \
-            --suite "iOS Pure-Logic (SPM)" \
-            --include-substr "WhereverCodeAgent/" \
-            --exclude-substr "Tests/" \
-            --min 50 \
-            --json-out ios-spm-coverage-summary.json
       - name: Xcode build and simulator unit tests
         script: |
           set -euo pipefail
@@ -126,3 +112,17 @@ workflows:
     artifacts:
       - ios/Frameworks/shoes-kernel-manifest.txt
       - ios-spm-coverage-summary.json
+      - name: SPM pure-logic tests
+        script: |
+          set -o pipefail
+          swift test --package-path ios --enable-code-coverage --parallel 2>&1 | tee /tmp/spm-test.log
+          CODECOV_JSON="$(swift test --package-path ios --show-codecov-path)"
+          if [ -f "$CODECOV_JSON" ]; then cp "$CODECOV_JSON" ios-spm-codecov.json; else echo "coverage json missing: $CODECOV_JSON"; exit 1; fi
+          python3 scripts/check_coverage.py \
+            --format llvm-cov \
+            --input ios-spm-codecov.json \
+            --suite "iOS Pure-Logic (SPM)" \
+            --include-substr "WhereverCodeAgent/" \
+            --exclude-substr "Tests/" \
+            --min 50 \
+            --json-out ios-spm-coverage-summary.json
