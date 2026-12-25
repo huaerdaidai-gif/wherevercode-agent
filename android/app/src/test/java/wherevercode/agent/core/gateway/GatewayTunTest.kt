@@ -393,4 +393,17 @@ class GatewayTunTest {
         assertNull(GatewayTunPacket.parse(byteArrayOf(0x45), 1))
         assertNull(GatewayTunPacket.parse(byteArrayOf(0x70), 1))
     }
+
+    @Test
+    fun onPacketNullCountsFailClosedDroppedNotNode() {
+        val before = GatewayTrafficDiag.counters.snapshot()
+        GatewayTunRuntime.onPacket(null)
+        val after = GatewayTrafficDiag.counters.snapshot()
+        val b = before[GatewayTrafficSource.TUN_GLOBAL]?.failClosedDropped ?: 0
+        val a = after[GatewayTrafficSource.TUN_GLOBAL]?.failClosedDropped ?: 0
+        assertEquals(b + 1, a)
+        val bg = before[GatewayTrafficSource.TUN_GLOBAL]?.viaGateway ?: 0
+        val ag = after[GatewayTrafficSource.TUN_GLOBAL]?.viaGateway ?: 0
+        assertEquals(bg, ag)
+    }
 }

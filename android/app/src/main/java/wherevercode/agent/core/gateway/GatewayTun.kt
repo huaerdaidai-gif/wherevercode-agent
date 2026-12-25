@@ -582,7 +582,7 @@ object GatewayTunRuntime {
     fun onPacket(parsed: GatewayTunPacket.Parsed?) {
         packetCount.incrementAndGet()
         val route = parsed?.let { GatewayTunPolicy.tunRoute(it.dstHost) }
-            ?: GatewayRoute.NODE
+            ?: GatewayRoute.REJECT
         when (route) {
             GatewayRoute.BYPASS -> wouldBypassCount.incrementAndGet()
             GatewayRoute.DOUBAO_DIRECT -> wouldDoubaoDirectCount.incrementAndGet()
