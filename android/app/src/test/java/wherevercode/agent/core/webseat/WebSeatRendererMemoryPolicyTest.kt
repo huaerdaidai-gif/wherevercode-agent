@@ -146,6 +146,36 @@ class WebSeatRendererMemoryPolicyTest {
     }
 
     @Test
+    fun freshProbeRebuiltPageNotIdleRecycled() {
+        // 374真机: probe 懒重建新页后 lastUse 回滚旧值
+        // (idle 22min/页龄 11s)，心跳不得立刻误杀；
+        // 页龄满闲置期仍无真实使用照常回收。
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.NONE,
+            policy.decide(
+                nowMs = created + 11_000L,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created - 22 * 60_000L,
+                asking = false,
+            ),
+        )
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
+            policy.decide(
+                nowMs = created + policy.IDLE_RECYCLE_MS,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created - 22 * 60_000L,
+                asking = false,
+            ),
+        )
+        // Gemini EXTRACT 窗口放宽 (374): 冷启动生成
+        // 慢于 20 poll 不得 fail-fast 放弃已提交问题。
+        assertTrue(
+            SiteSeatScripts.scriptSet("gemini").extract
+                .contains("emptyPolls: 150"))
+    }
+
+    @Test
     fun noWebViewNoAction() {
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.NONE,

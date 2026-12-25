@@ -850,6 +850,12 @@ const wcGeminiSubmitRun = mode => {
         } else {
             ""
         }
+        // 374真机: 冷启动串行重建后 Gemini 生成/模型行
+        // 出现慢于 20 poll (~17s)，EXTRACT fail-fast
+        // 误判选择器失效放弃已提交问题。emptyPolls
+        // 放宽到 150 (~2min，同 GPT opt-in 先例)，
+        // 等生成起来再判结构变化；EXTRACT_MAX_POLLS
+        // 300 仍兜底超时未知。
         // 361 extract: when the reply renders as plain
         // main lines after the new prompt line (no
         // model-response candidate), append that text
@@ -858,7 +864,7 @@ const wcGeminiSubmitRun = mode => {
         // picker sees the new row. Existing levels
         // and candidates are untouched.
         val extract = "(() => { $pre $geminiTransferJs const wcCs = wcCands(); const wcLatchE = window.__wcGeminiTransfer || null; wcGeminiTransferScan(wcLatchE, false); const wcAfter = wcLatchE ? wcGeminiMainAfterPrompt(wcLatchE) : ''; var wcRowsOut = wcRows(); if (wcAfter && !wcCs.some(c => c && (c.indexOf(wcAfter) >= 0 || wcAfter.indexOf(c) >= 0))) { wcCs.push(wcAfter); if (wcLevel === 'none') wcLevel = 'main-after-prompt'; } if (wcLatchE && wcLatchE.sawModel && wcRowsOut <= wcLatchE.rows0) wcRowsOut = wcLatchE.rows0 + 1; return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), $extractNetJs" +
-            "emptyPolls: 20, stallPolls: 2147483647, candidates: wcCs, users: wcUsers(), rows: wcRowsOut, level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
+            "emptyPolls: 150, stallPolls: 2147483647, candidates: wcCs, users: wcUsers(), rows: wcRowsOut, level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()"
         val health = "(() => { try { $pre return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.textContent : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()"
         return WebSeatScriptSet(probe, focus, insert, send, enter, confirm, extract, health)
     }

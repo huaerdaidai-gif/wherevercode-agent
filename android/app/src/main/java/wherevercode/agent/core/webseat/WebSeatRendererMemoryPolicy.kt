@@ -80,13 +80,20 @@ object WebSeatRendererMemoryPolicy {
         }
         // probe 重建恢复会把 lastUse 恢复为旧值：以
         // lastUse 为准（创建时 lastUse=created 保基线），
-        // 不用新 created 续命闲置期。
+        // 不用新 created 续命闲置期。但 374真机证明
+        // 回滚后 idle 可达 22min、页龄仅 11s，心跳
+        // 立刻误杀健康门刚建的新页，ask 被迫二次
+        // 重建。闲置回收须页龄也超限：新页至少驻留
+        // 一个闲置期等 ask 到达，期满仍无真实使用
+        // 照常回收，不满驻留。
         val lastUse = if (lastUseAtMs > 0L) {
             lastUseAtMs
         } else {
             webViewCreatedAtMs
         }
-        if (nowMs - lastUse >= IDLE_RECYCLE_MS) {
+        if (nowMs - lastUse >= IDLE_RECYCLE_MS &&
+            nowMs - webViewCreatedAtMs >= IDLE_RECYCLE_MS
+        ) {
             return Action.RECYCLE
         }
         return Action.NONE

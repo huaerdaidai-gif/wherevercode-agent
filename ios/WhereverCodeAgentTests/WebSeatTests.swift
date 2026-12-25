@@ -6387,6 +6387,12 @@ final class WebSeat326Tests: XCTestCase {
     }
 
     func testIndependentEnginesProduceDistinctScriptSets() {
+        // 374: Gemini EXTRACT window widened to 150
+        // polls (cold serial rebuild generation can
+        // start after the old 20-poll fail-fast).
+        XCTAssertTrue(
+            GeminiSeatScripts.scriptSet().extract
+                .contains("emptyPolls: 150"))
         let engines = fourIndependentEngines()
         for i in engines.indices {
             for j in engines.indices where j > i {
