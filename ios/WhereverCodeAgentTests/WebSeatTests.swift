@@ -5226,6 +5226,101 @@ final class RendererMemoryLifecycleTests: XCTestCase {
         XCTAssertEqual(gate2.waitingCount, 0)
     }
 
+    // 闸门竞态回归：holder 释放 resume waiter 移交
+    // 所有权后、operation 开始前取消/关闸，busy 必须
+    // 释放或移交下一等待者，永不卡死。钩子在取得
+    // 所有权后同步触发，时序确定、无睡眠竞猜。
+    @MainActor
+    func testGateGrantThenCancelOrCloseReleasesBusy() async {
+        // 取消变体：waiter 移交后被取消，下一等待者接棒。
+        let gate = DirectDmSerialGate()
+        var grants = 0
+        var waiter: Task<Int, Error>?
+        gate.onOwnershipAcquiredForTest = {
+            grants += 1
+            if grants == 2 { waiter?.cancel() }
+        }
+        let holder = Task { @MainActor in
+            try? await gate.run {
+                try? await Task.sleep(
+                    nanoseconds: 300_000_000)
+            }
+        }
+        for _ in 0..<100 where grants == 0 {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(gate.isBusy)
+        waiter = Task { @MainActor in
+            try await gate.run(owner: "seat-a") { 1 }
+        }
+        let next = Task { @MainActor in
+            try await gate.run(owner: "seat-b") { 2 }
+        }
+        for _ in 0..<100 where gate.waitingCount < 2 {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(gate.waitingCount, 2)
+        _ = await holder.value
+        do {
+            _ = try await waiter!.value
+            XCTFail("grant-then-cancel waiter must throw")
+        } catch is CancellationError {
+        } catch { XCTFail("wrong error \(error)") }
+        // 所有权已移交 next 并跑完，busy 归零。
+        XCTAssertEqual(try? await next.value, 2)
+        XCTAssertEqual(gate.waitingCount, 0)
+        XCTAssertFalse(gate.isBusy)
+        gate.onOwnershipAcquiredForTest = nil
+        XCTAssertEqual(try? await gate.run { 3 }, 3)
+        XCTAssertFalse(gate.isBusy)
+
+        // 关闸变体：waiter 移交后关闸抛错，排队者被
+        // 关闸取消，busy 归零，reopen 后可跑。
+        let gate2 = DirectDmSerialGate()
+        var grants2 = 0
+        gate2.onOwnershipAcquiredForTest = {
+            grants2 += 1
+            if grants2 == 2 { gate2.close() }
+        }
+        let holder2 = Task { @MainActor in
+            try? await gate2.run {
+                try? await Task.sleep(
+                    nanoseconds: 300_000_000)
+            }
+        }
+        for _ in 0..<100 where grants2 == 0 {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        let waiter2 = Task { @MainActor in
+            try await gate2.run(owner: "seat-a") { 1 }
+        }
+        let queued2 = Task { @MainActor in
+            try await gate2.run(owner: "seat-b") { 2 }
+        }
+        for _ in 0..<100 where gate2.waitingCount < 2 {
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(gate2.waitingCount, 2)
+        _ = await holder2.value
+        do {
+            _ = try await waiter2.value
+            XCTFail("grant-then-close waiter must throw")
+        } catch is CancellationError {
+        } catch { XCTFail("wrong error \(error)") }
+        do {
+            _ = try await queued2.value
+            XCTFail("queued waiter must throw on close")
+        } catch is CancellationError {
+        } catch { XCTFail("wrong error \(error)") }
+        XCTAssertEqual(gate2.waitingCount, 0)
+        XCTAssertFalse(gate2.isBusy)
+        XCTAssertTrue(gate2.isClosed)
+        gate2.onOwnershipAcquiredForTest = nil
+        gate2.reopen()
+        XCTAssertEqual(try? await gate2.run { 3 }, 3)
+        XCTAssertFalse(gate2.isBusy)
+    }
+
     // round3 缺口5：已提交未知宽限策略。
     func testSubmittedUnknownGracePolicy() {
         let now = Date(timeIntervalSince1970: 1_000_000)

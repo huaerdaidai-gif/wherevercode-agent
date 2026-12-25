@@ -13,6 +13,8 @@ package wherevercode.agent.core.webseat
 
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
@@ -147,6 +149,11 @@ class WebSeatActivationGate {
         private set
     val isClosed: Boolean get() = synchronized(lock) { closed }
 
+    /** 确定性回归缝：取得所有权后、block 前同步回调，
+     * 测试在此取消/关闸复现移交后竞态。生产 null。 */
+    internal var onOwnershipAcquiredForTest: (() -> Unit)? =
+        null
+
     /** 取消等待者（退后台/停用，可按席）：立刻抛
      * CancellationException 摘除，不等 holder、不留僵尸。
      * holder 本人不受影响（提问永不打断）。 */
@@ -260,6 +267,16 @@ class WebSeatActivationGate {
             }
         }
         try {
+            onOwnershipAcquiredForTest?.invoke()
+            // 移交后、block 前取消/关闸（与 iOS 同口径）：
+            // 抛错走 finally releaseNext 释放/移交下一位，
+            // busy 永不卡死，也不带病跑 block。
+            if (isClosed ||
+                !currentCoroutineContext().isActive
+            ) {
+                throw CancellationException(
+                    "gate ownership revoked before block")
+            }
             return block()
         } finally {
             releaseNext()

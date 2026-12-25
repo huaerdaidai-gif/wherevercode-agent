@@ -331,4 +331,85 @@ class WebSeatRendererMemoryPolicyTest {
         assertEquals(0, gate2.activeCount)
         assertEquals(4, gate2.run { 4 })
     }
+    // 闸门竞态回归（双端同口径）：holder 释放移交
+    // 所有权后、block 前取消/关闸，busy 释放或移交
+    // 下一等待者，永不卡死。钩子同步触发，时序确定。
+    @Test
+    fun gateGrantThenCancelOrCloseReleasesBusy() =
+        runBlocking {
+            // 取消变体：waiter 移交后被取消，next 接棒。
+            val gate = WebSeatActivationGate()
+            var grants = 0
+            lateinit var waiter:
+                kotlinx.coroutines.Deferred<Int>
+            gate.onOwnershipAcquiredForTest = {
+                grants += 1
+                if (grants == 2) waiter.cancel()
+            }
+            val holder = async {
+                gate.run("h") { delay(300) }
+            }
+            delay(30)
+            // 任务本体被取消：await 必抛
+            // CancellationException（捕获后返回值
+            // 也会被取消的 Deferred 丢弃）。
+            waiter = async { gate.run("seat-a") { 1 } }
+            val next = async { gate.run("seat-b") { 2 } }
+            delay(30)
+            assertEquals(2, gate.waitingCount)
+            holder.await()
+            var waiterCancelled = false
+            try {
+                waiter.await()
+            } catch (e: CancellationException) {
+                waiterCancelled = true
+            }
+            assertTrue(waiterCancelled)
+            assertEquals(2, next.await())
+            assertEquals(0, gate.waitingCount)
+            assertEquals(0, gate.activeCount)
+            gate.onOwnershipAcquiredForTest = null
+            assertEquals(3, gate.run { 3 })
+            assertEquals(0, gate.activeCount)
+
+            // 关闸变体：waiter 移交后关闸抛错，排队者
+            // 被关闸取消，busy 归零，reopen 后可跑。
+            val gate2 = WebSeatActivationGate()
+            var grants2 = 0
+            gate2.onOwnershipAcquiredForTest = {
+                grants2 += 1
+                if (grants2 == 2) gate2.close()
+            }
+            val holder2 = async {
+                gate2.run("h") { delay(300) }
+            }
+            delay(30)
+            val waiter2 = async {
+                try {
+                    gate2.run("seat-a") { "ran" }
+                } catch (e: CancellationException) {
+                    "cancelled"
+                }
+            }
+            val queued2 = async {
+                try {
+                    gate2.run("seat-b") { "ran" }
+                } catch (e: CancellationException) {
+                    "cancelled"
+                }
+            }
+            delay(30)
+            assertEquals(2, gate2.waitingCount)
+            holder2.await()
+            assertEquals("cancelled", waiter2.await())
+            assertEquals("cancelled", queued2.await())
+            assertEquals(0, gate2.waitingCount)
+            assertEquals(0, gate2.activeCount)
+            assertTrue(gate2.isClosed)
+            gate2.onOwnershipAcquiredForTest = null
+            gate2.reopen()
+            assertEquals(3, gate2.run { 3 })
+            assertEquals(0, gate2.activeCount)
+        }
+
 }

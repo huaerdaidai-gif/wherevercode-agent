@@ -1652,6 +1652,11 @@ public final class DirectDmSerialGate {
     /// 排队等待数（串行激活 handoff 回收判定用）。
     public var waitingCount: Int { waiters.count }
     public var isClosed: Bool { closed }
+    /// 所有权是否被占用（诊断/回归断言 busy 归零）。
+    public var isBusy: Bool { busy }
+    /// 确定性回归缝：取得所有权后、operation 前同步
+    /// 回调，测试在此取消/关闸复现移交后竞态。生产 nil。
+    var onOwnershipAcquiredForTest: (@MainActor () -> Void)?
     public init() {}
     /// 取消全部等待者（退后台/停用）：等待者立刻抛
     /// CancellationError 摘除，不等 holder 跑完、不留僵尸
@@ -1680,6 +1685,18 @@ public final class DirectDmSerialGate {
         waiters.remove(at: idx).cont.resume(
             throwing: CancellationError())
     }
+    /// 释放/移交所有权唯一收口：有等待者移交下一位
+    /// （busy 保持 true），无等待者 busy 归零。run 的
+    /// defer 无条件走这里，覆盖取得所有权后取消/关闸
+    /// 抛错、operation 抛错与正常完成全部路径，busy
+    /// 永不因移交后取消/关闸卡死。
+    private func releaseOwnership() {
+        if waiters.isEmpty {
+            busy = false
+        } else {
+            waiters.removeFirst().cont.resume()
+        }
+    }
     public func run<T>(
         owner: String? = nil,
         _ operation: () async throws -> T
@@ -1704,13 +1721,11 @@ public final class DirectDmSerialGate {
         } else {
             busy = true
         }
-        defer {
-            if waiters.isEmpty {
-                busy = false
-            } else {
-                waiters.removeFirst().cont.resume()
-            }
-        }
+        // defer 必须紧跟取得所有权注册：此后任何路径
+        // （含下方移交后取消/关闸抛错）都经
+        // releaseOwnership 释放或移交下一等待者。
+        defer { releaseOwnership() }
+        onOwnershipAcquiredForTest?()
         if Task.isCancelled || closed {
             throw CancellationError()
         }
