@@ -6080,7 +6080,8 @@ public struct ChannelDetailWorkspaceView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(red: 0.95, green: 0.94, blue: 0.92))
+        // 悬浮层背景随系统深浅色走，不写死浅色（深色模式下不刺眼）。
+        .background(Color(UIColor.systemBackground))
     }
 
     // MARK: - 输入框区域（对话组件收敛：与单聊共用 DialogComposerView，

@@ -20,6 +20,7 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.agent.ChannelConnectionState
 import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.PlatformChannelMessage
+import wherevercode.agent.core.team.TeamChannelMember
 import wherevercode.agent.core.team.TeamThread
 import wherevercode.agent.core.team.TeamThreadMessage
 
@@ -558,6 +559,9 @@ class TeamChannelControllerTest {
         controller.root.visibility = View.VISIBLE
         val snapshot = baseSnapshot().copy(
             channels = twoChannels(),
+            members = listOf(
+                TeamChannelMember(agentId = "funk", displayName = "Funk"),
+            ),
             messages = (1..5).map { channelMessage("j$it", "抖动消息 $it") },
         )
         controller.render(snapshot)
@@ -579,6 +583,11 @@ class TeamChannelControllerTest {
         controller.render(snapshot.copy(typingSenderName = "Funk"))
         composerInput().setText("@")
         layoutRoot(controller.root)
+        // @候选必须真出现（此前成员为空只测了 typing/topic），
+        // 且三类辅助行同显时输入框位置仍不变。
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.toString() == "@Funk" },
+        )
         assertEquals(before, locationY(composerInput()))
         controller.render(snapshot)
         composerInput().setText("")
