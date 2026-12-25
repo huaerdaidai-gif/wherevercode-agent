@@ -3498,6 +3498,45 @@ private final class EvalOnce: @unchecked Sendable {
     }
 }
 
+/// 网关 WebView 接线（D 返修）：把 GatewayB2Runtime 的
+/// loopback 代理应用到网页腿数据仓 proxyConfigurations
+/// （allowFailover=false，代理不可用系统也不许改直连）；
+/// port 为 nil 时清除配置。旧系统不支持返回 false，
+/// 加载门据此 fail-closed。
+@MainActor
+public enum GatewayB2WebViewWiring {
+    @discardableResult
+    public static func apply(
+        port: UInt16?, credential: GatewayCallerCredential?,
+        to store: WKWebsiteDataStore
+    ) -> Bool {
+        if #available(macOS 14, iOS 17, *) {
+            if let port, let credential {
+                store.proxyConfigurations = [
+                    GatewayProbeConfiguration.proxyConfiguration(
+                        port: port, credential: credential)
+                ]
+            } else {
+                store.proxyConfigurations = []
+            }
+            return true
+        }
+        return port == nil
+    }
+
+    /// 按运行时当前状态应用（WebView 创建前调用）。
+    @discardableResult
+    public static func applyCurrent(to store: WKWebsiteDataStore) -> Bool {
+        let runtime = GatewayB2Runtime.shared
+        let snap = runtime.snapshot
+        guard snap.enabled, let port = snap.proxyPort,
+              let credential = runtime.credential else {
+            return apply(port: nil, credential: nil, to: store)
+        }
+        return apply(port: port, credential: credential, to: store)
+    }
+}
+
 @MainActor
 public final class WebSeatSession {
     /// One ask at a time per seat session (see gate docs).
@@ -3544,7 +3583,13 @@ public final class WebSeatSession {
             submitted: submitted, elapsedMs: elapsedMs))
     }
     public let seat: WebSeatRecord
-    public let webView: WebSeatWebView
+    /// 网关启停清/设 proxyConfigurations 后重建（D 返修），故 var。
+    public private(set) var webView: WebSeatWebView
+    private var gatewayDataStore: WKWebsiteDataStore?
+    private var gatewayApplierArmed = false
+    /// 本 Session 的网关注册 token：注销/确认都带它，旧
+    /// Session 延迟 deinit 不注销新 Session（GPT P2）。
+    private let gatewayRegistrationToken = UUID()
     /// 内容进程终止 delegate（WKWebView 弱引用 delegate，
     /// 须由 session 强持有，否则回调永不达）。
     private var terminationDelegate:
@@ -3776,6 +3821,11 @@ public final class WebSeatSession {
             config.websiteDataStore = WKWebsiteDataStore(
                 forIdentifier: UUID(uuidString: seat.dataStoreId) ?? UUID())
         }
+        self.gatewayDataStore = config.websiteDataStore
+        // 网关接线（D 返修）：创建 WebView 前先按运行时状态应用
+        // proxyConfigurations，并注册 applier 供启停时清/设配置
+        // + 重建 WebView。注册在 init 末尾（self 可用后）。
+        GatewayB2WebViewWiring.applyCurrent(to: config.websiteDataStore)
         self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
         // 内容进程隔离：终止只 reload 本腿（同一视图/数据仓，
@@ -3786,18 +3836,103 @@ public final class WebSeatSession {
         }
         terminationDelegate = delegate
         webView.navigationDelegate = delegate
+        GatewayB2Runtime.shared.registerStoreApplier(
+            id: seat.seatId, token: gatewayRegistrationToken) {
+            [weak self] port, credential, generation in
+            guard let self else { return false }
+            return self.applyGatewayProxy(
+                port: port, credential: credential,
+                generation: generation)
+        }
         // First-load lifecycle entry (GPT round-3 P1): load home
         // once at seat creation, separate from login probing;
         // init runs once per session, so no repeat navigation.
         // 引擎会话延迟加载：四腿 session 同建时不并发加载
-        // 重型 SPA，串行激活取得闸门时才加载主页。
+        // 重型 SPA，串行激活取得闸门时才加载主页。网关加载
+        // 门在 loadHome 内：开关开且代理/配置未就绪或节点
+        // 路由内核缺失时 fail-closed 不 load，绝不静默直连；
+        // loadHome 同时落内存守卫闲置基线 lastUseAt。
         if !deferInitialLoad,
            Self.needsInitialLoad(url: webView.url?.absoluteString) {
-            webView.load(URLRequest(url: self.resolved.homeURL))
-            // 内存守卫闲置基线：创建即加载主页算最近使用，
-            // 从未提问的腿闲置超限同样回收（Android 同口径）。
-            lastUseAt = Date()
+            loadHome()
         }
+        gatewayApplierArmed = true
+    }
+
+    deinit {
+        // 生命周期结束注销 applier，不留泄漏注册（GPT 阻断）。
+        GatewayB2Runtime.shared.unregisterStoreApplier(
+            id: seat.seatId, token: gatewayRegistrationToken)
+    }
+
+    /// 网关启停回调（任意队列调用，切主线程执行）：设置/清除
+    /// 数据仓 proxyConfigurations 并重建 WebView 后按加载门
+    /// 重新 load home。返回是否应用成功。
+    private nonisolated func applyGatewayProxy(
+        port: UInt16?, credential: GatewayCallerCredential?,
+        generation: Int
+    ) -> Bool {
+        // WKWebsiteDataStore/WKWebView 须主线程操作；运行时
+        // applier 在启停线程调用，这里同步切主线程确认结果。
+        if Thread.isMainThread {
+            return MainActor.assumeIsolated {
+                applyGatewayProxyOnMain(
+                    port: port, credential: credential,
+                    generation: generation)
+            }
+        }
+        var result = false
+        DispatchQueue.main.sync {
+            result = MainActor.assumeIsolated {
+                applyGatewayProxyOnMain(
+                    port: port, credential: credential,
+                    generation: generation)
+            }
+        }
+        return result
+    }
+
+    private func applyGatewayProxyOnMain(
+        port: UInt16?, credential: GatewayCallerCredential?,
+        generation: Int
+    ) -> Bool {
+        guard let store = gatewayDataStore else { return false }
+        let applied = GatewayB2WebViewWiring.apply(
+            port: port, credential: credential, to: store)
+        // GPT P1 时序：先确认数据仓代理应用成功并落账，
+        // 再重建/loadHome；应用失败或注册已过期（旧 Session
+        // 迟到回调）一律不 load，fail-closed 不留空白页重试。
+        let confirmed: Bool
+        if let port {
+            confirmed = applied && GatewayB2Runtime.shared
+                .confirmStoreApplied(
+                    id: seat.seatId, token: gatewayRegistrationToken,
+                    port: port, generation: generation)
+        } else {
+            confirmed = true
+        }
+        // 确认失败（注册过期/换代）必须返回 false，不得报成功。
+        guard GatewayB2LoadGate.storeApplySucceeded(
+            applied: applied, needsConfirm: port != nil,
+            confirmed: confirmed)
+        else { return false }
+        // init 注册时的首次应用只设配置不重建（WebView 刚建）。
+        guard gatewayApplierArmed else { return applied }
+        // 重建 WebView 使新代理配置对全部页面生效（关闭清配置
+        // 同样重建，不留旧代理隧道）。
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = store
+        let old = webView
+        webView = WebSeatWebView(
+            frame: old.frame, configuration: config)
+        // 重建后重挂内容进程隔离 delegate，否则网关启停
+        // 一次后本腿失去终止隔离（合并 main 闪退隔离）。
+        if let terminationDelegate {
+            webView.navigationDelegate = terminationDelegate
+        }
+        old.stopLoading()
+        loadHome()
+        return applied
     }
 
     /// 显式 loadHome 默认算真实使用（用户手动打开）；
@@ -3810,7 +3945,19 @@ public final class WebSeatSession {
         contentProcessReloads.removeAll()
         memoryRecycled = false
         if countsAsUse { lastUseAt = Date() }
-        webView.load(URLRequest(url: resolved.homeURL))
+        loadHomeGated()
+    }
+
+    /// 网关加载门（D 返修）：fail-closed 时绝不 load。
+    /// 内容进程终止的自动恢复也走这里（不清除 reload
+    /// 时间窗，否则自动 reload 上限被自己重新武装成
+    /// 无限崩溃循环）。
+    private func loadHomeGated() {
+        let decision = GatewayB2Runtime.shared.loadDecision(
+            host: resolved.homeURL.host ?? "", storeId: seat.seatId)
+        GatewayB2LoadGate.guardLoad(decision) {
+            webView.load(URLRequest(url: resolved.homeURL))
+        }
     }
 
     /// 内容进程终止处理：只认本 session 当前 webView
@@ -3852,9 +3999,11 @@ public final class WebSeatSession {
         lastUseAt = Date()
         if let url = webView.url,
            url.absoluteString != "about:blank" {
+            // 同一视图/数据仓 reload，proxyConfigurations
+            // 配置不变，不改直连。
             webView.reload()
         } else {
-            webView.load(URLRequest(url: resolved.homeURL))
+            loadHomeGated()
         }
     }
 
@@ -3871,7 +4020,11 @@ public final class WebSeatSession {
 
     private func load(_ urlString: String) {
         guard let url = URL(string: urlString) else { return }
-        webView.load(URLRequest(url: url))
+        let decision = GatewayB2Runtime.shared.loadDecision(
+            host: url.host ?? "", storeId: seat.seatId)
+        GatewayB2LoadGate.guardLoad(decision) {
+            webView.load(URLRequest(url: url))
+        }
     }
 
     /// JS eval with a hard cap: a frozen/background page must

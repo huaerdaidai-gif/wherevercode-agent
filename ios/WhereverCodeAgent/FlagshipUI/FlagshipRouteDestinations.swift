@@ -6716,11 +6716,12 @@ public struct ChannelDetailWorkspaceView: View {
         try? data.write(to: url, options: [.atomic])
     }
 
-    /// 预览：URL 引用走系统打开；非 URL 引用展示引用原文（引用制下没有
-    /// 本体可预览，如实呈现引用本身，与安卓「附件引用」对话框同口径）。
+    /// 预览：URL 引用走 App 内浏览器（统一 WKWebView 入口，
+    /// 网关接线+加载门，不交系统浏览器绕过）；非 URL 引用展示
+    /// 引用原文（引用制下没有本体可预览，如实呈现引用本身）。
     private func previewChannelFile(_ file: ChannelFile) {
         if let link = file.linkURL, let url = URL(string: link) {
-            UIApplication.shared.open(url)
+            GatewayAttachmentPreview.present(url: url)
         } else {
             fileActionNotice = "附件引用\n\(file.ref)"
         }
@@ -8691,6 +8692,15 @@ public struct AccountSettingsView: View {
                 } label: {
                     Label("大脑", systemImage: "brain.head.profile")
                 }
+
+                // 网关形态一入口（E 返修）：App 内网关设置页可达，
+                // 内核缺失时页面内明说 fail-closed，不假装可用。
+                NavigationLink {
+                    GatewayB2View()
+                } label: {
+                    Label("网关（App 内）", systemImage: "network")
+                }
+                .accessibilityIdentifier("settings.gateway")
             } header: { Text("应用").textCase(nil) }
 
             // 独立开发者入口（收纳诊断与路由矩阵，不在正式界面堆放内部术语）

@@ -118,6 +118,21 @@ final class ScreenshotRenderTests: XCTestCase {
         attach(image, name: "page-conn-manage-unconfigured")
     }
 
+    func testScreenshotGatewayB2() async {
+        // E round2 reachability evidence: the gateway page that
+        // ConnectionManagementView now links to (route
+        // "connections" -> 网关（形态一）, accessibilityIdentifier
+        // connections.gateway) renders in the simulator host.
+        // Kernel-missing fail-closed banner is part of the page;
+        // this is simulator evidence only, real device NOT_RUN.
+        let image = await snapshot(
+            NavigationStack {
+                GatewayB2View()
+            }
+        )
+        attach(image, name: "page-gateway-b2")
+    }
+
     func testScreenshotTasksNotConnected() async {
         let image = await snapshot(
             NavigationStack {

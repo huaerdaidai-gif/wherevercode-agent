@@ -286,6 +286,8 @@ struct SettingsView: View {
                     .font(.caption)
                 } header: { Text("账号与外部连接").textCase(nil) }
                 Section {
+                    NavigationLink("网关（App 内，默认关）") { GatewayB2View() }
+                        .accessibilityIdentifier("settings.gateway")
                     NavigationLink("网关阶段 A 探针（默认关）") { GatewayProbeView() }
                         .accessibilityIdentifier("settings.gatewayProbe")
                     Text("本地 loopback 代理覆盖探针：打开探针页开关才启动 127.0.0.1 代理，失败拒绝直连（fail-closed）。真机覆盖结论以探针页日志为准。")

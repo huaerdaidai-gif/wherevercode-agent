@@ -331,6 +331,74 @@ public enum GatewayProbeConfiguration {
     }
 }
 
+/// B2 网关路由注入决策：探针默认 allowlist；注入 handler 后
+/// 按网关规则判定（直连校验公网 / bypass 私网 / 明确拒绝）。
+public enum GatewayProxyRouteDecision: Equatable, Sendable {
+    /// 直连但目的地须解析校验为公网/fake-ip（防 rebinding）。
+    case directValidated
+    /// bypass（本机/私网/平台域）：允许私网直连。
+    case directBypass
+    /// 明确拒绝（REJECT 规则 / 节点路由内核缺失等），不改直连。
+    case reject(status: String, reason: String)
+    /// 节点路由经注入内核的本地 SOCKS5 入站转发（域名透传）。
+    case viaKernelSocks(port: UInt16)
+}
+
+/// SOCKS5 客户端编解码（纯逻辑，可单测）：与本地 shoes 内核
+/// 入站握手。域名用 ATYP=3 透传给内核远端解析，不在本机
+/// 解析节点目标（防 DNS 泄漏 / rebinding 口径与安卓同形）。
+public enum GatewaySocks5Client {
+    public static let greeting = Data([0x05, 0x01, 0x00])
+
+    public static func isGreetingReply(_ data: Data) -> Bool {
+        data.count >= 2 && data[data.startIndex] == 0x05
+            && data[data.startIndex + 1] == 0x00
+    }
+
+    /// CONNECT 请求；host 为 IPv4 字面量用 ATYP=1，其余域名
+    /// ATYP=3（IPv6 字面量亦按域名透传，内核解析）。
+    public static func connectRequest(host: String, port: UInt16) -> Data? {
+        var out = Data([0x05, 0x01, 0x00])
+        let v4 = host.split(separator: ".").map { UInt8($0) }
+        if v4.count == 4, v4.allSatisfy({ $0 != nil }) {
+            out.append(0x01)
+            out.append(contentsOf: v4.compactMap { $0 })
+        } else {
+            let bytes = Array(host.utf8)
+            guard !bytes.isEmpty, bytes.count <= 255 else { return nil }
+            out.append(0x03)
+            out.append(UInt8(bytes.count))
+            out.append(contentsOf: bytes)
+        }
+        out.append(UInt8(port >> 8))
+        out.append(UInt8(port & 0xFF))
+        return out
+    }
+
+    /// 解析 CONNECT 应答：返回 (成功, 已消费字节数)；数据不足
+    /// 返回 nil 待更多字节。REP != 0 即失败（消费 0）。
+    public static func parseReply(
+        _ data: Data
+    ) -> (ok: Bool, consumed: Int)? {
+        let b = [UInt8](data)
+        guard b.count >= 4 else { return nil }
+        guard b[0] == 0x05 else { return (false, 0) }
+        guard b[1] == 0x00 else { return (false, 0) }
+        let addrLen: Int
+        switch b[3] {
+        case 0x01: addrLen = 4
+        case 0x04: addrLen = 16
+        case 0x03:
+            guard b.count >= 5 else { return nil }
+            addrLen = 1 + Int(b[4])
+        default: return (false, 0)
+        }
+        let total = 4 + addrLen + 2
+        guard b.count >= total else { return nil }
+        return (true, total)
+    }
+}
+
 /// 最简 loopback 转发代理：只听 127.0.0.1 临时端口，
 /// CONNECT 隧道（HTTPS / WSS / 长连接）与绝对 URI 的
 /// 明文 HTTP 都转发到系统出口，并把每条连接记进事件流。
@@ -356,7 +424,25 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     /// 事件回调（任意队列）：CONNECT 目标、字节数、失败原因。
     public var onEvent: (@Sendable (String) -> Void)?
 
-    public init() {}
+    /// 网关路由判定注入（nil = 探针 allowlist 口径不变）。
+    private let routeHandler:
+        (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
+    /// 节点路由故障/成功上报（运行时故障切换接线）：SOCKS
+    /// 握手/CONNECT 失败、已建立节点隧道上游中断报故障；
+    /// SOCKS CONNECT 成功报成功。直连/bypass 不上报。
+    private let onNodeFailure: (@Sendable (String) -> Void)?
+    private let onNodeSuccess: (@Sendable () -> Void)?
+
+    public init(
+        routeHandler: (@Sendable (String, UInt16, Bool)
+            -> GatewayProxyRouteDecision)? = nil,
+        onNodeFailure: (@Sendable (String) -> Void)? = nil,
+        onNodeSuccess: (@Sendable () -> Void)? = nil
+    ) {
+        self.routeHandler = routeHandler
+        self.onNodeFailure = onNodeFailure
+        self.onNodeSuccess = onNodeSuccess
+    }
 
     public func currentSnapshot() -> Snapshot {
         lock.lock(); defer { lock.unlock() }
@@ -426,6 +512,9 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         guard let credential else { connection.cancel(); return }
         let handler = GatewayProxyConnection(
             client: connection, queue: queue, credential: credential,
+            routeHandler: routeHandler,
+            onNodeFailure: onNodeFailure,
+            onNodeSuccess: onNodeSuccess,
             onEvent: { [weak self] event in self?.record(event) },
             onFinish: { [weak self] finished in
                 guard let self else { return }
@@ -490,6 +579,12 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
     private let credential: GatewayCallerCredential
+    private let routeHandler:
+        (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
+    private let onNodeFailure: (@Sendable (String) -> Void)?
+    private let onNodeSuccess: (@Sendable () -> Void)?
+    /// 本连接是否走节点路由（已建立隧道中断上报判定）。
+    private var isNodeRoute = false
     private let onEvent: (GatewayProxyEvent) -> Void
     private let onFinish: (GatewayProxyConnection) -> Void
     private var target: NWConnection?
@@ -499,13 +594,43 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     init(client: NWConnection, queue: DispatchQueue,
          credential: GatewayCallerCredential,
+         routeHandler: (@Sendable (String, UInt16, Bool)
+             -> GatewayProxyRouteDecision)? = nil,
+         onNodeFailure: (@Sendable (String) -> Void)? = nil,
+         onNodeSuccess: (@Sendable () -> Void)? = nil,
          onEvent: @escaping (GatewayProxyEvent) -> Void,
          onFinish: @escaping (GatewayProxyConnection) -> Void) {
         self.client = client
         self.queue = queue
         self.credential = credential
+        self.routeHandler = routeHandler
+        self.onNodeFailure = onNodeFailure
+        self.onNodeSuccess = onNodeSuccess
         self.onEvent = onEvent
         self.onFinish = onFinish
+    }
+
+    /// 路由判定：注入 handler 时按网关规则，否则探针 allowlist。
+    /// 返回 nil 表示已拒绝（fail 已发送）。
+    private func routeDecision(
+        host: String, port: UInt16, plainHTTP: Bool
+    ) -> GatewayProxyRouteDecision? {
+        if let routeHandler {
+            let decision = routeHandler(host, port, plainHTTP)
+            if case .reject(let status, let reason) = decision {
+                fail(status, reason: reason)
+                return nil
+            }
+            return decision
+        }
+        guard GatewayDestinationPolicy.isAllowed(
+            host: host, port: port, plainHTTP: plainHTTP)
+        else {
+            fail("403 Forbidden",
+                 reason: "目的地不在探针 allowlist：\(host):\(port)")
+            return nil
+        }
+        return .directValidated
     }
 
     func start() {
@@ -573,21 +698,25 @@ final class GatewayProxyConnection: @unchecked Sendable {
             return
         }
         if let connect = GatewayConnectRequest.parse(headerText: headerText) {
-            guard GatewayDestinationPolicy.isAllowed(
+            guard let decision = routeDecision(
                 host: connect.host, port: connect.port, plainHTTP: false)
-            else {
-                fail("403 Forbidden",
-                     reason: "目的地不在探针 allowlist：\(connect.host):\(connect.port)")
-                return
-            }
+            else { return }
             onEvent(.connect(target: "\(connect.host):\(connect.port)"))
-            openTarget(host: connect.host, port: connect.port) { [weak self] target in
+            openTarget(
+                host: connect.host, port: connect.port,
+                decision: decision
+            ) { [weak self] target, excess in
                 guard let self else { return }
                 let ok = "HTTP/1.1 200 Connection Established\r\n\r\n"
                 self.client.send(content: Data(ok.utf8),
                                  completion: .contentProcessed { [weak self] error in
                                      guard let self, error == nil else {
                                          self?.cancel(); return
+                                     }
+                                     if !excess.isEmpty {
+                                         self.onEvent(.bytesFromTarget(excess.count))
+                                         self.client.send(content: excess,
+                                             completion: .contentProcessed { _ in })
                                      }
                                      if !leftover.isEmpty {
                                          self.onEvent(.bytesFromClient(leftover.count))
@@ -609,16 +738,20 @@ final class GatewayProxyConnection: @unchecked Sendable {
             return
         }
         _ = firstLine
-        guard GatewayDestinationPolicy.isAllowed(
+        guard let decision = routeDecision(
             host: rewritten.host, port: rewritten.port, plainHTTP: true)
-        else {
-            fail("403 Forbidden",
-                 reason: "目的地不在探针 allowlist：\(rewritten.host):\(rewritten.port)")
-            return
-        }
+        else { return }
         onEvent(.http(target: "\(rewritten.host):\(rewritten.port) \(rewritten.path)"))
-        openTarget(host: rewritten.host, port: rewritten.port) { [weak self] target in
+        openTarget(
+            host: rewritten.host, port: rewritten.port,
+            decision: decision
+        ) { [weak self] target, excess in
             guard let self else { return }
+            if !excess.isEmpty {
+                self.onEvent(.bytesFromTarget(excess.count))
+                self.client.send(content: excess,
+                                 completion: .contentProcessed { _ in })
+            }
             var payload = Data(rewritten.head.utf8)
             payload.append(leftover)
             self.onEvent(.bytesFromClient(payload.count))
@@ -661,10 +794,27 @@ final class GatewayProxyConnection: @unchecked Sendable {
                              head: out.joined(separator: "\r\n") + "\r\n\r\n")
     }
 
-    private func openTarget(host: String, port: UInt16,
-                            ready: @escaping (NWConnection) -> Void) {
+    private func openTarget(
+        host: String, port: UInt16,
+        decision: GatewayProxyRouteDecision = .directValidated,
+        ready: @escaping (NWConnection, Data) -> Void
+    ) {
+        if case .viaKernelSocks(let socksPort) = decision {
+            isNodeRoute = true
+            openSocksTarget(host: host, port: port,
+                            socksPort: socksPort, ready: ready)
+            return
+        }
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             fail("502 Bad Gateway", reason: "端口非法 \(port)")
+            return
+        }
+        if decision == .directBypass {
+            // bypass：本机/私网/平台域直连，不走公网校验。
+            connectTarget(address: host, host: host, port: port,
+                          nwPort: nwPort) { target in
+                ready(target, Data())
+            }
             return
         }
         // DNS 解析后校验私网并只连已校验 IP（防 rebinding/TOCTOU）。
@@ -682,7 +832,9 @@ final class GatewayProxyConnection: @unchecked Sendable {
                 self.onEvent(.message(
                     "目的地解析 \(host)=[\(resolution.all.joined(separator: ","))] 选用 \(address)"))
                 self.connectTarget(address: address, host: host,
-                                   port: port, nwPort: nwPort, ready: ready)
+                                   port: port, nwPort: nwPort) { target in
+                    ready(target, Data())
+                }
             }
         }
     }
@@ -712,6 +864,98 @@ final class GatewayProxyConnection: @unchecked Sendable {
         target.start(queue: queue)
     }
 
+    /// 经本地 shoes SOCKS5 入站连目标：握手或 CONNECT 任一
+    /// 失败即 502 fail-closed，绝不改直连。应答后多余字节
+    /// （隧道数据同包到达）经 excess 交调用方先发客户端。
+    private func openSocksTarget(
+        host: String, port: UInt16, socksPort: UInt16,
+        ready: @escaping (NWConnection, Data) -> Void
+    ) {
+        guard let nwPort = NWEndpoint.Port(rawValue: socksPort),
+              let request = GatewaySocks5Client.connectRequest(
+                host: host, port: port)
+        else {
+            fail("502 Bad Gateway",
+                 reason: "节点路由 SOCKS 上游参数无效，拒绝直连兜底")
+            return
+        }
+        let target = NWConnection(
+            host: NWEndpoint.Host("127.0.0.1"), port: nwPort, using: .tcp)
+        self.target = target
+        var settled = false
+        var buffer = Data()
+        var greeted = false
+        func failOnce(_ reason: String) {
+            guard !settled else { return }
+            settled = true
+            target.cancel()
+            // 节点出站失败证据上报运行时故障切换门（脱敏原因，
+            // 不含目标域名/节点凭据）。
+            onNodeFailure?("shoes SOCKS 出站失败")
+            fail("502 Bad Gateway", reason: reason)
+        }
+        func receive() {
+            target.receive(minimumIncompleteLength: 1,
+                           maximumLength: 65_536) { [weak self] data, _, isComplete, error in
+                guard let self, !settled else { return }
+                if let data, !data.isEmpty { buffer.append(data) }
+                if !greeted {
+                    guard buffer.count >= 2 else {
+                        if isComplete || error != nil {
+                            failOnce("shoes 内核 SOCKS 握手失败，节点路由拒绝直连兜底")
+                        } else { receive() }
+                        return
+                    }
+                    guard GatewaySocks5Client.isGreetingReply(buffer) else {
+                        failOnce("shoes 内核 SOCKS 握手被拒，节点路由拒绝直连兜底")
+                        return
+                    }
+                    greeted = true
+                    buffer = Data(buffer.dropFirst(2))
+                    target.send(content: request,
+                                completion: .contentProcessed { [weak self] sendError in
+                                    guard self != nil, !settled else { return }
+                                    if sendError != nil {
+                                        failOnce("shoes 内核 SOCKS CONNECT 发送失败，拒绝直连兜底")
+                                    }
+                                })
+                    if buffer.isEmpty { receive(); return }
+                }
+                if let reply = GatewaySocks5Client.parseReply(buffer) {
+                    guard reply.ok else {
+                        failOnce("shoes 内核 SOCKS CONNECT 被拒（节点出站失败），拒绝直连兜底")
+                        return
+                    }
+                    settled = true
+                    onNodeSuccess?()
+                    ready(target, Data(buffer.dropFirst(reply.consumed)))
+                    return
+                }
+                if isComplete || error != nil {
+                    failOnce("shoes 内核 SOCKS 连接中断，节点路由拒绝直连兜底")
+                    return
+                }
+                receive()
+            }
+        }
+        target.stateUpdateHandler = { [weak self] state in
+            guard let self, !settled else { return }
+            switch state {
+            case .ready:
+                target.send(content: GatewaySocks5Client.greeting,
+                            completion: .contentProcessed { _ in })
+                receive()
+            case .failed(let error):
+                failOnce("连 shoes 内核 SOCKS 127.0.0.1:\(socksPort) 失败：\(error)，拒绝直连兜底")
+            case .cancelled:
+                if !settled { settled = true; self.finish() }
+            default:
+                break
+            }
+        }
+        target.start(queue: queue)
+    }
+
     private func relay(from source: NWConnection, to destination: NWConnection,
                        fromClient: Bool) {
         source.receive(minimumIncompleteLength: 1, maximumLength: 65_536) {
@@ -724,6 +968,12 @@ final class GatewayProxyConnection: @unchecked Sendable {
                                  completion: .contentProcessed { [weak self] sendError in
                                      guard let self else { return }
                                      if sendError != nil {
+                                         // 向节点上游发送失败（fromClient
+                                         // 方向目的地为 target）才算中断。
+                                         if fromClient, self.isNodeRoute {
+                                             self.onNodeFailure?(
+                                                 "已建立节点隧道上游中断")
+                                         }
                                          self.cancel()
                                      } else if !isComplete {
                                          self.relay(from: source, to: destination,
@@ -733,6 +983,11 @@ final class GatewayProxyConnection: @unchecked Sendable {
                 return
             }
             if isComplete || error != nil {
+                // 正常 EOF（isComplete 无 error）不算节点故障；
+                // 上游 receive error 才是隧道中断证据。
+                if error != nil, !fromClient, isNodeRoute {
+                    onNodeFailure?("已建立节点隧道上游中断")
+                }
                 self.cancel()
                 return
             }
