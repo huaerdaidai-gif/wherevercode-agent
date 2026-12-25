@@ -183,6 +183,13 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let activitySummary: String?
     public let reportStatus: String?
     public let taskCounts: SupervisorTaskCounts
+    public let blockedCount: Int
+    public let quotaText: String?
+    public let wakeMethod: String?
+    public let latestDeliveryText: String?
+    public let anomalyCount: Int
+    public let anomalyText: String?
+    public let reviewerText: String?
 
     /// 实时展示该席位当前在干什么；无任何汇报时返回 nil（绝不编造）。
     public func liveDoingText(liveItem: SupervisionLiveFeedItem? = nil) -> String? {
@@ -251,7 +258,14 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         lastToolName: String? = nil,
         activitySummary: String? = nil,
         reportStatus: String? = nil,
-        taskCounts: SupervisorTaskCounts? = nil
+        taskCounts: SupervisorTaskCounts? = nil,
+        blockedCount: Int = 0,
+        quotaText: String? = nil,
+        wakeMethod: String? = nil,
+        latestDeliveryText: String? = nil,
+        anomalyCount: Int = 0,
+        anomalyText: String? = nil,
+        reviewerText: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -284,6 +298,13 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.reportStatus = reportStatus
         self.taskCounts = taskCounts ?? SupervisorTaskCounts(
             queuedWork: queuedCount, pendingReview: reviewingCount)
+        self.blockedCount = blockedCount
+        self.quotaText = quotaText
+        self.wakeMethod = wakeMethod
+        self.latestDeliveryText = latestDeliveryText
+        self.anomalyCount = anomalyCount
+        self.anomalyText = anomalyText
+        self.reviewerText = reviewerText
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
@@ -350,6 +371,25 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.lastToolName = SupervisorJson.string(presence, keys: ["last_tool", "tool_name"])
         self.activitySummary = SupervisorJson.string(dict, keys: ["activity_summary"])
         self.reportStatus = SupervisorJson.string(dict, keys: ["report_status"])
+        self.blockedCount = max(0, SupervisorJson.optionalInt(dict, keys: ["blocked_count"])
+            ?? SupervisorJson.array(dict, keys: ["blocked_tasks"])?.count ?? 0)
+        self.quotaText = SupervisorJson.object(dict, keys: ["quota"])
+            .flatMap { SupervisorJson.string($0, keys: ["quota_text"]) }
+        self.wakeMethod = SupervisorJson.string(dict, keys: ["wake_method"])
+        self.latestDeliveryText = SupervisorJson.object(dict, keys: ["latest_delivery"]).flatMap { d in
+            let parts = [SupervisorJson.string(d, keys: ["title"]),
+                         SupervisorJson.string(d, keys: ["verdict", "state"])].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ") }
+        self.anomalyCount = max(0, SupervisorJson.optionalInt(dict, keys: ["anomaly_count"])
+            ?? SupervisorJson.array(dict, keys: ["anomalies"])?.count ?? 0)
+        self.anomalyText = SupervisorJson.array(dict, keys: ["anomalies"])?.first.flatMap { a in
+            let parts = [SupervisorJson.string(a, keys: ["type"]),
+                         SupervisorJson.string(a, keys: ["reason"])].compactMap { $0 }
+            return parts.isEmpty ? nil : parts.joined(separator: " · ") }
+        self.reviewerText = reviewing.compactMap { t -> String? in
+            guard let r = SupervisorJson.string(t, keys: ["reviewer_id"]) else { return nil }
+            return SupervisorJson.bool(t, key: "review_consistent") == false ? "\(r)（不一致）" : r
+        }.first
     }
 
     public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
@@ -632,6 +672,11 @@ public struct SupervisorSummary: Equatable, Sendable {
     public let queuedTasks: Int
     public let zombieTasks: Int
     public let stalledSeats: Int
+    public let blockedTasks: Int
+    public let leaseExpiringSeats: Int
+    public let quotaSeats: Int
+    public let wakeSeats: Int
+    public let anomalyTasks: Int
     public let hasTaskCounts: Bool
     public var taskCounts: SupervisorTaskCounts {
         SupervisorTaskCounts(queuedWork: queuedTasks, pendingReview: reviewingTasks,
@@ -641,7 +686,9 @@ public struct SupervisorSummary: Equatable, Sendable {
 
     public init(totalSeats: Int, workingTasks: Int, reviewingTasks: Int,
                 needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int,
-                zombieTasks: Int = 0, hasTaskCounts: Bool = false) {
+                zombieTasks: Int = 0, hasTaskCounts: Bool = false,
+                blockedTasks: Int = 0, leaseExpiringSeats: Int = 0,
+                quotaSeats: Int = 0, wakeSeats: Int = 0, anomalyTasks: Int = 0) {
         self.totalSeats = totalSeats
         self.workingTasks = workingTasks
         self.reviewingTasks = reviewingTasks
@@ -650,6 +697,11 @@ public struct SupervisorSummary: Equatable, Sendable {
         self.zombieTasks = zombieTasks
         self.stalledSeats = stalledSeats
         self.hasTaskCounts = hasTaskCounts
+        self.blockedTasks = blockedTasks
+        self.leaseExpiringSeats = leaseExpiringSeats
+        self.quotaSeats = quotaSeats
+        self.wakeSeats = wakeSeats
+        self.anomalyTasks = anomalyTasks
     }
 
     public static let empty = SupervisorSummary(
@@ -681,7 +733,18 @@ public struct SupervisorSummary: Equatable, Sendable {
             queuedTasks: counts?.queuedWork ?? SupervisorJson.int(s, keys: ["queued_tasks"]),
             stalledSeats: SupervisorJson.int(s, keys: ["stalled_seats", "stalled_count"]),
             zombieTasks: counts?.zombieSubtask ?? 0,
-            hasTaskCounts: counts != nil
+            hasTaskCounts: counts != nil,
+            blockedTasks: max(0, SupervisorJson.optionalInt(dict, keys: ["blocked_count"])
+                ?? SupervisorJson.optionalInt(s, keys: ["blocked_count"]) ?? 0),
+            leaseExpiringSeats: max(0, SupervisorJson.optionalInt(dict, keys: ["lease_expiring_count"])
+                ?? SupervisorJson.optionalInt(s, keys: ["lease_expiring_count"]) ?? 0),
+            quotaSeats: (SupervisorJson.array(dict, keys: ["cards"]) ?? []).filter {
+                SupervisorJson.object($0, keys: ["quota"])
+                    .flatMap { SupervisorJson.string($0, keys: ["quota_text"]) } != nil }.count,
+            wakeSeats: (SupervisorJson.array(dict, keys: ["cards"]) ?? []).filter {
+                SupervisorJson.string($0, keys: ["wake_method"]) != nil }.count,
+            anomalyTasks: max(0, SupervisorJson.optionalInt(dict, keys: ["anomaly_count"])
+                ?? SupervisorJson.optionalInt(s, keys: ["anomaly_count"]) ?? 0)
         )
     }
 }
@@ -1907,7 +1970,7 @@ public enum SupervisorDiffSource: String, Equatable, Sendable { case githubCompa
 public enum SupervisorDiffLineKind: Equatable, Sendable { case added, removed, hunk, context }
 public struct SupervisorDiffLine: Identifiable, Equatable, Sendable { public let id: Int; public let text: String; public let kind: SupervisorDiffLineKind; public static func parse(patch: String) -> [Self] { patch.split(separator: "\\n", omittingEmptySubsequences: false).enumerated().map { i, part in let text = String(part); let kind: SupervisorDiffLineKind = text.hasPrefix("@@") ? .hunk : (text.hasPrefix("+") && !text.hasPrefix("+++") ? .added : (text.hasPrefix("-") && !text.hasPrefix("---") ? .removed : .context)); return Self(id: i, text: text, kind: kind) } } }
 public struct SupervisorDiffFile: Identifiable, Equatable, Sendable { public var id: String { filename }; public let filename: String; public let status: String; public let previousFilename: String?; public let additions: Int; public let deletions: Int; public let changes: Int; public let patch: String; public let patchTruncated: Bool; public let patchTotalChars: Int; public let patchReturnedChars: Int; public let binaryOrOmitted: Bool; public var parsedLines: [SupervisorDiffLine] { SupervisorDiffLine.parse(patch: patch) }; init(filename: String, status: String = "modified", previousFilename: String? = nil, additions: Int = 0, deletions: Int = 0, changes: Int = 0, patch: String = "", patchTruncated: Bool = false, patchTotalChars: Int = 0, patchReturnedChars: Int = 0, binaryOrOmitted: Bool = false) { self.filename = filename; self.status = status; self.previousFilename = previousFilename; self.additions = additions; self.deletions = deletions; self.changes = changes == 0 ? additions + deletions : changes; self.patch = patch; self.patchTruncated = patchTruncated; self.patchTotalChars = patchTotalChars == 0 ? patch.count : patchTotalChars; self.patchReturnedChars = patchReturnedChars == 0 ? patch.count : patchReturnedChars; self.binaryOrOmitted = binaryOrOmitted } }
-public struct SupervisorTaskDiff: Equatable, Sendable { public let taskId: String; public let reviewTaskId: String?; public let reviewState: String?; public let taskKind: String; public let taskState: String; public let taskVersion: Int?; public let repo: String?; public let base: String; public let head: String?; public let branch: String?; public let commitSha: String?; public let prUrl: String?; public let source: SupervisorDiffSource; public let sourceLabel: String; public let fallbackReason: String?; public let canSubmitVerdict: Bool; public let canDecide: Bool; public let totalFiles: Int; public let returnedFiles: Int; public let filesTruncated: Bool; public let totalAdditions: Int; public let totalDeletions: Int; public let truncated: Bool; public let truncationReason: String?; public let files: [SupervisorDiffFile]; init(taskId: String, reviewTaskId: String? = nil, reviewState: String? = nil, taskKind: String = "work", taskState: String = "", taskVersion: Int? = nil, repo: String? = nil, base: String = "main", head: String? = nil, branch: String? = nil, commitSha: String? = nil, prUrl: String? = nil, source: SupervisorDiffSource = .unavailable, sourceLabel: String? = nil, fallbackReason: String? = nil, canSubmitVerdict: Bool = false, canDecide: Bool = false, totalFiles: Int = 0, returnedFiles: Int = 0, filesTruncated: Bool = false, totalAdditions: Int = 0, totalDeletions: Int = 0, truncated: Bool = false, truncationReason: String? = nil, files: [SupervisorDiffFile] = []) { self.taskId = taskId; self.reviewTaskId = reviewTaskId; self.reviewState = reviewState; self.taskKind = taskKind; self.taskState = taskState; self.taskVersion = taskVersion; self.repo = repo; self.base = base; self.head = head; self.branch = branch; self.commitSha = commitSha; self.prUrl = prUrl; self.source = source; self.sourceLabel = sourceLabel ?? source.displayLabel; self.fallbackReason = fallbackReason; self.canSubmitVerdict = canSubmitVerdict; self.canDecide = canDecide; self.totalFiles = totalFiles; self.returnedFiles = returnedFiles; self.filesTruncated = filesTruncated; self.totalAdditions = totalAdditions; self.totalDeletions = totalDeletions; self.truncated = truncated; self.truncationReason = truncationReason; self.files = files } }
+public struct SupervisorTaskDiff: Equatable, Sendable { public let taskId: String; public let reviewTaskId: String?; public let reviewState: String?; public let taskKind: String; public let taskState: String; public let taskVersion: Int?; public let repo: String?; public let base: String; public let head: String?; public let branch: String?; public let commitSha: String?; public let prUrl: String?; public let source: SupervisorDiffSource; public let sourceLabel: String; public let fallbackReason: String?; public let canSubmitVerdict: Bool; public let canDecide: Bool; public let totalFiles: Int; public let returnedFiles: Int; public let filesTruncated: Bool; public let totalAdditions: Int; public let totalDeletions: Int; public let truncated: Bool; public let truncationReason: String?; public let files: [SupervisorDiffFile]; init(taskId: String, reviewTaskId: String? = nil, reviewState: String? = nil, taskKind: String = "work", taskState: String = "", taskVersion: Int? = nil, repo: String? = nil, base: String = "main", head: String? = nil, branch: String? = nil, commitSha: String? = nil, prUrl: String? = nil, source: SupervisorDiffSource = .unavailable, sourceLabel: String? = nil, fallbackReason: String? = nil, canSubmitVerdict: Bool = false, canDecide: Bool = false, totalFiles: Int = 0, returnedFiles: Int = 0, filesTruncated: Bool = false, totalAdditions: Int = 0, totalDeletions: Int = 0, truncated: Bool = false, truncationReason: String? = nil, files: [SupervisorDiffFile] = []) { self.taskId = taskId; self.reviewTaskId = reviewTaskId; self.reviewState = reviewState; self.taskKind = taskKind; self.taskState = taskState; self.taskVersion = taskVersion; self.repo = repo; self.base = base; self.head = head; self.branch = branch; self.commitSha = commitSha; self.prUrl = prUrl; self.source = source; self.sourceLabel = sourceLabel ?? source.displayLabel; self.fallbackReason = fallbackReason; self.canSubmitVerdict = canSubmitVerdict; self.canDecide = canDecide; self.totalF [line truncated]
 public enum SupervisorReviewVerdict: String, Equatable, Sendable { case approve, changesRequested = "changes_requested"; var label: String { self == .approve ? "整单批准" : "打回返工" } }
 public struct SupervisorReviewVerdictResult: Equatable, Sendable { public let reviewTaskId: String; public let verdict: SupervisorReviewVerdict; public let note: String }
 public enum SupervisorReviewVerdictInput { public static let maxSummaryChars = 2000; public static func validateSummary(_ raw: String) throws -> String { let value = raw.trimmingCharacters(in: .whitespacesAndNewlines); guard !value.isEmpty else { throw NSError(domain: "SupervisorReview", code: -21, userInfo: [NSLocalizedDescriptionKey: "请填写审查总评"]) }; guard value.count <= maxSummaryChars else { throw NSError(domain: "SupervisorReview", code: -22, userInfo: [NSLocalizedDescriptionKey: "审查总评不能超过 2000 字"]) }; return value } }
