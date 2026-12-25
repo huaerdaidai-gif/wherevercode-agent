@@ -2,9 +2,10 @@
 //
 // 网关形态一出站内核（shoes xcframework）接线层，任务 79db48d3。
 //
-// 现状如实标注（不假装通）：CI 的 shoes-kernel job 已按钉版
+// 现状如实标注（不假装通）：CI 的 shoes-kernel job 按钉版
 // v0.3.8（与安卓 android/tools/provision-shoes.sh 同版）编译
-// aarch64-apple-ios / aarch64-apple-ios-sim static lib 并打包
+// aarch64-apple-ios 真机 + aarch64/x86_64 apple-ios-sim
+// （lipo 合并）static lib 并打包
 // Shoes.xcframework，gate-run / package-ipa 下载到
 // ios/Frameworks 后校验存在、缺失 fail-closed；本文件与
 // project.pbxproj 把该 xcframework 链进 App target。
