@@ -24,6 +24,9 @@
 // 编译；Shoes 模块仅在能 import 时引入（Xcode + xcframework
 // 在场），SPM 纯逻辑构建不依赖它。节点密钥只进配置渲染结果，
 // 不进 description / 错误信息 / 日志。
+//
+// 2026-12-25 本行仅为 CI 重触发（主席位裁定：macOS job
+// 两次排队 15 分钟 cancelled 后只重触发一次），无行为变更。
 
 import Foundation
 import Network
