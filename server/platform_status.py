@@ -70,7 +70,7 @@ def http_error_counts_24h(now=None):
         events = list(_http_5xx_events)
     return {
         "window_hours": 24,
-        "count_530": sum(1 for _, code in events if code == 530),
+        "origin_count_530": sum(1 for _, code in events if code == 530), "edge_count_530": None,
         "count_5xx": len(events), "source": "origin_in_process", "complete": False, "reset_on_restart": True, "capacity": _MAX_EVENTS, "dropped": _dropped, "edge_530_covered": False,
     }
 
