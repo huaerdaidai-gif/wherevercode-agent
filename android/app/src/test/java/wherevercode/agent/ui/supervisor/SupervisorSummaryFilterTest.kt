@@ -55,7 +55,8 @@ class SupervisorSummaryFilterTest {
             taskCounts = SupervisorTaskCounts(pendingReview = 2))
         val needsDecision = seat(id = "s-decision", name = "Decision", status = "needs_decision", lastProgressAt = 1_950.0, leaseExpiresAt = 3_000.0,
             taskCounts = SupervisorTaskCounts(needsDecision = 1))
-        val queued = seat(id = "s-queued", name = "Queued", status = null, queuedCount = 2)
+        val queued = seat(id = "s-queued", name = "Queued", status = null, queuedCount = 2,
+            taskCounts = SupervisorTaskCounts(queuedWork = 2))
         val idle = seat(id = "s-idle", name = "Idle", status = null, queuedCount = 0)
         val allSeats = listOf(working, leaseExpiring, stalled, reviewing, stalledReviewing, needsDecision, queued, idle)
 
