@@ -520,5 +520,48 @@ final class FlagshipRoutesParityTests: XCTestCase {
             XCTAssertEqual(host.view.bounds.size, CGSize(width: 393, height: 852), "路由 \(route.id) 在模拟器 UIHostingController 中挂载布局失败")
         }
     }
+    @MainActor
+    func testComposerAuxiliaryOverlayHiddenIsZeroHeightAndComposerDoesNotMove() {
+        // 输入框防抖真布局：辅助行悬浮叠消息区底部；全隐时整层
+        // 不渲染（零高、无背景、不抢点按），显隐前后输入框位置不变。
+        func overlayHeight(visible: Bool) -> CGFloat {
+            let host = UIHostingController(
+                rootView: DialogComposerAuxiliaryOverlay(isVisible: visible) {
+                    Text("Funk 正在输入…").font(.caption2)
+                }
+            )
+            return host.sizeThatFits(
+                in: CGSize(width: 320, height: 600)
+            ).height
+        }
+        XCTAssertEqual(overlayHeight(visible: false), 0, accuracy: 0.5)
+        XCTAssertGreaterThan(overlayHeight(visible: true), 0)
+
+        func totalHeight(auxiliaryVisible: Bool) -> CGFloat {
+            let host = UIHostingController(
+                rootView: VStack(spacing: 0) {
+                    Color.clear
+                        .frame(height: 400)
+                        .overlay(alignment: .bottom) {
+                            DialogComposerAuxiliaryOverlay(
+                                isVisible: auxiliaryVisible
+                            ) {
+                                Text("Funk 正在输入…").font(.caption2)
+                            }
+                        }
+                    Text("输入框").frame(height: 44)
+                }
+            )
+            return host.sizeThatFits(
+                in: CGSize(width: 320, height: 1000)
+            ).height
+        }
+        XCTAssertEqual(totalHeight(auxiliaryVisible: false), 444, accuracy: 0.5)
+        XCTAssertEqual(
+            totalHeight(auxiliaryVisible: true),
+            totalHeight(auxiliaryVisible: false),
+            accuracy: 0.5
+        )
+    }
     #endif
 }

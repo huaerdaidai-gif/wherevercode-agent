@@ -5463,9 +5463,7 @@ public struct ChannelDetailWorkspaceView: View {
             }
             // 输入框防抖：易变辅助行悬浮叠消息区底部，不进输入区排版。
             .overlay(alignment: .bottom) {
-                if DialogComposerAuxiliaryPlacement.overlaysMessageList {
-                    composerAuxiliaryOverlay
-                }
+                composerAuxiliaryOverlay
             }
 
             composerSection
@@ -6063,9 +6061,20 @@ public struct ChannelDetailWorkspaceView: View {
     }
 
     /// 易变辅助行悬浮层：@候选/话题提示/正在输入叠在消息列表底部，
-    /// 显隐只盖列表尾部，不顶动下方输入框（与安卓同口径防抖）。
-    @ViewBuilder private var composerAuxiliaryOverlay: some View {
-        VStack(alignment: .leading, spacing: 2) {
+    /// 显隐只盖列表尾部，不顶动下方输入框（与安卓同口径防抖）；
+    /// 三类全隐时整层不渲染，零高不遮挡不抢点按。
+    private var composerAuxiliaryOverlay: some View {
+        DialogComposerAuxiliaryOverlay(
+            isVisible: ComposerAuxiliaryOverlayPolicy.isVisible(
+                hasMentionCandidates: !mentionMatches(
+                    in: composerText, memberNames: mentionCandidateNames
+                ).isEmpty,
+                hasTopicHint: activeTopicThreadRootId != nil
+                    || replyingTo != nil
+                    || composerText.contains("@"),
+                isTyping: typingSenderName != nil
+            )
+        ) {
             mentionBar
             topicContextHint
             if let typing = typingSenderName {
@@ -6079,9 +6088,6 @@ public struct ChannelDetailWorkspaceView: View {
                 .padding(.vertical, 2)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        // 悬浮层背景随系统深浅色走，不写死浅色（深色模式下不刺眼）。
-        .background(Color(UIColor.systemBackground))
     }
 
     // MARK: - 输入框区域（对话组件收敛：与单聊共用 DialogComposerView，

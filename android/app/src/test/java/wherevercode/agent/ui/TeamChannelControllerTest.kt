@@ -566,6 +566,20 @@ class TeamChannelControllerTest {
         )
         controller.render(snapshot)
         layoutRoot(controller.root)
+        fun composerAuxOverlay(): View {
+            val found = mutableListOf<View>()
+            fun walk(view: View) {
+                if (view.tag == "channel.composerAuxOverlay") found += view
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i))
+                }
+            }
+            walk(controller.root)
+            return found.single()
+        }
+        // 辅助行全隐：悬浮层整层 GONE、零高，不画背景不抢点按。
+        assertEquals(View.GONE, composerAuxOverlay().visibility)
+        assertEquals(0, composerAuxOverlay().height)
         fun composerInput(): EditText {
             val found = mutableListOf<EditText>()
             fun walk(view: View) {
@@ -589,11 +603,17 @@ class TeamChannelControllerTest {
         assertTrue(
             visibleTexts(controller.root).any { it.text.toString() == "@Funk" },
         )
+        assertEquals(View.VISIBLE, composerAuxOverlay().visibility)
+        assertTrue(composerAuxOverlay().height > 0)
         assertEquals(before, locationY(composerInput()))
         controller.render(snapshot)
         composerInput().setText("")
         layoutRoot(controller.root)
         assertEquals(before, locationY(composerInput()))
+        // 辅助行全隐后悬浮层回到 GONE：不绘制、不参与点按命中，
+        // 不常驻遮挡列表尾部（GONE 后 bounds 可能留旧值，不以 height 判）。
+        assertEquals(View.GONE, composerAuxOverlay().visibility)
+        assertFalse(composerAuxOverlay().isShown)
     }
 
     @Test

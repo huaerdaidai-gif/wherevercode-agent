@@ -461,10 +461,29 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
 
 // MARK: - 输入区
 
-/// 输入框防抖口径（双端一致）：正在输入/@候选/话题提示等易变辅助行
-/// 悬浮叠在消息列表底部，不排进输入区纵向布局；显隐不许顶动输入框。
-public enum DialogComposerAuxiliaryPlacement {
-    public static let overlaysMessageList = true
+/// 输入框防抖悬浮容器：易变辅助行叠在消息列表底部，不进输入区
+/// 纵向布局。isVisible=false 时整层不渲染（零高、无背景、不抢
+/// 点按），不许常驻一块背景盖住列表尾部；可见性口径见
+/// ComposerAuxiliaryOverlayPolicy（Services/ChannelFeed，SPM 可测）。
+public struct DialogComposerAuxiliaryOverlay<Content: View>: View {
+    private let isVisible: Bool
+    private let content: Content
+
+    public init(isVisible: Bool, @ViewBuilder content: () -> Content) {
+        self.isVisible = isVisible
+        self.content = content()
+    }
+
+    public var body: some View {
+        if isVisible {
+            VStack(alignment: .leading, spacing: 2) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // 悬浮层背景随系统深浅色走，不写死浅色（深色模式下不刺眼）。
+            .background(Color(UIColor.systemBackground))
+        }
+    }
 }
 
 /// 对话输入区核心：文本框 + 发送状态钮状态机 + 上/下/前置/尾随

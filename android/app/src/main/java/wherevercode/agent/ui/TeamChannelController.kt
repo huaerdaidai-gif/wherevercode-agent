@@ -435,6 +435,35 @@ class TeamChannelController(
         visibility = View.GONE
         addView(mentionBar)
     }
+    /**
+     * 输入框防抖悬浮层：正在输入/@候选/话题提示叠在消息列表底部，
+     * 不进 root 纵向排版。辅助行全隐时整层 GONE——零高、不画背景、
+     * 不参与点按命中，不许常驻一块背景盖住列表尾部（与 iOS 同口径）。
+     */
+    private val composerAuxOverlay: LinearLayout = UiKit.vertical(context).apply {
+        tag = "channel.composerAuxOverlay"
+        visibility = View.GONE
+        setBackgroundColor(
+            androidx.core.content.ContextCompat.getColor(context, R.color.surface),
+        )
+        addView(typingBanner)
+        addView(mentionScroller)
+        addView(topicHintLine)
+    }
+
+    /** 任一辅助行可见才显示悬浮层；全隐整层 GONE。每次改辅助行显隐后调用。 */
+    private fun syncComposerAuxOverlayVisibility() {
+        composerAuxOverlay.visibility = if (
+            typingBanner.visibility == View.VISIBLE ||
+            mentionScroller.visibility == View.VISIBLE ||
+            topicHintLine.visibility == View.VISIBLE
+        ) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+    }
+
     private var mentionRangeStart: Int = -1
     private var mentionRangeEnd: Int = -1
 
@@ -566,18 +595,9 @@ class TeamChannelController(
                 },
             )
         }
-        // 输入框防抖：正在输入/@候选/话题提示都是易变辅助行，此前
-        // 直接排在输入栏上方，GONE/VISIBLE 一切换就把输入框顶上顶下
-        // （Funk 2026-12-24 真机反馈抖动）。改悬浮叠在消息列表底部，
-        // 显隐只盖住列表尾部，不参与 root 纵向排版，输入框位置恒定。
-        val composerAuxOverlay = UiKit.vertical(context).apply {
-            setBackgroundColor(
-                androidx.core.content.ContextCompat.getColor(context, R.color.surface),
-            )
-            addView(typingBanner)
-            addView(mentionScroller)
-            addView(topicHintLine)
-        }
+        // 输入框防抖：易变辅助行悬浮叠在消息列表底部（composerAuxOverlay），
+        // 显隐只盖住列表尾部，不参与 root 纵向排版，输入框位置恒定；
+        // 全隐时整层 GONE，零高不遮挡不抢点按。
         listHost.addView(
             composerAuxOverlay,
             android.widget.FrameLayout.LayoutParams(
@@ -620,6 +640,7 @@ class TeamChannelController(
         inputBar.visibility = v
         if (!visible) mentionScroller.visibility = View.GONE
         if (!visible) topicHintLine.visibility = View.GONE
+        syncComposerAuxOverlayVisibility()
     }
 
     private fun buildInputBar(): LinearLayout {
@@ -760,6 +781,7 @@ class TeamChannelController(
             }
             else -> topicHintLine.visibility = View.GONE
         }
+        syncComposerAuxOverlayVisibility()
     }
 
     /** 日期分隔条（2026-11-28 与 iOS 对齐）：居中灰字胶囊，跨天才出。 */
@@ -960,6 +982,7 @@ class TeamChannelController(
         } else {
             typingBanner.visibility = View.GONE
         }
+        syncComposerAuxOverlayVisibility()
         // 271 正文签名：只比会影响正文/固定头的内容。连接状态、诊断
         // 原文、轮次、临时提示、正在输入、成员在线态（presence）都
         // 只影响上方已更新的轻量头部行——270 把整个 snapshot 进签名，
@@ -2063,6 +2086,7 @@ class TeamChannelController(
         }
         if (at < 0 || (at > 0 && text[at - 1] != ' ' && text[at - 1] != '\n')) {
             mentionScroller.visibility = View.GONE
+            syncComposerAuxOverlayVisibility()
             return
         }
         val token = text.substring(at + 1, caret)
@@ -2073,6 +2097,7 @@ class TeamChannelController(
         }.take(8)
         if (matches.isEmpty()) {
             mentionScroller.visibility = View.GONE
+            syncComposerAuxOverlayVisibility()
             return
         }
         mentionRangeStart = at
@@ -2092,6 +2117,7 @@ class TeamChannelController(
             )
         }
         mentionScroller.visibility = View.VISIBLE
+        syncComposerAuxOverlayVisibility()
     }
 
     private fun applyMention(name: String) {
@@ -2105,6 +2131,7 @@ class TeamChannelController(
             (mentionRangeStart + name.length + 2).coerceAtMost(newText.length),
         )
         mentionScroller.visibility = View.GONE
+        syncComposerAuxOverlayVisibility()
     }
 
     private fun showTopicThreadsDialog(snapshot: TeamChannelSnapshot) {

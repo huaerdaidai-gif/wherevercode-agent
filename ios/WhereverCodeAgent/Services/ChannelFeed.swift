@@ -417,6 +417,20 @@ public func mentionMatches(in text: String, memberNames: [String]) -> [String] {
     )
 }
 
+/// 输入框防抖口径（双端一致）：正在输入/@候选/话题提示等易变辅助行
+/// 悬浮叠在消息列表底部，不排进输入区纵向布局，显隐不许顶动输入框；
+/// 三类全隐时悬浮层整层不渲染——零高、不画背景、不抢点按。
+/// 纯逻辑放本文件（SPM 可见），Views 里的悬浮容器只按此口径显隐。
+public enum ComposerAuxiliaryOverlayPolicy {
+    public static func isVisible(
+        hasMentionCandidates: Bool,
+        hasTopicHint: Bool,
+        isTyping: Bool
+    ) -> Bool {
+        hasMentionCandidates || hasTopicHint || isTyping
+    }
+}
+
 /// Replace the trailing @token with `@<name> `.
 public func applyingMention(_ name: String, to text: String) -> String {
     guard let at = text.lastIndex(of: "@"), mentionToken(in: text) != nil else { return text }
