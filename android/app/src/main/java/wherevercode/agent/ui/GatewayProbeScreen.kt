@@ -10,7 +10,9 @@
 
 package wherevercode.agent.ui
 
+import android.view.ViewGroup
 import android.webkit.HttpAuthHandler
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.Column
@@ -281,6 +283,27 @@ fun GatewayProbeScreen(modifier: Modifier = Modifier) {
                         // 只应答本机 loopback 代理的 407 调用方认证，
                         // 其他 host 的 HTTP auth 一律取消（fail-closed）。
                         webViewClient = object : WebViewClient() {
+                            // 渲染进程隔离：恒返回 true 只销毁探针
+                            // WebView，App 与四腿不受影响；不自动
+                            // 重建防崩溃循环，点按钮手动重跑。
+                            override fun onRenderProcessGone(
+                                view: WebView?,
+                                detail: RenderProcessGoneDetail?,
+                            ): Boolean {
+                                append(
+                                    "WebView 渲染进程已终止" +
+                                        "（didCrash=${detail?.didCrash()}）：" +
+                                        "只销毁探针 WebView，App 与四腿" +
+                                        "不受影响；点「WebView 探针」可重跑")
+                                try {
+                                    (view?.parent as? ViewGroup)
+                                        ?.removeView(view)
+                                } catch (_: Throwable) {}
+                                try { view?.destroy() } catch (_: Throwable) {}
+                                showWebView = false
+                                return true
+                            }
+
                             override fun onReceivedHttpAuthRequest(
                                 view: WebView?, handler: HttpAuthHandler?,
                                 host: String?, realm: String?,

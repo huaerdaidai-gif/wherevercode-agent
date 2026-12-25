@@ -3465,15 +3465,26 @@ class Store:
         """A claim whose lease ran out goes back to the queue."""
         now = _now()
         with self._lock:
+            # Auto-release (2026-12-24): a claimed task returns to the
+            # queue when its lease lapses OR when no nonce-authenticated
+            # progress/submit/release has landed for a full lease window,
+            # even if heartbeats kept renewing lease_until. Heartbeat is
+            # liveness only; it must not pin a stuck task (and its seat,
+            # via agent_busy) forever. Legacy rows with no activity
+            # anchor are released by lease lapse only.
             rows = self._conn.execute(
-                "SELECT task_id, assignee_name, claimed_by_name FROM tasks"
-                " WHERE state=? AND lease_until<?", (CLAIMED, now)).fetchall()
+                "SELECT task_id, assignee_name, claimed_by_name,"
+                " lease_until, last_nonce_activity_at FROM tasks"
+                " WHERE state=? AND (lease_until<? OR"
+                " (last_nonce_activity_at IS NOT NULL"
+                " AND last_nonce_activity_at<?))",
+                (CLAIMED, now, now - self.lease_seconds)).fetchall()
             for row in rows:
                 self._update(row["task_id"], state=QUEUED, lease_until=None,
                              claimed_by_id=None, claimed_by_name=None)
                 self._event(row["task_id"], "平台", "lease_expired",
                             f"{row['claimed_by_name'] or row['assignee_name']}"
-                            " 超过 2 小时没有进展，任务回到等待接手")
+                            " 超过 2 小时没有进展，任务自动释放回等待接手")
             self._conn.execute(
                 "UPDATE tasks SET reserved_for_id=NULL, reserved_until=NULL"
                 " WHERE reserved_until IS NOT NULL AND reserved_until<?", (now,))
@@ -3687,6 +3698,17 @@ class Store:
                     actor_id=member["agent_id"])
         return member
 
+    # Muse 系同类禁令（Funk 2026-12-24）：muse/muse1-4 同属
+    # Muse 系，互不得担任审查人；同类判定按 agent_id。
+    _MUSE_FAMILY = frozenset({"muse", "muse1", "muse2", "muse3", "muse4"})
+
+    @classmethod
+    def _same_seat_family(cls, a, b):
+        if not a or not b:
+            return False
+        a, b = str(a).strip().lower(), str(b).strip().lower()
+        return a == b or (a in cls._MUSE_FAMILY and b in cls._MUSE_FAMILY)
+
     def create_task(self, project_id, goal, assignee_id, assignee_name,
                     reviewer_id=None, reviewer_name=None, title=None,
                     created_by="owner", idempotency_key=None,
@@ -3741,11 +3763,14 @@ class Store:
                     "被审的父任务不在审查中，不能派审查单"
                     f"（state={parent['state']}）",
                     409, "parent_not_reviewing")
-            if assignee_id is not None and assignee_id in (
-                    parent["assignee_id"], parent["claimed_by_id"]):
+            if assignee_id is not None and (
+                    self._same_seat_family(
+                        assignee_id, parent["assignee_id"]) or
+                    self._same_seat_family(
+                        assignee_id, parent["claimed_by_id"])):
                 raise PlatformError(
-                    "审查人不能是父任务的执行者（防自审）", 409,
-                    "self_review_forbidden")
+                    "审查人不能是父任务执行者或其同类席位（防自审/同类互审）",
+                    409, "self_review_forbidden")
             # The assignee IS the designated reviewer; a conflicting
             # reviewer argument is refused instead of silently split.
             if reviewer_id is not None and assignee_id is not None \
@@ -3761,6 +3786,11 @@ class Store:
         elif parent_id:
             raise PlatformError("只有审查单能带 parent_task_id", 400,
                                 "parent_only_for_review")
+        if kind == "work" and reviewer_id is not None and \
+                self._same_seat_family(reviewer_id, assignee_id):
+            raise PlatformError(
+                "审查人不能是执行者或其同类席位（防自审/同类互审）",
+                409, "self_review_forbidden")
         # Carrier supersession: only a work carrier may supersede, and
         # only a needs_decision task in the same project. Anything
         # else fails closed before any write, so a typo can never
@@ -4978,16 +5008,17 @@ class Store:
                 raise PlatformError(
                     "审查单找不到父任务，无法证明不是自审，已拒绝领取",
                     409, "orphan_review")
-            if agent_id in (parent["assignee_id"],
-                            parent["claimed_by_id"]):
+            if self._same_seat_family(agent_id, parent["assignee_id"]) or \
+                    self._same_seat_family(
+                        agent_id, parent["claimed_by_id"]):
                 self._pending_claim_audit = {
                     "task_id": task_id, "agent_id": agent_id,
                     "agent_name": agent_name,
                     "kind": "claim_refused_self_review",
                     "text": f"{agent_name} 领取审查单被拒："
-                            "不能审查自己交付的任务（防自审）"}
+                            "不能审查自己或同类席位交付的任务（防自审/同类互审）"}
                 raise PlatformError(
-                    "不能领取自己交付的审查单（防自审）",
+                    "不能领取自己或同类席位交付的审查单（防自审/同类互审）",
                     409, "self_review_forbidden")
         if public:
             if row["kind"] == "review":
@@ -5613,10 +5644,18 @@ class Store:
                     execution_generation, execution_nonce, agent_id, None)
                 if stored is None:
                     # Heartbeats are not nonce activity. Do not touch
-                    # last_nonce_activity_at.
+                    # last_nonce_activity_at, and never renew past the
+                    # progress deadline (anchor + lease window): a seat
+                    # that only heartbeats cannot hold a stuck task
+                    # forever; expire_leases auto-releases it.
+                    _now_ts = _now()
+                    _until = _now_ts + self.lease_seconds
+                    _anchor = row.get("last_nonce_activity_at")
+                    if isinstance(_anchor, (int, float)):
+                        _until = min(_until, _anchor + self.lease_seconds)
                     self._update(
                         task_id, expected_version=row["version"],
-                        lease_until=_now() + self.lease_seconds)
+                        lease_until=_until)
                     result = {"ok": True, "lease_seconds": self.lease_seconds}
                     self._record_attempt(
                         task_id, "heartbeat", attempt_id, result)
@@ -6540,11 +6579,14 @@ class Store:
                         "审查单找不到父任务，无法证明不是自审，"
                         "已拒绝指派（fail closed）",
                         409, "orphan_review")
-                if new_agent_id in (parent.get("assignee_id"),
-                                    parent.get("claimed_by_id")):
+                if self._same_seat_family(
+                        new_agent_id, parent.get("assignee_id")) or \
+                        self._same_seat_family(
+                            new_agent_id, parent.get("claimed_by_id")):
                     raise PlatformError(
-                        "审查任务不能指派给原执行者",
-                        409, "reviewer_is_executor")
+                        "审查任务不能指派给原执行者或其同类席位"
+                        "（防自审/同类互审）",
+                        409, "self_review_forbidden")
                 # Formal reviewer assignment entry: reassigning a
                 # review designates the reviewer (pool_claimed=0)
                 # on both review and parent, so claim+verdict are
@@ -8478,6 +8520,11 @@ class Store:
                  "stall_after_seconds": SUPERVISION_STALL_SECONDS,
                  "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
                  "executing_count": 0, "stalled_count": 0, "reviewing_count": 0,
+                 "blocked_count": 0, "lease_expiring_count": 0,
+                 "anomaly_count": 0,
+                 "task_counts": {"queued_work": 0, "pending_review": 0,
+                                 "zombie_subtask": 0, "in_progress": 0,
+                                 "needs_decision": 0, "blocked": 0},
                  "cards": [], "device_groups": []}
         if not ids:
             return empty
@@ -8488,16 +8535,48 @@ class Store:
                 " last_seen FROM seat_instances WHERE agent_id IN (%s)"
                 " ORDER BY agent_id, instance_id" % marks, tuple(ids)).fetchall()
             open_rows = self._conn.execute(
-                "SELECT task_id, title, state, assignee_id, claimed_by_id,"
-                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id"
-                " FROM tasks WHERE state IN (?,?,?)"
+                "SELECT task_id, title, state, kind, assignee_id, claimed_by_id,"
+                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id,"
+                " feedback, summary, verdict, branch, commit_sha"
+                " FROM tasks WHERE state IN (?,?,?,?,?,?)"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
                 " OR reviewer_id IN (%s))"
                 % (marks, marks, marks),
-                (CLAIMED, QUEUED, REVIEWING, *ids, *ids, *ids)).fetchall()
+                (CLAIMED, QUEUED, REVIEWING, DISPATCHED, NEEDS_DECISION,
+                 BLOCKED, *ids, *ids, *ids)).fetchall()
         open_rows = [dict(r) for r in open_rows]
         if task_visible is not None:
             open_rows = [r for r in open_rows if task_visible(r)]
+        # Quota is self-reported only; no report means null, never invented.
+        try:
+            with self._lock:
+                quota_reports = {r["agent_id"]: dict(r) for r in
+                                 self._conn.execute(
+                                     "SELECT agent_id, quota_text,"
+                                     " quota_reset_at, reported_at FROM"
+                                     " agent_status_reports WHERE agent_id"
+                                     " IN (%s)" % marks, tuple(ids))}
+                delivery_rows = [dict(r) for r in self._conn.execute(
+                    "SELECT task_id, title, state, kind, assignee_id,"
+                    " claimed_by_id, reviewer_id, updated_at, project_id,"
+                    " channel_id, parent_id, verdict, branch, commit_sha"
+                    " FROM tasks WHERE assignee_id IN (%s)"
+                    " AND state IN (?,?,?) AND kind='work'"
+                    " ORDER BY updated_at DESC, task_id DESC" % marks,
+                    (*ids, REVIEWING, APPROVED, DONE))]
+        except sqlite3.OperationalError:
+            quota_reports, delivery_rows = {}, []
+        latest_delivery = {}
+        for r in delivery_rows:
+            if task_visible is not None and not task_visible(r):
+                continue
+            seat = r.get("assignee_id")
+            if seat in set(ids) and seat not in latest_delivery:
+                latest_delivery[seat] = {
+                    "task_id": r["task_id"], "title": r["title"],
+                    "state": r["state"], "delivered_at": r["updated_at"],
+                    "verdict": r.get("verdict"), "branch": r.get("branch"),
+                    "commit_sha": r.get("commit_sha")}
         claimed_rows = [r for r in open_rows if r["state"] == CLAIMED]
         task_ids = [r["task_id"] for r in claimed_rows]
         event_at = {}
@@ -8539,18 +8618,114 @@ class Store:
                 "accepting": bool(r["accepting"]),
                 "last_seen": r["last_seen"],
             })
-        queued = {}
-        for r in open_rows:
-            if r["state"] == QUEUED and r["assignee_id"] in ids:
-                queued[r["assignee_id"]] = queued.get(r["assignee_id"], 0) + 1
+        # Category counts (Funk 2026-12-24: 排队和待审混一坨). Queued work,
+        # pending review subtasks, zombie subtasks (parent no longer
+        # reviewing), in-progress claims and needs_decision are counted
+        # separately; a review/pack subtask never inflates queued work.
+        parent_ids = sorted({r["parent_id"] for r in open_rows
+                             if r.get("parent_id")})
+        parent_state = {}
+        reviewing_parent_ids = [r["task_id"] for r in open_rows
+                                if r["state"] == REVIEWING]
+        latest_review = {}
+        with self._lock:
+            if parent_ids:
+                pmarks = ",".join("?" for _ in parent_ids)
+                for pr in self._conn.execute(
+                        "SELECT task_id, state FROM tasks"
+                        " WHERE task_id IN (%s)" % pmarks,
+                        tuple(parent_ids)).fetchall():
+                    parent_state[pr["task_id"]] = pr["state"]
+            if reviewing_parent_ids:
+                rmarks = ",".join("?" for _ in reviewing_parent_ids)
+                for rr in self._conn.execute(
+                        "SELECT task_id, parent_id, state, assignee_id,"
+                        " claimed_by_id, updated_at, project_id, channel_id"
+                        " FROM tasks WHERE kind='review'"
+                        " AND state IN (?,?,?,?,?) AND parent_id IN (%s)"
+                        % rmarks,
+                        (QUEUED, DISPATCHED, CLAIMED, BLOCKED,
+                         NEEDS_DECISION,
+                         *reviewing_parent_ids)).fetchall():
+                    rr = dict(rr)
+                    if task_visible is not None and not task_visible(rr):
+                        continue
+                    prev = latest_review.get(rr["parent_id"])
+                    rank = (rr["updated_at"] or 0, rr["task_id"])
+                    if prev is None or rank > prev[0]:
+                        latest_review[rr["parent_id"]] = (rank, rr)
         id_set = set(ids)
+        categories = {aid: {"queued_work": 0, "pending_review": 0,
+                            "zombie_subtask": 0, "in_progress": 0,
+                            "needs_decision": 0, "blocked": 0}
+                      for aid in ids}
+        blocked_by_seat = {aid: [] for aid in ids}
+        zombie_by_seat = {aid: [] for aid in ids}
+        for r in open_rows:
+            kind = r.get("kind") or "work"
+            state = r["state"]
+            assignee = r.get("assignee_id")
+            holder = r.get("claimed_by_id") or assignee
+            if kind in ("review", "pack"):
+                live = parent_state.get(r.get("parent_id")) == REVIEWING
+                if not live and state in (QUEUED, DISPATCHED, CLAIMED,
+                                          BLOCKED, NEEDS_DECISION):
+                    seat, cat = holder, "zombie_subtask"
+                elif kind == "review" and state in (QUEUED, DISPATCHED,
+                                                    BLOCKED,
+                                                    NEEDS_DECISION):
+                    # A live parent's blocked / needs-decision review is
+                    # still awaiting a review outcome: count it once as
+                    # pending_review (review_state shows the exact state),
+                    # never as queued work or a second needs_decision.
+                    seat, cat = holder, "pending_review"
+                elif state == CLAIMED:
+                    seat, cat = holder, "in_progress"
+                else:
+                    continue
+            elif state in (QUEUED, DISPATCHED):
+                seat, cat = assignee, "queued_work"
+            elif state == CLAIMED:
+                seat, cat = holder, "in_progress"
+            elif state == NEEDS_DECISION:
+                seat, cat = holder, "needs_decision"
+            elif state == BLOCKED:
+                seat, cat = holder, "blocked"
+            else:
+                continue
+            if seat in categories:
+                categories[seat][cat] += 1
+                if cat == "zombie_subtask":
+                    zombie_by_seat[seat].append(r["task_id"])
+        for r in open_rows:
+            if r["state"] != BLOCKED:
+                continue
+            seat = r.get("claimed_by_id") or r.get("assignee_id")
+            if seat in blocked_by_seat:
+                reason = (r.get("feedback") or r.get("summary") or "")
+                blocked_by_seat[seat].append({
+                    "task_id": r["task_id"], "title": r["title"],
+                    "kind": r.get("kind") or "work",
+                    "reason": str(reason).strip()[:500] or None,
+                    "updated_at": r["updated_at"]})
         reviewing_by_seat = {}
         reviewing_task_ids = set()
         for r in open_rows:
             if r["state"] != REVIEWING:
                 continue
             reviewing_task_ids.add(r["task_id"])
-            for seat, role in ((r.get("reviewer_id"), "reviewer"),
+            # 代审 is whoever holds the latest live review subtask, not
+            # the parent row's stale reviewer_id after a reassignment.
+            latest = latest_review.get(r["task_id"])
+            if latest is not None:
+                sub = latest[1]
+                actual_reviewer = (sub.get("claimed_by_id")
+                                   or sub.get("assignee_id"))
+                review_task_id, review_state = sub["task_id"], sub["state"]
+            else:
+                actual_reviewer = r.get("reviewer_id")
+                review_task_id = review_state = None
+            for seat, role in ((actual_reviewer, "reviewer"),
                                (r.get("assignee_id"), "executor"),
                                (r.get("claimed_by_id"), "executor")):
                 if seat not in id_set:
@@ -8562,7 +8737,10 @@ class Store:
                         "state": r["state"], "role": role,
                         "updated_at": r["updated_at"],
                         "assignee_id": r.get("assignee_id"),
-                        "reviewer_id": r.get("reviewer_id"),
+                        "reviewer_id": actual_reviewer,
+                        "review_task_id": review_task_id,
+                        "review_state": review_state,
+                        "review_consistent": review_task_id is not None,
                     }
         id_set = set(ids)
         chosen = {}
@@ -8616,6 +8794,11 @@ class Store:
                     "lease_expires_at": task["lease_until"],
                     "last_progress_at": last_progress_at,
                     "latest_progress_text": latest_progress_text.get(task["task_id"]),
+                    "lease_remaining_seconds": (
+                        task["lease_until"] - now
+                        if isinstance(task["lease_until"], (int, float))
+                        else None),
+                    "lease_expiring": flags["lease_expiring"],
                 }
             turn_overlay = turns.get(aid) or device_turn_report._empty_turn()
             last_tool = presence_tool.get(aid) or None
@@ -8648,6 +8831,43 @@ class Store:
                 if (has_turn_report or bool(prog_text) or has_recent_tool)
                 else "no_report"
             )
+            quota_row = quota_reports.get(aid)
+            quota = ({"quota_text": quota_row.get("quota_text"),
+                      "quota_reset_at": quota_row.get("quota_reset_at"),
+                      "reported_at": quota_row.get("reported_at"),
+                      "source": "self_reported"}
+                     if quota_row and (quota_row.get("quota_text")
+                                       or quota_row.get("quota_reset_at"))
+                     else None)
+            if any(i.get("accepting") for i in seat_instances):
+                wake_method = "instance"
+            elif presence.get(aid) is not None:
+                wake_method = "mcp_session"
+            else:
+                wake_method = None
+            lease_until = current.get("lease_expires_at") if current else None
+            anomalies = []
+            def _anomaly(kind, task_id, reason, actions):
+                anomalies.append({
+                    "type": kind, "task_id": task_id, "reason": reason,
+                    "actions": [{"action": a, "requires_permission": True}
+                                for a in actions]})
+            for b in blocked_by_seat.get(aid, []):
+                _anomaly("blocked", b["task_id"], b["reason"],
+                         ["reassign", "escalate"])
+            for tid in zombie_by_seat.get(aid, []):
+                _anomaly("zombie_subtask", tid,
+                         "parent no longer reviewing", ["clear_zombie"])
+            if flags["stalled"] and current:
+                _anomaly("stalled", current["task_id"],
+                         "no activity within stall window",
+                         ["nudge", "reassign"])
+            if flags["lease_expiring"] and current:
+                _anomaly("lease_expiring", current["task_id"],
+                         "lease expiring soon", ["nudge"])
+            if categories[aid]["needs_decision"]:
+                _anomaly("needs_decision", None,
+                         "task awaiting decision", ["decide", "escalate"])
             cards.append({
                 "agent_id": aid,
                 "name": agent_row.get("name") or aid,
@@ -8657,7 +8877,26 @@ class Store:
                     "instances": seat_instances,
                 },
                 "current_task": current,
-                "queued_count": queued.get(aid, 0),
+                "queued_count": categories[aid]["queued_work"],
+                "task_counts": dict(categories[aid]),
+                "queued_work_count": categories[aid]["queued_work"],
+                "pending_review_count": categories[aid]["pending_review"],
+                "zombie_subtask_count": categories[aid]["zombie_subtask"],
+                "in_progress_count": categories[aid]["in_progress"],
+                "needs_decision_count": categories[aid]["needs_decision"],
+                "blocked_count": len(blocked_by_seat.get(aid, [])),
+                "blocked_tasks": blocked_by_seat.get(aid, []),
+                "lease": {"lease_until": lease_until,
+                          "remaining_seconds": (
+                              lease_until - now
+                              if isinstance(lease_until, (int, float))
+                              else None),
+                          "expiring": flags["lease_expiring"]},
+                "quota": quota,
+                "wake_method": wake_method,
+                "latest_delivery": latest_delivery.get(aid),
+                "anomalies": anomalies,
+                "anomaly_count": len(anomalies),
                 "reviewing_count": len(reviewing_by_seat.get(aid, {})),
                 "reviewing_tasks": sorted(
                     reviewing_by_seat.get(aid, {}).values(),
@@ -8681,6 +8920,15 @@ class Store:
             base["name"] = MACHINE_OWNER_DISPLAY_NAME
             base["aliases"] = [c["agent_id"] for c in owner_cards]
             base["queued_count"] = sum(c["queued_count"] for c in owner_cards)
+            base["task_counts"] = {
+                cat: sum(c["task_counts"][cat] for c in owner_cards)
+                for cat in base["task_counts"]}
+            for field, cat in (("queued_work_count", "queued_work"),
+                               ("pending_review_count", "pending_review"),
+                               ("zombie_subtask_count", "zombie_subtask"),
+                               ("in_progress_count", "in_progress"),
+                               ("needs_decision_count", "needs_decision")):
+                base[field] = base["task_counts"][cat]
             reviewing = {}
             for c in owner_cards:
                 for t in c["reviewing_tasks"]:
@@ -8689,6 +8937,22 @@ class Store:
                 reviewing.values(),
                 key=lambda t: t["updated_at"] or 0, reverse=True)
             base["reviewing_count"] = len(base["reviewing_tasks"])
+            base["blocked_tasks"] = [t for c in owner_cards
+                                     for t in c.get("blocked_tasks", [])]
+            base["blocked_count"] = len(base["blocked_tasks"])
+            base["anomalies"] = [a for c in owner_cards
+                                 for a in c.get("anomalies", [])]
+            base["anomaly_count"] = len(base["anomalies"])
+            base["quota"] = next((c.get("quota") for c in owner_cards
+                                  if c.get("quota")), None)
+            base["wake_method"] = next(
+                (c.get("wake_method") for c in owner_cards
+                 if c.get("wake_method")), None)
+            deliveries = [c["latest_delivery"] for c in owner_cards
+                          if c.get("latest_delivery")]
+            base["latest_delivery"] = max(
+                deliveries, key=lambda d: d.get("delivered_at") or 0,
+                default=None)
             base["executing"] = any(c["executing"] for c in owner_cards)
             base["stalled"] = any(c["stalled"] for c in owner_cards)
             base["current_task"] = next(
@@ -8716,7 +8980,18 @@ class Store:
                 "lease_expiring_within_seconds": SUPERVISION_LEASE_EXPIRING_SECONDS,
                 "executing_count": executing_count,
                 "stalled_count": stalled_count,
+                "blocked_count": sum(c.get("blocked_count", 0)
+                                     for c in cards),
+                "lease_expiring_count": sum(
+                    1 for c in cards if c.get("lease_expiring")),
+                "anomaly_count": sum(c.get("anomaly_count", 0)
+                                     for c in cards),
                 "reviewing_count": len(reviewing_task_ids),
+                "task_counts": {
+                    cat: sum(c["task_counts"][cat] for c in cards)
+                    for cat in ("queued_work", "pending_review",
+                                "zombie_subtask", "in_progress",
+                                "needs_decision", "blocked")},
                 "cards": cards,
                 "device_groups": device_groups}
 
@@ -19625,6 +19900,86 @@ def start_webhook_listener(service, store, hub, host, port):
     return server
 
 
+class LeaseSweeper:
+    """Deterministic background lease sweep, independent of the task
+    watchdog. The watchdog (nudge/reassign judgement) may be disabled
+    by the owner (V5_WATCHDOG_OFF=1); expired/stuck claims must still
+    auto-release without waiting for the next list/claim call. This
+    thread only runs expire_leases: no nudges, no reassign choices.
+    V5_LEASE_SWEEP_OFF=1 disables; V5_LEASE_SWEEP_INTERVAL seconds."""
+
+    def __init__(self, store, interval=60.0):
+        self.store = store
+        # Floor only guards against a busy loop on a bogus
+        # interval; short intervals stay usable in tests.
+        self.interval = max(0.05, float(interval))
+        self._stop = threading.Event()
+        self._thread = None
+
+    def sweep_once(self):
+        self.store.expire_leases()
+
+    def _loop(self):
+        while not self._stop.wait(self.interval):
+            try:
+                self.sweep_once()
+            except Exception:
+                _log.exception("lease sweep failed")
+
+    def start(self):
+        self._thread = threading.Thread(
+            target=self._loop, name="lease-sweeper", daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self, timeout=5.0):
+        """Stop and bounded-join the sweep thread.
+
+        Returns True once the thread has exited (no further
+        Store access after a True return, so the caller may
+        safely close the Store/adapter); False if a sweep is
+        still running past the timeout.
+        """
+        self._stop.set()
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+            return not thread.is_alive()
+        return True
+
+
+def start_lease_sweeper(store, environ=None):
+    env = os.environ if environ is None else environ
+    if env.get("V5_LEASE_SWEEP_OFF") == "1":
+        _log.info("lease sweeper disabled by V5_LEASE_SWEEP_OFF=1")
+        return None
+    interval = float(env.get("V5_LEASE_SWEEP_INTERVAL") or 60)
+    runner = LeaseSweeper(store, interval).start()
+    _log.info("lease sweeper resident interval=%ss", interval)
+    return runner
+
+
+def shutdown_lease_sweeper_and_close(lease_sweeper, discovery, adapter,
+                                     store, timeout=5.0):
+    """Stop the lease sweeper, then close adapter/Store.
+
+    LeaseSweeper.stop(timeout) may return False while a sweep is
+    still accessing the Store; in that case wait for the sweeper
+    thread to exit before closing anything it may touch.
+    """
+    stopped = (lease_sweeper is None
+               or lease_sweeper.stop(timeout=timeout))
+    if discovery is not None:
+        discovery.stop()
+    if not stopped:
+        _log.warning(
+            "lease sweeper still running after %ss; waiting for it "
+            "to exit before closing adapter/store", timeout)
+        lease_sweeper.stop(timeout=None)
+    adapter.close()
+    store.close()
+
+
 def main():
     import argparse
 
@@ -19706,6 +20061,11 @@ def main():
         watchdog_runner = start_task_watchdog(store, args.db)
     except Exception:
         _log.exception("task watchdog failed to start; serving without it")
+    lease_sweeper = None
+    try:
+        lease_sweeper = start_lease_sweeper(store)
+    except Exception:
+        _log.exception("lease sweeper failed to start; serving without it")
     # r4 (ChatGPT review): drain leftover claim-resolution intents once
     # at startup, so intents orphaned by a previous crash are delivered
     # without waiting for the next claim or pump round.
@@ -19770,10 +20130,8 @@ def main():
                 watchdog_runner.stop()
             except Exception:
                 _log.exception("task watchdog stop failed")
-        if discovery is not None:
-            discovery.stop()
-        adapter.close()
-        store.close()
+        shutdown_lease_sweeper_and_close(lease_sweeper, discovery,
+                                         adapter, store)
 
 
 if __name__ == "__main__":

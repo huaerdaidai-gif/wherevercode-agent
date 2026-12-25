@@ -16,6 +16,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
 import android.webkit.HttpAuthHandler
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import kotlinx.coroutines.CancellationException
@@ -98,6 +99,27 @@ interface WebSeatWebViewHost {
  * 软键盘会盖到聊天上，宿主输入框还会被顶掉焦点）。页面输入框
  * 的 DOM 焦点在打字阶段已由脚本 focus() 落好。
  */
+/**
+ * 渲染进程崩溃隔离（2026-12-24 小米 12 369 包闪退：系统
+ * WebView 渲染进程 CrRendererMain SIGTRAP，未处理时 Chromium
+ * 杀整个 App）。回调恒返回 true 表示已处理、App 不陪葬；
+ * 只销毁崩的那条腿（[crashed] 与本 session 当前 [current]
+ * 同一实例才销毁），其他腿的 WebView 原样保留。迟到的旧
+ * 实例回调（已重建）不误杀新实例。销毁后下次 webViewOnMain
+ * 懒重建，登录态在系统 Cookie 仓、不随实例销毁丢失；完整
+ * 浏览器内核与四腿不缩水、不关腿。
+ */
+internal fun handleRenderProcessGone(
+    crashed: WebView?,
+    current: WebView?,
+    destroyCurrent: () -> Unit,
+): Boolean {
+    if (crashed != null && crashed === current) {
+        destroyCurrent()
+    }
+    return true
+}
+
 internal fun dispatchEnterWithoutFocus(view: WebView) {
     val now = android.os.SystemClock.uptimeMillis()
     view.dispatchKeyEvent(
@@ -189,6 +211,9 @@ class WebSeatSession(
     }
     // WebView 只能在主线程创建：懒创建，首次用到时在主线程建并挂保活容器。
     private var webViewRef: WebView? = null
+    /** 本腿渲染进程终止次数（隔离证据/诊断计数）。 */
+    var renderProcessGoneCount: Int = 0
+        private set
     // B2 重建回调稳定实例：注册/注销必须同一实例才幂等，不能每次
     // 建 WebView 新建 lambda（旧写法注册只增不减、session 被回调
     // 捕获泄漏）。destroyWebView 注销，下次 webViewOnMain 重建再注册。
@@ -255,6 +280,20 @@ class WebSeatSession(
             ) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 wakeOnMain(view)
+            }
+
+            // 渲染进程隔离：恒返回 true 只销毁本腿，下次取用
+            // 懒重建；不处理则 Chromium 杀整个 App（369 闪退）。
+            override fun onRenderProcessGone(
+                view: WebView?, detail: RenderProcessGoneDetail?,
+            ): Boolean = handleRenderProcessGone(view, webViewRef) {
+                renderProcessGoneCount += 1
+                Log.w(TAG, "render process gone " +
+                    "driverId=${resolved.driverId} " +
+                    "didCrash=${detail?.didCrash()} " +
+                    "count=$renderProcessGoneCount; destroying " +
+                    "this seat only, rebuild on next use")
+                destroyWebView()
             }
 
             // B2 最小钩子：只应答本机 loopback 网关代理的 407，

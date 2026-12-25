@@ -3322,6 +3322,48 @@ public final class WebSeatWebView: WKWebView {
     #endif
 }
 
+/// 内容进程终止隔离策略（与 Android onRenderProcessGone
+/// 同口径，2026-12-24 闪退单）：WKWebView 内容进程终止
+/// 本身不杀 App，reload 即在同一视图/同一数据仓重建内容
+/// 进程（登录态与层级挂载不变、其他腿不受影响）。自动
+/// reload 设上限防页面一加载就崩的循环：60 秒内最多 3 次，
+/// 超限停自动 reload，等下一次显式 loadHome/提问导航
+/// 重新武装，绝不无限崩溃循环烧电。
+public enum WebContentProcessTerminationPolicy {
+    public static let maxAutoReloads = 3
+    public static let windowSeconds: TimeInterval = 60
+
+    public static func shouldAutoReload(
+        previousReloads: [Date], now: Date
+    ) -> Bool {
+        previousReloads.filter {
+            now.timeIntervalSince($0) < windowSeconds
+        }.count < maxAutoReloads
+    }
+}
+
+/// WKNavigationDelegate 只接内容进程终止一件事；其余导航
+/// 行为保持系统默认（不设 delegate 时的原行为不变）。
+/// WebKit 在主线程回调 navigation delegate，故
+/// assumeIsolated 同步处理，终止腿立即 reload 不等下一轮。
+public final class WebContentProcessTerminationDelegate:
+    NSObject, WKNavigationDelegate {
+    private let onTerminated: @MainActor (WKWebView) -> Void
+
+    public init(
+        onTerminated: @escaping @MainActor (WKWebView) -> Void
+    ) {
+        self.onTerminated = onTerminated
+        super.init()
+    }
+
+    public func webViewWebContentProcessDidTerminate(
+        _ webView: WKWebView
+    ) {
+        MainActor.assumeIsolated { onTerminated(webView) }
+    }
+}
+
 /// Page-side blur run after a confirmed send (both ends): the
 /// composer must not keep DOM focus behind the host UI.
 public let webSeatBlurScript =
@@ -3431,6 +3473,15 @@ public final class WebSeatSession {
     /// 本 Session 的网关注册 token：注销/确认都带它，旧
     /// Session 延迟 deinit 不注销新 Session（GPT P2）。
     private let gatewayRegistrationToken = UUID()
+    /// 内容进程终止 delegate（WKWebView 弱引用 delegate，
+    /// 须由 session 强持有，否则回调永不达）。
+    private var terminationDelegate:
+        WebContentProcessTerminationDelegate?
+    /// 本腿内容进程终止次数（隔离证据/诊断计数）。
+    public private(set) var contentProcessTerminationCount = 0
+    /// 已执行的自动 reload 次数（超限后不再增长）。
+    public private(set) var contentProcessReloadCount = 0
+    private var contentProcessReloads: [Date] = []
     /// The site this session points at (built-in or custom).
     public let resolved: WebSeatResolvedSite
     /// The page scripts this session runs (built-in defaults
@@ -3474,6 +3525,14 @@ public final class WebSeatSession {
         GatewayB2WebViewWiring.applyCurrent(to: config.websiteDataStore)
         self.webView = WebSeatWebView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: config)
+        // 内容进程隔离：终止只 reload 本腿（同一视图/数据仓，
+        // 登录态与隐藏宿主挂载不变），其他腿不受影响。
+        let delegate = WebContentProcessTerminationDelegate {
+            [weak self] terminated in
+            self?.handleContentProcessTerminated(terminated)
+        }
+        terminationDelegate = delegate
+        webView.navigationDelegate = delegate
         GatewayB2Runtime.shared.registerStoreApplier(
             id: seat.seatId, token: gatewayRegistrationToken) {
             [weak self] port, credential, generation in
@@ -3559,17 +3618,58 @@ public final class WebSeatSession {
         let old = webView
         webView = WebSeatWebView(
             frame: old.frame, configuration: config)
+        // 重建后重挂内容进程隔离 delegate，否则网关启停
+        // 一次后本腿失去终止隔离（合并 main 闪退隔离）。
+        if let terminationDelegate {
+            webView.navigationDelegate = terminationDelegate
+        }
         old.stopLoading()
         loadHome()
         return applied
     }
 
     public func loadHome() {
-        // 网关加载门（D 返修）：fail-closed 时绝不 load。
+        // 显式导航重新武装自动 reload 上限。
+        contentProcessReloads.removeAll()
+        loadHomeGated()
+    }
+
+    /// 网关加载门（D 返修）：fail-closed 时绝不 load。
+    /// 内容进程终止的自动恢复也走这里（不清除 reload
+    /// 时间窗，否则自动 reload 上限被自己重新武装成
+    /// 无限崩溃循环）。
+    private func loadHomeGated() {
         let decision = GatewayB2Runtime.shared.loadDecision(
             host: resolved.homeURL.host ?? "", storeId: seat.seatId)
         GatewayB2LoadGate.guardLoad(decision) {
             webView.load(URLRequest(url: resolved.homeURL))
+        }
+    }
+
+    /// 内容进程终止处理：只认本 session 当前 webView
+    /// （迟到/他腿回调不误伤），在策略上限内 reload 本腿
+    /// 当前页；无当前页（about:blank）则加载主页。超限
+    /// 只计数不 reload，防崩溃循环，等显式 loadHome。
+    func handleContentProcessTerminated(
+        _ terminated: WKWebView, now: Date = Date()
+    ) {
+        guard terminated === webView else { return }
+        contentProcessTerminationCount += 1
+        guard WebContentProcessTerminationPolicy.shouldAutoReload(
+            previousReloads: contentProcessReloads, now: now)
+        else { return }
+        contentProcessReloads = contentProcessReloads.filter {
+            now.timeIntervalSince($0)
+                < WebContentProcessTerminationPolicy.windowSeconds
+        } + [now]
+        contentProcessReloadCount += 1
+        if let url = webView.url,
+           url.absoluteString != "about:blank" {
+            // 同一视图/数据仓 reload，proxyConfigurations
+            // 配置不变，不改直连。
+            webView.reload()
+        } else {
+            loadHomeGated()
         }
     }
 

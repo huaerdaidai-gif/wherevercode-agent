@@ -209,7 +209,7 @@ fun SupervisorRoot(
     /** N2：控制页「席位管理」卡进入时为 true——同板同能力，标题/引导切落点。 */
     seatManagementMode: Boolean = false,
 ) {
-    var state by remember { mutableStateOf(SupervisorUiState(isLoading = true)) }
+    var state by remember { mutableStateOf(SupervisorSnapshotCache.lastState?.copy(isLoading = false) ?: SupervisorUiState(isLoading = true)) }
     var selectedId by remember { mutableStateOf<String?>(null) }
     var selectedDecisionTask by remember { mutableStateOf<SupervisorDecisionTask?>(null) }
     val scope = rememberCoroutineScope()

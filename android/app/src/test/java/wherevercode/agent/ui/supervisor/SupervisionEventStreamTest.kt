@@ -13,11 +13,177 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Test
 import wherevercode.agent.core.agent.PlatformHttpException
 
+/** 含监督增量缓存回归：种子不整页 load、有效空快照覆盖、失败保留、游标/liveFeed 回写重建续接。 */
 @OptIn(ExperimentalCoroutinesApi::class)
 class SupervisionEventStreamTest {
+    @Before fun clearCache() { SupervisorSnapshotCache.clearForTest() }
+    @After fun clearCacheAfter() { SupervisorSnapshotCache.clearForTest() }
+
+    @Test
+    fun controllerSeedsFromCacheWithoutFullReload() = runTest {
+        SupervisorSnapshotCache.lastState = SupervisorUiState(
+            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, currentTask = null, queuedCount = 0)),
+            summary = SupervisorSummary(totalSeats = 1),
+        )
+        SupervisorSnapshotCache.lastSeq = 42L
+        SupervisorSnapshotCache.lastToolSeq = 7L
+        var snapshotCalls = 0
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                snapshotCalls += 1
+                return SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary())
+            }
+        }
+        val controller = SupervisorRealtimeController(provider = provider, scope = backgroundScope, onStateChange = {})
+        assertEquals(1, controller.currentState.seats.size)
+        assertFalse(controller.currentState.isLoading)
+        assertEquals(42L, controller.currentCursor)
+        // 种子构造不触发整页 load。
+        assertEquals(0, snapshotCalls)
+    }
+
+    @Test
+    fun validEmptySnapshotOverwritesCacheAndFailureRetainsIt() = runTest {
+        SupervisorSnapshotCache.lastState = SupervisorUiState(
+            seats = listOf(SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, currentTask = null, queuedCount = 0)),
+            summary = SupervisorSummary(totalSeats = 1),
+        )
+        SupervisorSnapshotCache.lastSeq = 42L
+        var snapshotCalls = 0
+        var failNext = false
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                snapshotCalls += 1
+                if (failNext) throw RuntimeException("boom")
+                return SupervisorSnapshot(seats = emptyList(), summary = SupervisorSummary())
+            }
+        }
+        val controller = SupervisorRealtimeController(
+            provider = provider, scope = backgroundScope, onStateChange = {},
+            eventRefreshDebounceMs = 0L,
+        )
+        controller.setVisible(true)
+        runCurrent()
+        // 合法空快照是有效成功：覆盖旧缓存（含游标同步），不显示过期席位。
+        assertEquals(1, snapshotCalls)
+        assertTrue(controller.currentState.seats.isEmpty())
+        assertFalse(controller.currentState.isLoading)
+        assertNotNull(SupervisorSnapshotCache.lastState)
+        assertTrue(SupervisorSnapshotCache.lastState!!.seats.isEmpty())
+        assertEquals(42L, SupervisorSnapshotCache.lastSeq)
+
+        // 增量刷新失败：保留上次有效（空）快照与缓存，只报错误。
+        failNext = true
+        controller.manualRefresh()
+        runCurrent()
+        assertEquals(2, snapshotCalls)
+        assertTrue(controller.currentState.seats.isEmpty())
+        assertEquals("boom", controller.currentState.errorText)
+        assertTrue(SupervisorSnapshotCache.lastState!!.seats.isEmpty())
+        controller.setVisible(false)
+        runCurrent()
+
+        // 重建以有效空快照种子启动：非 loading、不触发整页 load、游标续接。
+        val rebuilt = SupervisorRealtimeController(
+            provider = provider, scope = backgroundScope, onStateChange = {},
+            eventRefreshDebounceMs = 0L,
+        )
+        assertTrue(rebuilt.currentState.seats.isEmpty())
+        assertFalse(rebuilt.currentState.isLoading)
+        assertEquals(42L, rebuilt.currentCursor)
+        assertEquals(2, snapshotCalls)
+        rebuilt.dispose()
+    }
+
+    @Test
+    fun eventCursorsAndLiveFeedPersistAndRebuildResumes() = runTest {
+        val seat = SupervisorSeat(id = "seat-1", name = "AGY", presenceState = "online", lastActionAt = 1_000.0, currentTask = null, queuedCount = 0)
+        SupervisorSnapshotCache.lastState = SupervisorUiState(
+            seats = listOf(seat),
+            summary = SupervisorSummary(totalSeats = 1),
+        )
+        SupervisorSnapshotCache.lastSeq = 10L
+        SupervisorSnapshotCache.lastToolSeq = 5L
+        val streamChannel = Channel<SupervisionStreamSignal>(Channel.UNLIMITED)
+        var snapshotCalls = 0
+        val observedAfterSeqs = mutableListOf<Long>()
+        val provider = object : SupervisorDataProvider {
+            override suspend fun loadSnapshot(): SupervisorSnapshot {
+                snapshotCalls += 1
+                return SupervisorSnapshot(seats = listOf(seat), summary = SupervisorSummary(totalSeats = 1))
+            }
+
+            override fun observeSupervisionEvents(afterSeq: Long, projectId: String?): Flow<SupervisionStreamSignal> {
+                observedAfterSeqs.add(afterSeq)
+                return streamChannel.receiveAsFlow()
+            }
+        }
+        val controller = SupervisorRealtimeController(
+            provider = provider, scope = backgroundScope, onStateChange = {},
+            eventRefreshDebounceMs = 0L,
+        )
+        controller.setVisible(true)
+        runCurrent()
+        assertEquals(listOf(10L), observedAfterSeqs)
+        assertEquals(1, snapshotCalls)
+
+        // 事件流推进 seq/toolSeq 并产生 liveFeed：三者都回写缓存。
+        streamChannel.send(
+            SupervisionStreamSignal.Event(
+                SupervisionStreamEvent(
+                    type = SupervisionStreamEventType.TASK_PROGRESS,
+                    seq = 11L,
+                    toolSeq = 7L,
+                    nextAfterToolSeq = 9L,
+                    agentId = "seat-1",
+                    summary = "推进中",
+                ),
+            ),
+        )
+        runCurrent()
+        assertEquals(11L, SupervisorSnapshotCache.lastSeq)
+        assertEquals(9L, SupervisorSnapshotCache.lastToolSeq)
+        assertTrue(SupervisorSnapshotCache.lastState!!.liveFeed.any { it.summary == "推进中" })
+
+        // 心跳只推进游标：不拉快照，但游标仍回写。
+        val callsBeforeHeartbeat = snapshotCalls
+        streamChannel.send(
+            SupervisionStreamSignal.Event(
+                SupervisionStreamEvent(
+                    type = SupervisionStreamEventType.HEARTBEAT,
+                    seq = 12L,
+                    toolSeq = 10L,
+                ),
+            ),
+        )
+        runCurrent()
+        assertEquals(callsBeforeHeartbeat, snapshotCalls)
+        assertEquals(12L, SupervisorSnapshotCache.lastSeq)
+        assertEquals(10L, SupervisorSnapshotCache.lastToolSeq)
+        controller.setVisible(false)
+        runCurrent()
+
+        // 重建：快照/liveFeed/游标种子续接，构造不整页 load，可见时以新游标订阅。
+        val rebuilt = SupervisorRealtimeController(
+            provider = provider, scope = backgroundScope, onStateChange = {},
+            eventRefreshDebounceMs = 0L,
+        )
+        assertEquals(1, rebuilt.currentState.seats.size)
+        assertFalse(rebuilt.currentState.isLoading)
+        assertEquals(12L, rebuilt.currentCursor)
+        assertTrue(rebuilt.currentState.liveFeed.any { it.summary == "推进中" })
+        assertEquals(callsBeforeHeartbeat, snapshotCalls)
+        rebuilt.setVisible(true)
+        runCurrent()
+        assertEquals(12L, observedAfterSeqs.last())
+        rebuilt.dispose()
+    }
+
 
     @Test
     fun buildStreamUrlDerivesEventsEndpointAndQueryParams() {
@@ -363,7 +529,8 @@ class SupervisionEventStreamTest {
         shouldThrow = true
         controller.manualRefresh()
         runCurrent()
-        assertEquals(SupervisorSourceMode.PLATFORM, controller.currentState.sourceMode)
+        // 合法空快照是有效快照：增量失败保留上次快照（含 sourceMode），只报错误不清空。
+        assertEquals(SupervisorSourceMode.LOCAL, controller.currentState.sourceMode)
         assertEquals("network down", controller.currentState.errorText)
         controller.dispose()
     }
