@@ -139,9 +139,17 @@ final class TriadFeaturesTests: XCTestCase {
                     lastProgressAt: lastProgressAt
                 )
             }
+            // 五类筛选以 taskCounts 为准（与 Android 夹具同口径）：status 只描述当前任务，
+            // 计数须整类派生，否则 reviewing/needs_decision 席位筛不入。
+            let counts = SupervisorTaskCounts(
+                queuedWork: queuedCount,
+                pendingReview: status == "reviewing" ? 1 : 0,
+                inProgress: status == "claimed" ? 1 : 0,
+                needsDecision: status == "needs_decision" ? 1 : 0
+            )
             return SupervisorSeat(
                 id: id, name: name, presenceState: "online", lastActionAt: now,
-                currentTask: task, queuedCount: queuedCount
+                currentTask: task, queuedCount: queuedCount, taskCounts: counts
             )
         }
 
