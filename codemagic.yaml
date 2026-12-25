@@ -74,7 +74,7 @@ workflows:
           set -o pipefail
           swift test --package-path ios --enable-code-coverage --parallel 2>&1 | tee /tmp/spm-test.log
           CODECOV_JSON="$(swift test --package-path ios --show-codecov-path)"
-          cp "$CODECOV_JSON" ios-spm-codecov.json
+          if [ -f "$CODECOV_JSON" ]; then cp "$CODECOV_JSON" ios-spm-codecov.json; else echo "coverage json missing: $CODECOV_JSON"; ls ios/.build/out/Products/Debug/codecov/ 2>/dev/null || true; exit 1; fi
           python3 scripts/check_coverage.py \
             --format llvm-cov \
             --input ios-spm-codecov.json \
