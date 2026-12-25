@@ -5202,6 +5202,17 @@ final class RendererMemoryLifecycleTests: XCTestCase {
                 now: now,
                 submittedUnknownAt:
                     now.addingTimeInterval(-60)))
+        // 宽限窗内硬回收理由仍可回收（asking 守卫另测）。
+        for reason in ["background", "memory_warning",
+                       "disabled", "deleted"] {
+            XCTAssertTrue(WebSeatRendererMemoryPolicy
+                .isHardRecycleReason(reason), reason)
+        }
+        for reason in ["idle", "activation_evict",
+                       "after_ask_age"] {
+            XCTAssertFalse(WebSeatRendererMemoryPolicy
+                .isHardRecycleReason(reason), reason)
+        }
     }
 }
 

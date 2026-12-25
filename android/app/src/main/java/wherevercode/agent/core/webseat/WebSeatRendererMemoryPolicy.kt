@@ -110,6 +110,14 @@ object WebSeatRendererMemoryPolicy {
         submittedUnknownAtMs > 0L &&
             nowMs - submittedUnknownAtMs in
             0 until SUBMITTED_UNKNOWN_GRACE_MS
+
+    /** 硬回收理由：宽限不挡退后台/内存警告/停用删除/
+     * trim；askingNow 守卫在调用方，提问中永不回收。 */
+    fun isHardRecycleReason(reason: String): Boolean =
+        reason in setOf(
+            "background", "memory_warning",
+            "disabled", "deleted") ||
+            reason.startsWith("trim_")
 }
 
 /**

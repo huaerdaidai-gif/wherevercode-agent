@@ -259,6 +259,18 @@ class WebSeatRendererMemoryPolicyTest {
             created + 59_999L, created))
         assertFalse(policy.inSubmittedUnknownGrace(
             created + 60_000L, created))
+        // 宽限窗内硬回收理由仍可回收（asking 守卫另测）。
+        for (reason in listOf(
+            "background", "memory_warning",
+            "disabled", "deleted", "trim_40")) {
+            assertTrue(reason,
+                policy.isHardRecycleReason(reason))
+        }
+        for (reason in listOf(
+            "idle", "activation_evict", "after_ask_age")) {
+            assertFalse(reason,
+                policy.isHardRecycleReason(reason))
+        }
     }
 
     // round3 缺口4：等待者按席取消、关闸、任务取消摘除。

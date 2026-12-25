@@ -3419,6 +3419,14 @@ public enum WebSeatRendererMemoryPolicy {
         return now.timeIntervalSince(submittedUnknownAt)
             < submittedUnknownGraceSeconds
     }
+    /// 硬回收理由：宽限不挡退后台/内存警告/停用删除；
+    /// askingNow 守卫在调用方，提问中永不回收。
+    public static func isHardRecycleReason(
+        _ reason: String
+    ) -> Bool {
+        ["background", "memory_warning",
+         "disabled", "deleted"].contains(reason)
+    }
     /// 内容进程终止是否自动 reload：已内存回收卸页或
     /// UI_HIDDEN 的非提问非可见腿不复活（串行峰值保护），
     /// 只计数等真实需求恢复；提问中/可见页照常 reload。
@@ -3595,9 +3603,8 @@ public final class WebSeatSession {
               !browserVisible else { return false }
         // 已提交未知宽限只挡串行交接/激活驱逐/闲置回收；
         // 退后台、内存警告、停用删除是硬回收不挡。
-        let hardReasons: Set<String> = [
-            "disabled", "deleted"]
-        if !hardReasons.contains(reason),
+        if !WebSeatRendererMemoryPolicy
+            .isHardRecycleReason(reason),
            WebSeatRendererMemoryPolicy
             .inSubmittedUnknownGrace(
                 now: Date(),

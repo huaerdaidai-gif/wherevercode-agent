@@ -779,9 +779,8 @@ class WebSeatSession(
         if (existingWebView() == null || askingNow) return
         // 已提交未知宽限只挡交接/激活/闲置/超龄回收；
         // 退后台、内存警告、停用删除、trim 硬回收不挡。
-        val hard = reason in setOf(
-            "disabled", "deleted") ||
-            reason.startsWith("trim_")
+        val hard = WebSeatRendererMemoryPolicy
+            .isHardRecycleReason(reason)
         if (!hard && WebSeatRendererMemoryPolicy
                 .inSubmittedUnknownGrace(
                     monotonicMs(), submittedUnknownAtMs)
