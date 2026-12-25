@@ -203,3 +203,4 @@ class SupervisorSummaryFilterTest {
 // flat five-category summary regression (dual CI)
 // twelve-grid dual-platform CI trigger
 // twelve-grid b598 dual CI
+// twelve-grid b598 dual CI r2
