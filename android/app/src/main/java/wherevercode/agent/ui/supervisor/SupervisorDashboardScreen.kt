@@ -510,6 +510,11 @@ private fun SupervisorSummaryItem.accentColor(): Color = when (this) {
     SupervisorSummaryItem.QUEUED -> SupervisorSeatState.QUEUED.color()
     SupervisorSummaryItem.ZOMBIE -> Color(0xFF7A4A21)
     SupervisorSummaryItem.STALLED -> SupervisorSeatState.STALLED.color()
+    SupervisorSummaryItem.BLOCKED -> Color(0xFFB3261E)
+    SupervisorSummaryItem.LEASE -> Color(0xFFF29900)
+    SupervisorSummaryItem.QUOTA -> Color(0xFF137333)
+    SupervisorSummaryItem.WAKE -> Color(0xFF1A73E8)
+    SupervisorSummaryItem.ANOMALY -> Color(0xFF9334E6)
 }
 
 @Composable
@@ -520,11 +525,12 @@ private fun SupervisorSummaryView(
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SupervisorSummaryItem.values().toList().chunked(6).forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SupervisorSummaryItem.values().forEach { item ->
+                rowItems.forEach { item ->
                     SummaryStat(
                         label = item.label,
                         value = item.count(summary),
@@ -534,6 +540,7 @@ private fun SupervisorSummaryView(
                         modifier = Modifier.weight(1f),
                     )
                 }
+            }
             }
             // 任务状态分段条（按任务数占比）。
             val parts = listOf(
@@ -915,6 +922,14 @@ private fun SupervisorSeatCard(
                 TextButton(onClick = onClick) {
                     Text("管理席位（改 ID） ›", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
+                val extra = listOfNotNull(
+                    seat.reviewerText?.let { "审查人 $it" },
+                    seat.latestDeliveryText?.let { "最近交付 $it" },
+                    seat.anomalyText?.let { "异常 $it" },
+                    seat.quotaText?.let { "额度 $it" },
+                    seat.wakeMethod?.let { "唤醒 $it" },
+                ).joinToString(" · ")
+                if (extra.isNotBlank()) Text(extra, fontSize = 11.sp, color = TextSecondary)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}", fontSize = 11.sp, color = TextSecondary)
                     Spacer(Modifier.weight(1f))
