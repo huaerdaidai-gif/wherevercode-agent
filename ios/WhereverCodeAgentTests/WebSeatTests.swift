@@ -5267,11 +5267,13 @@ final class RendererMemoryLifecycleTests: XCTestCase {
         } catch is CancellationError {
         } catch { XCTFail("wrong error \(error)") }
         // 所有权已移交 next 并跑完，busy 归零。
-        XCTAssertEqual(try? await next.value, 2)
+        let nextValue = try? await next.value
+        XCTAssertEqual(nextValue, 2)
         XCTAssertEqual(gate.waitingCount, 0)
         XCTAssertFalse(gate.isBusy)
         gate.onOwnershipAcquiredForTest = nil
-        XCTAssertEqual(try? await gate.run { 3 }, 3)
+        let rerun = try? await gate.run { 3 }
+        XCTAssertEqual(rerun, 3)
         XCTAssertFalse(gate.isBusy)
 
         // 关闸变体：waiter 移交后关闸抛错，排队者被
@@ -5317,7 +5319,8 @@ final class RendererMemoryLifecycleTests: XCTestCase {
         XCTAssertTrue(gate2.isClosed)
         gate2.onOwnershipAcquiredForTest = nil
         gate2.reopen()
-        XCTAssertEqual(try? await gate2.run { 3 }, 3)
+        let rerun2 = try? await gate2.run { 3 }
+        XCTAssertEqual(rerun2, 3)
         XCTAssertFalse(gate2.isBusy)
     }
 
