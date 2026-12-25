@@ -230,7 +230,9 @@ class WebSeatActivationGate {
                             busy = true
                             activeCount = 1
                             w.granted = true
-                            cont.resume(Unit) { _, _, _ -> }
+                            cont.tryResume(Unit)?.let {
+                                    cont.completeResume(it)
+                                }
                         } else {
                             waiters.addLast(w)
                             waitingCount = waiters.size
