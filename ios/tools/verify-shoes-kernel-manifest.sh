@@ -29,7 +29,11 @@
 # hash still required to equal the pin below. Non-xcframework
 # hash entries (Cargo.lock, headers, build-tree libs) are not
 # part of the downloaded artifact and are ignored; every file
-# inside Shoes.xcframework must be listed and match.
+# inside Shoes.xcframework must be listed and match, except
+# _CodeSignature/CodeResources, which Xcode's ProcessXCFramework
+# signing generates in place after download (locally derived
+# signature metadata, not downloaded payload; it is reported
+# when present and every other unlisted file still fails).
 set -uo pipefail
 
 PINNED_VERSION="0.3.8"
@@ -52,6 +56,7 @@ sha256_of() {
 }
 
 verify() {
+  echo "shoes kernel manifest verification starting (dir=$1)"
   local dir="$1"
   local manifest="$dir/shoes-kernel-manifest.txt"
   local xcf="$dir/Shoes.xcframework"
@@ -62,8 +67,6 @@ verify() {
   local listed actual_list
   listed="$(mktemp)" || fail "mktemp failed"
   actual_list="$(mktemp)" || fail "mktemp failed"
-  # shellcheck disable=SC2064
-  trap "rm -f '$listed' '$actual_list'" RETURN
 
   local line hash path rel
   while IFS= read -r line || [ -n "$line" ]; do
@@ -107,7 +110,7 @@ verify() {
 
   [ -s "$listed" ] || fail "manifest lists no Shoes.xcframework files"
   local dup
-  dup="$(awk '{print $1}' "$listed" | sort | uniq -d)"
+  dup="$(awk '{print $1}' "$listed" | LC_ALL=C sort | uniq -d)"
   [ -z "$dup" ] || fail "manifest lists duplicate xcframework paths: $dup"
 
   # Real artifact slice libs: device ios-arm64/libshoes.a and
@@ -132,14 +135,22 @@ verify() {
     actual="$(sha256_of "$dir/$rel")"
     [ "$actual" = "$hash" ] \
       || fail "kernel hash mismatch for $rel (manifest $hash, downloaded $actual); refusing to link"
+    echo "shoes kernel hash ok: $rel"
   done <"$listed"
 
-  # Every downloaded file must be listed (no unlisted payload).
-  (cd "$dir" && find Shoes.xcframework -type f | sort) >"$actual_list"
+  # Every downloaded file must be listed (no unlisted payload),
+  # except Xcode-generated signature metadata (see header).
+  (cd "$dir" && find Shoes.xcframework -type f | LC_ALL=C sort) >"$actual_list"
+  if grep -qx 'Shoes.xcframework/_CodeSignature/CodeResources' "$actual_list"; then
+    echo "shoes kernel note: Xcode-generated _CodeSignature/CodeResources present (not downloaded payload)"
+    grep -vx 'Shoes.xcframework/_CodeSignature/CodeResources' "$actual_list" >"$actual_list.tmp" \
+      && mv "$actual_list.tmp" "$actual_list"
+  fi
   local unlisted
-  unlisted="$(comm -23 "$actual_list" <(awk '{print $1}' "$listed" | sort))"
+  unlisted="$(LC_ALL=C comm -23 "$actual_list" <(awk '{print $1}' "$listed" | LC_ALL=C sort))"
   [ -z "$unlisted" ] \
     || fail "downloaded xcframework contains files not in manifest: $unlisted"
+  rm -f "$listed" "$actual_list"
 
   echo "shoes kernel manifest verified: version=$version tag=$tag archive_sha256=$archive slices=$slices files=$(wc -l <"$listed" | tr -d ' ')"
 }
@@ -157,6 +168,8 @@ self_test() {
   printf 'sim-lib' >"$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a"
   printf 'header' >"$dir/Shoes.xcframework/ios-arm64/Headers/shoes.h"
   printf 'header' >"$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/Headers/shoes.h"
+  printf 'modulemap' >"$dir/Shoes.xcframework/ios-arm64/Headers/module.modulemap"
+  printf 'modulemap' >"$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/Headers/module.modulemap"
 
   write_manifest() {
     {
@@ -190,6 +203,13 @@ self_test() {
   mv "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a" "$root/sim.bak"
   expect_fail "missing simulator slice file"
   mv "$root/sim.bak" "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a"
+
+  mkdir -p "$dir/Shoes.xcframework/_CodeSignature"
+  printf 'sig' >"$dir/Shoes.xcframework/_CodeSignature/CodeResources"
+  verify "$dir" >/dev/null \
+    || fail "self-test: Xcode-generated CodeResources must not false-fail"
+  echo "self-test ok (accepted): Xcode-generated _CodeSignature/CodeResources"
+  rm -rf "$dir/Shoes.xcframework/_CodeSignature"
 
   printf 'extra' >"$dir/Shoes.xcframework/ios-arm64/extra.bin"
   expect_fail "unlisted extra file in xcframework"
