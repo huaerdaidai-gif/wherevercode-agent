@@ -678,6 +678,15 @@ public struct SupervisorSummary: Equatable, Sendable {
     public let wakeSeats: Int
     public let anomalyTasks: Int
     public let hasTaskCounts: Bool
+    /// 服务端五类计数中缺失/无效的字段；非空时对应格为未知。
+    public let missingTaskCountFields: [String]
+    public static let allTaskCountFields = ["queued_work", "pending_review",
+        "zombie_subtask", "in_progress", "needs_decision"]
+    public var missingTaskCountsText: String? {
+        missingTaskCountFields.isEmpty ? nil
+            : "服务端计数未知：" + missingTaskCountFields.joined(separator: "、")
+                + "（回退值不作完整计数）"
+    }
     public var taskCounts: SupervisorTaskCounts {
         SupervisorTaskCounts(queuedWork: queuedTasks, pendingReview: reviewingTasks,
             zombieSubtask: zombieTasks, inProgress: workingTasks,
@@ -688,7 +697,8 @@ public struct SupervisorSummary: Equatable, Sendable {
                 needsDecisionTasks: Int, queuedTasks: Int, stalledSeats: Int,
                 zombieTasks: Int = 0, hasTaskCounts: Bool = false,
                 blockedTasks: Int = 0, leaseExpiringSeats: Int = 0,
-                quotaSeats: Int = 0, wakeSeats: Int = 0, anomalyTasks: Int = 0) {
+                quotaSeats: Int = 0, wakeSeats: Int = 0, anomalyTasks: Int = 0,
+                missingTaskCountFields: [String] = SupervisorSummary.allTaskCountFields) {
         self.totalSeats = totalSeats
         self.workingTasks = workingTasks
         self.reviewingTasks = reviewingTasks
@@ -702,6 +712,7 @@ public struct SupervisorSummary: Equatable, Sendable {
         self.quotaSeats = quotaSeats
         self.wakeSeats = wakeSeats
         self.anomalyTasks = anomalyTasks
+        self.missingTaskCountFields = missingTaskCountFields
     }
 
     public static let empty = SupervisorSummary(
@@ -725,6 +736,20 @@ public struct SupervisorSummary: Equatable, Sendable {
             counts = SupervisorTaskCounts.parse(obj)
         } else { counts = nil }
         let s = obj ?? dict
+        let countsSource: [String: Any]? = {
+            if SupervisorJson.object(dict, keys: ["task_counts"]) != nil
+                || flatKeys.contains(where: { dict[$0] != nil }) { return dict }
+            if let obj, SupervisorJson.object(obj, keys: ["task_counts"]) != nil
+                || flatKeys.contains(where: { obj[$0] != nil }) { return obj }
+            return nil
+        }()
+        let missingFields = allTaskCountFields.filter { key in
+            let nested = countsSource.flatMap { SupervisorJson.object($0, keys: ["task_counts"]) }
+                .flatMap { SupervisorJson.optionalInt($0, keys: [key]) }
+            let flat = countsSource.flatMap { SupervisorJson.optionalInt($0, keys: [key + "_count"]) }
+            guard let value = nested ?? flat else { return true }
+            return value < 0
+        }
         return SupervisorSummary(
             totalSeats: SupervisorJson.int(s, keys: ["total_seats", "seat_count"]),
             workingTasks: counts?.inProgress ?? SupervisorJson.int(s, keys: ["working_tasks"]),
@@ -744,7 +769,8 @@ public struct SupervisorSummary: Equatable, Sendable {
             wakeSeats: (SupervisorJson.array(dict, keys: ["cards"]) ?? []).filter {
                 SupervisorJson.string($0, keys: ["wake_method"]) != nil }.count,
             anomalyTasks: max(0, SupervisorJson.optionalInt(dict, keys: ["anomaly_count"])
-                ?? SupervisorJson.optionalInt(s, keys: ["anomaly_count"]) ?? 0)
+                ?? SupervisorJson.optionalInt(s, keys: ["anomaly_count"]) ?? 0),
+            missingTaskCountFields: missingFields
         )
     }
 }
