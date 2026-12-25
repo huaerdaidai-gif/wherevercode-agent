@@ -3,6 +3,9 @@ package wherevercode.agent.core.webseat
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 
 /**
@@ -52,8 +55,10 @@ class WebSeatRendererMemoryPolicyTest {
     }
 
     @Test
-    fun uiHiddenNeverRecyclesDutySeat() {
-        // 熄屏/退后台值班腿要答话，已通路径不动。
+    fun uiHiddenFreshSeatKeepsIdleSeatRecycles() {
+        // 373 教训：UI_HIDDEN 豁免让守卫 0 触发。刚用过
+        // 的腿熄屏不立刻回收；闲置超限非提问腿一律回收，
+        // 值班靠 @ 唤醒串行重建。
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
@@ -62,6 +67,30 @@ class WebSeatRendererMemoryPolicyTest {
                 lastUseAtMs = created + 60_000L,
                 asking = false,
                 trimLevel = policy.TRIM_UI_HIDDEN,
+                uiHidden = true,
+            ),
+        )
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
+            policy.decide(
+                nowMs = created + policy.IDLE_RECYCLE_MS,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created,
+                asking = false,
+                trimLevel = policy.TRIM_UI_HIDDEN,
+                uiHidden = true,
+            ),
+        )
+        // 提问中熄屏永不回收。
+        assertEquals(
+            WebSeatRendererMemoryPolicy.Action.NONE,
+            policy.decide(
+                nowMs = created + policy.IDLE_RECYCLE_MS * 3,
+                webViewCreatedAtMs = created,
+                lastUseAtMs = created,
+                asking = true,
+                trimLevel = policy.TRIM_UI_HIDDEN,
+                uiHidden = true,
             ),
         )
     }
@@ -117,12 +146,12 @@ class WebSeatRendererMemoryPolicyTest {
     }
 
     @Test
-    fun uiHiddenStateExemptsLaterIdleRecycle() {
-        // 审查 daf896c6：UI_HIDDEN 当拍不回收不够，熄屏
-        // 持续期间心跳扫闲置（trim=0）同样必须豁免，
-        // 否则值班腿熄屏 20 分钟后仍被回收。
+    fun uiHiddenHeartbeatSweepStillRecyclesIdle() {
+        // 熄屏持续期间心跳扫闲置（trim=0, uiHidden=true）
+        // 必须回收非提问腿，否则四腿常驻重演 373。
+        // 后台 probe/心跳不刷新 lastUse，计时不被污染。
         assertEquals(
-            WebSeatRendererMemoryPolicy.Action.NONE,
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
                 nowMs = created + policy.IDLE_RECYCLE_MS * 3,
                 webViewCreatedAtMs = created,
@@ -132,20 +161,7 @@ class WebSeatRendererMemoryPolicyTest {
                 uiHidden = true,
             ),
         )
-        // 回前台清豁免后，同一闲置时长立即回收（后台
-        // probe/心跳不刷新 lastUse，计时不被污染）。
-        assertEquals(
-            WebSeatRendererMemoryPolicy.Action.RECYCLE,
-            policy.decide(
-                nowMs = created + policy.IDLE_RECYCLE_MS * 3,
-                webViewCreatedAtMs = created,
-                lastUseAtMs = created,
-                asking = false,
-                trimLevel = 0,
-                uiHidden = false,
-            ),
-        )
-        // 系统杀进程边缘（CRITICAL）豁免不保命，仍回收。
+        // 系统杀进程边缘（CRITICAL）仍回收。
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
@@ -194,5 +210,30 @@ class WebSeatRendererMemoryPolicyTest {
             policy.shouldRecycleAfterAsk(
                 created + policy.MAX_AGE_AFTER_ASK_MS, created))
         assertFalse(policy.shouldRecycleAfterAsk(created, 0L))
+    }
+    @Test
+    fun activationGateSerializesHeavyLegs() = runBlocking {
+        // 串行激活：四腿同时抢闸门，任一时刻只一腿在内，
+        // 答完释放下一腿（顺序完成、无并发重叠）。
+        val gate = WebSeatActivationGate()
+        var inside = 0
+        var maxInside = 0
+        val order = mutableListOf<Int>()
+        val jobs = (1..4).map { leg ->
+            async {
+                gate.run {
+                    inside += 1
+                    maxInside = maxOf(maxInside, inside)
+                    delay(20)
+                    order += leg
+                    inside -= 1
+                }
+            }
+        }
+        jobs.forEach { it.await() }
+        assertEquals(1, maxInside)
+        assertEquals(4, order.size)
+        assertEquals(0, gate.waitingCount)
+        assertEquals(0, gate.activeCount)
     }
 }

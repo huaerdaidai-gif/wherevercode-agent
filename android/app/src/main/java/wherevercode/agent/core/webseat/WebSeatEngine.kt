@@ -167,6 +167,11 @@ class WebSeatSession(
      *  login state or fake probe staleness. */
     private val monotonicMs: () -> Long =
         { SystemClock.elapsedRealtime() },
+    /** 串行激活闸门（引擎共享）：同一时刻只一腿重型
+     * 加载/探测/提问。null（测试/单席宿主）不串行。 */
+    private val activationGate: WebSeatActivationGate? = null,
+    /** 取得闸门后回调（引擎回收其他非提问腿，存活上限 1）。 */
+    private val onActivate: (suspend () -> Unit)? = null,
 ) {
     /**
      * 提问失败/取消的阶段终局诊断：只认 TYPE/SEND/CONFIRM/
@@ -223,8 +228,8 @@ class WebSeatSession(
     /** 内存守卫回收次数（诊断/真机验收计数）。 */
     @Volatile var memoryRecycleCount: Int = 0
         private set
-    /** UI_HIDDEN 持续状态：熄屏/退后台期间闲置回收豁免
-     * （值班腿要答话）；回前台/提问清除。 */
+    /** UI_HIDDEN 持续状态（只进回收日志）：熄屏不再豁免
+     * 闲置回收，非提问腿超限回收、@ 唤醒串行重建。 */
     @Volatile var uiHidden: Boolean = false
     /** 内存冻结状态与冻结/解冻计数（恢复证据）。 */
     @Volatile var memoryFrozen: Boolean = false
@@ -245,6 +250,44 @@ class WebSeatSession(
     // so NAV/TYPE/EXTRACT must never interleave or they would
     // overwrite each other's navigation/composer/reply.
     private val askMutex = Mutex()
+
+    /** 串行激活：重型入口（probeLogin/healthGate/ask/
+     * askGeneric/启动清草稿）统一过闸门排队；取得后先
+     * 回收其他非提问腿再干活；结束时若有下一腿排队，
+     * 先回收本腿释放渲染内存再放行（serial handoff）。
+     * 正在提问永不回收（askingNow 守卫在 recycle 内）。 */
+    private suspend fun <T> withActivation(
+        op: String,
+        block: suspend () -> T,
+    ): T {
+        val gate = activationGate ?: return block()
+        return gate.run {
+            onActivate?.invoke()
+            Log.w(TAG, "webseat activation acquire " +
+                "driverId=${resolved.driverId} op=$op " +
+                "host=${hostOf(resolved.homeUrl)} " +
+                "waiting=${gate.waitingCount} " +
+                "webViewPresent=${existingWebView() != null}")
+            try {
+                block()
+            } finally {
+                if (gate.waitingCount > 0 && !askingNow &&
+                    existingWebView() != null
+                ) {
+                    withContext(
+                        kotlinx.coroutines.NonCancellable +
+                            Dispatchers.Main
+                    ) { recycleForMemory("serial_handoff") }
+                }
+            }
+        }
+    }
+
+    private fun hostOf(url: String): String = try {
+        java.net.URI(url).host ?: ""
+    } catch (_: Exception) {
+        ""
+    }
     // Ask-phase screen-off keep-alive gate (AskKeepAlivePolicy):
     // periodic wake runs only inside an ask, never idle, and
     // stopDuty latches it shut (see withAskKeepAlive).
@@ -336,6 +379,11 @@ class WebSeatSession(
             }
         }
         webViewRef = created
+        Log.w(TAG, "webseat webview create " +
+            "driverId=${resolved.driverId} " +
+            "providerId=${resolved.providerId} " +
+            "host=${hostOf(resolved.homeUrl)} " +
+            "webViewId=${System.identityHashCode(created)}")
         webViewCreatedAtMs = monotonicMs()
         lastUseAtMs = webViewCreatedAtMs
         host.attachBackground(created)
@@ -613,6 +661,9 @@ class WebSeatSession(
         val nowMs = monotonicMs()
         Log.w(TAG, "renderer memory recycle " +
             "driverId=${resolved.driverId} reason=$reason " +
+            "host=${hostOf(resolved.homeUrl)} " +
+            "webViewId=" +
+            "${existingWebView()?.let { System.identityHashCode(it) }} " +
             "count=$memoryRecycleCount " +
             "webViewAgeMs=${nowMs - webViewCreatedAtMs} " +
             "idleMs=${nowMs - lastUseAtMs} " +
@@ -880,6 +931,11 @@ class WebSeatSession(
         onFailedAskDraftChanged(value)
     }
 
+    /** 启动清草稿过串行闸门：eval 会建 WebView 加载
+     * 主页，四腿并发清草稿同样是启动峰值。 */
+    suspend fun clearAnyResidualDraftGated() =
+        withActivation("clearDraft") { clearAnyResidualDraft() }
+
     /** Clear any residual composer draft (startup / pre-type /
      * ask failure, Funk 2026-12-19) and drop the marker. */
     suspend fun clearAnyResidualDraft() {
@@ -899,7 +955,10 @@ class WebSeatSession(
     }
 
     /** 当前浏览器登录态是否已登录本站（判据与 iOS 同口径）。 */
-    suspend fun probeLogin(): Boolean {
+    suspend fun probeLogin(): Boolean =
+        withActivation("probeLogin") { probeLoginLocked() }
+
+    private suspend fun probeLoginLocked(): Boolean {
         clearResidualDraft()
         // Probe the CURRENT page only: never navigate away from
         // the user's conversation to check login state (GPT
@@ -1037,7 +1096,10 @@ class WebSeatSession(
         }
     }
 
-    suspend fun healthGate(): Health {
+    suspend fun healthGate(): Health =
+        withActivation("healthGate") { healthGateLocked() }
+
+    private suspend fun healthGateLocked(): Health {
         // B1: diagnostics after this gate must describe THIS
         // gate's probe, never an older snapshot.
         lastProbe = null
@@ -1310,9 +1372,11 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
         diagRef: WebSeatDiagRef? = null,
-    ): Pair<String, String> = askMutex.withLock {
-        withAskKeepAlive {
-            askLocked(question, target, onSubmitted, marks, diagRef)
+    ): Pair<String, String> = withActivation("ask") {
+        askMutex.withLock {
+            withAskKeepAlive {
+                askLocked(question, target, onSubmitted, marks, diagRef)
+            }
         }
     }
 
@@ -1684,11 +1748,13 @@ class WebSeatSession(
         onSubmitted: (suspend () -> Unit)? = null,
         marks: GenericAskMarks? = null,
         diagRef: WebSeatDiagRef? = null,
-    ): GenericAskOutcome = askMutex.withLock {
-        withAskKeepAlive {
-            askSiteLocked(question,
-                WebSeatVerifyPolicy.effectiveTarget(target),
-                onSubmitted, marks, diagRef)
+    ): GenericAskOutcome = withActivation("askGeneric") {
+        askMutex.withLock {
+            withAskKeepAlive {
+                askSiteLocked(question,
+                    WebSeatVerifyPolicy.effectiveTarget(target),
+                    onSubmitted, marks, diagRef)
+            }
         }
     }
 
@@ -2361,6 +2427,9 @@ class WebSeatEngine(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val sessions = mutableMapOf<String, WebSeatSession>()
+    /** 全引擎共享串行激活闸门：四腿重型加载/提问排队，
+     * 存活 WebView 上限 1（激活时回收其他非提问腿）。 */
+    private val activationGate = WebSeatActivationGate()
     private val loops = mutableMapOf<String, Job>()
     // Independent 15 s heartbeat per seat (SeatHeartbeat.kt):
     // decoupled from the poll/answer loop so a long answering
@@ -2780,10 +2849,42 @@ class WebSeatEngine(
                 diag = diagSinkFor(seat),
                 powerDiag = { store.powerDiagCounts() },
                 askWindowLock = { store.acquireAskWindowLock() },
+                activationGate = activationGate,
+                onActivate = { evictOtherSessions(seat.seatId) },
             ).also { it.engineId = engineId }
         }
 
     fun seats(): List<WebSeatRecord> = store.listSeats()
+
+    /** 存活上限 1：某腿激活时回收其他非提问腿的 WebView
+     * （登录态在 Cookie 仓，@ 到时串行重建）。正在提问
+     * 的腿永不动（applyMemoryAction 内 asking 守卫）。 */
+    private suspend fun evictOtherSessions(exceptSeatId: String) {
+        val live = sessions.values.count {
+            it.existingWebView() != null
+        }
+        if (live <= 1) return
+        Log.w("WebSeatEngine", "webseat serial evict " +
+            "except=$exceptSeatId liveWebViews=$live " +
+            "waiting=${activationGate.waitingCount}")
+        sessions.entries
+            .filter { it.key != exceptSeatId }
+            .forEach { (_, session) ->
+                runCatching {
+                    session.applyMemoryAction(
+                        WebSeatRendererMemoryPolicy.Action.RECYCLE,
+                        "serial_activation")
+                }
+            }
+    }
+
+    /** 用户手动打开某腿浏览器前：回收其他非提问腿，
+     * 手动页同样不与值班腿同开重型 SPA。 */
+    fun prepareManualActivation(seat: WebSeatRecord) {
+        scope.launch {
+            runCatching { evictOtherSessions(seat.seatId) }
+        }
+    }
 
     // MARK: 登记表镜像（对话方选择器只读 Agent 登记表：席位在登记表
     // 里有一条镜像记录才选得到、才能当对话方；与 iOS 同口径。镜像
@@ -2840,7 +2941,7 @@ class WebSeatEngine(
             previous.supersede()
         }
         running = true
-        // 回前台清 UI_HIDDEN 闲置回收豁免（与 onForeground
+        // 回前台清 UI_HIDDEN 日志标记（与 onForeground
         // 同口径，覆盖非 MainActivity 宿主的 start 路径）。
         sessions.values.forEach { it.uiHidden = false }
         dutyLifecycle.onHostForeground()
@@ -2872,7 +2973,7 @@ class WebSeatEngine(
                     // (Funk 2026-12-19): a leftover from a failed
                     // ask must not append to the next question.
                     val startupSession = sessionFor(seat)
-                    scope.launch { startupSession.clearAnyResidualDraft() }
+                    scope.launch { startupSession.clearAnyResidualDraftGated() }
                 } else if (seat.enabled) {
                     // 首次签发失败的席位（平台还不认识它的自定义
                     // 站点身份）每次引擎启动自动重试，不用删掉重加。
@@ -2907,10 +3008,9 @@ class WebSeatEngine(
         // never grants duty to a non-owner or never-started
         // instance. Claiming duty is start() only.
         if (dutyEngine !== this) return
-        // 渲染内存守卫：退后台/熄屏锁存 UI_HIDDEN 豁免，
-        // 不依赖 onTrimMemory(UI_HIDDEN) 是否投递——值班腿
-        // 熄屏要答话，闲置回收不得在后台扫掉它。回前台
-        // （start/onForeground）或提问清除。
+        // 退后台/熄屏锁存 UI_HIDDEN 日志标记；闲置回收
+        // 不再豁免（373 守卫 0 触发教训），心跳扫闲置
+        // 超限回收非提问腿，@ 到时串行重建。
         sessions.values.forEach { it.uiHidden = true }
         dutyLifecycle.onHostBackground()
         if (dutyLifecycle.pollShouldRun) {
@@ -3013,8 +3113,8 @@ class WebSeatEngine(
 
     /**
      * 系统内存压力（MainActivity.onTrimMemory 转发）：闲置腿
-     * 按策略冻结/回收，正在提问的腿永不动；UI_HIDDEN 不回收
-     * 值班腿。异步执行不堵宿主回调。
+     * 按策略冻结/回收，正在提问的腿永不动；UI_HIDDEN
+     * 非提问腿闲置超限同样回收。异步执行不堵宿主回调。
      */
     fun onMemoryPressure(level: Int) {
         val now = SystemClock.elapsedRealtime()
@@ -3022,8 +3122,8 @@ class WebSeatEngine(
             if (level ==
                 WebSeatRendererMemoryPolicy.TRIM_UI_HIDDEN
             ) {
-                // 锁存熄屏/退后台状态：后续心跳闲置回收
-                // 同样豁免，直到回前台/提问清除。
+                // 锁存熄屏/退后台标记（日志用）；decide
+                // 按闲置时长判回收，不再豁免。
                 session.uiHidden = true
             }
             val action = WebSeatRendererMemoryPolicy.decide(
@@ -3045,7 +3145,7 @@ class WebSeatEngine(
         }
     }
 
-    /** 回前台：清 UI_HIDDEN 豁免，闲置回收恢复计时。 */
+    /** 回前台：清 UI_HIDDEN 日志标记。 */
     fun onForeground() {
         sessions.values.forEach { it.uiHidden = false }
     }

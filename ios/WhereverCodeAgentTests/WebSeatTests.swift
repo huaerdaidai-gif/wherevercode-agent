@@ -4973,6 +4973,60 @@ final class RendererMemoryLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testDeferredInitialLoadAndForceRecycle() {
+        // 引擎会话延迟加载：创建不加载重型 SPA、无闲置
+        // 基线；串行激活时才加载（withActivation）。
+        let record = WebSeatRecord(
+            seatId: "claude-web-mem-defer", site: .claude,
+            dataStoreId: UUID().uuidString)
+        let resolved = WebSeatResolvedSite(
+            driverId: "claude-web", displayName: "Claude",
+            homeURL: URL(string: "https://example.com/")!,
+            loginURL: URL(string: "https://example.com/")!,
+            mentionHandles: ["@Claude"],
+            platformAgentId: "claude", isCustom: false)
+        let session = WebSeatSession(
+            seat: record, resolved: resolved,
+            deferInitialLoad: true)
+        XCTAssertNil(session.lastUseAt)
+        XCTAssertTrue(WebSeatSession.needsInitialLoad(
+            url: session.webView.url?.absoluteString))
+        // 强制回收（存活上限/handoff）：卸页+计数，
+        // 重复回收不重复计数。
+        XCTAssertTrue(session.forceRecyclePage(
+            reason: "serial_activation"))
+        XCTAssertTrue(session.memoryRecycled)
+        XCTAssertEqual(session.memoryRecycleCount, 1)
+        XCTAssertFalse(session.forceRecyclePage(
+            reason: "serial_activation"))
+        XCTAssertEqual(session.memoryRecycleCount, 1)
+    }
+
+    @MainActor
+    func testActivationGateSerializesHeavyLegs() async {
+        // 共享闸门：四腿同时抢，任一时刻只一腿在内，
+        // 答完释放下一腿。
+        let gate = DirectDmSerialGate()
+        var inside = 0
+        var maxInside = 0
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 1...4 {
+                group.addTask { @MainActor in
+                    try? await gate.run {
+                        inside += 1
+                        maxInside = max(maxInside, inside)
+                        try? await Task.sleep(
+                            nanoseconds: 20_000_000)
+                        inside -= 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(maxInside, 1)
+        XCTAssertEqual(gate.waitingCount, 0)
+    }
+
+    @MainActor
     func testAskingNeverRecycles() async {
         let session = makeSession(
             seatId: "claude-web-mem-c", home: "about:blank")

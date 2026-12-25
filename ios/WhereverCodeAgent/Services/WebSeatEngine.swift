@@ -184,6 +184,9 @@ public final class WebSeatEngine: ObservableObject {
     /// needsVerify seats are logged in and must heartbeat healthy.
     private var loggedInSeats: Set<String> = []
     private var sessions: [String: WebSeatSession] = [:]
+    /// 全引擎共享串行激活闸门：四腿重型加载/提问排队，
+    /// 存活页面上限 1（激活时回收其他非提问腿）。
+    private let activationGate = DirectDmSerialGate()
     private var loops: [String: Task<Void, Never>] = [:]
     // Independent 15 s heartbeat per seat, decoupled from the
     // poll/answer loop so answering can never starve freshness.
@@ -286,13 +289,43 @@ public final class WebSeatEngine: ObservableObject {
             scripts: store.scriptSet(driverId: store.resolvedSite(for: seat)?.driverId ?? seat.effectiveDriverId),
             onFailedAskDraftChanged: { [weak self] draft in
                 self?.persistFailedAskDraft(seatId: seatId, draft: draft)
-            })
+            },
+            activationGate: activationGate,
+            onActivate: { [weak self] in
+                self?.evictOtherSessions(exceptSeatId: seatId)
+            },
+            deferInitialLoad: true)
         created.engineId = engineId
         created.onDiagnostic = { [weak self] event in
             self?.diagnostics.record(event)
         }
         sessions[seat.seatId] = created
         return created
+    }
+
+    /// 存活上限 1：某腿激活时回收其他非提问腿页面
+    /// （登录态在数据仓，@ 到时串行恢复）。正在提问
+    /// 的腿永不动（forceRecyclePage asking 守卫）。
+    private func evictOtherSessions(exceptSeatId: String) {
+        let live = sessions.values.filter {
+            !$0.memoryRecycled
+                && !WebSeatSession.needsInitialLoad(
+                    url: $0.webView.url?.absoluteString)
+        }.count
+        if live <= 1 { return }
+        NSLog("WebSeatEngine: webseat serial evict except=%@ "
+            + "livePages=%d waiting=%d",
+            exceptSeatId, live, activationGate.waitingCount)
+        for (seatId, session) in sessions
+        where seatId != exceptSeatId {
+            session.forceRecyclePage(
+                reason: "serial_activation")
+        }
+    }
+
+    /// 用户手动打开某腿浏览器前回收其他非提问腿。
+    public func prepareManualActivation(_ seat: WebSeatRecord) {
+        evictOtherSessions(exceptSeatId: seat.seatId)
     }
 
     /// Persist the session's failed-ask draft marker on the seat

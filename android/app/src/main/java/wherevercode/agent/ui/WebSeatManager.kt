@@ -967,6 +967,9 @@ class WebSeatManager(
 
     /** 席位浏览器页：把席位 WebView 搬进对话框，用户在官网登录。 */
     private fun openBrowser(seat: WebSeatRecord) {
+        // 串行激活存活上限 1：手动页打开前回收其他
+        // 非提问腿，不与值班腿同开重型 SPA。
+        engine.prepareManualActivation(seat)
         val session = engine.sessionFor(seat)
         val webView = session.webViewOnMain()
         host.detach(webView)

@@ -29,7 +29,7 @@ import org.robolectric.annotation.Config
  * （Robolectric shadow 无 JS 引擎，eval 回 canned probe
  * JSON），假单调时钟驱动。覆盖：连续心跳+后台 probe
  * 不刷新闲置计时、超限回收且心跳不重建；UI_HIDDEN
- * 超龄豁免、回前台恢复回收；冻结 WAIVED+onPause、
+ * 超龄同样回收（373 守卫 0 触发修复）；冻结 WAIVED+onPause、
  * 心跳不解冻、真实探测恢复 IMPORTANT+onResume+
  * resumeTimers 后健康门 OK。完整提问成功需真 JS 引擎
  * （真机/模拟器 instrumented），不在此冒充。
@@ -178,10 +178,10 @@ class WebSeatRendererMemoryLifecycleTest {
             seat.webViewOnMain()
             assertEquals(t0, seat.lastUseAtMs)
             val idle = WebSeatRendererMemoryPolicy.IDLE_RECYCLE_MS
-            // 连续 19 分钟心跳拍（recycleIfIdle+wake，与
-            // 引擎 beatOnce 同序）+ 后台 probe：lastUse
-            // 永不刷新，未超限不回收。
-            for (minute in 1..19) {
+            // 连续心跳拍（recycleIfIdle+wake，与引擎
+            // beatOnce 同序）+ 后台 probe：lastUse 永不
+            // 刷新，未超闲置上限不回收。
+            for (minute in 1..4) {
                 nowMs = t0 + minute * 60_000L
                 assertFalse(
                     "minute $minute must not recycle yet",
@@ -193,14 +193,14 @@ class WebSeatRendererMemoryLifecycleTest {
                     t0, seat.lastUseAtMs)
                 assertNotNull(seat.existingWebView())
             }
-            // 第 20 分钟超限：心跳扫闲置回收。
+            // 到闲置上限：心跳扫闲置回收。
             nowMs = t0 + idle
             assertTrue(seat.recycleIfIdle())
             assertNull(seat.existingWebView())
             assertEquals(1, seat.memoryRecycleCount)
             assertEquals(1, host.createdCount)
             // 回收后连续心跳不重建（懒重建只在提问/探测）。
-            for (minute in 21..25) {
+            for (minute in 6..10) {
                 nowMs = t0 + minute * 60_000L
                 assertFalse(seat.recycleIfIdle())
                 seat.wakeWebView()
@@ -210,23 +210,23 @@ class WebSeatRendererMemoryLifecycleTest {
         }
 
     @Test
-    fun uiHiddenOverAgeExemptUntilForeground() = runBlocking {
+    fun uiHiddenOverAgeRecyclesNonAskingSeat() = runBlocking {
         val host = FakeHost(activity())
         val seat = session(host)
         val t0 = nowMs
         seat.webViewOnMain()
-        // 熄屏/退后台锁存：超龄 3 倍仍不回收值班腿。
+        // 熄屏/退后台锁存不再豁免：超龄非提问腿回收，
+        // @ 唤醒时串行重建（登录态在 Cookie 仓）。
         seat.uiHidden = true
         nowMs = t0 +
             WebSeatRendererMemoryPolicy.IDLE_RECYCLE_MS * 3
-        assertFalse(seat.recycleIfIdle())
-        assertNotNull(seat.existingWebView())
-        assertEquals(0, seat.memoryRecycleCount)
-        // 回前台清豁免：同一闲置时长立即回收。
-        seat.uiHidden = false
         assertTrue(seat.recycleIfIdle())
         assertNull(seat.existingWebView())
         assertEquals(1, seat.memoryRecycleCount)
+        // 回收后心跳不重建。
+        seat.wakeWebView()
+        assertNull(seat.existingWebView())
+        assertEquals(1, host.createdCount)
     }
 
     @Test

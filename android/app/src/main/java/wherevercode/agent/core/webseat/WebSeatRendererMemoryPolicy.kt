@@ -11,9 +11,12 @@
 
 package wherevercode.agent.core.webseat
 
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
 object WebSeatRendererMemoryPolicy {
     /** 闲置超过此值回收 WebView（心跳唤醒不算使用）。 */
-    const val IDLE_RECYCLE_MS: Long = 20 * 60_000L
+    const val IDLE_RECYCLE_MS: Long = 5 * 60_000L
 
     /** 提问结束时 WebView 年龄超过此值主动回收，下次懒重建。 */
     const val MAX_AGE_AFTER_ASK_MS: Long = 30 * 60_000L
@@ -33,12 +36,11 @@ object WebSeatRendererMemoryPolicy {
      * - 正在提问永不回收/冻结（回复不能断）。
      * - RUNNING_CRITICAL / COMPLETE：闲置腿立即回收（系统
      *   已在杀进程边缘，豁免也不保命）。
-     *   UI_HIDDEN（熄屏/退后台）不回收——值班腿熄屏要答话，
-     *   这是已通路径，不动；且 UI_HIDDEN 状态持续期间，
-     *   后续心跳的闲置回收同样豁免（uiHidden=true），
-     *   否则熄屏 20 分钟后心跳扫闲置仍会回收值班腿，
-     *   豁免形同虚设。回前台/提问清 uiHidden 后恢复闲置
-     *   回收计时（lastUse 不被后台 probe/心跳刷新）。
+     *   UI_HIDDEN（熄屏/退后台）不再豁免：373 真机证明
+     *   豁免+无 trim 让守卫全程 0 触发、四腿常驻把 32 位
+     *   单渲染进程 RSS 推到 1.4GB SIGTRAP。非提问腿闲置
+     *   超限一律回收，值班靠 @ 唤醒串行重建+Cookie 仓
+     *   登录态保留，不靠四腿常驻。uiHidden 只进日志。
      * - RUNNING_MODERATE/LOW：冻结（onPause + 渲染优先级降级）。
      * - 无压力时闲置超 [IDLE_RECYCLE_MS] 回收，压常驻 RSS。
      * 时间全是单调时钟（elapsedRealtime），墙钟跳变不影响。
@@ -62,9 +64,6 @@ object WebSeatRendererMemoryPolicy {
         ) {
             return Action.FREEZE
         }
-        if (uiHidden || trimLevel == TRIM_UI_HIDDEN) {
-            return Action.NONE
-        }
         val lastUse = maxOf(lastUseAtMs, webViewCreatedAtMs)
         if (nowMs - lastUse >= IDLE_RECYCLE_MS) {
             return Action.RECYCLE
@@ -79,4 +78,41 @@ object WebSeatRendererMemoryPolicy {
     ): Boolean =
         webViewCreatedAtMs > 0L &&
             nowMs - webViewCreatedAtMs >= MAX_AGE_AFTER_ASK_MS
+}
+
+/**
+ * 串行激活闸门（双端同口径）：同一时刻只许一腿处于重型
+ * 加载/探测/提问，其余排队。373 启动峰值根源是四腿
+ * probeLogin 并发各建 WebView 加载重型 SPA；闸门把启动
+ * 探测、健康门、提问串成一条队列，配合激活时回收其他
+ * 非提问腿（存活上限 1），32 位单渲染进程只扛一腿。
+ * 只做并发协调，不碰各家提取/脚本。
+ */
+class WebSeatActivationGate {
+    private val mutex = Mutex()
+    @Volatile var waitingCount: Int = 0
+        private set
+    @Volatile var activeCount: Int = 0
+        private set
+
+    suspend fun <T> run(block: suspend () -> T): T {
+        waitingCount += 1
+        var acquired = false
+        try {
+            return mutex.withLock {
+                acquired = true
+                waitingCount -= 1
+                activeCount += 1
+                try {
+                    block()
+                } finally {
+                    activeCount -= 1
+                }
+            }
+        } catch (t: Throwable) {
+            // 未取得锁就取消：只扣自己的等待计数，不误扣他人。
+            if (!acquired && waitingCount > 0) waitingCount -= 1
+            throw t
+        }
+    }
 }
