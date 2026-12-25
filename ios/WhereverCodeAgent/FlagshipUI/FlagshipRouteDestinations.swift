@@ -4838,6 +4838,9 @@ public struct ChannelDetailWorkspaceView: View {
     /// 不显示返回钮，频道名可点开切换面板。
     public var embedded: Bool = false
     public var onOpenSwitchPanel: () -> Void = {}
+    /// 布局回归播种（默认空，生产路径不变）：测试挂载真实路由时
+    /// 预置 @候选名单，验证辅助行显隐不顶动输入框。
+    public var mentionCandidateNamesSeed: [String] = []
 
     @State private var showFilesPage = false
     @State private var showTasksPage = false
@@ -4942,7 +4945,11 @@ public struct ChannelDetailWorkspaceView: View {
         dmItem: DirectMessageItem? = nil,
         onNavigateRoute: @escaping (String) -> Void = { _ in },
         embedded: Bool = false,
-        onOpenSwitchPanel: @escaping () -> Void = {}
+        onOpenSwitchPanel: @escaping () -> Void = {},
+        initialComposerText: String = "",
+        initialTypingSenderName: String? = nil,
+        initialActiveTopicThreadRootId: String? = nil,
+        mentionCandidateNamesSeed: [String] = []
     ) {
         self.appState = appState
         self.channelItem = channelItem
@@ -4950,6 +4957,12 @@ public struct ChannelDetailWorkspaceView: View {
         self.onNavigateRoute = onNavigateRoute
         self.embedded = embedded
         self.onOpenSwitchPanel = onOpenSwitchPanel
+        self.mentionCandidateNamesSeed = mentionCandidateNamesSeed
+        _composerText = State(initialValue: initialComposerText)
+        _typingSenderName = State(initialValue: initialTypingSenderName)
+        _activeTopicThreadRootId = State(
+            initialValue: initialActiveTopicThreadRootId
+        )
     }
 
     private var displayName: String {
@@ -6265,6 +6278,9 @@ public struct ChannelDetailWorkspaceView: View {
     /// @ 候选名单（与安卓 updateMentionBar 同口径）：成员显示名去重
     /// 保序；本人有 @所有人 权限时「所有人」列在最前。
     private var mentionCandidateNames: [String] {
+        if !mentionCandidateNamesSeed.isEmpty {
+            return mentionCandidateNamesSeed
+        }
         var names: [String] = []
         if localCanMentionAll(in: currentChannelId) { names.append("所有人") }
         for name in channelParticipants.map(\.name) where !name.isEmpty && !names.contains(name) {
