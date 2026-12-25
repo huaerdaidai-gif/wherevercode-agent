@@ -86,7 +86,7 @@ object GatewayTunConfig {
     fun renderTunConfig(
         node: GatewayNodeConfig,
         deviceFd: Int,
-        userRules: List<GatewayRule>,
+        userRules: List<GatewayCustomRule>,
         adBlock: Boolean,
     ): String {
         require(deviceFd >= 0) { "TUN device_fd 无效: $deviceFd" }
@@ -184,7 +184,7 @@ object GatewayTunConfig {
 
     /** 用户规则 -> shoes conditions 谓词，kind 一一对应。 */
     private fun userRuleLines(
-        rule: GatewayRule,
+        rule: GatewayCustomRule,
         node: GatewayNodeConfig,
     ): List<String> {
         val value = rule.value.trim().lowercase().trimEnd('.')
@@ -192,11 +192,11 @@ object GatewayTunConfig {
         require(value.none { it.isWhitespace() || it.isISOControl() }) {
             "用户规则值含空白/控制字符: $rule"
         }
-        val predicate = when (rule.kind) {
-            GatewayRuleKind.DOMAIN -> "domain"
-            GatewayRuleKind.DOMAIN_SUFFIX -> "domain_suffix"
-            GatewayRuleKind.DOMAIN_KEYWORD -> "domain_keyword"
-            GatewayRuleKind.IP_CIDR -> {
+        val predicate = when (rule.type) {
+            GatewayRuleType.DOMAIN -> "domain"
+            GatewayRuleType.DOMAIN_SUFFIX -> "domain_suffix"
+            GatewayRuleType.DOMAIN_KEYWORD -> "domain_keyword"
+            GatewayRuleType.IP_CIDR -> {
                 require(isIpv4Cidr(value) || isIpv6Cidr(value)) {
                     "用户 IP_CIDR 规则无效: $rule"
                 }

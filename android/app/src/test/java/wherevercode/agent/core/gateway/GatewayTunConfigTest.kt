@@ -36,7 +36,7 @@ class GatewayTunConfigTest {
     private fun render(
         node: GatewayNodeConfig = anyTlsNode,
         deviceFd: Int = 42,
-        userRules: List<GatewayRule> = emptyList(),
+        userRules: List<GatewayCustomRule> = emptyList(),
         adBlock: Boolean = true,
     ): String = GatewayTunConfig.renderTunConfig(node, deviceFd, userRules, adBlock)
 
@@ -129,10 +129,10 @@ class GatewayTunConfigTest {
     fun userRulesMapKindsActionsAndComeFirst() {
         val yaml = render(
             userRules = listOf(
-                GatewayRule(GatewayRuleKind.DOMAIN, "exact.example.org", GatewayRuleAction.NODE),
-                GatewayRule(GatewayRuleKind.DOMAIN_SUFFIX, "Direct.Example.org.", GatewayRuleAction.DIRECT),
-                GatewayRule(GatewayRuleKind.DOMAIN_KEYWORD, "tracker", GatewayRuleAction.REJECT),
-                GatewayRule(GatewayRuleKind.IP_CIDR, "198.51.100.0/24", GatewayRuleAction.DIRECT),
+                GatewayCustomRule(GatewayRuleType.DOMAIN, "exact.example.org", GatewayRuleAction.NODE),
+                GatewayCustomRule(GatewayRuleType.DOMAIN_SUFFIX, "Direct.Example.org.", GatewayRuleAction.DIRECT),
+                GatewayCustomRule(GatewayRuleType.DOMAIN_KEYWORD, "tracker", GatewayRuleAction.REJECT),
+                GatewayCustomRule(GatewayRuleType.IP_CIDR, "198.51.100.0/24", GatewayRuleAction.DIRECT),
             ),
         )
         assertTrue(yaml.contains("domain: ["))
@@ -161,14 +161,14 @@ class GatewayTunConfigTest {
         assertThrows(IllegalArgumentException::class.java) {
             render(
                 userRules = listOf(
-                    GatewayRule(GatewayRuleKind.IP_CIDR, "999.0.0.0/24", GatewayRuleAction.DIRECT),
+                    GatewayCustomRule(GatewayRuleType.IP_CIDR, "999.0.0.0/24", GatewayRuleAction.DIRECT),
                 ),
             )
         }
         assertThrows(IllegalArgumentException::class.java) {
             render(
                 userRules = listOf(
-                    GatewayRule(GatewayRuleKind.DOMAIN_SUFFIX, "bad domain.com", GatewayRuleAction.DIRECT),
+                    GatewayCustomRule(GatewayRuleType.DOMAIN_SUFFIX, "bad domain.com", GatewayRuleAction.DIRECT),
                 ),
             )
         }
