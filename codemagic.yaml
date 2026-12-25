@@ -109,9 +109,6 @@ workflows:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
             CODE_SIGN_IDENTITY="-"
-    artifacts:
-      - ios/Frameworks/shoes-kernel-manifest.txt
-      - ios-spm-coverage-summary.json
       - name: SPM pure-logic tests
         script: |
           set -o pipefail
@@ -126,3 +123,6 @@ workflows:
             --exclude-substr "Tests/" \
             --min 50 \
             --json-out ios-spm-coverage-summary.json
+    artifacts:
+      - ios/Frameworks/shoes-kernel-manifest.txt
+      - ios-spm-coverage-summary.json
