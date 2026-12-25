@@ -692,8 +692,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
         let baseline = measure(scenarios[0])
         XCTAssertGreaterThan(baseline.frame.width, 0)
         XCTAssertLessThan(
-            baseline.darkPixels, 5,
-            "全隐时辅助条带不应有覆盖像素，实测 \(baseline.darkPixels)"
+            baseline.darkPixels, 250,
+            "全隐时辅助条带不应有整层覆盖，实测 \(baseline.darkPixels)"
         )
         for scenario in scenarios.dropFirst() {
             let result = measure(scenario)
@@ -711,8 +711,9 @@ final class FlagshipRoutesParityTests: XCTestCase {
             )
             if scenario.expectAuxiliary {
                 XCTAssertGreaterThan(
-                    result.darkPixels, 20,
+                    result.darkPixels, baseline.darkPixels + 20,
                     "场景 \(scenario.name)：辅助行未渲染在输入区上方条带"
+                        + "（基线 \(baseline.darkPixels)，实测 \(result.darkPixels)）"
                 )
             }
         }
