@@ -150,22 +150,23 @@ class WebSeatRendererMemoryPolicyTest {
         // 374真机: probe 懒重建新页后 lastUse 回滚旧值
         // (idle 22min/页龄 11s)，心跳不得立刻误杀；
         // 页龄满宽限仍无真实使用照常回收。
+        val rebuiltAt = created + 22 * 60_000L
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
-                nowMs = created + 11_000L,
-                webViewCreatedAtMs = created,
-                lastUseAtMs = created - 22 * 60_000L,
+                nowMs = rebuiltAt + 11_000L,
+                webViewCreatedAtMs = rebuiltAt,
+                lastUseAtMs = created,
                 asking = false,
             ),
         )
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
-                nowMs = created +
+                nowMs = rebuiltAt +
                     policy.FRESH_PAGE_IDLE_GRACE_MS,
-                webViewCreatedAtMs = created,
-                lastUseAtMs = created - 22 * 60_000L,
+                webViewCreatedAtMs = rebuiltAt,
+                lastUseAtMs = created,
                 asking = false,
             ),
         )
