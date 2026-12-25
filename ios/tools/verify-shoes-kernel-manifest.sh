@@ -120,9 +120,12 @@ verify() {
   # a simulator slice dir; counting only */libshoes.a misses the
   # simulator slice and false-fails the genuine artifact.
   local slices device_slices sim_slices
-  slices="$(awk '$1 ~ /^Shoes\.xcframework\/[^/]+\/[^/]+\.a$/ {n++} END {print n+0}' "$listed")"
-  device_slices="$(awk '$1 ~ /^Shoes\.xcframework\/ios-arm64\/[^/]+\.a$/ {n++} END {print n+0}' "$listed")"
-  sim_slices="$(awk '$1 ~ /^Shoes\.xcframework\/[^/]*-simulator\/[^/]+\.a$/ {n++} END {print n+0}' "$listed")"
+  # String regexes, not /.../ literals: in a literal, the / inside
+  # [^/] terminates the pattern in macOS BSD awk (nonterminated
+  # character class), leaving the counts empty and false-failing.
+  slices="$(awk '$1 ~ "^Shoes\\.xcframework/[^/]+/[^/]+\\.a$" {n++} END {print n+0}' "$listed")"
+  device_slices="$(awk '$1 ~ "^Shoes\\.xcframework/ios-arm64/[^/]+\\.a$" {n++} END {print n+0}' "$listed")"
+  sim_slices="$(awk '$1 ~ "^Shoes\\.xcframework/[^/]*-simulator/[^/]+\\.a$" {n++} END {print n+0}' "$listed")"
   { [ "$device_slices" -ge 1 ] && [ "$sim_slices" -ge 1 ]; } \
     || fail "manifest must list device+simulator slice static libs (device=$device_slices simulator=$sim_slices)"
   grep -q '^Shoes\.xcframework/Info\.plist ' "$listed" \
