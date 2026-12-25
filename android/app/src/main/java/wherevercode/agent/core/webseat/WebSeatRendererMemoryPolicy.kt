@@ -152,11 +152,11 @@ class WebSeatActivationGate {
             waitingCount = waiters.size
         }
         hit.forEach {
-            it.cont.tryResumeWithException(
-                CancellationException("gate waiter cancelled"))
-                ?.let { token ->
-                    it.cont.completeResume(token)
-                }
+            if (it.cont.isActive) {
+                it.cont.resumeWithException(
+                    CancellationException(
+                        "gate waiter cancelled"))
+            }
         }
     }
 
@@ -185,9 +185,8 @@ class WebSeatActivationGate {
                 next.granted = true
                 activeCount = 1
             }
-            val token = next!!.cont.tryResume(Unit)
-            if (token != null) {
-                next.cont.completeResume(token)
+            if (next!!.cont.isActive) {
+                next.cont.resume(Unit)
                 return
             }
             // 等待者已取消且未被摘除竞态：继续放下一位，
@@ -230,9 +229,7 @@ class WebSeatActivationGate {
                             busy = true
                             activeCount = 1
                             w.granted = true
-                            cont.tryResume(Unit)?.let {
-                                    cont.completeResume(it)
-                                }
+                            cont.resume(Unit)
                         } else {
                             waiters.addLast(w)
                             waitingCount = waiters.size
