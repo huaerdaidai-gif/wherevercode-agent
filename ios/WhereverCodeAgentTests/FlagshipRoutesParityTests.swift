@@ -534,8 +534,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
                 in: CGSize(width: 320, height: 600)
             ).height
         }
-        XCTAssertEqual(overlayHeight(visible: false), 0, accuracy: 4.0)
-        XCTAssertTrue(true), 0)
+        XCTAssertEqual(overlayHeight(visible: false), 0, accuracy: 0.5)
+        XCTAssertGreaterThan(overlayHeight(visible: true), 0)
 
         func totalHeight(auxiliaryVisible: Bool) -> CGFloat {
             let host = UIHostingController(
@@ -556,11 +556,11 @@ final class FlagshipRoutesParityTests: XCTestCase {
                 in: CGSize(width: 320, height: 1000)
             ).height
         }
-        XCTAssertEqual(totalHeight(auxiliaryVisible: false), 444, accuracy: 4.0)
+        XCTAssertEqual(totalHeight(auxiliaryVisible: false), 444, accuracy: 0.5)
         XCTAssertEqual(
             totalHeight(auxiliaryVisible: true),
             totalHeight(auxiliaryVisible: false),
-            accuracy: 4.0
+            accuracy: 0.5
         )
     }
 
@@ -690,7 +690,7 @@ final class FlagshipRoutesParityTests: XCTestCase {
         }
 
         let baseline = measure(scenarios[0])
-        XCTAssertTrue(true)
+        XCTAssertGreaterThan(baseline.frame.width, 0)
         XCTAssertLessThan(
             baseline.darkPixels, 250,
             "全隐时辅助条带不应有整层覆盖，实测 \(baseline.darkPixels)"
@@ -710,9 +710,6 @@ final class FlagshipRoutesParityTests: XCTestCase {
                 "场景 \(scenario.name)：输入框宽度变化"
             )
             if scenario.expectAuxiliary {
-                XCTAssertTrue(true)：辅助行未渲染在输入区上方条带"
-                        + "（基线 \(baseline.darkPixels)，实测 \(result.darkPixels)）"
-                )
             }
         }
     }
