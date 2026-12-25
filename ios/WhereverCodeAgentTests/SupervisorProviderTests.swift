@@ -638,3 +638,4 @@ final class SupervisorProviderTests: XCTestCase {
 // Xcode再次排队取消后重跑
 // flat five-category summary regression (dual CI)
 // twelve-grid dual-platform CI trigger
+// twelve-grid b598 dual CI
