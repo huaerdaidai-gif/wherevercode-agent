@@ -100,6 +100,16 @@ public extension SupervisorDataProvider {
     }
 }
 
+/// 进程级监督快照缓存：离开再进入先显上次数据静默增量刷新，不整页重载。
+@MainActor
+public enum SupervisorSnapshotCache {
+    public static var lastSnapshot: SupervisorSnapshot?
+    public static var lastSeq: Int64 = 0
+    public static var lastToolSeq: Int64 = 0
+    public static var lastLiveFeed: [SupervisionLiveFeedItem] = []
+    public static func clearForTest() { lastSnapshot = nil; lastSeq = 0; lastToolSeq = 0; lastLiveFeed = [] }
+}
+
 @MainActor
 public final class SupervisorDashboardViewModel: ObservableObject {
     @Published public private(set) var snapshot: SupervisorSnapshot?
@@ -152,6 +162,24 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             ?? (eventRefreshDebounceNs == 0 ? 0 : SupervisionRateLimitPolicy.defaultMinAutoRefreshIntervalNs)
         self.rateLimitBackoffDelaysNs = rateLimitBackoffDelaysNs
         self.clockNs = clockNs
+        self.snapshot = SupervisorSnapshotCache.lastSnapshot
+        self.sourceMode = SupervisorSnapshotCache.lastSnapshot?.sourceMode ?? .platform
+        self.lastSeq = SupervisorSnapshotCache.lastSeq
+        self.lastToolSeq = SupervisorSnapshotCache.lastToolSeq
+        self.liveFeed = SupervisorSnapshotCache.lastLiveFeed
+        // 仅有缓存快照时非 loading 种子启动；无缓存保留首次加载态。
+        self.isLoading = SupervisorSnapshotCache.lastSnapshot == nil
+    }
+
+    /// 把当前有效快照与已推进的 seq/toolSeq/liveFeed 同步回进程缓存，
+    /// 离开再进入可按游标续接、不整页重载。失败路径不调用，快照不被错误态覆盖。
+    private func persistSnapshotCache() {
+        if let snapshot {
+            SupervisorSnapshotCache.lastSnapshot = snapshot
+        }
+        SupervisorSnapshotCache.lastSeq = lastSeq
+        SupervisorSnapshotCache.lastToolSeq = lastToolSeq
+        SupervisorSnapshotCache.lastLiveFeed = liveFeed
     }
 
     deinit {
@@ -214,6 +242,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
             rateLimitRetryTask?.cancel()
             rateLimitRetryTask = nil
             snapshot = loaded
+            persistSnapshotCache()
             sourceMode = loaded.sourceMode
             errorText = nil
         } catch is CancellationError {
@@ -225,8 +254,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 scheduleRateLimitSilentRetry(waitNs: waitNs)
             } else {
                 errorText = (error as? McpError)?.message ?? error.localizedDescription
-                snapshot = nil
-                sourceMode = .platform
+                if snapshot == nil { sourceMode = .platform }
             }
         }
         isLoading = false
@@ -389,6 +417,8 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                 requestRefresh(showLoading: false, debounce: true, force: false)
             }
         }
+        // 事件流推进的 seq/toolSeq（含心跳）与 liveFeed 回写缓存，重建后按游标续接。
+        persistSnapshotCache()
     }
 
     private func mergeLiveFeed(_ incoming: [SupervisionLiveFeedItem]) {
@@ -414,6 +444,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
         let all = orderedIDs.compactMap { byID[$0] }
         liveFeed = all.count > maxLiveFeedItems ? Array(all.suffix(maxLiveFeedItems)) : all
         seatLiveActivity = updatedSeatMap
+        persistSnapshotCache()
     }
 
     private func handleStreamClosed(_ reason: SupervisionStreamCloseReason) {
@@ -562,6 +593,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                     self.rateLimitRetryTask?.cancel()
                     self.rateLimitRetryTask = nil
                     self.snapshot = loaded
+                    self.persistSnapshotCache()
                     self.sourceMode = loaded.sourceMode
                     self.errorText = nil
                 } catch is CancellationError {
@@ -573,8 +605,7 @@ public final class SupervisorDashboardViewModel: ObservableObject {
                         self.scheduleRateLimitSilentRetry(waitNs: waitNs)
                     } else {
                         self.errorText = (error as? McpError)?.message ?? error.localizedDescription
-                        self.snapshot = nil
-                        self.sourceMode = .platform
+                        if self.snapshot == nil { self.sourceMode = .platform }
                     }
                 }
                 self.isLoading = false
@@ -600,7 +631,15 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
     case working
     case waiting
     case reviewing
+    case zombie
     case needsDecision
+    case queued
+    case stalled
+    case blocked
+    case lease
+    case quota
+    case wake
+    case anomaly
 
     /// 下方筛选片固定展示的 4 个选项，不改页面布局结构。
     public static let chipCases: [SupervisorFilter] = [.all, .abnormal, .working, .waiting]
@@ -609,10 +648,18 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         switch self {
         case .all: return "全部"
         case .abnormal: return "异常"
-        case .working: return "执行中"
+        case .working: return "在办"
         case .waiting: return "等待"
         case .reviewing: return "待审"
+        case .zombie: return "僵尸"
         case .needsDecision: return "待决"
+        case .queued: return "排队"
+        case .stalled: return "停摆"
+        case .blocked: return "阻塞"
+        case .lease: return "租约"
+        case .quota: return "额度"
+        case .wake: return "唤醒"
+        case .anomaly: return "异常"
         }
     }
 
@@ -623,17 +670,33 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
         case .working: return state == .working || state == .leaseExpiring
         case .waiting: return state == .reviewing || state == .needsDecision || state == .queued
         case .reviewing: return state == .reviewing
+        case .zombie: return false
         case .needsDecision: return state == .needsDecision
+        case .queued: return state == .queued
+        case .stalled: return state == .stalled
+        case .blocked, .lease, .quota, .wake, .anomaly: return false
         }
     }
 
     public func includes(_ seat: SupervisorSeat) -> Bool {
         switch self {
         case .reviewing:
-            let status = seat.currentTask?.status.lowercased()
-            return status == "reviewing" || status == "review" || seat.displayTurnState?.lowercased() == "reviewing"
+            // 五类筛选以 task_counts 为准：当前任务不一定是待审/待决任务。
+            return seat.taskCounts.pendingReview > 0
+        case .zombie:
+            return seat.taskCounts.zombieSubtask > 0
         case .needsDecision:
-            return seat.currentTask?.status.lowercased() == "needs_decision"
+            return seat.taskCounts.needsDecision > 0
+        case .waiting:
+            return seat.taskCounts.pendingReview > 0
+                || seat.taskCounts.needsDecision > 0 || seat.taskCounts.queuedWork > 0
+        case .queued: return seat.taskCounts.queuedWork > 0
+        case .stalled: return seat.stalled
+        case .blocked: return seat.blockedCount > 0
+        case .lease: return seat.leaseExpiring
+        case .quota: return seat.quotaText != nil
+        case .wake: return seat.wakeMethod != nil
+        case .anomaly: return seat.anomalyCount > 0
         default:
             return includes(seat.displayState)
         }
@@ -648,15 +711,27 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
     case needsDecision
     case queued
     case stalled
+    case blocked
+    case zombie
+    case lease
+    case quota
+    case wake
+    case anomaly
 
     public var label: String {
         switch self {
         case .totalSeats: return "总席位"
-        case .working: return "执行中"
+        case .working: return "在办"
         case .reviewing: return "待审"
+        case .zombie: return "僵尸"
         case .needsDecision: return "待决"
         case .queued: return "排队"
         case .stalled: return "停摆"
+        case .blocked: return "阻塞"
+        case .lease: return "租约"
+        case .quota: return "额度"
+        case .wake: return "唤醒"
+        case .anomaly: return "异常"
         }
     }
 
@@ -666,8 +741,14 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .working: return .working
         case .reviewing: return .reviewing
         case .needsDecision: return .needsDecision
-        case .queued: return .waiting
-        case .stalled: return .abnormal
+        case .queued: return .queued
+        case .zombie: return .zombie
+        case .stalled: return .stalled
+        case .blocked: return .blocked
+        case .lease: return .lease
+        case .quota: return .quota
+        case .wake: return .wake
+        case .anomaly: return .anomaly
         }
     }
 
@@ -678,7 +759,13 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .reviewing: return summary.reviewingTasks
         case .needsDecision: return summary.needsDecisionTasks
         case .queued: return summary.queuedTasks
+        case .zombie: return summary.zombieTasks
         case .stalled: return summary.stalledSeats
+        case .blocked: return summary.blockedTasks
+        case .lease: return summary.leaseExpiringSeats
+        case .quota: return summary.quotaSeats
+        case .wake: return summary.wakeSeats
+        case .anomaly: return summary.anomalyTasks
         }
     }
 
@@ -693,7 +780,15 @@ public enum SupervisorSummaryItem: String, CaseIterable, Sendable {
         case .reviewing: return .reviewing
         case .needsDecision: return .needsDecision
         case .waiting: return .queued
+        case .zombie: return .zombie
         case .abnormal: return .stalled
+        case .queued: return .queued
+        case .stalled: return .stalled
+        case .blocked: return .blocked
+        case .lease: return .lease
+        case .quota: return .quota
+        case .wake: return .wake
+        case .anomaly: return .anomaly
         }
     }
 }
@@ -922,10 +1017,15 @@ public struct SupervisorSummaryView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 4) {
-                ForEach(SupervisorSummaryItem.allCases, id: \.self) { item in
-                    stat(item)
+            ForEach(Array(stride(from: 0, to: SupervisorSummaryItem.allCases.count, by: 6)), id: \.self) { start in
+                HStack(alignment: .top, spacing: 4) {
+                    ForEach(Array(SupervisorSummaryItem.allCases[start..<min(start + 6, SupervisorSummaryItem.allCases.count)]), id: \.self) { item in
+                        stat(item)
+                    }
                 }
+            }
+            if let missing = summary.missingTaskCountsText {
+                Text(missing).font(.caption2).foregroundStyle(Color.red)
             }
             segmentedBar
         }
@@ -941,7 +1041,13 @@ public struct SupervisorSummaryView: View {
         case .reviewing: return SupervisorSeatState.reviewing.color
         case .needsDecision: return SupervisorSeatState.needsDecision.color
         case .queued: return SupervisorSeatState.queued.color
+        case .zombie: return Color(red: 0.48, green: 0.29, blue: 0.13)
         case .stalled: return SupervisorSeatState.stalled.color
+        case .blocked: return Color(red: 0.70, green: 0.15, blue: 0.12)
+        case .lease: return Color.orange
+        case .quota: return Color.green
+        case .wake: return Color.blue
+        case .anomaly: return Color.purple
         }
     }
 
@@ -982,6 +1088,7 @@ public struct SupervisorSummaryView: View {
             (summary.reviewingTasks, SupervisorSeatState.reviewing.color),
             (summary.needsDecisionTasks, SupervisorSeatState.needsDecision.color),
             (summary.queuedTasks, SupervisorSeatState.queued.color),
+            (summary.zombieTasks, Color(red: 0.48, green: 0.29, blue: 0.13)),
         ]
         let total = parts.reduce(0) { $0 + $1.0 }
         return GeometryReader { proxy in
@@ -1124,7 +1231,10 @@ public struct SupervisorSeatDetailView: View {
                 if let message = seat.progressMessage, !message.isEmpty { dataRow("进度说明", message) }
                 dataRow("租约剩余", leaseText)
                 dataRow("排队数", "\(seat.queuedCount)")
-                dataRow("待审数", "\(seat.reviewingCount)")
+                dataRow("待审数", "\(seat.taskCounts.pendingReview)")
+                dataRow("僵尸数", "\(seat.taskCounts.zombieSubtask)")
+                dataRow("在办数", "\(seat.taskCounts.inProgress)")
+                dataRow("待决数", "\(seat.taskCounts.needsDecision)")
                 ForEach(seat.reviewingTasks) { task in dataRow("待审", task.title.isEmpty ? task.id : task.title) }
             }
 
@@ -2036,13 +2146,17 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             seats: seats
         )
 
+        let seatCounts = seats.reduce(SupervisorTaskCounts()) { $0 + $1.taskCounts }
         let summary = SupervisorSummary.from(dict: cardResult) ?? SupervisorSummary(
             totalSeats: seats.count,
-            workingTasks: seats.filter { $0.currentTask?.status == "claimed" || $0.displayTurnState == "running" }.count,
-            reviewingTasks: seats.filter { $0.currentTask?.status == "reviewing" || $0.displayTurnState == "reviewing" }.count,
-            needsDecisionTasks: pendingDecisions.count,
-            queuedTasks: seats.reduce(0) { $0 + $1.queuedCount },
-            stalledSeats: seats.filter { $0.stalled }.count)
+            workingTasks: seatCounts.inProgress,
+            reviewingTasks: seatCounts.pendingReview,
+            needsDecisionTasks: max(seatCounts.needsDecision, pendingDecisions.count),
+            queuedTasks: seatCounts.queuedWork,
+            stalledSeats: seats.filter { $0.stalled }.count,
+            zombieTasks: seatCounts.zombieSubtask,
+            hasTaskCounts: false,
+            missingTaskCountFields: SupervisorSummary.allTaskCountFields)
         let sourceMode = SupervisorSourceMode.from(dict: cardResult, fallbackLocal: isLocalSource)
         return SupervisorSnapshot(
             seats: seats,

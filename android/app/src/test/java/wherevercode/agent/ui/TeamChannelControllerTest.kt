@@ -36,6 +36,18 @@ class TeamChannelControllerTest {
     }
 
     @Test
+    fun `mention candidates list every channel seat without truncation`() {
+        val seats = (1..21).map { "seat$it" }
+        assertEquals(seats, mentionCandidateMatches(seats, ""))
+        assertEquals(10, mentionCandidateMatches(seats, "seat1").size)
+        assertEquals(seats, mentionCandidateMatches(listOf("") + seats, ""))
+        // 实际候选 chip 布局常量：大字 + 加大内边距（渲染处引用同一常量）。
+        assertEquals(16f, MENTION_CHIP_FONT_SP)
+        assertEquals(16, MENTION_CHIP_PADDING_H_DP)
+        assertEquals(10, MENTION_CHIP_PADDING_V_DP)
+    }
+
+    @Test
     fun `unconfigured channel hides dialog chrome and shows only guidance and agent management`() {
         var openedAgents = 0
         val controller = TeamChannelController(
@@ -634,6 +646,168 @@ class TeamChannelControllerTest {
         assertEquals(listOf("root1", "m2", "m3"), map.keys.toList())
         assertTrue(map["m2"] === fallback)
     }
+
+    @Test
+    fun `loading frame keeps conversation and draft instead of hiding composer`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val snapshot = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "草稿保护消息")),
+        )
+        controller.render(snapshot)
+        val composer = allViews(controller.root).filterIsInstance<EditText>()
+            .first { it.hint?.contains("给频道发一条消息") == true }
+        composer.setText("正在输入的草稿")
+        composer.setSelection(composer.text.length)
+        // MainActivity refreshTeamChannel 的 loading 帧形状。
+        controller.render(
+            snapshot.copy(
+                listMode = true, loading = true, messages = emptyList(),
+                channels = emptyList(), members = emptyList(),
+                connectionState = ChannelConnectionState.STOPPED,
+            ),
+        )
+        assertEquals("正在输入的草稿", composer.text.toString())
+        // Robolectric 未挂载根上 isShown 不可靠，改查祖先链全 VISIBLE。
+        assertTrue(
+            generateSequence(composer as View) { it.parent as? View }
+                .all { it.visibility == View.VISIBLE },
+        )
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("草稿保护消息") },
+        )
+    }
+
+    // 回归一：首次进入无旧快照，loading 帧必须显示加载态，不被忽略。
+    @Test
+    fun `first load without previous snapshot shows loading state`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        controller.render(
+            baseSnapshot().copy(
+                channels = twoChannels(), loading = true, messages = emptyList(),
+            ),
+        )
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("正在加载频道") },
+        )
+    }
+
+    // 回归二：切频道 loading 帧放行——目标频道加载态可见，旧频道
+    // 消息与草稿不串台；切回旧频道草稿原样恢复。
+    @Test
+    fun `switching channel loading frame is not masked by previous channel`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val first = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "第一频道消息")),
+        )
+        controller.render(first)
+        val composer = allViews(controller.root).filterIsInstance<EditText>()
+            .first { it.hint?.contains("给频道发一条消息") == true }
+        composer.setText("第一频道草稿")
+        controller.render(
+            first.copy(
+                activeChannelId = "c2", loading = true, messages = emptyList(),
+            ),
+        )
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("# 第二频道") })
+        assertTrue(texts.any { it.contains("正在加载频道") })
+        assertFalse(texts.any { it.contains("第一频道消息") })
+        assertEquals("", composer.text.toString())
+        controller.render(first)
+        assertEquals("第一频道草稿", composer.text.toString())
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("第一频道消息") },
+        )
+    }
+
+    // 回归三：目标频道真实非 loading 快照到达后替换旧内容并可见。
+    @Test
+    fun `target channel real snapshot replaces previous channel content`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val first = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "第一频道消息")),
+        )
+        controller.render(first)
+        controller.render(
+            first.copy(
+                activeChannelId = "c2", loading = true, messages = emptyList(),
+            ),
+        )
+        controller.render(
+            first.copy(
+                activeChannelId = "c2", loading = false,
+                messages = listOf(channelMessage("m2", "第二频道真实消息")),
+            ),
+        )
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("# 第二频道") })
+        assertTrue(texts.any { it.contains("第二频道真实消息") })
+        assertFalse(texts.any { it.contains("第一频道消息") })
+        assertFalse(texts.any { it.contains("正在加载频道") })
+    }
+
+    // 回归四：MainActivity 现行 loading 帧形状（listMode=当前对话层、
+    // 空消息/名单/成员）同频道刷新时，草稿、消息、输入栏都保留，
+    // 不闪加载态，易变头部（typing）照常更新。
+    @Test
+    fun `same channel conversation loading frame keeps draft and messages`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val snapshot = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "同频道刷新消息")),
+        )
+        controller.render(snapshot)
+        val composer = allViews(controller.root).filterIsInstance<EditText>()
+            .first { it.hint?.contains("给频道发一条消息") == true }
+        composer.setText("刷新中草稿")
+        composer.setSelection(composer.text.length)
+        controller.render(
+            snapshot.copy(
+                listMode = false, loading = true, messages = emptyList(),
+                channels = emptyList(), members = emptyList(),
+                connectionState = ChannelConnectionState.STOPPED,
+                typingSenderName = "某席",
+            ),
+        )
+        assertEquals("刷新中草稿", composer.text.toString())
+        assertTrue(
+            generateSequence(composer as View) { it.parent as? View }
+                .all { it.visibility == View.VISIBLE },
+        )
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("同频道刷新消息") })
+        assertTrue(texts.any { it.contains("某席 正在输入") })
+        assertFalse(texts.any { it.contains("正在加载频道") })
+    }
+
 }
 
 // 输入框防抖同头双端 CI 实跑标记（round3）：listHost 为 FrameLayout（TeamChannelController.kt），辅助层 bottom gravity overlay。

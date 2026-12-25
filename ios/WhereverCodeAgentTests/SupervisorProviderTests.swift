@@ -1,3 +1,4 @@
+// 五类监督面分类：排队/待审/僵尸/在办/待决（与 Android 同口径；queued 以 task_counts 为准）
 // WhereverCode Agent — iOS
 //
 // 监督 provider 契约单测（审计跟进 F-1）：
@@ -5,13 +6,174 @@
 // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理；
 // 3. 催办前置条件：无当前任务的席位不允许发送催办；
 // 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
-// 5. device_groups 缺失或滞后时的兜底解析。
+// 5. device_groups 缺失或滞后时的兜底解析；
+// 6. 监督增量缓存：种子不整页 load、有效空快照覆盖、失败保留、游标/liveFeed 回写重建续接。
 
 import Foundation
 import XCTest
 @testable import WhereverCodeAgent
 
 final class SupervisorProviderTests: XCTestCase {
+    @MainActor
+    func testViewModelSeedsFromCacheWithoutFullReload() {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        let seat = SupervisorSeat(id: "agy", name: "AGY", presenceState: "online", lastActionAt: nil, currentTask: nil, queuedCount: 0)
+        SupervisorSnapshotCache.lastSnapshot = SupervisorSnapshot(seats: [seat], summary: SupervisorSummary(totalSeats: 1, workingTasks: 0, reviewingTasks: 0, needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0))
+        SupervisorSnapshotCache.lastSeq = 42
+        struct EmptyProvider: SupervisorDataProvider {
+            func loadSnapshot() async throws -> SupervisorSnapshot { SupervisorSnapshot(seats: [], summary: .empty) }
+        }
+        let vm = SupervisorDashboardViewModel(provider: EmptyProvider())
+        XCTAssertEqual(vm.seats.count, 1)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertEqual(vm.lastSeq, 42)
+    }
+
+    private final class CacheTestProvider: SupervisorDataProvider, @unchecked Sendable {
+        var calls = 0
+        var snapshotToReturn: SupervisorSnapshot
+        var errorToThrow: Error?
+        var observedAfterSeqs: [Int64] = []
+        var continuation: AsyncStream<SupervisionStreamSignal>.Continuation?
+
+        init(snapshot: SupervisorSnapshot) { snapshotToReturn = snapshot }
+
+        func loadSnapshot() async throws -> SupervisorSnapshot {
+            calls += 1
+            if let errorToThrow { throw errorToThrow }
+            return snapshotToReturn
+        }
+
+        func observeSupervisionEvents(afterSeq: Int64, projectID: String?) -> AsyncStream<SupervisionStreamSignal>? {
+            observedAfterSeqs.append(afterSeq)
+            return AsyncStream { continuation in self.continuation = continuation }
+        }
+    }
+
+    private func cacheSeatSnapshot() -> SupervisorSnapshot {
+        let seat = SupervisorSeat(id: "agy", name: "AGY", presenceState: "online", lastActionAt: nil, currentTask: nil, queuedCount: 0)
+        return SupervisorSnapshot(seats: [seat], summary: SupervisorSummary(totalSeats: 1, workingTasks: 0, reviewingTasks: 0, needsDecisionTasks: 0, queuedTasks: 0, stalledSeats: 0))
+    }
+
+    @MainActor
+    func testNoCacheKeepsFirstLoadingAndFailureDoesNotSeedCache() async {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        let provider = CacheTestProvider(snapshot: SupervisorSnapshot(seats: [], summary: .empty))
+        provider.errorToThrow = NSError(domain: "CacheTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "boom"])
+        let vm = SupervisorDashboardViewModel(provider: provider)
+        // 无缓存：保留首次加载态，构造不触发 load。
+        XCTAssertTrue(vm.isLoading)
+        XCTAssertEqual(provider.calls, 0)
+        await vm.refresh()
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertNil(vm.snapshot)
+        XCTAssertNil(SupervisorSnapshotCache.lastSnapshot)
+    }
+
+    @MainActor
+    func testEmptySnapshotOverwritesCacheAndFailureRetainsIt() async {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        SupervisorSnapshotCache.lastSnapshot = cacheSeatSnapshot()
+        SupervisorSnapshotCache.lastSeq = 42
+        SupervisorSnapshotCache.lastToolSeq = 7
+        SupervisorSnapshotCache.lastLiveFeed = [
+            SupervisionLiveFeedItem(id: "feed-1", type: .taskProgress, seq: 42, summary: "旧流水")
+        ]
+        let provider = CacheTestProvider(snapshot: SupervisorSnapshot(seats: [], summary: .empty))
+        let vm = SupervisorDashboardViewModel(provider: provider)
+        XCTAssertEqual(vm.seats.count, 1)
+        XCTAssertFalse(vm.isLoading)
+        XCTAssertEqual(provider.calls, 0)
+
+        // 合法空快照覆盖旧缓存，游标/liveFeed 同步保留。
+        await vm.refresh()
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertEqual(vm.seats.count, 0)
+        XCTAssertEqual(SupervisorSnapshotCache.lastSnapshot?.seats.count, 0)
+        XCTAssertEqual(SupervisorSnapshotCache.lastSeq, 42)
+        XCTAssertEqual(SupervisorSnapshotCache.lastToolSeq, 7)
+        XCTAssertEqual(SupervisorSnapshotCache.lastLiveFeed.count, 1)
+
+        // 增量刷新失败保留上次有效快照与缓存，只报错误。
+        provider.errorToThrow = NSError(domain: "CacheTest", code: 2, userInfo: [NSLocalizedDescriptionKey: "boom"])
+        await vm.refresh()
+        XCTAssertEqual(provider.calls, 2)
+        XCTAssertEqual(vm.seats.count, 0)
+        XCTAssertNotNil(vm.errorText)
+        XCTAssertEqual(SupervisorSnapshotCache.lastSnapshot?.seats.count, 0)
+
+        // 重建以有效空快照种子启动：非 loading、游标/liveFeed 续接、构造不 load。
+        let rebuilt = SupervisorDashboardViewModel(provider: provider)
+        XCTAssertEqual(rebuilt.seats.count, 0)
+        XCTAssertFalse(rebuilt.isLoading)
+        XCTAssertEqual(rebuilt.lastSeq, 42)
+        XCTAssertEqual(rebuilt.lastToolSeq, 7)
+        XCTAssertEqual(rebuilt.liveFeed.count, 1)
+        XCTAssertEqual(provider.calls, 2)
+    }
+
+    @MainActor
+    func testEventStreamPersistsCursorsLiveFeedAndRebuildResumes() async {
+        SupervisorSnapshotCache.clearForTest()
+        defer { SupervisorSnapshotCache.clearForTest() }
+        SupervisorSnapshotCache.lastSnapshot = cacheSeatSnapshot()
+        SupervisorSnapshotCache.lastSeq = 10
+        SupervisorSnapshotCache.lastToolSeq = 5
+        let provider = CacheTestProvider(snapshot: cacheSeatSnapshot())
+        let vm = SupervisorDashboardViewModel(provider: provider, eventRefreshDebounceNs: 0)
+        vm.setVisible(true)
+        for _ in 0..<200 {
+            if provider.calls >= 1 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(provider.observedAfterSeqs, [10])
+        XCTAssertEqual(provider.calls, 1)
+        XCTAssertNotNil(provider.continuation)
+
+        // 事件流推进 seq/toolSeq 并产生 liveFeed：三者回写缓存，toolCall 不触发快照拉取。
+        provider.continuation?.yield(.event(SupervisionStreamEvent(
+            type: .toolCall, seq: 11, toolSeq: 7, agentID: "agy",
+            summary: "工具推进", nextAfterToolSeq: 9
+        )))
+        for _ in 0..<200 {
+            if SupervisorSnapshotCache.lastSeq == 11 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(SupervisorSnapshotCache.lastSeq, 11)
+        XCTAssertEqual(SupervisorSnapshotCache.lastToolSeq, 9)
+        XCTAssertTrue(SupervisorSnapshotCache.lastLiveFeed.contains { $0.summary == "工具推进" })
+        XCTAssertEqual(provider.calls, 1)
+
+        // 心跳只推进游标：不拉快照，游标仍回写。
+        provider.continuation?.yield(.event(SupervisionStreamEvent(
+            type: .heartbeat, seq: 12, toolSeq: 10
+        )))
+        for _ in 0..<200 {
+            if SupervisorSnapshotCache.lastSeq == 12 { break }
+            await Task.yield()
+        }
+        XCTAssertEqual(SupervisorSnapshotCache.lastSeq, 12)
+        XCTAssertEqual(SupervisorSnapshotCache.lastToolSeq, 10)
+        XCTAssertEqual(provider.calls, 1)
+        vm.setVisible(false)
+
+        // 重建：快照/liveFeed/游标续接，构造不 load，可见时以新游标订阅。
+        let rebuilt = SupervisorDashboardViewModel(provider: provider, eventRefreshDebounceNs: 0)
+        XCTAssertEqual(rebuilt.seats.count, 1)
+        XCTAssertFalse(rebuilt.isLoading)
+        XCTAssertEqual(rebuilt.lastSeq, 12)
+        XCTAssertEqual(rebuilt.lastToolSeq, 10)
+        XCTAssertTrue(rebuilt.liveFeed.contains { $0.summary == "工具推进" })
+        XCTAssertEqual(provider.calls, 1)
+        rebuilt.setVisible(true)
+        XCTAssertEqual(provider.observedAfterSeqs.last, 12)
+        rebuilt.setVisible(false)
+    }
+
 
     private struct RecordedMcpCall {
         let token: String
@@ -253,6 +415,7 @@ final class SupervisorProviderTests: XCTestCase {
     // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理
     @MainActor
     func testScopeVisibilityAndAgentRejectionHandling() async throws {
+        SupervisorSnapshotCache.clearForTest()
         let visiblePayload: [String: Any] = [
             "cards": [["agent_id": "agy", "name": "AGY", "queued_count": 0] as [String: Any]],
             "device_groups": [],
@@ -284,6 +447,9 @@ final class SupervisorProviderTests: XCTestCase {
             XCTAssertFalse(err.message.contains(agentToken))
         }
 
+        // 隔离无缓存拒绝场景：前段成功刷新已写进程缓存，有缓存时失败保留快照
+        // 由增量缓存用例覆盖；此处验证无缓存拒绝不伪造空快照。
+        SupervisorSnapshotCache.clearForTest()
         let vm = SupervisorDashboardViewModel(provider: agentProvider)
         await vm.refresh()
         XCTAssertNil(vm.snapshot, "Rejected refresh must not fabricate an empty snapshot")
@@ -570,4 +736,102 @@ final class SupervisorProviderTests: XCTestCase {
         }
         XCTAssertTrue(recorder.calls.isEmpty)
     }
+
+    func testTaskCountsFiveCategoriesParseFallbacksAndSummary() {
+        let root: [String: Any] = [
+            "seat_count": 2, "stalled_count": 1, "blocked_count": 2, "lease_expiring_count": 1, "anomaly_count": 3,
+            "task_counts": ["queued_work": 2, "pending_review": 3, "zombie_subtask": 1,
+                            "in_progress": 4, "needs_decision": 5],
+            "cards": [
+                ["agent_id": "a", "name": "A", "queued_count": 99, "reviewing_count": 99, "blocked_count": 2, "quota": ["quota_text": "43%"], "wake_method": "instance", "latest_delivery": ["title": "T1", "verdict": "approve"], "anomaly_count": 1, "anomalies": [["type": "blocked", "reason": "r"]], "reviewing_tasks": [["task_id": "rt", "title": "R", "state": "reviewing", "reviewer_id": "chatgpt", "review_consistent": true]],
+                 "task_counts": ["queued_work": 1, "pending_review": 2, "zombie_subtask": 1,
+                                 "in_progress": 1, "needs_decision": 1]] as [String: Any],
+                ["agent_id": "b", "name": "B", "queued_work_count": 1, "pending_review_count": 1,
+                 "zombie_subtask_count": 0, "in_progress_count": 3,
+                 "needs_decision_count": 4] as [String: Any],
+                ["agent_id": "c", "name": "C", "queued_count": 7, "reviewing_count": 2,
+                 "current_task": ["task_id": "t", "title": "T", "state": "claimed"]] as [String: Any],
+                ["agent_id": "d", "name": "D",
+                 "task_counts": ["queued_work": "x", "pending_review": -2]] as [String: Any],
+                ["agent_id": "e", "name": "E",
+                 "turn": ["state": "running"]] as [String: Any],
+                ["agent_id": "f", "name": "F",
+                 "turn": ["state": "reviewing"]] as [String: Any],
+                ["agent_id": "g", "name": "G",
+                 "turn": ["state": "running", "stale": true]] as [String: Any],
+            ],
+        ]
+        let seats = SupervisorSeat.list(from: root)
+        XCTAssertEqual(seats[0].taskCounts, SupervisorTaskCounts(
+            queuedWork: 1, pendingReview: 2, zombieSubtask: 1, inProgress: 1, needsDecision: 1))
+        XCTAssertEqual(seats[0].queuedCount, 1); XCTAssertEqual(seats[0].reviewingCount, 2)
+        XCTAssertEqual(seats[1].taskCounts, SupervisorTaskCounts(
+            queuedWork: 1, pendingReview: 1, zombieSubtask: 0, inProgress: 3, needsDecision: 4))
+        XCTAssertEqual(seats[2].taskCounts, SupervisorTaskCounts(
+            queuedWork: 7, pendingReview: 2, zombieSubtask: 0, inProgress: 1, needsDecision: 0))
+        XCTAssertEqual(seats[3].taskCounts, SupervisorTaskCounts())
+        // 旧字段回退：仅 turn.state、无 task_counts/current_task 不得漏计。
+        XCTAssertEqual(seats[4].taskCounts, SupervisorTaskCounts(inProgress: 1))
+        XCTAssertEqual(seats[5].taskCounts, SupervisorTaskCounts(pendingReview: 1))
+        XCTAssertEqual(seats[6].taskCounts, SupervisorTaskCounts())
+        let summary = SupervisorSummary.from(dict: root)
+        XCTAssertEqual(summary?.queuedTasks, 2); XCTAssertEqual(summary?.reviewingTasks, 3)
+        XCTAssertEqual(summary?.zombieTasks, 1); XCTAssertEqual(summary?.workingTasks, 4)
+        XCTAssertEqual(summary?.needsDecisionTasks, 5); XCTAssertEqual(summary?.hasTaskCounts, true)
+        XCTAssertEqual(summary?.missingTaskCountFields, [])
+        XCTAssertNil(summary?.missingTaskCountsText)
+        // 多任务不匹配：a 无 currentTask 但 pendingReview/needsDecision>0 须筛入；
+        // c 当前 claimed、pendingReview=2 须筛入待审，needsDecision=0 不得筛入待决。
+        XCTAssertTrue(SupervisorFilter.reviewing.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.needsDecision.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.waiting.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.reviewing.includes(seats[2]))
+        XCTAssertFalse(SupervisorFilter.needsDecision.includes(seats[2]))
+        XCTAssertFalse(SupervisorFilter.reviewing.includes(seats[3]))
+        XCTAssertEqual(SupervisorSummaryItem.working.label, "在办")
+        XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
+        XCTAssertEqual(SupervisorSummaryItem.allCases.count, 12)
+        XCTAssertEqual(summary?.blockedTasks, 2); XCTAssertEqual(summary?.leaseExpiringSeats, 1)
+        XCTAssertEqual(summary?.anomalyTasks, 3); XCTAssertEqual(summary?.quotaSeats, 1)
+        XCTAssertEqual(summary?.wakeSeats, 1)
+        XCTAssertEqual(seats[0].blockedCount, 2); XCTAssertEqual(seats[0].quotaText, "43%")
+        XCTAssertEqual(seats[0].wakeMethod, "instance"); XCTAssertEqual(seats[0].reviewerText, "chatgpt")
+        XCTAssertTrue(seats[0].latestDeliveryText?.contains("approve") == true)
+        XCTAssertTrue(SupervisorFilter.blocked.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.quota.includes(seats[0]))
+        XCTAssertFalse(SupervisorFilter.anomaly.includes(seats[1]))
+        XCTAssertEqual(SupervisorTurnMapping.label("Running"), "在办")
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("working"), "running")
+        let flatTop = SupervisorSummary.from(dict: [
+            "seat_count": 2, "queued_work_count": 2, "pending_review_count": 3,
+            "zombie_subtask_count": 1, "in_progress_count": 4, "needs_decision_count": 5])
+        XCTAssertEqual(flatTop?.queuedTasks, 2); XCTAssertEqual(flatTop?.reviewingTasks, 3)
+        XCTAssertEqual(flatTop?.zombieTasks, 1); XCTAssertEqual(flatTop?.workingTasks, 4)
+        XCTAssertEqual(flatTop?.needsDecisionTasks, 5); XCTAssertEqual(flatTop?.hasTaskCounts, true)
+        let flatSummary = SupervisorSummary.from(dict: ["summary": [
+            "total_seats": 2, "zombie_subtask_count": 1,
+            "in_progress_count": 4, "needs_decision_count": 5] as [String: Any]])
+        XCTAssertEqual(flatSummary?.zombieTasks, 1); XCTAssertEqual(flatSummary?.workingTasks, 4)
+        XCTAssertEqual(flatSummary?.needsDecisionTasks, 5)
+        XCTAssertEqual(flatSummary?.hasTaskCounts, true)
+        XCTAssertEqual(flatSummary?.missingTaskCountFields, ["queued_work", "pending_review"])
+        XCTAssertTrue(flatSummary?.missingTaskCountsText?.contains("queued_work") == true)
+        let noCounts = SupervisorSummary.from(dict: ["summary": [
+            "total_seats": 2, "working_tasks": 1] as [String: Any]])
+        XCTAssertEqual(noCounts?.hasTaskCounts, false)
+        XCTAssertEqual(noCounts?.missingTaskCountFields, SupervisorSummary.allTaskCountFields)
+        let invalid = SupervisorSummary.from(dict: ["seat_count": 1,
+            "task_counts": ["queued_work": "x", "pending_review": -2] as [String: Any]])
+        XCTAssertEqual(invalid?.missingTaskCountFields, SupervisorSummary.allTaskCountFields)
+    }
 }
+// iOS CI 排队取消后同SHA双端重跑
+// SPM排队取消后双端重跑
+// WebSeat偶发失败/SPM取消后重跑
+// Xcode排队取消后重跑
+// Xcode再次排队取消后重跑
+// flat five-category summary regression (dual CI)
+// twelve-grid dual-platform CI trigger
+// twelve-grid b598 dual CI
+// twelve-grid b598 dual CI r2
+// b598 twelve-grid dual CI final

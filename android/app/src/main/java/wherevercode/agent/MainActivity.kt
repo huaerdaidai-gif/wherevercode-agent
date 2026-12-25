@@ -11030,7 +11030,12 @@ class MainActivity : AppCompatActivity() {
             unreadCapped = false,
             roundsUsed = teamChannelRoundsUsed,
             notice = teamChannelNotice,
-            listMode = true,
+            // loading 帧必须带目标频道身份与当前层级：控制器据此区分
+            // 同频道刷新（忽略保草稿）与切频道（放行显目标加载态）；
+            // 此前 activeChannelId 为空、listMode 强制 true，身份对不上。
+            activeChannelId = activeTeamChannelId(),
+            dmMode = teamChannelDmMode,
+            listMode = teamChannelListMode,
             loading = true,
         )
     }
@@ -19828,12 +19833,33 @@ class MainActivity : AppCompatActivity() {
         teamChannelFeed?.reconnectNow()
         // 网页席位：回前台引擎起转（席位在线），与 iOS 同口径。
         webSeatEngine.start()
+        // 渲染内存守卫：回前台清 UI_HIDDEN 闲置回收豁免。
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.onForeground() }
+        }
     }
 
     override fun onPause() {
         // 网页席位：退后台引擎停转，席位如实变「休息中」。
         webSeatEngine.stop()
         super.onPause()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // 渲染进程内存守卫：系统压力时回收/冻结闲置网页腿，
+        // 正在提问的腿不动（策略在 WebSeatRendererMemoryPolicy）。
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.onMemoryPressure(level) }
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        // 内存警告扫掠：回收非提问非可见网页腿。
+        if (webSeatEngineDelegate.isInitialized()) {
+            runCatching { webSeatEngine.handleMemoryWarning() }
+        }
     }
 
     override fun onDestroy() {

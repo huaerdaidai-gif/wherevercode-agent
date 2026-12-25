@@ -401,20 +401,23 @@ public func mentionToken(in text: String) -> String? {
     return String(token)
 }
 
-/// Members matching the trailing @token (at most 8).
+/// Members matching the trailing @token (all seats, no truncation).
+/// @ 候选 chip 布局：字号16、内边距16/10（渲染处引用同一常量，测试可验证）。
+public let mentionChipFontSize: Double = 16
+public let mentionChipPaddingHorizontal: Double = 16
+public let mentionChipPaddingVertical: Double = 10
+
 public func mentionMatches(in text: String, memberNames: [String]) -> [String] {
     guard let token = mentionToken(in: text) else { return [] }
     // 只打了「@」还没输名字时列全员（与安卓 updateMentionBar 同口径；
     // localizedCaseInsensitiveContains("") 恒为 false，必须特判）。
     if token.isEmpty {
-        return Array(memberNames.filter { !$0.isEmpty }.prefix(8))
+        return memberNames.filter { !$0.isEmpty }
     }
-    return Array(
-        memberNames.filter {
-            $0.localizedCaseInsensitiveContains(token) &&
-                $0.caseInsensitiveCompare(token) != .orderedSame
-        }.prefix(8)
-    )
+    return memberNames.filter {
+        $0.localizedCaseInsensitiveContains(token) &&
+            $0.caseInsensitiveCompare(token) != .orderedSame
+    }
 }
 
 /// 输入框防抖口径（双端一致）：正在输入/@候选/话题提示等易变辅助行

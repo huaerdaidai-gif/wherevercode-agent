@@ -690,12 +690,17 @@ public enum GeminiSeatScripts {
             send: sendScript,
             sendEnter: sendEnterScript,
             confirm: confirmScript,
+            // 374 (mirror Android): cold serial rebuild,
+            // Gemini generation/model row can appear
+            // after 20 polls (~17s); emptyPolls 150
+            // (~2min, GPT opt-in precedent) waits for
+            // generation before structure verdict.
             // 361 extract (mirror Android): plain main
             // lines after the new prompt line become a
             // candidate when no model-response candidate
             // exists; sawModel with lagging raw rows
             // maps rows to baseline+1.
-            extract: "(() => { \(pre) \(geminiTransferJs) const wcCs = wcCands(); const wcLatchE = window.__wcGeminiTransfer || null; wcGeminiTransferScan(wcLatchE, false); const wcAfter = wcLatchE ? wcGeminiMainAfterPrompt(wcLatchE) : ''; var wcRowsOut = wcRows(); if (wcAfter && !wcCs.some(c => c && (c.indexOf(wcAfter) >= 0 || wcAfter.indexOf(c) >= 0))) { wcCs.push(wcAfter); if (wcLevel === 'none') wcLevel = 'main-after-prompt'; } if (wcLatchE && wcLatchE.sawModel && wcRowsOut <= wcLatchE.rows0) wcRowsOut = wcLatchE.rows0 + 1; return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: 20, stallPolls: 2147483647, candidates: wcCs, rows: wcRowsOut, users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
+            extract: "(() => { \(pre) \(geminiTransferJs) const wcCs = wcCands(); const wcLatchE = window.__wcGeminiTransfer || null; wcGeminiTransferScan(wcLatchE, false); const wcAfter = wcLatchE ? wcGeminiMainAfterPrompt(wcLatchE) : ''; var wcRowsOut = wcRows(); if (wcAfter && !wcCs.some(c => c && (c.indexOf(wcAfter) >= 0 || wcAfter.indexOf(c) >= 0))) { wcCs.push(wcAfter); if (wcLevel === 'none') wcLevel = 'main-after-prompt'; } if (wcLatchE && wcLatchE.sawModel && wcRowsOut <= wcLatchE.rows0) wcRowsOut = wcLatchE.rows0 + 1; return JSON.stringify({stop: wcStop(), stopStrong: wcStopStrong(), stopBtn: wcStopBtn(), generatingSr: wcGenerating(), \(extractNetJs)emptyPolls: 150, stallPolls: 2147483647, candidates: wcCs, rows: wcRowsOut, users: wcUsers(), level: wcLevel, anchors: wcAnchors(), diag: wcDiag(), path: location.pathname, href: location.href}); })()",
             health: "(() => { try { \(pre) return JSON.stringify({href: location.href, title: document.title, vis: document.visibilityState, focus: document.hasFocus(), iw: window.innerWidth, ih: window.innerHeight, eds: wcComposer() ? 1 : 0, body: (document.body ? document.body.textContent : '').slice(0, 200)}); } catch (e) { return JSON.stringify({err: '' + e}); } })()")
     }
 }
