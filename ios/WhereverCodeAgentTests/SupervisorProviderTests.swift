@@ -1,3 +1,4 @@
+// 五类监督面分类：排队/待审/僵尸/在办/待决（与 Android 同口径；queued 以 task_counts 为准）
 // WhereverCode Agent — iOS
 //
 // 监督 provider 契约单测（审计跟进 F-1）：
@@ -735,4 +736,102 @@ final class SupervisorProviderTests: XCTestCase {
         }
         XCTAssertTrue(recorder.calls.isEmpty)
     }
+
+    func testTaskCountsFiveCategoriesParseFallbacksAndSummary() {
+        let root: [String: Any] = [
+            "seat_count": 2, "stalled_count": 1, "blocked_count": 2, "lease_expiring_count": 1, "anomaly_count": 3,
+            "task_counts": ["queued_work": 2, "pending_review": 3, "zombie_subtask": 1,
+                            "in_progress": 4, "needs_decision": 5],
+            "cards": [
+                ["agent_id": "a", "name": "A", "queued_count": 99, "reviewing_count": 99, "blocked_count": 2, "quota": ["quota_text": "43%"], "wake_method": "instance", "latest_delivery": ["title": "T1", "verdict": "approve"], "anomaly_count": 1, "anomalies": [["type": "blocked", "reason": "r"]], "reviewing_tasks": [["task_id": "rt", "title": "R", "state": "reviewing", "reviewer_id": "chatgpt", "review_consistent": true]],
+                 "task_counts": ["queued_work": 1, "pending_review": 2, "zombie_subtask": 1,
+                                 "in_progress": 1, "needs_decision": 1]] as [String: Any],
+                ["agent_id": "b", "name": "B", "queued_work_count": 1, "pending_review_count": 1,
+                 "zombie_subtask_count": 0, "in_progress_count": 3,
+                 "needs_decision_count": 4] as [String: Any],
+                ["agent_id": "c", "name": "C", "queued_count": 7, "reviewing_count": 2,
+                 "current_task": ["task_id": "t", "title": "T", "state": "claimed"]] as [String: Any],
+                ["agent_id": "d", "name": "D",
+                 "task_counts": ["queued_work": "x", "pending_review": -2]] as [String: Any],
+                ["agent_id": "e", "name": "E",
+                 "turn": ["state": "running"]] as [String: Any],
+                ["agent_id": "f", "name": "F",
+                 "turn": ["state": "reviewing"]] as [String: Any],
+                ["agent_id": "g", "name": "G",
+                 "turn": ["state": "running", "stale": true]] as [String: Any],
+            ],
+        ]
+        let seats = SupervisorSeat.list(from: root)
+        XCTAssertEqual(seats[0].taskCounts, SupervisorTaskCounts(
+            queuedWork: 1, pendingReview: 2, zombieSubtask: 1, inProgress: 1, needsDecision: 1))
+        XCTAssertEqual(seats[0].queuedCount, 1); XCTAssertEqual(seats[0].reviewingCount, 2)
+        XCTAssertEqual(seats[1].taskCounts, SupervisorTaskCounts(
+            queuedWork: 1, pendingReview: 1, zombieSubtask: 0, inProgress: 3, needsDecision: 4))
+        XCTAssertEqual(seats[2].taskCounts, SupervisorTaskCounts(
+            queuedWork: 7, pendingReview: 2, zombieSubtask: 0, inProgress: 1, needsDecision: 0))
+        XCTAssertEqual(seats[3].taskCounts, SupervisorTaskCounts())
+        // 旧字段回退：仅 turn.state、无 task_counts/current_task 不得漏计。
+        XCTAssertEqual(seats[4].taskCounts, SupervisorTaskCounts(inProgress: 1))
+        XCTAssertEqual(seats[5].taskCounts, SupervisorTaskCounts(pendingReview: 1))
+        XCTAssertEqual(seats[6].taskCounts, SupervisorTaskCounts())
+        let summary = SupervisorSummary.from(dict: root)
+        XCTAssertEqual(summary?.queuedTasks, 2); XCTAssertEqual(summary?.reviewingTasks, 3)
+        XCTAssertEqual(summary?.zombieTasks, 1); XCTAssertEqual(summary?.workingTasks, 4)
+        XCTAssertEqual(summary?.needsDecisionTasks, 5); XCTAssertEqual(summary?.hasTaskCounts, true)
+        XCTAssertEqual(summary?.missingTaskCountFields, [])
+        XCTAssertNil(summary?.missingTaskCountsText)
+        // 多任务不匹配：a 无 currentTask 但 pendingReview/needsDecision>0 须筛入；
+        // c 当前 claimed、pendingReview=2 须筛入待审，needsDecision=0 不得筛入待决。
+        XCTAssertTrue(SupervisorFilter.reviewing.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.needsDecision.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.waiting.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.reviewing.includes(seats[2]))
+        XCTAssertFalse(SupervisorFilter.needsDecision.includes(seats[2]))
+        XCTAssertFalse(SupervisorFilter.reviewing.includes(seats[3]))
+        XCTAssertEqual(SupervisorSummaryItem.working.label, "在办")
+        XCTAssertEqual(SupervisorSummaryItem.zombie.count(in: summary!), 1)
+        XCTAssertEqual(SupervisorSummaryItem.allCases.count, 12)
+        XCTAssertEqual(summary?.blockedTasks, 2); XCTAssertEqual(summary?.leaseExpiringSeats, 1)
+        XCTAssertEqual(summary?.anomalyTasks, 3); XCTAssertEqual(summary?.quotaSeats, 1)
+        XCTAssertEqual(summary?.wakeSeats, 1)
+        XCTAssertEqual(seats[0].blockedCount, 2); XCTAssertEqual(seats[0].quotaText, "43%")
+        XCTAssertEqual(seats[0].wakeMethod, "instance"); XCTAssertEqual(seats[0].reviewerText, "chatgpt")
+        XCTAssertTrue(seats[0].latestDeliveryText?.contains("approve") == true)
+        XCTAssertTrue(SupervisorFilter.blocked.includes(seats[0]))
+        XCTAssertTrue(SupervisorFilter.quota.includes(seats[0]))
+        XCTAssertFalse(SupervisorFilter.anomaly.includes(seats[1]))
+        XCTAssertEqual(SupervisorTurnMapping.label("Running"), "在办")
+        XCTAssertEqual(SupervisorTurnMapping.fromTaskStatus("working"), "running")
+        let flatTop = SupervisorSummary.from(dict: [
+            "seat_count": 2, "queued_work_count": 2, "pending_review_count": 3,
+            "zombie_subtask_count": 1, "in_progress_count": 4, "needs_decision_count": 5])
+        XCTAssertEqual(flatTop?.queuedTasks, 2); XCTAssertEqual(flatTop?.reviewingTasks, 3)
+        XCTAssertEqual(flatTop?.zombieTasks, 1); XCTAssertEqual(flatTop?.workingTasks, 4)
+        XCTAssertEqual(flatTop?.needsDecisionTasks, 5); XCTAssertEqual(flatTop?.hasTaskCounts, true)
+        let flatSummary = SupervisorSummary.from(dict: ["summary": [
+            "total_seats": 2, "zombie_subtask_count": 1,
+            "in_progress_count": 4, "needs_decision_count": 5] as [String: Any]])
+        XCTAssertEqual(flatSummary?.zombieTasks, 1); XCTAssertEqual(flatSummary?.workingTasks, 4)
+        XCTAssertEqual(flatSummary?.needsDecisionTasks, 5)
+        XCTAssertEqual(flatSummary?.hasTaskCounts, true)
+        XCTAssertEqual(flatSummary?.missingTaskCountFields, ["queued_work", "pending_review"])
+        XCTAssertTrue(flatSummary?.missingTaskCountsText?.contains("queued_work") == true)
+        let noCounts = SupervisorSummary.from(dict: ["summary": [
+            "total_seats": 2, "working_tasks": 1] as [String: Any]])
+        XCTAssertEqual(noCounts?.hasTaskCounts, false)
+        XCTAssertEqual(noCounts?.missingTaskCountFields, SupervisorSummary.allTaskCountFields)
+        let invalid = SupervisorSummary.from(dict: ["seat_count": 1,
+            "task_counts": ["queued_work": "x", "pending_review": -2] as [String: Any]])
+        XCTAssertEqual(invalid?.missingTaskCountFields, SupervisorSummary.allTaskCountFields)
+    }
 }
+// iOS CI 排队取消后同SHA双端重跑
+// SPM排队取消后双端重跑
+// WebSeat偶发失败/SPM取消后重跑
+// Xcode排队取消后重跑
+// Xcode再次排队取消后重跑
+// flat five-category summary regression (dual CI)
+// twelve-grid dual-platform CI trigger
+// twelve-grid b598 dual CI
+// twelve-grid b598 dual CI r2
+// b598 twelve-grid dual CI final

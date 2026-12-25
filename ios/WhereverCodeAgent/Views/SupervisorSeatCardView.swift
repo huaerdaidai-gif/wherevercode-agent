@@ -224,17 +224,29 @@ public struct SupervisorSeatCardView: View {
     }
 
     private var footer: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            let extra = [
+                seat.reviewerText.map { "审查人 \($0)" },
+                seat.latestDeliveryText.map { "最近交付 \($0)" },
+                seat.anomalyText.map { "异常 \($0)" },
+                seat.quotaText.map { "额度 \($0)" },
+                seat.wakeMethod.map { "唤醒 \($0)" },
+            ].compactMap { $0 }.joined(separator: " · ")
+            if !extra.isEmpty {
+                Text(extra).font(.caption2).foregroundStyle(.secondary)
+            }
         HStack(spacing: 6) {
             Text("在场：\(SupervisorTime.minutesAgo(seat.lastActionAt, now: now))")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
             Spacer()
-            Text("排队 \(seat.queuedCount) · 待审 \(seat.reviewingCount)")
+            Text("排队 \(seat.taskCounts.queuedWork) · 待审 \(seat.taskCounts.pendingReview) · 僵尸 \(seat.taskCounts.zombieSubtask) · 在办 \(seat.taskCounts.inProgress) · 待决 \(seat.taskCounts.needsDecision)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 2)
                 .background(Color(red: 0.95, green: 0.94, blue: 0.92), in: Capsule())
+        }
         }
     }
 }

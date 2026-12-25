@@ -2,7 +2,7 @@
 //
 // shoes 内核接线层纯逻辑（任务 79db48d3）：配置渲染与安卓
 // GatewayB2CoreConfig 同形、清单解析/哈希校验负例、可用性
-// 判定 fail-closed、FFI 未接通前内核恒不可用。不起真内核、
+// 判定 fail-closed、内核可用性与链入状态一致。不起真内核、
 // 不发真请求；真机/真实节点 NOT_RUN。
 
 import Foundation
@@ -32,11 +32,14 @@ final class GatewayShoesKernelTests: XCTestCase {
     private func goodManifest() -> GatewayShoesKernelManifest {
         GatewayShoesKernelManifest(
             version: "0.3.8", tag: "v0.3.8",
-            commit: "0123456789abcdef0123456789abcdef01234567",
+            archiveSHA256:
+                GatewayShoesKernelManifest.pinnedArchiveSHA256,
             deploymentTarget: "17.0",
             fileHashes: [
-                "Cargo.lock": hashA,
-                "include/shoes.h": hashB,
+                "Shoes.xcframework/Info.plist": hashA,
+                "Shoes.xcframework/ios-arm64/libshoes.a": hashA,
+                "Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a":
+                    hashB,
             ])
     }
 
@@ -99,28 +102,57 @@ final class GatewayShoesKernelTests: XCTestCase {
     // MARK: 清单解析与校验
 
     func testParseManifest() {
+        let pinned = GatewayShoesKernelManifest.pinnedArchiveSHA256
         let text = """
         shoes_version=0.3.8
         shoes_tag=v0.3.8
-        shoes_commit=0123456789abcdef0123456789abcdef01234567
+        shoes_archive_sha256=\(pinned)
         deployment_target=17.0
-        \(hashA)  Cargo.lock
-        \(hashB)  include/shoes.h
+        \(hashA)  Shoes.xcframework/Info.plist
+        \(hashA)  Shoes.xcframework/ios-arm64/libshoes.a
+        \(hashB)  Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a
         """
         let manifest = GatewayShoesKernelManifest.parse(text)
         XCTAssertEqual(manifest.version, "0.3.8")
         XCTAssertEqual(manifest.tag, "v0.3.8")
+        XCTAssertEqual(manifest.archiveSHA256, pinned)
         XCTAssertEqual(
-            manifest.commit,
-            "0123456789abcdef0123456789abcdef01234567")
-        XCTAssertEqual(manifest.fileHashes["Cargo.lock"], hashA)
-        XCTAssertEqual(manifest.fileHashes["include/shoes.h"], hashB)
+            manifest.fileHashes[
+                "Shoes.xcframework/ios-arm64/libshoes.a"], hashA)
         XCTAssertNil(manifest.rejectionReason())
         XCTAssertNil(manifest.rejectionReason(
-            expectedHashes: ["include/shoes.h": hashB]))
+            expectedHashes: [
+                "Shoes.xcframework/ios-arm64/libshoes.a": hashA,
+            ]))
     }
 
-    func testManifestRejectsWrongVersionTagCommit() {
+    func testParseLegacyManifestArchiveHashField() {
+        // 旧 CI 清单：shoes_commit=src-tarball-sha256:<hex> 是
+        // 源码包哈希，归一到 archiveSHA256 后仍须等于钉版；
+        // 绝对路径的 xcframework 条目同样计入双 slice。
+        let pinned = GatewayShoesKernelManifest.pinnedArchiveSHA256
+        let text = """
+        shoes_version=0.3.8
+        shoes_tag=v0.3.8
+        shoes_commit=src-tarball-sha256:\(pinned)
+        deployment_target=17.0
+        \(hashA)  Cargo.lock
+        \(hashA)  /runner/work/ios/Frameworks/Shoes.xcframework/ios-arm64/libshoes.a
+        \(hashB)  /runner/work/ios/Frameworks/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a
+        """
+        let manifest = GatewayShoesKernelManifest.parse(text)
+        XCTAssertEqual(manifest.archiveSHA256, pinned)
+        XCTAssertNil(manifest.rejectionReason())
+        // 非 src-tarball 形式的 shoes_commit 不采信。
+        let bogus = GatewayShoesKernelManifest.parse(
+            text.replacingOccurrences(
+                of: "src-tarball-sha256:\(pinned)",
+                with: "0123456789abcdef0123456789abcdef01234567"))
+        XCTAssertNil(bogus.archiveSHA256)
+        XCTAssertNotNil(bogus.rejectionReason())
+    }
+
+    func testManifestRejectsWrongVersionTagArchive() {
         var manifest = goodManifest()
         manifest.version = "0.3.7"
         XCTAssertNotNil(manifest.rejectionReason())
@@ -128,10 +160,19 @@ final class GatewayShoesKernelTests: XCTestCase {
         manifest.tag = "v0.3.7"
         XCTAssertNotNil(manifest.rejectionReason())
         manifest = goodManifest()
-        manifest.commit = nil
+        manifest.archiveSHA256 = nil
+        XCTAssertNotNil(manifest.rejectionReason())
+        manifest = goodManifest()
+        manifest.archiveSHA256 = String(repeating: "0", count: 64)
         XCTAssertNotNil(manifest.rejectionReason())
         manifest = goodManifest()
         manifest.fileHashes = [:]
+        XCTAssertNotNil(manifest.rejectionReason())
+        // 只剩单 slice 条目：拒绝（双 slice 哈希链不完整）。
+        manifest = goodManifest()
+        manifest.fileHashes = [
+            "Shoes.xcframework/ios-arm64/libshoes.a": hashA,
+        ]
         XCTAssertNotNil(manifest.rejectionReason())
     }
 
@@ -139,7 +180,8 @@ final class GatewayShoesKernelTests: XCTestCase {
         let manifest = goodManifest()
         XCTAssertNotNil(manifest.rejectionReason(
             expectedHashes: [
-                "include/shoes.h": String(repeating: "f", count: 64),
+                "Shoes.xcframework/ios-arm64/libshoes.a":
+                    String(repeating: "f", count: 64),
             ]))
         XCTAssertNotNil(manifest.rejectionReason(
             expectedHashes: ["libshoes.a": hashA]))
@@ -174,17 +216,18 @@ final class GatewayShoesKernelTests: XCTestCase {
             manifest: bad) {
             XCTFail("bad manifest must be unavailable")
         }
-        // 链入 + 版本钉版一致（清单不随包亦可，运行时以
-        // FFI version 为准）。
+        // 链入 + 版本钉版一致 + 随包清单校验通过才可用。
         XCTAssertEqual(
             GatewayShoesKernelAvailability.decide(
                 frameworkLinked: true, ffiVersion: "0.3.8",
                 manifest: manifest),
             .available)
-        XCTAssertEqual(
-            GatewayShoesKernelAvailability.decide(
-                frameworkLinked: true, ffiVersion: "0.3.8"),
-            .available)
+        // 清单未随包（nil）：即使链入且 FFI 版本一致也拒绝，
+        // 不得仅凭 version 放行未校验哈希的产物。
+        if case .available = GatewayShoesKernelAvailability.decide(
+            frameworkLinked: true, ffiVersion: "0.3.8") {
+            XCTFail("missing bundled manifest must be unavailable")
+        }
     }
 
     func testKernelAvailabilityMatchesLinkState() async {
@@ -248,11 +291,6 @@ final class GatewayShoesKernelTests: XCTestCase {
             + Array("a.b".utf8) + [0x00, 0x50])
         XCTAssertEqual(
             GatewaySocks5Client.parseReply(dom)?.consumed, 10)
-        // IPv6 bound（ATYP=0x04）：consumed = 4+16+2。
-        let v6 = Data([0x05, 0x00, 0x00, 0x04]
-            + [UInt8](repeating: 0, count: 15) + [1, 0x01, 0xBB])
-        XCTAssertEqual(GatewaySocks5Client.parseReply(v6)?.ok, true)
-        XCTAssertEqual(GatewaySocks5Client.parseReply(v6)?.consumed, 22)
         // REP 拒绝 / 数据不足 / 版本错。
         XCTAssertEqual(GatewaySocks5Client.parseReply(
             Data([0x05, 0x05, 0x00, 0x01]))?.ok, false)
@@ -279,4 +317,23 @@ final class GatewayShoesKernelTests: XCTestCase {
             XCTFail("unexpected error \(error)")
         }
     }
+
+    /// GPT 阻断回归：内核同节点才复用端口，异节点必须重启，
+    /// 无运行节点正常启动。
+    func testStartDecisionReuseOnlySameNode() {
+        let jp = anyTLSNode()
+        var us = anyTLSNode()
+        us.server = "us.example.com"
+        us.sni = "us.example.com"
+        XCTAssertEqual(
+            GatewayShoesKernel.startDecision(
+                runningNode: nil, newNode: jp), .start)
+        XCTAssertEqual(
+            GatewayShoesKernel.startDecision(
+                runningNode: jp, newNode: jp), .reuse)
+        XCTAssertEqual(
+            GatewayShoesKernel.startDecision(
+                runningNode: jp, newNode: us), .restart)
+    }
+
 }

@@ -114,6 +114,10 @@ final class GatewayB2Model: ObservableObject {
     private func persist() {
         // 配置变更实时进运行时路由判定（规则/节点/广告开关）。
         GatewayB2Runtime.shared.configure(state: state, kernel: kernel)
+        if state.enabled {
+            let snapshot = state
+            Task { await GatewayB2Runtime.shared.refreshKernel(state: snapshot) }
+        }
         do {
             try GatewayB2KeychainStore.saveState(state)
         } catch {
