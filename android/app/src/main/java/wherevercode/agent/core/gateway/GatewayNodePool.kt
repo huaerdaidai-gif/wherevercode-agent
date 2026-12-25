@@ -31,7 +31,7 @@ import javax.net.ssl.X509TrustManager
  * [latencyMs] 为 null 表示测速失败，此时 [error] 为脱敏错误分类；
  * 成功时 [error] 为 null。
  */
-data class GatewayNodeLatency(
+data class GatewayPoolNodeLatency(
     val nodeName: String,
     val latencyMs: Long?,
     val error: String?,
@@ -62,12 +62,12 @@ object GatewayNodeSpeedTest {
         config: GatewayNodeConfig,
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
         connect: ((String, Int, Int) -> Long)? = null,
-    ): GatewayNodeLatency {
+    ): GatewayPoolNodeLatency {
         if (timeoutMs <= 0) {
-            return GatewayNodeLatency(nodeName, null, "invalid_timeout")
+            return GatewayPoolNodeLatency(nodeName, null, "invalid_timeout")
         }
         if (config.server.isBlank() || config.port !in 1..65535) {
-            return GatewayNodeLatency(nodeName, null, "invalid_config")
+            return GatewayPoolNodeLatency(nodeName, null, "invalid_config")
         }
         return try {
             val latencyMs = if (connect != null) {
@@ -76,16 +76,16 @@ object GatewayNodeSpeedTest {
                 defaultConnect(config, timeoutMs)
             }
             if (latencyMs < 0) {
-                GatewayNodeLatency(nodeName, null, "invalid_latency")
+                GatewayPoolNodeLatency(nodeName, null, "invalid_latency")
             } else {
-                GatewayNodeLatency(nodeName, latencyMs, null)
+                GatewayPoolNodeLatency(nodeName, latencyMs, null)
             }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
-            GatewayNodeLatency(nodeName, null, "interrupted")
+            GatewayPoolNodeLatency(nodeName, null, "interrupted")
         } catch (e: Exception) {
             // 脱敏：只报异常类名，不带 message（message 可能含 server/地址）。
-            GatewayNodeLatency(nodeName, null, e.javaClass.simpleName.ifBlank { "connect_failed" })
+            GatewayPoolNodeLatency(nodeName, null, e.javaClass.simpleName.ifBlank { "connect_failed" })
         }
     }
 
@@ -94,17 +94,17 @@ object GatewayNodeSpeedTest {
         node: GatewaySubscriptionNode,
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
         connect: ((String, Int, Int) -> Long)? = null,
-    ): GatewayNodeLatency = measure(node.name, node.config, timeoutMs, connect)
+    ): GatewayPoolNodeLatency = measure(node.name, node.config, timeoutMs, connect)
 
     /**
-     * 只给配置测速：结果 [GatewayNodeLatency.nodeName] 为空串，
+     * 只给配置测速：结果 [GatewayPoolNodeLatency.nodeName] 为空串，
      * 只看 latencyMs/error；要进选择逻辑请用带节点名的重载。
      */
     fun measure(
         config: GatewayNodeConfig,
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
         connect: ((String, Int, Int) -> Long)? = null,
-    ): GatewayNodeLatency = measure("", config, timeoutMs, connect)
+    ): GatewayPoolNodeLatency = measure("", config, timeoutMs, connect)
 
     /**
      * 并发批量测速，返回排序结果：成功节点按延迟升序（同延迟按节点名
@@ -117,7 +117,7 @@ object GatewayNodeSpeedTest {
         timeoutMs: Int = DEFAULT_TIMEOUT_MS,
         connect: ((String, Int, Int) -> Long)? = null,
         parallelism: Int = DEFAULT_PARALLELISM,
-    ): List<GatewayNodeLatency> {
+    ): List<GatewayPoolNodeLatency> {
         if (nodes.isEmpty()) return emptyList()
         val threads = parallelism.coerceIn(1, nodes.size)
         val pool = Executors.newFixedThreadPool(threads)
@@ -130,10 +130,10 @@ object GatewayNodeSpeedTest {
                     future.get()
                 } catch (e: InterruptedException) {
                     Thread.currentThread().interrupt()
-                    GatewayNodeLatency("", null, "interrupted")
+                    GatewayPoolNodeLatency("", null, "interrupted")
                 } catch (e: Exception) {
                     // measure 本身已吞异常，这里只是兜底，同样脱敏。
-                    GatewayNodeLatency("", null, "measure_failed")
+                    GatewayPoolNodeLatency("", null, "measure_failed")
                 }
             }
             return sortResults(results)
@@ -146,7 +146,7 @@ object GatewayNodeSpeedTest {
     }
 
     /** 排序口径与 [measureAll] 一致，供调用方对已有结果重排。 */
-    fun sortResults(results: List<GatewayNodeLatency>): List<GatewayNodeLatency> {
+    fun sortResults(results: List<GatewayPoolNodeLatency>): List<GatewayPoolNodeLatency> {
         val (ok, failed) = results.partition { it.latencyMs != null }
         return ok.sortedWith(compareBy({ it.latencyMs }, { it.nodeName })) +
             failed.sortedBy { it.nodeName }
@@ -225,7 +225,7 @@ object GatewayNodeSpeedTest {
 object GatewayNodeSelection {
 
     /** 最低延迟的成功节点名；无成功节点（或名字为空）返回 null。 */
-    fun pickFastest(latencies: List<GatewayNodeLatency>): String? =
+    fun pickFastest(latencies: List<GatewayPoolNodeLatency>): String? =
         latencies
             .filter { it.latencyMs != null && it.nodeName.isNotBlank() }
             .minWithOrNull(compareBy({ it.latencyMs }, { it.nodeName }))
@@ -238,7 +238,7 @@ object GatewayNodeSelection {
      */
     fun nextAfterFailure(
         currentName: String?,
-        latencies: List<GatewayNodeLatency>,
+        latencies: List<GatewayPoolNodeLatency>,
         failedNames: Set<String>,
     ): String? {
         val excluded = failedNames + listOfNotNull(currentName)

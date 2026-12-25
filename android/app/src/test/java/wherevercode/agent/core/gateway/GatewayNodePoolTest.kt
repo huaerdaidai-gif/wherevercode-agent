@@ -41,8 +41,8 @@ class GatewayNodePoolTest {
     private fun node(name: String, server: String = "$name.example.com"): GatewaySubscriptionNode =
         GatewaySubscriptionNode(name, config(server = server))
 
-    private fun latency(name: String, ms: Long?): GatewayNodeLatency =
-        GatewayNodeLatency(name, ms, if (ms == null) "ConnectException" else null)
+    private fun latency(name: String, ms: Long?): GatewayPoolNodeLatency =
+        GatewayPoolNodeLatency(name, ms, if (ms == null) "ConnectException" else null)
 
     // ---- 测速 measure ----
 
@@ -173,7 +173,7 @@ class GatewayNodePoolTest {
     @Test
     fun measureAllEmptyReturnsEmpty() {
         assertEquals(
-            emptyList<GatewayNodeLatency>(),
+            emptyList<GatewayPoolNodeLatency>(),
             GatewayNodeSpeedTest.measureAll(emptyList(), connect = { _, _, _ -> 1L }),
         )
     }
