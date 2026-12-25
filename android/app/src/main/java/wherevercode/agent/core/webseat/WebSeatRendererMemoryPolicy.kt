@@ -25,6 +25,11 @@ object WebSeatRendererMemoryPolicy {
     /** 闲置超过此值回收 WebView（心跳唤醒不算使用）。 */
     const val IDLE_RECYCLE_MS: Long = 5 * 60_000L
 
+    /** 新建页闲置回收宽限：probe 懒重建后 lastUse
+     * 回滚旧值，页龄未满此值不闲置回收，等健康门
+     * 后的 ask 到达（374真机页龄 11s 被误杀）。 */
+    const val FRESH_PAGE_IDLE_GRACE_MS: Long = 120_000L
+
     /** 提问结束时 WebView 年龄超过此值主动回收，下次懒重建。 */
     const val MAX_AGE_AFTER_ASK_MS: Long = 30 * 60_000L
 
@@ -83,16 +88,17 @@ object WebSeatRendererMemoryPolicy {
         // 不用新 created 续命闲置期。但 374真机证明
         // 回滚后 idle 可达 22min、页龄仅 11s，心跳
         // 立刻误杀健康门刚建的新页，ask 被迫二次
-        // 重建。闲置回收须页龄也超限：新页至少驻留
-        // 一个闲置期等 ask 到达，期满仍无真实使用
-        // 照常回收，不满驻留。
+        // 重建。闲置回收须页龄满宽限：新页驻留
+        // 120s 等 ask 到达，期满仍无真实使用照常
+        // 回收，不驻留满闲置期。
         val lastUse = if (lastUseAtMs > 0L) {
             lastUseAtMs
         } else {
             webViewCreatedAtMs
         }
         if (nowMs - lastUse >= IDLE_RECYCLE_MS &&
-            nowMs - webViewCreatedAtMs >= IDLE_RECYCLE_MS
+            nowMs - webViewCreatedAtMs >=
+                FRESH_PAGE_IDLE_GRACE_MS
         ) {
             return Action.RECYCLE
         }

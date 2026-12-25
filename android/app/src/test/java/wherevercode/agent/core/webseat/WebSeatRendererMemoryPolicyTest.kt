@@ -149,7 +149,7 @@ class WebSeatRendererMemoryPolicyTest {
     fun freshProbeRebuiltPageNotIdleRecycled() {
         // 374真机: probe 懒重建新页后 lastUse 回滚旧值
         // (idle 22min/页龄 11s)，心跳不得立刻误杀；
-        // 页龄满闲置期仍无真实使用照常回收。
+        // 页龄满宽限仍无真实使用照常回收。
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.NONE,
             policy.decide(
@@ -162,7 +162,8 @@ class WebSeatRendererMemoryPolicyTest {
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
-                nowMs = created + policy.IDLE_RECYCLE_MS,
+                nowMs = created +
+                    policy.FRESH_PAGE_IDLE_GRACE_MS,
                 webViewCreatedAtMs = created,
                 lastUseAtMs = created - 22 * 60_000L,
                 asking = false,
