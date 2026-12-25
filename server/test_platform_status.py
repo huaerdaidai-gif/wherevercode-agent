@@ -75,7 +75,7 @@ class PlatformStatusTest(unittest.TestCase):
         self.assertGreaterEqual(body["uptime_seconds"], 0)
         self.assertTrue(body["started_at"])
         for section, keys in (
-                ("cpu", ("cpu_count", "load_1m", "load_percent_1m")),
+                ("cpu", ("cpu_count", "load_1m", "load_ratio_1m")),
                 ("memory", ("total_bytes", "available_bytes", "used_percent")),
                 ("disk", ("total_bytes", "used_bytes", "free_bytes",
                           "used_percent")),

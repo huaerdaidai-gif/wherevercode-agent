@@ -90,14 +90,14 @@ def _cpu_fields(getloadavg=os.getloadavg, cpu_count=os.cpu_count):
         load1, load5, load15 = (float(v) for v in getloadavg())
     except (OSError, ValueError, TypeError):
         return {"cpu_count": cpu_count(), "load_1m": None, "load_5m": None,
-                "load_15m": None, "load_percent_1m": None}
+                "load_15m": None, "load_ratio_1m": None}
     count = cpu_count() or None
     percent = None
     if count:
         percent = round(min(load1 / count, 1.0) * 100, 1)
     return {"cpu_count": count, "load_1m": round(load1, 2),
             "load_5m": round(load5, 2), "load_15m": round(load15, 2),
-            "load_percent_1m": percent}
+            "load_ratio_1m": percent}
 
 
 def _memory_fields(meminfo_path="/proc/meminfo"):
