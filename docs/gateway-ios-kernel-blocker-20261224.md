@@ -210,3 +210,14 @@ apple-ios-sim static lib，`xcodebuild -create-xcframework`
 解析）；内核缺失/版本不符/启动失败一律 fail-closed
 明说，绝不直连兜底。真机/真实订阅/真实节点出口
 NOT_RUN。
+
+## 内核单 79db48d3 CI 复核（2026-12-25）
+
+头 `670a11344e9964f66692764b43e76938ed9a55a8` 同头 iOS
+run 51572987075：Detect / Contract & Wiring success；
+Shoes Kernel XCFramework job cancelled 未跑、Xcode Build &
+Simulator Tests skipped（不计通过）；SPM 唯一红为
+LanPlatformServerTests webhook replay 用例（不在本单
+diff 内）。rerun 被 GitHub 403 拒（token 无 Actions 写
+权限），故以本补记推新头重触发 CI，验 Shoes/Xcode/SPM/
+Contract 实质结果。真机/真实节点 NOT_RUN，未合 main。
