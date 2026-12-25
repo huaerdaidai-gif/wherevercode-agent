@@ -6,6 +6,9 @@
 // 状态如实变「休息中」——不冒充常驻（方案便签 №21 定版口径）。
 
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Seat heartbeat freshness policy (mirror of Android
 /// SeatHeartbeatPolicy). Root cause of the 2026-12-18 stale-duty
@@ -184,6 +187,10 @@ public final class WebSeatEngine: ObservableObject {
     /// needsVerify seats are logged in and must heartbeat healthy.
     private var loggedInSeats: Set<String> = []
     private var sessions: [String: WebSeatSession] = [:]
+    /// 全引擎共享串行激活闸门：四腿重型加载/提问排队，
+    /// 存活页面上限 1（激活时回收其他非提问腿）。
+    private let activationGate = DirectDmSerialGate()
+    private var memoryWarningObserver: NSObjectProtocol?
     private var loops: [String: Task<Void, Never>] = [:]
     // Independent 15 s heartbeat per seat, decoupled from the
     // poll/answer loop so answering can never starve freshness.
@@ -273,6 +280,37 @@ public final class WebSeatEngine: ObservableObject {
                 try await WebSeatDiagnosticHTTPSender.send(
                     mcpEndpoint: endpoint, token: token, event: event)
             })
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default
+            .addObserver(
+                forName: UIApplication
+                    .didReceiveMemoryWarningNotification,
+                object: nil, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor in
+                    self?.handleMemoryWarning()
+                }
+            }
+        #endif
+    }
+
+    /// 内存警告扫掠：回收全部非提问非可见腿页面
+    /// （登录态在数据仓），正在提问永不动。
+    public func handleMemoryWarning() {
+        for session in sessions.values {
+            session.forceRecyclePage(
+                reason: "memory_warning")
+        }
+    }
+
+    /// 退后台扫掠：锁存 UI_HIDDEN、关激活闸取消等待者、
+    /// 即时回收非提问非可见腿。回前台 start 清标记开闸。
+    public func sweepForBackground() {
+        activationGate.close()
+        for session in sessions.values {
+            session.setUiHidden(true)
+            session.forceRecyclePage(reason: "background")
+        }
     }
 
     // MARK: - Sessions (the UI attaches these web views)
@@ -286,13 +324,52 @@ public final class WebSeatEngine: ObservableObject {
             scripts: store.scriptSet(driverId: store.resolvedSite(for: seat)?.driverId ?? seat.effectiveDriverId),
             onFailedAskDraftChanged: { [weak self] draft in
                 self?.persistFailedAskDraft(seatId: seatId, draft: draft)
-            })
+            },
+            activationGate: activationGate,
+            onActivate: { [weak self] in
+                self?.evictOtherSessions(exceptSeatId: seatId)
+            },
+            deferInitialLoad: true)
         created.engineId = engineId
         created.onDiagnostic = { [weak self] event in
             self?.diagnostics.record(event)
         }
         sessions[seat.seatId] = created
         return created
+    }
+
+    /// 存活上限 1：某腿激活时回收其他非提问腿页面
+    /// （登录态在数据仓，@ 到时串行恢复）。正在提问
+    /// 的腿永不动（forceRecyclePage asking 守卫）。
+    private func evictOtherSessions(exceptSeatId: String) {
+        // 激活腿尚未加载、另一腿存活时也必须驱逐，
+        // 否则激活腿加载后两腿同活破上限1。
+        let live = sessions.values.filter {
+            !$0.memoryRecycled
+                && !WebSeatSession.needsInitialLoad(
+                    url: $0.webView.url?.absoluteString)
+        }.count
+        if !sessions.contains(where: {
+            $0.key != exceptSeatId
+                && !$0.value.memoryRecycled
+                && !WebSeatSession.needsInitialLoad(
+                    url: $0.value.webView.url?
+                        .absoluteString)
+        }) { return }
+        NSLog("WebSeatEngine: webseat serial evict except=%@ "
+            + "livePages=%d waiting=%d",
+            exceptSeatId, live, activationGate.waitingCount)
+        for (seatId, session) in sessions
+        where seatId != exceptSeatId {
+            session.forceRecyclePage(
+                reason: "serial_activation")
+        }
+    }
+
+    /// 用户手动打开某腿浏览器前回收其他非提问腿。
+    public func prepareManualActivation(_ seat: WebSeatRecord) {
+        sessions[seat.seatId]?.clearSealedOff()
+        evictOtherSessions(exceptSeatId: seat.seatId)
     }
 
     /// Persist the session's failed-ask draft marker on the seat
@@ -315,6 +392,10 @@ public final class WebSeatEngine: ObservableObject {
     public func start() {
         guard !running else { return }
         running = true
+        activationGate.reopen()
+        for session in sessions.values {
+            session.setUiHidden(false)
+        }
         // 续传: flush diagnostics queued by a previous run.
         Task { await diagnostics.flush() }
         reloadSeats()
@@ -351,6 +432,7 @@ public final class WebSeatEngine: ObservableObject {
 
     public func stop() {
         running = false
+        sweepForBackground()
         for (_, task) in loops { task.cancel() }
         loops.removeAll()
         for (_, task) in heartbeatTasks { task.cancel() }
@@ -698,6 +780,8 @@ public final class WebSeatEngine: ObservableObject {
         heartbeatDiagnostics.removeValue(forKey: seat.seatId)
         heartbeatDiagStates.removeValue(forKey: seat.seatId)
         runtimes.removeValue(forKey: seat.seatId)
+        sessions[seat.seatId]?.disableAndUnload(
+            reason: "deleted")
         sessions.removeValue(forKey: seat.seatId)
         statuses.removeValue(forKey: seat.seatId)
         try? store.deleteSeat(seatId: seat.seatId)
@@ -710,6 +794,7 @@ public final class WebSeatEngine: ObservableObject {
         try? store.saveSeat(updated)
         reloadSeats()
         if enabled {
+            sessions[seat.seatId]?.clearSealedOff()
             refreshStatus(updated)
             if running && store.hasToken(seatId: seat.seatId) { startLoop(updated) }
         } else {
@@ -717,6 +802,8 @@ public final class WebSeatEngine: ObservableObject {
             loops.removeValue(forKey: seat.seatId)
             heartbeatTasks[seat.seatId]?.cancel()
             heartbeatTasks.removeValue(forKey: seat.seatId)
+            sessions[seat.seatId]?.disableAndUnload(
+                reason: "disabled")
             statuses[seat.seatId] = .off
             if store.hasToken(seatId: seat.seatId) {
                 let transport = self.transport(for: seat)
@@ -810,6 +897,18 @@ public final class WebSeatEngine: ObservableObject {
     }
 
     private func beatOnce(_ seat: WebSeatRecord) async throws {
+        // 渲染内存守卫调度（审查 daf896c6：回收方法此前
+        // 无调用路径）：15 秒心跳顺带扫本腿闲置，超限
+        // 卸页释放内容进程；正在提问永不回收，登录态
+        // 在数据仓不丢。本拍只发平台心跳、不 probe/
+        // 不导航，回收后页面保持 about:blank 不被心跳
+        // 立刻重建；真实需求（healthGate/probeLogin/
+        // 提问）才恢复原站点。
+        if sessions[seat.seatId]?.recycleIdlePage() == true {
+            NSLog("WebSeatEngine: renderer memory recycle seat=%@ count=%d",
+                  seat.seatId,
+                  sessions[seat.seatId]?.memoryRecycleCount ?? -1)
+        }
         let fresh = freshSeat(seat)
         let healthy = DirectDmPolicy.heartbeatHealthy(
             loggedIn: loggedInSeats.contains(seat.seatId))
@@ -1345,6 +1444,23 @@ public final class WebSeatEngine: ObservableObject {
                        outcome: "posted", submitted: true)
             return true
         }
+        // 串行整轮租约：健康门→claim→提问同一租约内，
+        // 排队发生在 claim 之前，不吃 claim 封顶。
+        return (try? await session(for: seat)
+            .withActivationRound {
+            await self.handleDutyHealthClaimAsk(
+                seat, site: site, runtime: runtime,
+                transport: transport, channelId: channelId,
+                message: message, rawRoot: rawRoot)
+            }) ?? false
+    }
+
+    private func handleDutyHealthClaimAsk(
+        _ seat: WebSeatRecord, site: WebSeatResolvedSite,
+        runtime: SeatRuntime, transport: ChannelTransport,
+        channelId: String, message: ChannelMessage,
+        rawRoot: String
+    ) async -> Bool {
         // Duty gate first: standby instances must not touch composer.
         guard let active = try? await transport.seatActiveInstance() else {
             return false
@@ -1641,6 +1757,19 @@ public final class WebSeatEngine: ObservableObject {
     /// honest notice and consumes the message (no retry loop that
     /// would re-ask the page).
     private func handleDirectDM(
+        _ seat: WebSeatRecord, runtime: SeatRuntime,
+        transport: ChannelTransport, channelId: String,
+        message: ChannelMessage
+    ) async -> Bool {
+        // 整轮租约在预算计时前取得：排队不吃健康预算。
+        (try? await session(for: seat).withActivationRound {
+            await self.handleDirectDMLocked(
+                seat, runtime: runtime, transport: transport,
+                channelId: channelId, message: message)
+        }) ?? false
+    }
+
+    private func handleDirectDMLocked(
         _ seat: WebSeatRecord, runtime: SeatRuntime,
         transport: ChannelTransport, channelId: String,
         message: ChannelMessage

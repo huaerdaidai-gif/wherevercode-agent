@@ -599,7 +599,14 @@ private struct WebSeatBrowserView: View {
                     }
                 }
                 .onAppear {
+                    // 串行激活存活上限 1：手动页打开前
+                    // 回收其他非提问腿。
+                    engine.prepareManualActivation(seat)
+                    engine.session(for: seat).browserVisible = true
                     engine.session(for: seat).loadHome()
+                }
+                .onDisappear {
+                    engine.session(for: seat).browserVisible = false
                 }
         }
     }
