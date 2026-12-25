@@ -581,8 +581,8 @@ class TeamChannelControllerTest {
         }
         val before = locationY(composerInput())
         controller.render(snapshot.copy(typingSenderName = "Funk"))
-        composerInput().setText("@")
-        composerInput().setSelection(1)
+        // append 模拟真打字：光标在 @ 后且触发 TextWatcher 出候选。
+        composerInput().append("@")
         layoutRoot(controller.root)
         // @候选必须真出现（此前成员为空只测了 typing/topic），
         // 且三类辅助行同显时输入框位置仍不变。
