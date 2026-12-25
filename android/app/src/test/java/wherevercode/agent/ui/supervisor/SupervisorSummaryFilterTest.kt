@@ -24,8 +24,8 @@ class SupervisorSummaryFilterTest {
         assertEquals(SupervisorFilter.WORKING, SupervisorSummaryItem.WORKING.targetFilter)
         assertEquals(SupervisorFilter.REVIEWING, SupervisorSummaryItem.REVIEWING.targetFilter)
         assertEquals(SupervisorFilter.NEEDS_DECISION, SupervisorSummaryItem.NEEDS_DECISION.targetFilter)
-        assertEquals(SupervisorFilter.WAITING, SupervisorSummaryItem.QUEUED.targetFilter)
-        assertEquals(SupervisorFilter.ABNORMAL, SupervisorSummaryItem.STALLED.targetFilter)
+        assertEquals(SupervisorFilter.QUEUED, SupervisorSummaryItem.QUEUED.targetFilter)
+        assertEquals(SupervisorFilter.STALLED, SupervisorSummaryItem.STALLED.targetFilter)
 
         // Filter chip selection syncs summary row highlight.
         assertEquals(SupervisorSummaryItem.TOTAL_SEATS, SupervisorSummaryItem.forFilter(SupervisorFilter.ALL))
@@ -65,15 +65,15 @@ class SupervisorSummaryFilterTest {
             filterSeatsForBoard(allSeats, SupervisorSummaryItem.WORKING.targetFilter, now).map { it.id }.toSet(),
         )
 
-        // 停摆 -> 异常筛选（停摆 + 租约将尽）
+        // 停摆 -> 精确停摆筛选
         assertEquals(
-            setOf("s-stalled", "s-stalled-review", "s-lease"),
+            setOf("s-stalled", "s-stalled-review"),
             filterSeatsForBoard(allSeats, SupervisorSummaryItem.STALLED.targetFilter, now).map { it.id }.toSet(),
         )
 
-        // 排队 -> 等待筛选（待审 + 待决 + 排队）
+        // 排队 -> 精确排队筛选
         assertEquals(
-            setOf("s-review", "s-decision", "s-queued"),
+            setOf("s-queued"),
             filterSeatsForBoard(allSeats, SupervisorSummaryItem.QUEUED.targetFilter, now).map { it.id }.toSet(),
         )
 
@@ -121,9 +121,9 @@ class SupervisorSummaryFilterTest {
     fun `task counts five categories parse fallbacks and summary`() {
         val root = org.json.JSONObject(
             """{"seat_count":2,"stalled_count":1,
-            "task_counts":{"queued_work":2,"pending_review":3,"zombie_subtask":1,"in_progress":4,"needs_decision":5},
+            "task_counts":{"queued_work":2,"pending_review":3,"zombie_subtask":1,"in_progress":4,"needs_decision":5},"blocked_count":2,"lease_expiring_count":1,"anomaly_count":3,
             "cards":[
-              {"agent_id":"a","name":"A","queued_count":99,"reviewing_count":99,
+              {"agent_id":"a","name":"A","queued_count":99,"reviewing_count":99,"blocked_count":2,"quota":{"quota_text":"43%"},"wake_method":"instance","latest_delivery":{"title":"T1","verdict":"approve"},"anomaly_count":1,"anomalies":[{"type":"blocked","reason":"r"}],"reviewing_tasks":[{"task_id":"rt","title":"R","state":"reviewing","reviewer_id":"chatgpt","review_consistent":true}],
                "task_counts":{"queued_work":1,"pending_review":2,"zombie_subtask":1,"in_progress":1,"needs_decision":1}},
               {"agent_id":"b","name":"B","queued_work_count":1,"pending_review_count":1,
                "zombie_subtask_count":0,"in_progress_count":3,"needs_decision_count":4},
@@ -144,6 +144,16 @@ class SupervisorSummaryFilterTest {
         assertEquals("在办", SupervisorSummaryItem.WORKING.label)
         assertEquals(1, SupervisorSummaryItem.ZOMBIE.count(summary))
         assertEquals("在办", seats[2].copy(turnState = "RUNNING").turnStateLabel())
+        assertEquals(12, SupervisorSummaryItem.values().size)
+        assertEquals(2, summary.blockedTasks); assertEquals(1, summary.leaseExpiringSeats)
+        assertEquals(3, summary.anomalyTasks); assertEquals(1, summary.quotaSeats)
+        assertEquals(1, summary.wakeSeats)
+        assertEquals(2, seats[0].blockedCount); assertEquals("43%", seats[0].quotaText)
+        assertEquals("instance", seats[0].wakeMethod); assertEquals("chatgpt", seats[0].reviewerText)
+        assertTrue(seats[0].latestDeliveryText!!.contains("approve"))
+        assertTrue(SupervisorFilter.BLOCKED.includes(seats[0], 0.0))
+        assertTrue(SupervisorFilter.QUOTA.includes(seats[0], 0.0))
+        assertFalse(SupervisorFilter.ANOMALY.includes(seats[1], 0.0))
         val flatTop = SupervisorSeatJson.parseSummary(org.json.JSONObject(
             """{"seat_count":2,"queued_work_count":2,"pending_review_count":3,
                "zombie_subtask_count":1,"in_progress_count":4,"needs_decision_count":5}"""))!!
