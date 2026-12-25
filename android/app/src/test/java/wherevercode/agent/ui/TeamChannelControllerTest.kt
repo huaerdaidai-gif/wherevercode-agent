@@ -597,4 +597,90 @@ class TeamChannelControllerTest {
             visibleTexts(controller.root).any { it.text.contains("草稿保护消息") },
         )
     }
+
+    // 回归一：首次进入无旧快照，loading 帧必须显示加载态，不被忽略。
+    @Test
+    fun `first load without previous snapshot shows loading state`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        controller.render(
+            baseSnapshot().copy(
+                channels = twoChannels(), loading = true, messages = emptyList(),
+            ),
+        )
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("正在加载频道") },
+        )
+    }
+
+    // 回归二：切频道 loading 帧放行——目标频道加载态可见，旧频道
+    // 消息与草稿不串台；切回旧频道草稿原样恢复。
+    @Test
+    fun `switching channel loading frame is not masked by previous channel`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val first = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "第一频道消息")),
+        )
+        controller.render(first)
+        val composer = allViews(controller.root).filterIsInstance<EditText>()
+            .first { it.hint?.contains("给频道发一条消息") == true }
+        composer.setText("第一频道草稿")
+        controller.render(
+            first.copy(
+                activeChannelId = "c2", loading = true, messages = emptyList(),
+            ),
+        )
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("# 第二频道") })
+        assertTrue(texts.any { it.contains("正在加载频道") })
+        assertFalse(texts.any { it.contains("第一频道消息") })
+        assertEquals("", composer.text.toString())
+        controller.render(first)
+        assertEquals("第一频道草稿", composer.text.toString())
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.contains("第一频道消息") },
+        )
+    }
+
+    // 回归三：目标频道真实非 loading 快照到达后替换旧内容并可见。
+    @Test
+    fun `target channel real snapshot replaces previous channel content`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val first = baseSnapshot().copy(
+            channels = twoChannels(),
+            messages = listOf(channelMessage("m1", "第一频道消息")),
+        )
+        controller.render(first)
+        controller.render(
+            first.copy(
+                activeChannelId = "c2", loading = true, messages = emptyList(),
+            ),
+        )
+        controller.render(
+            first.copy(
+                activeChannelId = "c2", loading = false,
+                messages = listOf(channelMessage("m2", "第二频道真实消息")),
+            ),
+        )
+        val texts = visibleTexts(controller.root).map { it.text.toString() }
+        assertTrue(texts.any { it.contains("# 第二频道") })
+        assertTrue(texts.any { it.contains("第二频道真实消息") })
+        assertFalse(texts.any { it.contains("第一频道消息") })
+        assertFalse(texts.any { it.contains("正在加载频道") })
+    }
 }

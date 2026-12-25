@@ -11030,7 +11030,12 @@ class MainActivity : AppCompatActivity() {
             unreadCapped = false,
             roundsUsed = teamChannelRoundsUsed,
             notice = teamChannelNotice,
-            listMode = true,
+            // loading 帧必须带目标频道身份与当前层级：控制器据此区分
+            // 同频道刷新（忽略保草稿）与切频道（放行显目标加载态）；
+            // 此前 activeChannelId 为空、listMode 强制 true，身份对不上。
+            activeChannelId = activeTeamChannelId(),
+            dmMode = teamChannelDmMode,
+            listMode = teamChannelListMode,
             loading = true,
         )
     }
