@@ -2205,6 +2205,14 @@ public final class GatewayB2Runtime: @unchecked Sendable {
     private var config = GatewayB2State()
     private var kernel: GatewayB2OutboundKernel = GatewayShoesKernel()
     private var kernelSocksPort: UInt16?
+    /// 内核当前启动/启动中的节点配置。运行中切换节点（手动/
+    /// 自动最快/故障切换/订阅更新）与此不一致时必须停旧内核、
+    /// 清旧 SOCKS 端口并以新节点重启，绝不复用旧节点出站
+    /// （GPT 审查阻断）。
+    private var kernelNode: GatewayB2NodeConfig?
+    /// 内核重启代次：迟到的旧节点启动结果不得发布端口。
+    private var kernelGeneration = 0
+    private var kernelRestartTask: Task<Void, Never>?
     private var handle: GatewayB2ProxyHandle?
     /// 一次注册的身份：同 id 新旧 Session 交替时，旧 token 的
     /// 注销/迟到确认不得动新注册（GPT P2 竞态）。
@@ -2254,7 +2262,11 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         return handle?.credential
     }
 
-    /// 配置实时更新（开关状态以 setEnabled 为准，此处只换路由配置）。
+    /// 配置实时更新（开关状态以 setEnabled 为准）。运行中
+    /// 生效节点变化（手动/自动最快/故障切换/订阅更新同走
+    /// persist -> configure）时：同步清旧 SOCKS 端口（切换
+    /// 期间节点路由 fail-closed，绝不经旧节点出站）、停旧
+    /// 内核，再以新节点异步重启；无新节点只停不清直连口径。
     public func configure(
         state: GatewayB2State,
         kernel: GatewayB2OutboundKernel? = nil
@@ -2265,7 +2277,86 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         // configure(state:) 不得把已接线的内核换回新实例
         // （运行中 SOCKS 端口会与实例脱节）。
         if let kernel { self.kernel = kernel }
+        let newNode = state.subscription.activeNode()?.config
+        guard current.enabled, newNode != kernelNode else {
+            lock.unlock()
+            return
+        }
+        kernelGeneration += 1
+        let generation = kernelGeneration
+        kernelNode = newNode
+        kernelSocksPort = nil
+        current.kernelSocksPort = nil
+        current.lastError = nil
+        let activeKernel = self.kernel
+        // 重启任务同步落账并串行链在上一次之后：快速连切
+        // 时旧节点启动不得迟到反超新节点。
+        _ = scheduleKernelRestartLocked(
+            node: newNode, kernel: activeKernel,
+            generation: generation)
         lock.unlock()
+        // 先停旧内核再起新节点：旧 SOCKS 入站不得在切换后
+        // 继续承接新节点流量。
+        activeKernel.stop()
+    }
+
+    /// 调用方须持 lock。串行排一次内核重启（node 为 nil =
+    /// 只停）：等上一次重启落定后才动内核，连切最终态必为
+    /// 最后一次选择。
+    @discardableResult
+    private func scheduleKernelRestartLocked(
+        node: GatewayB2NodeConfig?,
+        kernel: GatewayB2OutboundKernel,
+        generation: Int
+    ) -> Task<Void, Never> {
+        let previous = kernelRestartTask
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if let node {
+                await self.restartKernel(
+                    node: node, kernel: kernel,
+                    generation: generation)
+            } else {
+                kernel.stop()
+            }
+            self.lock.lock()
+            if generation == self.kernelGeneration {
+                self.kernelRestartTask = nil
+            }
+            self.lock.unlock()
+        }
+        kernelRestartTask = task
+        return task
+    }
+
+    /// 以指定节点启动内核并发布 SOCKS 端口；代次已被更新的
+    /// 切换/停止取代时丢弃结果（不发布旧端口、不停新内核）。
+    private func restartKernel(
+        node: GatewayB2NodeConfig,
+        kernel: GatewayB2OutboundKernel,
+        generation: Int
+    ) async {
+        do {
+            let socksPort = try await kernel.start(node: node)
+            lock.lock()
+            if generation == kernelGeneration, current.enabled,
+               kernelNode == node {
+                kernelSocksPort = socksPort
+                current.kernelSocksPort = socksPort
+            }
+            lock.unlock()
+        } catch {
+            lock.lock()
+            if generation == kernelGeneration, current.enabled,
+               kernelNode == node {
+                kernelSocksPort = nil
+                current.kernelSocksPort = nil
+                current.lastError =
+                    "shoes 内核启动失败，节点路由 fail-closed：\(error)"
+            }
+            lock.unlock()
+        }
     }
 
     /// 调用方须持 lock。全局 proxyApplied = 有注册且全部应用成功。
@@ -2421,40 +2512,40 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         }
         lock.lock()
         if current.enabled, handle != nil {
+            // 已在运行：configure 可能刚因切节点排了内核重启，
+            // 等它落定再返回，调用方拿到的是新节点端口。
+            let restartTask = kernelRestartTask
             lock.unlock()
+            await restartTask?.value
             return nil
         }
         current.enabled = true
         appliedStores.removeAll()
         refreshProxyAppliedLocked()
         current.lastError = nil
-        lock.unlock()
         // 起 shoes 内核（有选中节点时）：失败只记 lastError，
         // 节点路由继续 502 fail-closed，直连/bypass 不受影响，
-        // 绝不因内核失败改直连节点流量。
-        if let node = state.subscription.activeNode() {
-            lock.lock()
-            let kernel = self.kernel
-            lock.unlock()
-            do {
-                let socksPort = try await kernel.start(node: node.config)
-                lock.lock()
-                if current.enabled {
-                    kernelSocksPort = socksPort
-                    current.kernelSocksPort = socksPort
-                } else {
-                    kernel.stop()
-                }
-                lock.unlock()
-            } catch {
-                lock.lock()
-                kernelSocksPort = nil
-                current.kernelSocksPort = nil
-                current.lastError =
-                    "shoes 内核启动失败，节点路由 fail-closed：\(error)"
-                lock.unlock()
-            }
+        // 绝不因内核失败改直连节点流量。configure 在开关已开
+        // 但代理未起（上次启动失败重试）时可能已排重启，同
+        // 节点等那次结果，不并发双起。
+        let activeNode = state.subscription.activeNode()?.config
+        let pendingRestart = kernelRestartTask
+        let restartAlreadyQueued = pendingRestart != nil
+            && kernelNode == activeNode && activeNode != nil
+        let restartTask: Task<Void, Never>?
+        if restartAlreadyQueued {
+            restartTask = pendingRestart
+        } else {
+            kernelGeneration += 1
+            kernelNode = activeNode
+            kernelSocksPort = nil
+            current.kernelSocksPort = nil
+            restartTask = scheduleKernelRestartLocked(
+                node: activeNode, kernel: kernel,
+                generation: kernelGeneration)
         }
+        lock.unlock()
+        await restartTask?.value
         do {
             let started = try await starter { [weak self] host, _, _ in
                 guard let self else {
@@ -2531,6 +2622,10 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         lock.lock()
         let old = handle
         let kernel = self.kernel
+        kernelGeneration += 1
+        kernelNode = nil
+        kernelRestartTask?.cancel()
+        kernelRestartTask = nil
         kernelSocksPort = nil
         current.kernelSocksPort = nil
         handle = nil

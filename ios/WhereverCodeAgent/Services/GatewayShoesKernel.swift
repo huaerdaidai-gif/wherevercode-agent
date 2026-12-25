@@ -371,7 +371,27 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
     private let manifest: GatewayShoesKernelManifest?
     private let lock = NSLock()
     private var runningPort: UInt16?
+    private var runningNode: GatewayB2NodeConfig?
     private var handle: Int = 0
+    /// 启动代次：stop/新 start 取代在途启动时，旧启动探针
+    /// 成功也不得发布端口（防旧节点 SOCKS 复活）。
+    private var startGeneration = 0
+
+    /// start 判定：同节点才复用已运行端口；异节点必须先停
+    /// 旧内核再以新节点启动，绝不复用旧节点出站（GPT 阻断）。
+    public enum StartDecision: Equatable, Sendable {
+        case reuse
+        case restart
+        case start
+    }
+
+    public static func startDecision(
+        runningNode: GatewayB2NodeConfig?,
+        newNode: GatewayB2NodeConfig
+    ) -> StartDecision {
+        guard let runningNode else { return .start }
+        return runningNode == newNode ? .reuse : .restart
+    }
 
     /// 默认读随包 manifest（生产接线：GatewayB2Runtime /
     /// GatewayB2Model 的默认构造即走此路）；随包缺失时
@@ -412,11 +432,43 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
                 reason: unavailableReason)
         }
         lock.lock()
-        if let runningPort {
+        switch Self.startDecision(
+            runningNode: runningNode, newNode: node) {
+        case .reuse:
+            if let runningPort {
+                lock.unlock()
+                return runningPort
+            }
+            // runningNode 在场但端口缺失属不一致状态：按重启
+            // 处理，不猜端口。
+            fallthrough
+        case .restart:
+            let oldHandle = handle
+            handle = 0
+            runningPort = nil
+            runningNode = nil
+            startGeneration += 1
+            let generation = startGeneration
             lock.unlock()
-            return runningPort
+            #if canImport(Shoes)
+            if oldHandle != 0 {
+                shoes_stop(Int(oldHandle))
+            }
+            #endif
+            return try await startFresh(
+                node: node, generation: generation)
+        case .start:
+            startGeneration += 1
+            let generation = startGeneration
+            lock.unlock()
+            return try await startFresh(
+                node: node, generation: generation)
         }
-        lock.unlock()
+    }
+
+    private func startFresh(
+        node: GatewayB2NodeConfig, generation: Int
+    ) async throws -> UInt16 {
         #if canImport(Shoes)
         // 候选 SOCKS 端口：节点手填优先，其后固定段逐个试，
         // 探针握手成功才算就绪（端口被占/配置被拒都换下一个，
@@ -444,13 +496,29 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
             }
             if await Self.probeSocks(port: UInt16(port)) {
                 lock.lock()
+                guard generation == startGeneration else {
+                    lock.unlock()
+                    shoes_stop(started)
+                    throw GatewayB2KernelError.startFailed(
+                        reason: "shoes 内核启动已被新节点切换取代"
+                            + "（fail-closed，不发布旧节点端口）")
+                }
                 handle = Int(started)
                 runningPort = UInt16(port)
+                runningNode = node
                 lock.unlock()
                 return UInt16(port)
             }
             lastReason = "SOCKS 入站 127.0.0.1:\(port) 握手探针超时"
             shoes_stop(started)
+            lock.lock()
+            let superseded = generation != startGeneration
+            lock.unlock()
+            if superseded {
+                throw GatewayB2KernelError.startFailed(
+                    reason: "shoes 内核启动已被新节点切换取代"
+                        + "（fail-closed，不发布旧节点端口）")
+            }
         }
         throw GatewayB2KernelError.startFailed(
             reason: "shoes 内核启动失败（fail-closed）：\(lastReason)")
@@ -512,6 +580,8 @@ public final class GatewayShoesKernel: GatewayB2OutboundKernel,
         let currentHandle = handle
         handle = 0
         runningPort = nil
+        runningNode = nil
+        startGeneration += 1
         lock.unlock()
         #if canImport(Shoes)
         if currentHandle != 0 {

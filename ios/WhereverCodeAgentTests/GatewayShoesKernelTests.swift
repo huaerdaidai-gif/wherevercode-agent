@@ -317,4 +317,23 @@ final class GatewayShoesKernelTests: XCTestCase {
             XCTFail("unexpected error \(error)")
         }
     }
+
+    /// GPT 阻断回归：内核同节点才复用端口，异节点必须重启，
+    /// 无运行节点正常启动。
+    func testStartDecisionReuseOnlySameNode() {
+        let jp = anyTLSNode()
+        var us = anyTLSNode()
+        us.server = "us.example.com"
+        us.sni = "us.example.com"
+        XCTAssertEqual(
+            GatewayShoesKernel.startDecision(
+                runningNode: nil, newNode: jp), .start)
+        XCTAssertEqual(
+            GatewayShoesKernel.startDecision(
+                runningNode: jp, newNode: jp), .reuse)
+        XCTAssertEqual(
+            GatewayShoesKernel.startDecision(
+                runningNode: jp, newNode: us), .restart)
+    }
+
 }

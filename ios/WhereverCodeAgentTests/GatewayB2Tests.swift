@@ -988,4 +988,83 @@ final class GatewayB2Tests: XCTestCase {
         }
     }
 
+    /// GPT 阻断回归：运行中切节点（手动/自动最快）必须停旧
+    /// 内核、清旧 SOCKS 端口并以新节点重启，绝不复用旧节点
+    /// 出站；同配置重复 configure 不重启；节点清空停内核。
+    func testRuntimeNodeSwitchRestartsKernel() async {
+        final class FakeKernel: GatewayB2OutboundKernel,
+            @unchecked Sendable {
+            let lock = NSLock()
+            var starts: [String] = []
+            var stops = 0
+            var nextPort: UInt16 = 19001
+            var isAvailable: Bool { true }
+            var unavailableReason: String { "" }
+            func start(
+                node: GatewayB2NodeConfig
+            ) async throws -> UInt16 {
+                lock.lock(); defer { lock.unlock() }
+                starts.append(node.server)
+                defer { nextPort += 1 }
+                return nextPort
+            }
+            func stop() {
+                lock.lock(); stops += 1; lock.unlock()
+            }
+        }
+        let kernel = FakeKernel()
+        let runtime = GatewayB2Runtime(starter: { _ in
+            GatewayB2ProxyHandle(
+                port: 18086,
+                credential: GatewayCallerCredential(
+                    username: "gwprobe", password: "test" + "-only"),
+                stop: {})
+        })
+        var state = GatewayB2State(enabled: true)
+        state.subscription.nodes = GatewayB2SubscriptionParser.parse(
+            anyTLSLink(name: "JP-01", host: "jp.example.com") + "\n"
+                + anyTLSLink(name: "US-01", host: "us.example.com")
+        ).nodes
+        state.subscription.manualName = "JP-01"
+        runtime.configure(state: state, kernel: kernel)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertEqual(kernel.starts, ["jp.example.com"])
+        XCTAssertEqual(runtime.snapshot.kernelSocksPort, 19001)
+
+        // 手动切 US：旧内核停、新节点起、端口换新。
+        state.subscription.manualName = "US-01"
+        runtime.configure(state: state, kernel: kernel)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertEqual(
+            kernel.starts, ["jp.example.com", "us.example.com"])
+        XCTAssertGreaterThanOrEqual(kernel.stops, 1)
+        XCTAssertEqual(runtime.snapshot.kernelSocksPort, 19002)
+
+        // 同配置重复 configure（规则变更等）不重启内核。
+        runtime.configure(state: state, kernel: kernel)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertEqual(kernel.starts.count, 2)
+        XCTAssertEqual(runtime.snapshot.kernelSocksPort, 19002)
+
+        // 切回自动最快 JP：同样停旧起新。
+        state.subscription.manualName = nil
+        state.subscription.autoName = "JP-01"
+        runtime.configure(state: state, kernel: kernel)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertEqual(
+            kernel.starts,
+            ["jp.example.com", "us.example.com", "jp.example.com"])
+        XCTAssertEqual(runtime.snapshot.kernelSocksPort, 19003)
+
+        // 节点清空：停内核、清端口，节点路由 fail-closed。
+        let stopsBefore = kernel.stops
+        state.subscription.nodes = []
+        state.subscription.autoName = nil
+        runtime.configure(state: state, kernel: kernel)
+        XCTAssertNil(runtime.snapshot.kernelSocksPort)
+        _ = await runtime.setEnabled(true, state: state)
+        XCTAssertGreaterThan(kernel.stops, stopsBefore)
+        XCTAssertEqual(kernel.starts.count, 3)
+    }
+
 }
