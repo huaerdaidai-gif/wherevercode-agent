@@ -98,7 +98,9 @@ class PlatformSupervisorProvider(
             queuedTasks = seatCounts.queuedWork,
             zombieTasks = seatCounts.zombieSubtask,
             stalledSeats = seats.count { it.isStalled(now) },
-            hasTaskCounts = true,
+            // 本地由席位计数推导，不是服务端 summary 五类计数，不得标已具备。
+            hasTaskCounts = false,
+            missingTaskCountFields = SupervisorSummary.ALL_TASK_COUNT_FIELDS,
         )
         val sourceMode = SupervisorSeatJson.parseSourceMode(result, fallbackLocal = isLocalSource)
         SupervisorSnapshot(
