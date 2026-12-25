@@ -508,7 +508,13 @@ private fun SupervisorSummaryItem.accentColor(): Color = when (this) {
     SupervisorSummaryItem.REVIEWING -> SupervisorSeatState.REVIEWING.color()
     SupervisorSummaryItem.NEEDS_DECISION -> SupervisorSeatState.NEEDS_DECISION.color()
     SupervisorSummaryItem.QUEUED -> SupervisorSeatState.QUEUED.color()
+    SupervisorSummaryItem.ZOMBIE -> Color(0xFF7A4A21)
     SupervisorSummaryItem.STALLED -> SupervisorSeatState.STALLED.color()
+    SupervisorSummaryItem.BLOCKED -> Color(0xFFB3261E)
+    SupervisorSummaryItem.LEASE -> Color(0xFFF29900)
+    SupervisorSummaryItem.QUOTA -> Color(0xFF137333)
+    SupervisorSummaryItem.WAKE -> Color(0xFF1A73E8)
+    SupervisorSummaryItem.ANOMALY -> Color(0xFF9334E6)
 }
 
 @Composable
@@ -519,11 +525,12 @@ private fun SupervisorSummaryView(
 ) {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            SupervisorSummaryItem.values().toList().chunked(6).forEach { rowItems ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                SupervisorSummaryItem.values().forEach { item ->
+                rowItems.forEach { item ->
                     SummaryStat(
                         label = item.label,
                         value = item.count(summary),
@@ -534,12 +541,17 @@ private fun SupervisorSummaryView(
                     )
                 }
             }
+            }
+            summary.missingTaskCountsText?.let { missing ->
+                Text(missing, fontSize = 11.sp, color = Color(0xFFB3261E))
+            }
             // 任务状态分段条（按任务数占比）。
             val parts = listOf(
                 summary.workingTasks to SupervisorSeatState.WORKING.color(),
                 summary.reviewingTasks to SupervisorSeatState.REVIEWING.color(),
                 summary.needsDecisionTasks to SupervisorSeatState.NEEDS_DECISION.color(),
                 summary.queuedTasks to SupervisorSeatState.QUEUED.color(),
+                summary.zombieTasks to Color(0xFF7A4A21),
             )
             val total = parts.sumOf { it.first }
             Row(
@@ -913,11 +925,19 @@ private fun SupervisorSeatCard(
                 TextButton(onClick = onClick) {
                     Text("管理席位（改 ID） ›", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 }
+                val extra = listOfNotNull(
+                    seat.reviewerText?.let { "审查人 $it" },
+                    seat.latestDeliveryText?.let { "最近交付 $it" },
+                    seat.anomalyText?.let { "异常 $it" },
+                    seat.quotaText?.let { "额度 $it" },
+                    seat.wakeMethod?.let { "唤醒 $it" },
+                ).joinToString(" · ")
+                if (extra.isNotBlank()) Text(extra, fontSize = 11.sp, color = TextSecondary)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("在场：${SupervisorTime.minutesAgo(seat.lastActionAt, now)}", fontSize = 11.sp, color = TextSecondary)
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "排队 ${seat.queuedCount} · 待审 ${seat.reviewingCount}",
+                        "排队 ${seat.taskCounts.queuedWork} · 待审 ${seat.taskCounts.pendingReview} · 僵尸 ${seat.taskCounts.zombieSubtask} · 在办 ${seat.taskCounts.inProgress} · 待决 ${seat.taskCounts.needsDecision}",
                         fontSize = 11.sp,
                         color = TextSecondary,
                         modifier = Modifier
@@ -1268,7 +1288,10 @@ fun SupervisorSeatDetailScreen(
                     seat.currentTask?.leaseExpiresAt?.let { supervisorCountdown(it - now) } ?: "—",
                 )
                 DataRow("排队数", "${seat.queuedCount}")
-                DataRow("待审数", "${seat.reviewingCount}")
+                DataRow("待审数", "${seat.taskCounts.pendingReview}")
+                DataRow("僵尸数", "${seat.taskCounts.zombieSubtask}")
+                DataRow("在办数", "${seat.taskCounts.inProgress}")
+                DataRow("待决数", "${seat.taskCounts.needsDecision}")
                 seat.reviewingTasks.forEach { DataRow("待审", it.title.ifBlank { it.id }) }
             }
         }
