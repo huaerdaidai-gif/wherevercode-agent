@@ -1,0 +1,122 @@
+"""Tests for platform_status: auth口径, field completeness, no leaks."""
+
+import os
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import platform_status
+
+
+class _FakeStore:
+    db_path = None
+
+    def __init__(self, agent=None, error=None):
+        self._agent = agent
+        self._error = error
+
+    def authenticate(self, token):
+        if self._error is not None:
+            raise self._error
+        return self._agent
+
+
+class _AuthError(Exception):
+    code = "invalid_token"
+    message = "令牌无效或已失效"
+
+
+class _FakeHandler:
+    def __init__(self, headers=None):
+        self.headers = headers or {}
+        self.sent = None
+
+    def _send_json(self, status, obj):
+        self.sent = (status, obj)
+
+
+class PlatformStatusTest(unittest.TestCase):
+    def setUp(self):
+        platform_status._reset_http_error_events()
+
+    def test_missing_token_401(self):
+        handler = _FakeHandler()
+        platform_status.handle_get(handler, _FakeStore(), "WhereverCode", "1.3.0")
+        self.assertEqual(handler.sent[0], 401)
+        self.assertEqual(handler.sent[1]["error"], "need_token")
+
+    def test_invalid_token_401(self):
+        handler = _FakeHandler({"Authorization": "Bearer v5_bad"})
+        store = _FakeStore(error=_AuthError())
+        platform_status.handle_get(handler, store, "WhereverCode", "1.3.0")
+        self.assertEqual(handler.sent[0], 401)
+        self.assertEqual(handler.sent[1]["error"], "invalid_token")
+
+    def test_agent_scope_forbidden(self):
+        handler = _FakeHandler({"Authorization": "Bearer v5_ok"})
+        store = _FakeStore(agent={"id": "muse3", "scopes": ["agent"]})
+        platform_status.handle_get(handler, store, "WhereverCode", "1.3.0")
+        self.assertEqual(handler.sent[0], 403)
+
+    def test_coordinator_fields_complete_no_leaks(self):
+        handler = _FakeHandler({"Authorization": "Bearer v5_ok"})
+        store = _FakeStore(agent={"id": "muse", "scopes": ["coordinator"]})
+        with tempfile.TemporaryDirectory() as tmp:
+            store.db_path = os.path.join(tmp, "v5.db")
+            platform_status.handle_get(
+                handler, store, "WhereverCode", "1.3.0")
+        status, body = handler.sent
+        self.assertEqual(status, 200)
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["version"], "1.3.0")
+        self.assertGreaterEqual(body["uptime_seconds"], 0)
+        self.assertTrue(body["started_at"])
+        for section, keys in (
+                ("cpu", ("cpu_count", "load_1m", "load_ratio_1m")),
+                ("memory", ("total_bytes", "available_bytes", "used_percent")),
+                ("disk", ("total_bytes", "used_bytes", "free_bytes",
+                          "used_percent")),
+                ("backup", ("last_backup_at",)),
+                ("http_errors_24h", ("window_hours", "origin_count_530",
+                                     "count_5xx"))):
+            self.assertIn(section, body)
+            for key in keys:
+                self.assertIn(key, body[section])
+        text = repr(body)
+        self.assertNotIn("v5_ok", text)
+        self.assertNotIn(tmp, text)
+
+    def test_owner_scope_allowed(self):
+        handler = _FakeHandler({"Authorization": "Bearer v5_ok"})
+        store = _FakeStore(agent={"id": "app", "scopes": ["owner"]})
+        platform_status.handle_get(handler, store, "WhereverCode", "1.3.0")
+        self.assertEqual(handler.sent[0], 200)
+
+    def test_http_error_counts_24h(self):
+        now = time.time()
+        platform_status.record_http_status(530, now - 60)
+        platform_status.record_http_status(502, now - 120)
+        platform_status.record_http_status(200, now - 30)
+        platform_status.record_http_status(500, now - 25 * 3600)
+        counts = platform_status.http_error_counts_24h(now)
+        self.assertEqual(counts["origin_count_530"], 1)
+        self.assertEqual(counts["count_5xx"], 2)
+
+    def test_backup_env_and_unconfigured(self):
+        self.assertIsNone(platform_status._last_backup_at({}))
+        stamp = platform_status._last_backup_at(
+            {"V5_LAST_BACKUP_AT": "1798200000"})
+        self.assertEqual(stamp, 1798200000.0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "backup.db")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("x")
+            found = platform_status._last_backup_at({"V5_BACKUP_DIR": tmp})
+            self.assertAlmostEqual(found, os.path.getmtime(path), places=3)
+
+
+if __name__ == "__main__":
+    unittest.main()

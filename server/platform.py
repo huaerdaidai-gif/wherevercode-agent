@@ -145,6 +145,7 @@ import device_turn_report
 import session_live
 import seat_pool
 import seat_governance_wiring
+import platform_status
 import supervision_stream
 import web_seat_sites
 from oauth import MCP_RESOURCE, OAUTH_ISSUER, PlatformOAuth
@@ -18972,6 +18973,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
             self.end_headers()
 
         def _send_json(self, status, obj, headers=()):
+            platform_status.record_http_status(status)
             session_id = getattr(self, "_mcp_session_id", "")
             if session_id and not any(name.lower() == "mcp-session-id" for name, _ in headers):
                 headers = tuple(headers) + (("Mcp-Session-Id", session_id),)
@@ -18985,6 +18987,7 @@ def make_handler(service, store, hub=None, webhook_only=False):
             self.wfile.write(body)
 
         def _send_text(self, status, text):
+            platform_status.record_http_status(status)
             body = text.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
@@ -19398,6 +19401,11 @@ def make_handler(service, store, hub=None, webhook_only=False):
             elif path in (WEBSEAT_DIAGNOSTIC_PATH,
                           WEBSEAT_DIAG_ALIAS_PATH):
                 self._handle_webseat_diagnostics("GET", parsed.query)
+            elif path == "/api/open/v1/platform/status":
+                # Read-only server status for the dashboard cell.
+                # Coordinator/owner Bearer only (401/403 inside);
+                # payload carries no paths, tokens or credentials.
+                platform_status.handle_get(self, store, SERVER_NAME, VERSION)
             elif path == supervision_stream.PATH:
                 # Read-only side path. Push failures stay in this handler.
                 supervision_stream.handle_get(self, service, store, parsed)
