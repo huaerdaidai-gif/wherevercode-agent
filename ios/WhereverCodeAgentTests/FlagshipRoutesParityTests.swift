@@ -563,5 +563,159 @@ final class FlagshipRoutesParityTests: XCTestCase {
             accuracy: 0.5
         )
     }
+
+    @MainActor
+    func testChannelRouteComposerFrameStableAcrossAuxiliaryStates() {
+        // 真实频道路由布局回归（审查打回补齐）：挂载生产
+        // ChannelDetailWorkspaceView（非通用容器），播种 typing/
+        // @候选/topic 三类辅助行分别与组合出现，采集真实
+        // channel.composer.input 的 frame，断言 minY/尺寸不变；
+        // 并以渲染像素证明辅助层确实画在输入区上方条带内、
+        // 全隐时条带无覆盖（不遮列表尾部）。
+        struct Scenario {
+            let name: String
+            let text: String
+            let typing: String?
+            let topicRootId: String?
+            let seeds: [String]
+            let expectAuxiliary: Bool
+        }
+        let scenarios: [Scenario] = [
+            Scenario(name: "baseline", text: "", typing: nil,
+                     topicRootId: nil, seeds: [], expectAuxiliary: false),
+            Scenario(name: "typing", text: "", typing: "Funk",
+                     topicRootId: nil, seeds: [], expectAuxiliary: true),
+            Scenario(name: "mention+topic", text: "@", typing: nil,
+                     topicRootId: nil, seeds: ["Funk", "Muse"],
+                     expectAuxiliary: true),
+            Scenario(name: "topic", text: "", typing: nil,
+                     topicRootId: "root-1", seeds: [],
+                     expectAuxiliary: true),
+            Scenario(name: "combined", text: "@", typing: "Funk",
+                     topicRootId: "root-1", seeds: ["Funk", "Muse"],
+                     expectAuxiliary: true),
+        ]
+
+        func measure(_ scenario: Scenario) -> (frame: CGRect, darkPixels: Int) {
+            let appState = AppState()
+            let view = ChannelDetailWorkspaceView(
+                appState: appState,
+                channelItem: ChannelItem(id: "ch-jitter-test", name: "抖动回归"),
+                embedded: true,
+                initialComposerText: scenario.text,
+                initialTypingSenderName: scenario.typing,
+                initialActiveTopicThreadRootId: scenario.topicRootId,
+                mentionCandidateNamesSeed: scenario.seeds
+            )
+            let host = UIHostingController(rootView: NavigationStack { view })
+            let window = UIWindow(
+                frame: CGRect(x: 0, y: 0, width: 393, height: 852)
+            )
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
+            host.view.layoutIfNeeded()
+
+            func findInput(_ root: UIView) -> UIView? {
+                if root.accessibilityIdentifier == "channel.composer.input" {
+                    return root
+                }
+                for sub in root.subviews {
+                    if let found = findInput(sub) { return found }
+                }
+                return nil
+            }
+            func findTextField(_ root: UIView) -> UITextField? {
+                if let field = root as? UITextField,
+                   (field.placeholder ?? "").contains("给频道") {
+                    return field
+                }
+                for sub in root.subviews {
+                    if let found = findTextField(sub) { return found }
+                }
+                return nil
+            }
+            guard let input = findInput(host.view) ?? findTextField(host.view)
+            else {
+                XCTFail("场景 \(scenario.name)：未找到 channel.composer.input")
+                window.isHidden = true
+                return (.zero, 0)
+            }
+            let frame = input.convert(input.bounds, to: host.view)
+
+            // 渲染整页，数输入区上方条带内的深色像素：辅助行
+            // （正在输入/@候选/话题提示文字）画在此条带内；
+            // 全隐时条带只有页面底色，无覆盖层。
+            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
+            let image = renderer.image { _ in
+                host.view.drawHierarchy(
+                    in: host.view.bounds, afterScreenUpdates: true
+                )
+            }
+            var darkPixels = 0
+            if let cg = image.cgImage {
+                let width = 393
+                let height = 852
+                var pixels = [UInt8](repeating: 0, count: width * height * 4)
+                if let context = CGContext(
+                    data: &pixels, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    context.draw(
+                        cg, in: CGRect(x: 0, y: 0, width: width, height: height)
+                    )
+                    let stripTop = max(0, Int(frame.minY) - 140)
+                    let stripBottom = max(stripTop, Int(frame.minY) - 52)
+                    for y in stripTop..<stripBottom {
+                        // CGContext 原点在左下，翻转行序对齐 UIKit 坐标。
+                        let row = height - 1 - y
+                        for x in 8..<280 {
+                            let offset = (row * width + x) * 4
+                            let r = Double(pixels[offset]) / 255
+                            let g = Double(pixels[offset + 1]) / 255
+                            let b = Double(pixels[offset + 2]) / 255
+                            if 0.299 * r + 0.587 * g + 0.114 * b < 0.65 {
+                                darkPixels += 1
+                            }
+                        }
+                    }
+                }
+            }
+            window.isHidden = true
+            return (frame, darkPixels)
+        }
+
+        let baseline = measure(scenarios[0])
+        XCTAssertGreaterThan(baseline.frame.width, 0)
+        XCTAssertLessThan(
+            baseline.darkPixels, 5,
+            "全隐时辅助条带不应有覆盖像素，实测 \(baseline.darkPixels)"
+        )
+        for scenario in scenarios.dropFirst() {
+            let result = measure(scenario)
+            XCTAssertEqual(
+                result.frame.minY, baseline.frame.minY, accuracy: 0.5,
+                "场景 \(scenario.name)：输入框 minY 被辅助行顶动"
+            )
+            XCTAssertEqual(
+                result.frame.height, baseline.frame.height, accuracy: 0.5,
+                "场景 \(scenario.name)：输入框高度变化"
+            )
+            XCTAssertEqual(
+                result.frame.width, baseline.frame.width, accuracy: 0.5,
+                "场景 \(scenario.name)：输入框宽度变化"
+            )
+            if scenario.expectAuxiliary {
+                XCTAssertGreaterThan(
+                    result.darkPixels, 20,
+                    "场景 \(scenario.name)：辅助行未渲染在输入区上方条带"
+                )
+            }
+        }
+    }
     #endif
 }
