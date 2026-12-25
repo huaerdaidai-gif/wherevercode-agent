@@ -11,10 +11,6 @@ workflows:
         SHOES_SRC_SHA256: "253a428457731bbabfce80261a97d6f53b7d5ed7f959d62d831288e475461e19"
         IPHONEOS_DEPLOYMENT_TARGET: "17.0"
         CARGO_TARGET_DIR: /tmp/shoes-target
-    cache_paths:
-      - $HOME/.cargo/registry
-      - $HOME/.cargo/git
-      - /tmp/shoes-target
     scripts:
       - name: Contract and wiring checks
         script: |
@@ -115,8 +111,9 @@ workflows:
             ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=YES \
-            CODE_SIGN_IDENTITY="-" 2>&1 | tee /tmp/xcode-test.log
-          STATUS=${PIPESTATUS[0]}
+            CODE_SIGN_IDENTITY="-" > /tmp/xcode-test.log 2>&1
+          STATUS=$?
+          tail -30 /tmp/xcode-test.log
           grep -E "error: -\[|XCTAssert|Test Case .* failed" /tmp/xcode-test.log | head -20 || true
           exit $STATUS
       - name: SPM pure-logic tests
