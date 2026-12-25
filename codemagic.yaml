@@ -1,0 +1,123 @@
+workflows:
+  ios-ci:
+    name: iOS CI (Shoes + SPM + Xcode, single Mac)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+      vars:
+        SHOES_VERSION: "0.3.8"
+        SHOES_TAG: "v0.3.8"
+        SHOES_SRC_SHA256: "253a428457731bbabfce80261a97d6f53b7d5ed7f959d62d831288e475461e19"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        CARGO_TARGET_DIR: /tmp/shoes-target
+    scripts:
+      - name: Contract and wiring checks
+        script: |
+          set -euo pipefail
+          python3 scripts/verify_ios_assembly.py
+          python3 scripts/run_e2e_wiring_tests.py
+      - name: Build Shoes XCFramework (fail-closed)
+        script: |
+          set -euo pipefail
+          xcodebuild -version
+          rm -rf /tmp/shoes-src /tmp/shoes-src.tar.gz
+          curl -fSL --retry 3 -o /tmp/shoes-src.tar.gz \
+            "https://github.com/cfal/shoes/archive/refs/tags/$SHOES_TAG.tar.gz"
+          echo "$SHOES_SRC_SHA256  /tmp/shoes-src.tar.gz" | shasum -a 256 -c -
+          mkdir -p /tmp/shoes-src
+          tar xzf /tmp/shoes-src.tar.gz -C /tmp/shoes-src --strip-components=1
+          cd /tmp/shoes-src
+          patch -p1 < "$CM_BUILD_DIR/ios/tools/shoes-ffi-server-only.patch"
+          grep -q "^version = \"$SHOES_VERSION\"" Cargo.toml
+          test -f include/shoes.h
+          test -f LICENSE
+          test -f THIRD_PARTY_NOTICES.md
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          rustc --version
+          cargo --version
+          cargo build --release --lib --locked --target aarch64-apple-ios
+          cargo build --release --lib --locked --target aarch64-apple-ios-sim
+          cargo build --release --lib --locked --target x86_64-apple-ios
+          DEVICE_LIB="$CARGO_TARGET_DIR/aarch64-apple-ios/release/libshoes.a"
+          SIM_LIB="$CARGO_TARGET_DIR/libshoes-sim.a"
+          lipo -create \
+            "$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/libshoes.a" \
+            "$CARGO_TARGET_DIR/x86_64-apple-ios/release/libshoes.a" \
+            -output "$SIM_LIB"
+          test -f "$DEVICE_LIB"
+          test -f "$SIM_LIB"
+          mkdir -p /tmp/shoes-headers "$CM_BUILD_DIR/ios/Frameworks"
+          cp include/shoes.h /tmp/shoes-headers/
+          printf 'module Shoes {\n  header "shoes.h"\n  export *\n}\n' \
+            > /tmp/shoes-headers/module.modulemap
+          rm -rf "$CM_BUILD_DIR/ios/Frameworks/Shoes.xcframework"
+          xcodebuild -create-xcframework \
+            -library "$DEVICE_LIB" -headers /tmp/shoes-headers \
+            -library "$SIM_LIB" -headers /tmp/shoes-headers \
+            -output "$CM_BUILD_DIR/ios/Frameworks/Shoes.xcframework"
+          test -f "$CM_BUILD_DIR/ios/Frameworks/Shoes.xcframework/Info.plist"
+          {
+            echo "shoes_version=$SHOES_VERSION"
+            echo "shoes_tag=$SHOES_TAG"
+            echo "deployment_target=$IPHONEOS_DEPLOYMENT_TARGET"
+            shasum -a 256 Cargo.lock include/shoes.h "$DEVICE_LIB" "$SIM_LIB"
+          } > "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
+          cat "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
+      - name: SPM pure-logic tests
+        script: |
+          set -o pipefail
+          swift test --package-path ios --enable-code-coverage --parallel 2>&1 | tee /tmp/spm-test.log
+          CODECOV_JSON="$(swift test --package-path ios --show-codecov-path)"
+          cp "$CODECOV_JSON" ios-spm-codecov.json
+          python3 scripts/check_coverage.py \
+            --format llvm-cov \
+            --input ios-spm-codecov.json \
+            --suite "iOS Pure-Logic (SPM)" \
+            --include-substr "WhereverCodeAgent/" \
+            --exclude-substr "Tests/" \
+            --min 50 \
+            --json-out ios-spm-coverage-summary.json
+      - name: Xcode build and simulator unit tests
+        script: |
+          set -euo pipefail
+          UDID="$(xcrun simctl list devices available -j | python3 -c "
+          import json,sys
+          data=json.load(sys.stdin)
+          for runtime, devices in data.get('devices',{}).items():
+              if 'iOS' not in runtime:
+                  continue
+              for d in devices:
+                  if d.get('isAvailable') and 'iPhone' in d.get('name',''):
+                      print(d['udid']); raise SystemExit
+          ")"
+          test -n "$UDID"
+          echo "Simulator UDID: $UDID"
+          xcodebuild test \
+            -project ios/WhereverCodeAgent.xcodeproj \
+            -scheme WhereverCodeAgentUnitTests \
+            -configuration Debug \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            -derivedDataPath .build/derived \
+            -clonedSourcePackagesDirPath .build/SourcePackages \
+            -enableCodeCoverage YES \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            -parallel-testing-enabled NO \
+            -only-testing:WhereverCodeAgentTests \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            SWIFT_COMPILATION_MODE=wholemodule \
+            SWIFT_OPTIMIZATION_LEVEL=-Onone \
+            DEBUG_INFORMATION_FORMAT=dwarf \
+            COMPILER_INDEX_STORE_ENABLE=NO \
+            ASSETCATALOG_COMPILER_GENERATE_ASSET_SYMBOLS=NO \
+            ENABLE_STRING_CATALOG_GENERATE_SYMBOLS=NO \
+            SWIFT_EMIT_LOC_STRINGS=NO \
+            ENABLE_APP_INTENTS_METADATA_GENERATION=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=YES \
+            CODE_SIGN_IDENTITY="-"
+    artifacts:
+      - ios/Frameworks/shoes-kernel-manifest.txt
+      - ios-spm-coverage-summary.json
