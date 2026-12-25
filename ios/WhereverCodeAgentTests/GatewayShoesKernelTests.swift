@@ -38,7 +38,7 @@ final class GatewayShoesKernelTests: XCTestCase {
             fileHashes: [
                 "Shoes.xcframework/Info.plist": hashA,
                 "Shoes.xcframework/ios-arm64/libshoes.a": hashA,
-                "Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes.a":
+                "Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a":
                     hashB,
             ])
     }
@@ -110,7 +110,7 @@ final class GatewayShoesKernelTests: XCTestCase {
         deployment_target=17.0
         \(hashA)  Shoes.xcframework/Info.plist
         \(hashA)  Shoes.xcframework/ios-arm64/libshoes.a
-        \(hashB)  Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes.a
+        \(hashB)  Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a
         """
         let manifest = GatewayShoesKernelManifest.parse(text)
         XCTAssertEqual(manifest.version, "0.3.8")
@@ -138,7 +138,7 @@ final class GatewayShoesKernelTests: XCTestCase {
         deployment_target=17.0
         \(hashA)  Cargo.lock
         \(hashA)  /runner/work/ios/Frameworks/Shoes.xcframework/ios-arm64/libshoes.a
-        \(hashB)  /runner/work/ios/Frameworks/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes.a
+        \(hashB)  /runner/work/ios/Frameworks/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a
         """
         let manifest = GatewayShoesKernelManifest.parse(text)
         XCTAssertEqual(manifest.archiveSHA256, pinned)

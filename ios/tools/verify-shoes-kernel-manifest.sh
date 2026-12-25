@@ -110,10 +110,18 @@ verify() {
   dup="$(awk '{print $1}' "$listed" | sort | uniq -d)"
   [ -z "$dup" ] || fail "manifest lists duplicate xcframework paths: $dup"
 
-  local slices
-  slices="$(awk '$1 ~ /\/libshoes\.a$/ {n++} END {print n+0}' "$listed")"
-  [ "$slices" -ge 2 ] \
-    || fail "manifest must list device+simulator libshoes.a slices, found $slices"
+  # Real artifact slice libs: device ios-arm64/libshoes.a and
+  # simulator ios-arm64_x86_64-simulator/libshoes-sim.a (the -sim
+  # suffix comes from the lipo-merged simulator library name).
+  # Require one static lib under a device slice dir and one under
+  # a simulator slice dir; counting only */libshoes.a misses the
+  # simulator slice and false-fails the genuine artifact.
+  local slices device_slices sim_slices
+  slices="$(awk '$1 ~ /^Shoes\.xcframework\/[^/]+\/[^/]+\.a$/ {n++} END {print n+0}' "$listed")"
+  device_slices="$(awk '$1 ~ /^Shoes\.xcframework\/ios-arm64\/[^/]+\.a$/ {n++} END {print n+0}' "$listed")"
+  sim_slices="$(awk '$1 ~ /^Shoes\.xcframework\/[^/]*-simulator\/[^/]+\.a$/ {n++} END {print n+0}' "$listed")"
+  { [ "$device_slices" -ge 1 ] && [ "$sim_slices" -ge 1 ]; } \
+    || fail "manifest must list device+simulator slice static libs (device=$device_slices simulator=$sim_slices)"
   grep -q '^Shoes\.xcframework/Info\.plist ' "$listed" \
     || fail "manifest does not list Shoes.xcframework/Info.plist"
 
@@ -146,7 +154,7 @@ self_test() {
     "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/Headers"
   printf 'plist' >"$dir/Shoes.xcframework/Info.plist"
   printf 'device-lib' >"$dir/Shoes.xcframework/ios-arm64/libshoes.a"
-  printf 'sim-lib' >"$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes.a"
+  printf 'sim-lib' >"$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a"
   printf 'header' >"$dir/Shoes.xcframework/ios-arm64/Headers/shoes.h"
   printf 'header' >"$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/Headers/shoes.h"
 
@@ -179,9 +187,9 @@ self_test() {
   expect_fail "tampered libshoes.a hash mismatch"
   printf 'device-lib' >"$dir/Shoes.xcframework/ios-arm64/libshoes.a"
 
-  mv "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes.a" "$root/sim.bak"
+  mv "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a" "$root/sim.bak"
   expect_fail "missing simulator slice file"
-  mv "$root/sim.bak" "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes.a"
+  mv "$root/sim.bak" "$dir/Shoes.xcframework/ios-arm64_x86_64-simulator/libshoes-sim.a"
 
   printf 'extra' >"$dir/Shoes.xcframework/ios-arm64/extra.bin"
   expect_fail "unlisted extra file in xcframework"

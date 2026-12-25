@@ -10,7 +10,7 @@
 // ios/Frameworks 后，App target 首个 Run Script build phase
 // （ios/tools/verify-shoes-kernel-manifest.sh）在编译/链接前
 // 按 shoes-kernel-manifest.txt 逐文件校验 xcframework 哈希
-// （含双 slice libshoes.a、无未清单文件），不符即构建失败；
+// （含双 slice 静态库、无未清单文件），不符即构建失败；
 // 同一份 manifest 随包进 App 资源，运行时默认构造读取它，
 // 缺失/不符 fail-closed。本文件与 project.pbxproj 把该
 // xcframework 链进 App target。
@@ -126,7 +126,8 @@ public enum GatewayShoesCoreConfig {
 
 /// CI shoes-kernel job 产出的 shoes-kernel-manifest.txt 解析与
 /// 校验：钉版 version/tag/源码包 archive sha256 必须与期望
-/// 一致，清单须含真机+模拟器双 slice 的 libshoes.a 哈希条目
+/// 一致，清单须含真机+模拟器双 slice 静态库哈希条目
+/// （真机 ios-arm64/libshoes.a、模拟器 *-simulator/libshoes-sim.a）
 /// 且每个 sha256 条目为合法 64 位 hex。任一不符即不可用
 /// （fail-closed），不加载、不报可用。下载后逐文件哈希校验
 /// 由构建期 verify-shoes-kernel-manifest.sh 在链接前执行，
@@ -251,14 +252,30 @@ public struct GatewayShoesKernelManifest: Equatable, Sendable {
         guard !fileHashes.isEmpty else {
             return "shoes 内核清单无 sha256 条目，拒绝加载（fail-closed）"
         }
-        let sliceCount = fileHashes.keys.filter {
-            $0.contains("Shoes.xcframework/")
-                && $0.hasSuffix("/libshoes.a")
-        }.count
-        guard sliceCount >= 2 else {
+        // 真实产物：真机 ios-arm64/libshoes.a、模拟器
+        // ios-arm64_x86_64-simulator/libshoes-sim.a（lipo 合并库
+        // 名带 -sim）。只数 /libshoes.a 会漏模拟器 slice、误杀
+        // 真产物；按 slice 目录各要求一条静态库哈希条目。
+        func sliceLibCount(dirSuffix: String?) -> Int {
+            fileHashes.keys.filter { key in
+                guard let range = key.range(of: "Shoes.xcframework/")
+                else { return false }
+                let rest = key[range.upperBound...]
+                let parts = rest.split(separator: "/")
+                guard parts.count == 2, parts[1].hasSuffix(".a")
+                else { return false }
+                if let dirSuffix {
+                    return parts[0].hasSuffix(dirSuffix)
+                }
+                return true
+            }.count
+        }
+        let deviceSlices = sliceLibCount(dirSuffix: "ios-arm64")
+        let simSlices = sliceLibCount(dirSuffix: "-simulator")
+        guard deviceSlices >= 1, simSlices >= 1 else {
             return "shoes 内核清单缺真机/模拟器双 slice "
-                + "libshoes.a 哈希条目（实测 \(sliceCount)），"
-                + "拒绝加载（fail-closed）"
+                + "静态库哈希条目（真机 \(deviceSlices)、"
+                + "模拟器 \(simSlices)），拒绝加载（fail-closed）"
         }
         for (path, hash) in fileHashes where !Self.isSHA256Hex(hash) {
             return "shoes 内核清单哈希无效（\(path)），拒绝加载（fail-closed）"
