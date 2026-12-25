@@ -635,3 +635,5 @@ class TeamChannelControllerTest {
         assertTrue(map["m2"] === fallback)
     }
 }
+
+// 输入框防抖同头双端 CI 实跑标记（round3）：listHost 为 FrameLayout（TeamChannelController.kt），辅助层 bottom gravity overlay。

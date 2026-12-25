@@ -720,3 +720,5 @@ final class FlagshipRoutesParityTests: XCTestCase {
     }
     #endif
 }
+
+// 输入框防抖同头双端 CI 实跑标记（round3）：真实路由 frame 回归随本头 Xcode 实跑。
