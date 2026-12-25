@@ -342,12 +342,20 @@ public final class WebSeatEngine: ObservableObject {
     /// （登录态在数据仓，@ 到时串行恢复）。正在提问
     /// 的腿永不动（forceRecyclePage asking 守卫）。
     private func evictOtherSessions(exceptSeatId: String) {
+        // 激活腿尚未加载、另一腿存活时也必须驱逐，
+        // 否则激活腿加载后两腿同活破上限1。
         let live = sessions.values.filter {
             !$0.memoryRecycled
                 && !WebSeatSession.needsInitialLoad(
                     url: $0.webView.url?.absoluteString)
         }.count
-        if live <= 1 { return }
+        if !sessions.contains(where: {
+            $0.key != exceptSeatId
+                && !$0.value.memoryRecycled
+                && !WebSeatSession.needsInitialLoad(
+                    url: $0.value.webView.url?
+                        .absoluteString)
+        }) { return }
         NSLog("WebSeatEngine: webseat serial evict except=%@ "
             + "livePages=%d waiting=%d",
             exceptSeatId, live, activationGate.waitingCount)
@@ -360,6 +368,7 @@ public final class WebSeatEngine: ObservableObject {
 
     /// 用户手动打开某腿浏览器前回收其他非提问腿。
     public func prepareManualActivation(_ seat: WebSeatRecord) {
+        sessions[seat.seatId]?.clearSealedOff()
         evictOtherSessions(exceptSeatId: seat.seatId)
     }
 
@@ -785,6 +794,7 @@ public final class WebSeatEngine: ObservableObject {
         try? store.saveSeat(updated)
         reloadSeats()
         if enabled {
+            sessions[seat.seatId]?.clearSealedOff()
             refreshStatus(updated)
             if running && store.hasToken(seatId: seat.seatId) { startLoop(updated) }
         } else {

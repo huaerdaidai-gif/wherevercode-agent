@@ -3549,6 +3549,10 @@ public final class WebSeatSession {
     /// 已提交未知时刻（SEND 确认后 EXTRACT 失败/超时）：
     /// 宽限内不交接回收，防掐断仍在生成的回复页。
     public private(set) var submittedUnknownAt: Date?
+    /// 停用/删除封死标记：holder 后续恢复/提问不得
+    /// 复活孤儿页；重新启用/手动打开时清。
+    public private(set) var sealedOff = false
+    public func clearSealedOff() { sealedOff = false }
     public func setUiHidden(_ hidden: Bool) {
         uiHidden = hidden
     }
@@ -3557,6 +3561,7 @@ public final class WebSeatSession {
     /// 登录态在数据仓保留。
     @discardableResult
     public func disableAndUnload(reason: String) -> Bool {
+        sealedOff = true
         askGate.cancelWaiters(owner: seat.seatId)
         activationGate?.cancelWaiters(owner: seat.seatId)
         return forceRecyclePage(reason: reason)
@@ -3591,7 +3596,6 @@ public final class WebSeatSession {
         // 已提交未知宽限只挡串行交接/激活驱逐/闲置回收；
         // 退后台、内存警告、停用删除是硬回收不挡。
         let hardReasons: Set<String> = [
-            "background", "memory_warning",
             "disabled", "deleted"]
         if !hardReasons.contains(reason),
            WebSeatRendererMemoryPolicy
@@ -3620,6 +3624,7 @@ public final class WebSeatSession {
         _ op: String,
         _ body: () async throws -> T
     ) async throws -> T {
+        if sealedOff { throw CancellationError() }
         guard let activationGate else { return try await body() }
         if Self.activationLeaseSeatId == seat.seatId {
             return try await body()
@@ -3675,7 +3680,7 @@ public final class WebSeatSession {
     public func restoreAfterMemoryRecycleIfNeeded(
         countsAsUse: Bool = false
     ) -> Bool {
-        guard memoryRecycled else { return false }
+        guard memoryRecycled, !sealedOff else { return false }
         memoryRecycled = false
         if countsAsUse { lastUseAt = Date() }
         NSLog("WebSeatEngine: renderer memory restore "
@@ -4583,6 +4588,9 @@ public final class WebSeatSession {
                 self.submittedUnknownAt = nil
                 return result
             } catch {
+                if self.submittedUnknownAt != nil {
+                    self.submittedUnknownAt = Date()
+                }
                 await self.clearDraftAfterFailedAsk(error)
                 throw error
             }
@@ -4825,6 +4833,9 @@ public final class WebSeatSession {
                 self.submittedUnknownAt = nil
                 return result
             } catch {
+                if self.submittedUnknownAt != nil {
+                    self.submittedUnknownAt = Date()
+                }
                 await self.clearDraftAfterFailedAsk(error)
                 throw error
             }

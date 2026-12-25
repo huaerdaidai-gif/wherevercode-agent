@@ -57,11 +57,11 @@ class WebSeatRendererMemoryPolicyTest {
 
     @Test
     fun uiHiddenFreshSeatKeepsIdleSeatRecycles() {
-        // 373 教训：UI_HIDDEN 豁免让守卫 0 触发。刚用过
-        // 的腿熄屏不立刻回收；闲置超限非提问腿一律回收，
-        // 值班靠 @ 唤醒串行重建。
+        // 373 教训：UI_HIDDEN 豁免让守卫 0 触发。退后台
+        // trim 非提问腿即时回收（串行上限1），值班靠
+        // @ 唤醒串行重建；apply 层守 holder/visible。
         assertEquals(
-            WebSeatRendererMemoryPolicy.Action.NONE,
+            WebSeatRendererMemoryPolicy.Action.RECYCLE,
             policy.decide(
                 nowMs = created + 60_000L,
                 webViewCreatedAtMs = created,
@@ -82,6 +82,19 @@ class WebSeatRendererMemoryPolicyTest {
                 uiHidden = true,
             ),
         )
+        for (level in listOf(
+            policy.TRIM_BACKGROUND, policy.TRIM_MODERATE)) {
+            assertEquals(
+                WebSeatRendererMemoryPolicy.Action.RECYCLE,
+                policy.decide(
+                    nowMs = created + 60_000L,
+                    webViewCreatedAtMs = created,
+                    lastUseAtMs = created + 60_000L,
+                    asking = false,
+                    trimLevel = level,
+                ),
+            )
+        }
         // 提问中熄屏永不回收。
         assertEquals(
             WebSeatRendererMemoryPolicy.Action.NONE,

@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object WebSeatRendererMemoryPolicy {
@@ -31,6 +32,8 @@ object WebSeatRendererMemoryPolicy {
     const val TRIM_RUNNING_LOW = 10
     const val TRIM_RUNNING_CRITICAL = 15
     const val TRIM_UI_HIDDEN = 20
+    const val TRIM_BACKGROUND = 40
+    const val TRIM_MODERATE = 60
     const val TRIM_COMPLETE = 80
 
     enum class Action { NONE, FREEZE, RECYCLE }
@@ -59,8 +62,13 @@ object WebSeatRendererMemoryPolicy {
     ): Action {
         if (asking || webViewCreatedAtMs <= 0L) return Action.NONE
         if (trimLevel == TRIM_RUNNING_CRITICAL ||
+            trimLevel == TRIM_UI_HIDDEN ||
+            trimLevel == TRIM_BACKGROUND ||
+            trimLevel == TRIM_MODERATE ||
             trimLevel >= TRIM_COMPLETE
         ) {
+            // UI_HIDDEN/退后台/系统 moderate：非提问腿
+            // 即时回收（apply 层守 holder/visible/grace）。
             return Action.RECYCLE
         }
         if (trimLevel == TRIM_RUNNING_MODERATE ||
@@ -144,8 +152,11 @@ class WebSeatActivationGate {
             waitingCount = waiters.size
         }
         hit.forEach {
-            it.cont.resumeWithException(
+            it.cont.tryResumeWithException(
                 CancellationException("gate waiter cancelled"))
+                ?.let { token ->
+                    it.cont.completeResume(token)
+                }
         }
     }
 
@@ -211,6 +222,15 @@ class WebSeatActivationGate {
                             cont.resumeWithException(
                                 CancellationException(
                                     "gate closed"))
+                        } else if (!busy &&
+                            waiters.isEmpty()
+                        ) {
+                            // holder 恰在判 busy 与入队之间
+                            // 释放：直接取得，不入队挂死。
+                            busy = true
+                            activeCount = 1
+                            w.granted = true
+                            cont.resume(Unit) { _, _, _ -> }
                         } else {
                             waiters.addLast(w)
                             waitingCount = waiters.size
