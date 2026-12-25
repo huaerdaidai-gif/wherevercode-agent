@@ -6266,10 +6266,10 @@ public struct ChannelDetailWorkspaceView: View {
                             composerText = applyingMention(name, to: composerText)
                         } label: {
                             Text("@\(name)")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: mentionChipFontSize, weight: .bold))
                                 .foregroundStyle(Color(red: 0.82, green: 0.49, blue: 0.35))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 5)
+                                .padding(.horizontal, mentionChipPaddingHorizontal)
+                                .padding(.vertical, mentionChipPaddingVertical)
                                 .background(Color.white, in: Capsule())
                                 .overlay(Capsule().stroke(Color(red: 0.88, green: 0.87, blue: 0.85), lineWidth: 1))
                         }

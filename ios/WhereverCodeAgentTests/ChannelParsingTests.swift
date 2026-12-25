@@ -356,6 +356,14 @@ final class ChannelParsingTests: XCTestCase {
             mentionMatches(in: "hi @al", memberNames: ["Alice", "Bob", "alina"]),
             ["Alice", "alina"])
         XCTAssertEqual(mentionMatches(in: "hi @Bob", memberNames: ["Bob"]), [])
+        // 全员可见：21 席只打 @ 全部列出，不再截断到 8 个。
+        let seats = (1...21).map { "seat\($0)" }
+        XCTAssertEqual(mentionMatches(in: "@", memberNames: seats), seats)
+        XCTAssertEqual(mentionMatches(in: "@seat1", memberNames: seats).count, 10)
+        // 实际候选 chip 布局常量：大字 + 加大内边距（渲染处引用同一常量）。
+        XCTAssertEqual(mentionChipFontSize, 16)
+        XCTAssertEqual(mentionChipPaddingHorizontal, 16)
+        XCTAssertEqual(mentionChipPaddingVertical, 10)
         XCTAssertEqual(applyingMention("Alice", to: "hi @Al"), "hi @Alice ")
         XCTAssertEqual(applyingMention("Alice", to: "no token"), "no token")
     }
