@@ -650,12 +650,15 @@ public enum SupervisorFilter: String, CaseIterable, Sendable {
     public func includes(_ seat: SupervisorSeat) -> Bool {
         switch self {
         case .reviewing:
-            let status = seat.currentTask?.status.lowercased()
-            return status == "reviewing" || status == "review" || seat.displayTurnState?.lowercased() == "reviewing"
+            // 五类筛选以 task_counts 为准：当前任务不一定是待审/待决任务。
+            return seat.taskCounts.pendingReview > 0
         case .zombie:
             return seat.taskCounts.zombieSubtask > 0
         case .needsDecision:
-            return seat.currentTask?.status.lowercased() == "needs_decision"
+            return seat.taskCounts.needsDecision > 0
+        case .waiting:
+            return seat.taskCounts.pendingReview > 0
+                || seat.taskCounts.needsDecision > 0 || seat.taskCounts.queuedWork > 0
         case .queued: return seat.taskCounts.queuedWork > 0
         case .stalled: return seat.stalled
         case .blocked: return seat.blockedCount > 0
@@ -989,6 +992,9 @@ public struct SupervisorSummaryView: View {
                         stat(item)
                     }
                 }
+            }
+            if let missing = summary.missingTaskCountsText {
+                Text(missing).font(.caption2).foregroundStyle(Color.red)
             }
             segmentedBar
         }
@@ -2118,7 +2124,8 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
             queuedTasks: seatCounts.queuedWork,
             stalledSeats: seats.filter { $0.stalled }.count,
             zombieTasks: seatCounts.zombieSubtask,
-            hasTaskCounts: true)
+            hasTaskCounts: false,
+            missingTaskCountFields: SupervisorSummary.allTaskCountFields)
         let sourceMode = SupervisorSourceMode.from(dict: cardResult, fallbackLocal: isLocalSource)
         return SupervisorSnapshot(
             seats: seats,
