@@ -306,11 +306,16 @@ class WebSeatRendererMemoryLifecycleTest {
             WebSeatRendererMemoryPolicy.IDLE_RECYCLE_MS
         assertTrue(seat.recycleIfIdle())
         assertNull(seat.existingWebView())
-        // probe 懒重建恢复，但 lastUse 保持旧值，
-        // 下一拍心跳扫闲置立刻再回收，不驻留满 5 分钟。
+        // probe 懒重建恢复，但 lastUse 保持旧值。
+        // 374: 新页宽限内不被心跳误杀（等 ask 到达），
+        // 宽限满仍无真实使用立刻再回收，不驻留满
+        // 5 分钟。
         assertNotNull(seat.probe())
         assertNotNull(seat.existingWebView())
         assertEquals(t0, seat.lastUseAtMs)
+        assertFalse(seat.recycleIfIdle())
+        nowMs += WebSeatRendererMemoryPolicy
+            .FRESH_PAGE_IDLE_GRACE_MS
         assertTrue(seat.recycleIfIdle())
         assertNull(seat.existingWebView())
         // loadHome 纯 probe 口径不刷新，显式口径刷新。
