@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# b598 round2: shared path triggers Android+iOS substantive CI at final SHA.
 """Unified CI code coverage reporter and threshold gate.
 
 Supports:
