@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.agent.SeatWakeDispatcher
+import wherevercode.agent.core.agent.AgentRecord
 
 /**
  * 监督卡片是展示侧唯一快照来源；任务/轮次字段都只读消费。
@@ -16,6 +18,8 @@ class PlatformSupervisorProvider(
     private val isLocalSource: Boolean = false,
     private val streamEndpoint: String = "",
     private val tokenProvider: () -> String? = { null },
+    /** 派单后按席位唤醒方式叫醒（webhook/API）；返回说明拼进结果，失败不回滚派单。 */
+    private val wakeAfterAssign: ((seatId: String, taskId: String) -> String?)? = null,
 
 ) : SupervisorDataProvider {
 
@@ -190,6 +194,7 @@ class PlatformSupervisorProvider(
         val args = SupervisorTaskActionPayload.buildReassignArgs(taskId, agentId, reason, expectedVersion)
         val result = transport.callTool(SupervisorTaskExecutionAction.REASSIGN.toolName, args)
         val newAssignee = result.optJSONObject("task")?.optString("assignee_name", "")?.ifBlank { agentId } ?: agentId
+        val wakeNote = wakeAfterAssign?.invoke(agentId, taskId)
         parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。")
     }
 
