@@ -14,6 +14,7 @@ never fabricated (e.g. no backup configured -> last_backup_at null).
 
 import os
 import shutil
+import sqlite3
 import threading
 import time
 from collections import deque
@@ -26,17 +27,112 @@ PROCESS_STARTED_AT = time.time()
 _WINDOW_SECONDS = 24 * 3600
 _MAX_EVENTS = 100000
 _lock = threading.Lock()
-_http_5xx_events = deque()
+_http_5xx_events = deque()  # in-process fallback only, see below
 _dropped = 0
+_last_dropped_at = None
+_last_persistence_failure_at = None
+_db_path = None
+
+# Origin 5xx events persist in the platform's own SQLite database
+# (same file as the Store, WAL), so the trailing-24h window survives
+# a service restart instead of clearing. platform.py wires the path
+# at startup via configure_persistence(store.db_path); collect_status
+# also configures from its db_path argument. Without a usable path
+# (None / ":memory:" / write failure) recording falls back to the
+# in-process ring and the payload says so (source/reset_on_restart).
+# Edge (Cloudflare/tunnel) 530s never reach this process and have no
+# verifiable source here, so edge_count_530 stays null and
+# complete/edge_530_covered stay False; origin_complete covers only
+# the origin window (persistent, nothing dropped/failed in-window).
+_SCHEMA = (
+    "CREATE TABLE IF NOT EXISTS platform_http_5xx_events ("
+    " ts REAL NOT NULL, code INTEGER NOT NULL);"
+    "CREATE INDEX IF NOT EXISTS idx_platform_http_5xx_ts"
+    " ON platform_http_5xx_events(ts);"
+    "CREATE TABLE IF NOT EXISTS platform_http_5xx_meta ("
+    " key TEXT PRIMARY KEY, value REAL NOT NULL);"
+)
+
+
+def _connect_locked():
+    conn = sqlite3.connect(_db_path, timeout=5)
+    try:
+        conn.executescript(_SCHEMA)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def configure_persistence(db_path):
+    """Point origin-5xx persistence at the platform DB file.
+
+    Returns True when the persistent store is usable. A falsy or
+    ":memory:" path disables persistence (in-process fallback).
+    Never raises: status recording must not break serving.
+    """
+    global _db_path, _last_persistence_failure_at
+    with _lock:
+        if not db_path or db_path == ":memory:":
+            _db_path = None
+            return False
+        _db_path = str(db_path)
+        try:
+            conn = _connect_locked()
+            conn.commit()
+            conn.close()
+        except Exception:
+            _last_persistence_failure_at = time.time()
+            return False
+        return True
+
+
+def _meta_get_locked(conn, key):
+    row = conn.execute(
+        "SELECT value FROM platform_http_5xx_meta WHERE key=?",
+        (key,)).fetchone()
+    return None if row is None else float(row[0])
+
+
+def _meta_set_locked(conn, key, value):
+    conn.execute(
+        "INSERT INTO platform_http_5xx_meta(key, value) VALUES(?,?)"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, float(value)))
+
+
+def _prune_db_locked(conn, now):
+    """Drop out-of-window rows, then cap at _MAX_EVENTS newest.
+
+    Cap-trimmed rows still inside the window count as dropped
+    (persisted), so origin_complete can report the undercount.
+    """
+    cutoff = now - _WINDOW_SECONDS
+    conn.execute(
+        "DELETE FROM platform_http_5xx_events WHERE ts < ?", (cutoff,))
+    total = conn.execute(
+        "SELECT COUNT(*) FROM platform_http_5xx_events").fetchone()[0]
+    excess = total - _MAX_EVENTS
+    if excess > 0:
+        conn.execute(
+            "DELETE FROM platform_http_5xx_events WHERE rowid IN"
+            " (SELECT rowid FROM platform_http_5xx_events"
+            "  ORDER BY ts ASC, rowid ASC LIMIT ?)", (excess,))
+        dropped = (_meta_get_locked(conn, "dropped") or 0) + excess
+        _meta_set_locked(conn, "dropped", dropped)
+        _meta_set_locked(conn, "last_dropped_at", now)
 
 
 def record_http_status(status, now=None):
     """Record one served HTTP status for the trailing-24h 5xx counts.
 
     Called from the handler's central _send_json/_send_text. Only 5xx
-    codes are kept; 530 is counted separately on read because the
-    dashboard tracks tunnel/origin 530s apart from other 5xx.
+    codes are kept; origin 530 is counted separately on read because
+    the dashboard tracks it apart from other 5xx. Persistence
+    failures fall back to the in-process ring and are timestamped
+    for origin_complete; they never raise into the response path.
     """
+    global _last_persistence_failure_at
     try:
         code = int(status)
     except (TypeError, ValueError):
@@ -45,11 +141,26 @@ def record_http_status(status, now=None):
         return
     stamp = time.time() if now is None else float(now)
     with _lock:
+        if _db_path:
+            try:
+                conn = _connect_locked()
+                try:
+                    conn.execute(
+                        "INSERT INTO platform_http_5xx_events(ts, code)"
+                        " VALUES(?,?)", (stamp, code))
+                    _prune_db_locked(conn, stamp)
+                    conn.commit()
+                finally:
+                    conn.close()
+                return
+            except Exception:
+                _last_persistence_failure_at = stamp
         _http_5xx_events.append((stamp, code))
         _prune_locked(stamp)
 
 
 def _prune_locked(now):
+    global _dropped, _last_dropped_at
     cutoff = now - _WINDOW_SECONDS
     # Events normally arrive in time order, but filter rather than
     # pop-left so a late/out-of-order stamp cannot hide behind newer
@@ -58,28 +169,117 @@ def _prune_locked(now):
     if len(kept) != len(_http_5xx_events):
         _http_5xx_events.clear()
         _http_5xx_events.extend(kept)
-    global _dropped
     while len(_http_5xx_events) > _MAX_EVENTS:
-        _http_5xx_events.popleft(); _dropped += 1
+        _http_5xx_events.popleft()
+        _dropped += 1
+        _last_dropped_at = now
 
 
 def http_error_counts_24h(now=None):
+    global _last_persistence_failure_at
     stamp = time.time() if now is None else float(now)
+    cutoff = stamp - _WINDOW_SECONDS
+    persistent = False
+    origin_530 = None
+    count_5xx = None
+    dropped = _dropped
+    last_dropped_at = _last_dropped_at
     with _lock:
-        _prune_locked(stamp)
-        events = list(_http_5xx_events)
+        if _db_path:
+            try:
+                conn = _connect_locked()
+                try:
+                    _prune_db_locked(conn, stamp)
+                    row = conn.execute(
+                        "SELECT COUNT(*),"
+                        " COALESCE(SUM(code=530),0)"
+                        " FROM platform_http_5xx_events"
+                        " WHERE ts >= ?", (cutoff,)).fetchone()
+                    count_5xx, origin_530 = int(row[0]), int(row[1])
+                    dropped = int(_meta_get_locked(conn, "dropped") or 0)
+                    last_dropped_at = _meta_get_locked(
+                        conn, "last_dropped_at")
+                    conn.commit()
+                finally:
+                    conn.close()
+                # In-process fallback rows (recorded while the DB was
+                # unreachable) still count toward the origin total.
+                _prune_locked(stamp)
+                fallback = list(_http_5xx_events)
+                count_5xx += len(fallback)
+                origin_530 += sum(1 for _, c in fallback if c == 530)
+                persistent = True
+            except Exception:
+                _last_persistence_failure_at = stamp
+        if not persistent:
+            _prune_locked(stamp)
+            events = list(_http_5xx_events)
+            origin_530 = sum(1 for _, c in events if c == 530)
+            count_5xx = len(events)
+            dropped = _dropped
+            last_dropped_at = _last_dropped_at
+    failed_in_window = (
+        _last_persistence_failure_at is not None
+        and _last_persistence_failure_at >= cutoff)
+    dropped_in_window = (
+        last_dropped_at is not None and last_dropped_at >= cutoff)
     return {
         "window_hours": 24,
-        "origin_count_530": sum(1 for _, code in events if code == 530), "edge_count_530": None,
-        "count_5xx": len(events), "source": "origin_in_process", "complete": False, "reset_on_restart": True, "capacity": _MAX_EVENTS, "dropped": _dropped, "edge_530_covered": False,
+        "origin_count_530": origin_530,
+        "edge_count_530": None,
+        "count_5xx": count_5xx,
+        "source": "origin_persistent" if persistent
+                  else "origin_in_process",
+        "persistent": persistent,
+        "complete": False,
+        "origin_complete": bool(
+            persistent and not failed_in_window
+            and not dropped_in_window),
+        "reset_on_restart": not persistent,
+        "capacity": _MAX_EVENTS,
+        "dropped": dropped,
+        "edge_530_covered": False,
     }
 
 
 def _reset_http_error_events():
-    """Test hook: clear the in-process 5xx ring."""
-    global _dropped
+    """Test hook: clear fallback ring and persisted events/meta."""
+    global _dropped, _last_dropped_at, _last_persistence_failure_at
     with _lock:
-        _http_5xx_events.clear(); _dropped = 0
+        _http_5xx_events.clear()
+        _dropped = 0
+        _last_dropped_at = None
+        _last_persistence_failure_at = None
+        if _db_path:
+            try:
+                conn = _connect_locked()
+                try:
+                    conn.execute(
+                        "DELETE FROM platform_http_5xx_events")
+                    conn.execute(
+                        "DELETE FROM platform_http_5xx_meta")
+                    conn.commit()
+                finally:
+                    conn.close()
+            except Exception:
+                pass
+
+
+def _simulate_restart_for_test():
+    """Test hook: drop all in-process state, keep the DB path.
+
+    Mirrors a service restart: memory clears, persisted rows/meta
+    must carry the window. Reconfigures like startup wiring does.
+    """
+    global _dropped, _last_dropped_at, _last_persistence_failure_at
+    with _lock:
+        _http_5xx_events.clear()
+        _dropped = 0
+        _last_dropped_at = None
+        _last_persistence_failure_at = None
+        db_path = _db_path
+    if db_path:
+        configure_persistence(db_path)
 
 
 def _iso(epoch):
@@ -188,6 +388,8 @@ def collect_status(server_name, version, db_path=None, now=None,
     disk_path = None
     if db_path:
         disk_path = os.path.dirname(os.path.abspath(db_path))
+        if _db_path != str(db_path):
+            configure_persistence(db_path)
     return {
         "ok": True,
         "server": server_name,

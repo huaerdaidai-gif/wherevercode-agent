@@ -40,7 +40,12 @@ class _FakeHandler:
 
 class PlatformStatusTest(unittest.TestCase):
     def setUp(self):
+        platform_status.configure_persistence(None)
         platform_status._reset_http_error_events()
+
+    def tearDown(self):
+        platform_status._reset_http_error_events()
+        platform_status.configure_persistence(None)
 
     def test_missing_token_401(self):
         handler = _FakeHandler()
@@ -81,7 +86,11 @@ class PlatformStatusTest(unittest.TestCase):
                           "used_percent")),
                 ("backup", ("last_backup_at",)),
                 ("http_errors_24h", ("window_hours", "origin_count_530",
-                                     "count_5xx"))):
+                                     "edge_count_530", "count_5xx",
+                                     "source", "persistent", "complete",
+                                     "origin_complete",
+                                     "reset_on_restart", "dropped",
+                                     "edge_530_covered"))):
             self.assertIn(section, body)
             for key in keys:
                 self.assertIn(key, body[section])
@@ -104,6 +113,73 @@ class PlatformStatusTest(unittest.TestCase):
         counts = platform_status.http_error_counts_24h(now)
         self.assertEqual(counts["origin_count_530"], 1)
         self.assertEqual(counts["count_5xx"], 2)
+        # No persistence configured: in-process only, said plainly.
+        self.assertEqual(counts["source"], "origin_in_process")
+        self.assertFalse(counts["persistent"])
+        self.assertTrue(counts["reset_on_restart"])
+        self.assertFalse(counts["origin_complete"])
+        self.assertFalse(counts["complete"])
+        self.assertIsNone(counts["edge_count_530"])
+        self.assertFalse(counts["edge_530_covered"])
+
+    def test_persistent_counts_survive_restart(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v5.db")
+            self.assertTrue(
+                platform_status.configure_persistence(db_path))
+            platform_status.record_http_status(530, now - 60)
+            platform_status.record_http_status(502, now - 120)
+            platform_status.record_http_status(200, now - 30)
+            platform_status.record_http_status(500, now - 25 * 3600)
+            platform_status._simulate_restart_for_test()
+            counts = platform_status.http_error_counts_24h(now)
+        self.assertEqual(counts["origin_count_530"], 1)
+        self.assertEqual(counts["count_5xx"], 2)
+        self.assertEqual(counts["source"], "origin_persistent")
+        self.assertTrue(counts["persistent"])
+        self.assertFalse(counts["reset_on_restart"])
+        self.assertTrue(counts["origin_complete"])
+        # Edge 530 still uncovered: never presented as complete.
+        self.assertFalse(counts["complete"])
+        self.assertIsNone(counts["edge_count_530"])
+        self.assertFalse(counts["edge_530_covered"])
+
+    def test_persistent_dropped_survives_restart(self):
+        now = time.time()
+        old_cap = platform_status._MAX_EVENTS
+        platform_status._MAX_EVENTS = 2
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                db_path = os.path.join(tmp, "v5.db")
+                self.assertTrue(
+                    platform_status.configure_persistence(db_path))
+                for offset in (30, 20, 10):
+                    platform_status.record_http_status(
+                        502, now - offset)
+                platform_status._simulate_restart_for_test()
+                counts = platform_status.http_error_counts_24h(now)
+        finally:
+            platform_status._MAX_EVENTS = old_cap
+        self.assertEqual(counts["count_5xx"], 2)
+        self.assertEqual(counts["dropped"], 1)
+        self.assertFalse(counts["origin_complete"])
+        self.assertFalse(counts["complete"])
+
+    def test_persistence_failure_falls_back_in_process(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            # A directory is not an openable SQLite file.
+            self.assertFalse(platform_status.configure_persistence(tmp))
+            platform_status.record_http_status(530, now - 60)
+            counts = platform_status.http_error_counts_24h(now)
+        self.assertEqual(counts["origin_count_530"], 1)
+        self.assertEqual(counts["count_5xx"], 1)
+        self.assertEqual(counts["source"], "origin_in_process")
+        self.assertFalse(counts["persistent"])
+        self.assertTrue(counts["reset_on_restart"])
+        self.assertFalse(counts["origin_complete"])
+        self.assertFalse(counts["complete"])
 
     def test_backup_env_and_unconfigured(self):
         self.assertIsNone(platform_status._last_backup_at({}))
