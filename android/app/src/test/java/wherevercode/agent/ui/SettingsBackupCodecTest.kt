@@ -18,7 +18,25 @@ class SettingsBackupCodecTest {
         assertEquals("简洁", parsed["agent_preferences"])
         assertEquals(null, parsed["autonomy_full"])
     }
+    @Test fun `control chars roundtrip`() {
+        val v = "a\tb\rc\u0001d\\e\"f\ng"
+        val json = SettingsBackupCodec.export(mapOf("project_context_rules" to v))
+        assertEquals(v, SettingsBackupCodec.parse(json)!!["project_context_rules"])
+    }
     @Test fun `illegal json rejected`() {
         assertNull(SettingsBackupCodec.parse("not json"))
+        assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":\"x\"} trailing"))
+        assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":\"x\",}"))
+        assertNull(SettingsBackupCodec.parse("{}"))
+        assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":123}"))
+        assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":null}"))
+    }
+    @Test fun `unknown key rejected like ios`() {
+        assertNull(SettingsBackupCodec.parse("{\"autonomy_full\":\"true\"}"))
+        assertNull(SettingsBackupCodec.parse("{\"long_term_memory\":\"x\"}"))
+        assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":\"x\",\"unknown\":\"y\"}"))
+    }
+    @Test fun `hand auto sync bool accepted`() {
+        assertEquals("true", SettingsBackupCodec.parse("{\"hand_auto_sync\":true}")!!["hand_auto_sync"])
     }
 }

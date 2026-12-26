@@ -3,7 +3,7 @@
 逐项核当前代码（非旧清单盲改）：
 |#|历史差异|当前核实|处置|
 |1|iOS个人资料不保存|已修：ProfileStore保存+回读|无改动|
-|2|备份恢复名实不符|iOS已真导出/恢复白名单JSON；Android待开发|Android补备份屏同口径|
+|2|备份恢复名实不符|iOS真实现：FlagshipRouteDestinations.swift SettingsBackup（约9089行）+recovery路由屏（约9199行），测试 SettingsKeychainTests.testSettingsBackupRestoreValidation；Android待开发|Android补备份屏同口径，严格JSON拒未知键/尾随/错型|
 |3|Agent偏好落沙盒说明|iOS已本机持久；Android待开发|Android补偏好屏|
 |4|项目上下文只有容量|iOS已规则持久；Android待开发|Android补规则屏|
 |5|权限管理假入口回落首页|iOS已有PermissionManagementView真页|无改动|
@@ -15,4 +15,5 @@
 |11|消息与通知只是消息中心|双端同落消息中心，无通知开关|同名同落点保留|
 |12|开发者选项货不对版|iOS诊断+70屏，Android诊断+网关|iOS开发者页补本机信息+网关口径明标；Android设置补「网关（App内）」行与iOS同序|
 |13|长期记忆iOS真存Android待开发|同9|Android补记忆屏本机新增/列表|
+备份范围：双端白名单均不含长期记忆（iOS settings.* 三键、Android三键），隐私刻意排除，界面明标，导出/恢复不保留记忆。
 网关：iOS App内口径无全局TUN（付费NE），Android页内含TUN，明标不假装一致。不改网页腿代码。
