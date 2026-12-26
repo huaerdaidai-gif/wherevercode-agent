@@ -68,7 +68,7 @@ class MainActivitySmokeTest {
         // 安全/用量，覆盖层，排在 6 个屏之后、任务详情之前）；
         // + 1 个已连接应用屏（公开 MCP 机主确认页，MCP/插件页顶部入口进入）；
         // 初始入口是新对话（首页），聊天屏 VISIBLE，其余全部 GONE。
-        assertEquals(18, container.childCount)
+        assertEquals(22, container.childCount) // +4 设置对齐屏（备份/记忆/上下文/偏好，09165bfa）
         assertEquals(View.VISIBLE, container.getChildAt(0).visibility)
         assertEquals(View.GONE, container.getChildAt(1).visibility)
         assertEquals(View.GONE, container.getChildAt(2).visibility)
