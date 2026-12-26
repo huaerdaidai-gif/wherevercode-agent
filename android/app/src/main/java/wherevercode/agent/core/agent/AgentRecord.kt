@@ -128,6 +128,10 @@ data class AgentRecord(
     val platformChannelId: String? = null,
     val webhookUrl: String? = null,
     val webhookSecretRef: String? = null,
+    /** 唤醒方式（老记录缺省 webhook）；API 时 key 只存引用名，值在 Keystore。 */
+    val wakeMethod: SeatWakeMethod = SeatWakeMethod.WEBHOOK,
+    val wakeApiUrl: String? = null,
+    val wakeApiKeyRef: String? = null,
     val directGithubRead: Boolean = false,
     /**
      * 云端 Agent 字段（WhereverCode，2026-11-11；只在 brainKind == CLOUD_AGENT
@@ -215,6 +219,18 @@ data class AgentRecord(
                 val secretRef = webhookSecretRef
                 if (secretRef != null && BrainConfigValidator.looksLikeSecretValue(secretRef)) {
                     errors += "webhook 签名密钥引用名不能是密钥本身"
+                }
+                if (wakeMethod == SeatWakeMethod.API) {
+                    val apiUrl = wakeApiUrl
+                    if (apiUrl.isNullOrBlank() || !SeatWakeDispatcher.isAllowedApiUrl(apiUrl)) {
+                        errors += "API 唤醒地址须为 https（本机允许 http://127.0.0.1/localhost）"
+                    }
+                    val keyRef = wakeApiKeyRef
+                    if (keyRef.isNullOrBlank()) {
+                        errors += "API 唤醒需要填写 API key（只存本机 Keystore，记录里只存引用名）"
+                    } else if (BrainConfigValidator.looksLikeSecretValue(keyRef)) {
+                        errors += "API key 引用名不能是密钥本身"
+                    }
                 }
             }
             BrainKind.CLOUD_AGENT -> {
