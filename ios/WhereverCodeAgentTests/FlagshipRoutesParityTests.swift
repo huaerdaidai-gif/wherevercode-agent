@@ -489,6 +489,8 @@ final class FlagshipRoutesParityTests: XCTestCase {
         let caps = AppFlagshipCapabilities(appState: nil)
         XCTAssertEqual(caps.status(for: "usage").state, .implementedUnverified)
         XCTAssertEqual(caps.status(for: "activity").state, .implementedUnverified)
+        // 控制分组复核（2026-12-26）：本测试锁定事件页/用量页双端已实现口径，
+        // 与安卓 EntryRegistryTest 对应断言互为镜像，防止再次漂移为待开发。
     }
 
     func testAlign1DirectMessageEntryImplemented() {
