@@ -5,8 +5,6 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
-import wherevercode.agent.core.agent.SeatWakeDispatcher
-import wherevercode.agent.core.agent.AgentRecord
 
 /**
  * 监督卡片是展示侧唯一快照来源；任务/轮次字段都只读消费。
@@ -195,7 +193,7 @@ class PlatformSupervisorProvider(
         val result = transport.callTool(SupervisorTaskExecutionAction.REASSIGN.toolName, args)
         val newAssignee = result.optJSONObject("task")?.optString("assignee_name", "")?.ifBlank { agentId } ?: agentId
         val wakeNote = wakeAfterAssign?.invoke(agentId, taskId)
-        parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。")
+        parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。" + (wakeNote?.let { " $it" } ?: ""))
     }
 
     private fun parseActionResult(
