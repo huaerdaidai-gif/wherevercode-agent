@@ -2290,11 +2290,10 @@ class Store:
                 raise PlatformError(
                     "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
                     409, "seat_has_active_tasks")
-            active = self._active_task_for_seat_locked(agent_id)
-            if active is not None:
-                raise PlatformError(
-                    f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
-                    409, "seat_has_active_tasks")
+            # Non-claimed references (queued/reviewing/needs_decision/
+            # approved/...) do not block deletion: soft_delete_agent
+            # detaches them in the same transaction. Blocking on any
+            # non-terminal reference made seats undeletable in settings.
         return True
 
     def soft_delete_agent(self, agent_id, actor_id=None):
@@ -2305,7 +2304,7 @@ class Store:
         error. Owner/app seats and seats with in-flight claimed tasks
         are refused (claimed list named in the error).
 
-        The claimed/active re-check, refusal, deletion, cleanup and
+        The claimed re-check, refusal, deletion, cleanup and
         audit write all run inside one SQLite write transaction
         (_begin_atomic / BEGIN IMMEDIATE), not just the in-process
         lock: a claim issued from another process/connection cannot
@@ -2340,11 +2339,6 @@ class Store:
                 if claimed:
                     raise PlatformError(
                         "席位有在途 claimed 单，拒绝删除: " + ", ".join(claimed),
-                        409, "seat_has_active_tasks")
-                active = self._active_task_for_seat_locked(agent_id)
-                if active is not None:
-                    raise PlatformError(
-                        f"席位仍关联未结任务 {active['task_id']}（{active['state']}）",
                         409, "seat_has_active_tasks")
                 tables = {r[0] for r in self._conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table'")}
@@ -2383,6 +2377,43 @@ class Store:
                         "UPDATE seat_pool_members SET status='disabled',"
                         " updated_at=? WHERE agent_id=? AND status<>'disabled'",
                         (_now(), agent_id)).rowcount
+                if "tasks" in tables:
+                    # Detach non-claimed references in the same
+                    # transaction so no task is orphaned on a deleted
+                    # seat: unstarted work returns to unassigned, and
+                    # reviewer/reservation slots clear for reassignment.
+                    # Submitted/reviewing/needs_decision/approved keep
+                    # their assignee as historical attribution.
+                    task_columns = {r[1] for r in self._conn.execute(
+                        "PRAGMA table_info(tasks)").fetchall()}
+                    if {"assignee_id", "assignee_name"} <= task_columns:
+                        counts["tasks_unassigned"] = self._conn.execute(
+                            "UPDATE tasks SET assignee_id=NULL,"
+                            " assignee_name=NULL WHERE assignee_id=?"
+                            " AND state IN ('queued','blocked','dispatched')",
+                            (agent_id,)).rowcount
+                    reviewer_sets = []
+                    for col in ("reviewer_id", "reviewer_name",
+                                "assigned_reviewer_id",
+                                "assigned_reviewer_name",
+                                "reserved_for_id", "reserved_until"):
+                        if col in task_columns:
+                            reviewer_sets.append(f"{col}=NULL")
+                    reviewer_refs = [c for c in (
+                        "reviewer_id", "assigned_reviewer_id",
+                        "reserved_for_id") if c in task_columns]
+                    if reviewer_sets and reviewer_refs:
+                        where = " OR ".join(
+                            f'"{c}"=?' for c in reviewer_refs)
+                        counts["tasks_reviewer_cleared"] = \
+                            self._conn.execute(
+                                "UPDATE tasks SET "
+                                + ", ".join(reviewer_sets)
+                                + " WHERE state NOT IN"
+                                " ('done','cancelled','claimed')"
+                                " AND (" + where + ")",
+                                tuple(agent_id for _ in reviewer_refs)
+                            ).rowcount
                 # Formal audit event in the same write transaction as
                 # the claimed re-check, deletion and cleanup: target,
                 # actor, result, time. Not just agents.deleted_at.
