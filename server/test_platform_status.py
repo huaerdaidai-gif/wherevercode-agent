@@ -40,6 +40,11 @@ class _FakeHandler:
 
 class PlatformStatusTest(unittest.TestCase):
     def setUp(self):
+        for key in ("V5_HTTP_ERROR_DB", "V5_DB_PATH", "V5_DB"):
+            os.environ.pop(key, None)
+        platform_status._reset_http_error_events()
+
+    def tearDown(self):
         platform_status._reset_http_error_events()
 
     def test_missing_token_401(self):
@@ -73,6 +78,12 @@ class PlatformStatusTest(unittest.TestCase):
         self.assertTrue(body["ok"])
         self.assertEqual(body["version"], "1.3.0")
         self.assertGreaterEqual(body["uptime_seconds"], 0)
+        errors = body["http_errors_24h"]
+        self.assertTrue(errors["persistent"])
+        self.assertFalse(errors["reset_on_restart"])
+        self.assertIsNone(errors["edge_count_530"])
+        self.assertFalse(errors["edge_530_covered"])
+        self.assertFalse(errors["complete"])
         self.assertTrue(body["started_at"])
         for section, keys in (
                 ("cpu", ("cpu_count", "load_1m", "load_ratio_1m")),
@@ -81,7 +92,9 @@ class PlatformStatusTest(unittest.TestCase):
                           "used_percent")),
                 ("backup", ("last_backup_at",)),
                 ("http_errors_24h", ("window_hours", "origin_count_530",
-                                     "count_5xx"))):
+                                     "edge_count_530", "count_5xx",
+                                     "persistent", "reset_on_restart",
+                                     "complete", "edge_530_covered"))):
             self.assertIn(section, body)
             for key in keys:
                 self.assertIn(key, body[section])
@@ -104,6 +117,53 @@ class PlatformStatusTest(unittest.TestCase):
         counts = platform_status.http_error_counts_24h(now)
         self.assertEqual(counts["origin_count_530"], 1)
         self.assertEqual(counts["count_5xx"], 2)
+        self.assertFalse(counts["persistent"])
+        self.assertTrue(counts["reset_on_restart"])
+        self.assertIsNone(counts["edge_count_530"])
+        self.assertFalse(counts["complete"])
+
+    def test_http_error_window_survives_restart(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v5.db")
+            self.assertTrue(
+                platform_status.configure_http_error_store(db_path))
+            platform_status.record_http_status(530, now - 60)
+            platform_status.record_http_status(502, now - 120)
+            platform_status.record_http_status(200, now - 30)
+            platform_status.record_http_status(500, now - 25 * 3600)
+            # Process restart: in-process state gone, window on disk.
+            # collect_status re-configures from store.db_path, as the
+            # status route does after a restart.
+            platform_status._simulate_process_restart_for_test()
+            body = platform_status.collect_status(
+                "WhereverCode", "1.3.0", db_path=db_path, now=now)
+            counts = body["http_errors_24h"]
+            self.assertEqual(counts["origin_count_530"], 1)
+            self.assertEqual(counts["count_5xx"], 2)
+            self.assertTrue(counts["persistent"])
+            self.assertFalse(counts["reset_on_restart"])
+            self.assertEqual(counts["source"], "origin_persistent")
+            self.assertTrue(counts["origin_window_complete"])
+            # Edge 530 is still not covered by the origin window.
+            self.assertIsNone(counts["edge_count_530"])
+            self.assertFalse(counts["edge_530_covered"])
+            self.assertFalse(counts["complete"])
+            self.assertNotIn(tmp, repr(body))
+
+    def test_buffered_events_flush_on_configure(self):
+        now = time.time()
+        platform_status.record_http_status(503, now - 60)
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v5.db")
+            self.assertTrue(
+                platform_status.configure_http_error_store(db_path))
+            platform_status._simulate_process_restart_for_test()
+            self.assertTrue(
+                platform_status.configure_http_error_store(db_path))
+            counts = platform_status.http_error_counts_24h(now)
+            self.assertEqual(counts["count_5xx"], 1)
+            self.assertTrue(counts["persistent"])
 
     def test_backup_env_and_unconfigured(self):
         self.assertIsNone(platform_status._last_backup_at({}))
