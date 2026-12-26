@@ -57,7 +57,7 @@ object P3Native {
         // without it opencode's ACP private-server re-exec is
         // [loader, "serve", ...] and exits before readiness.
         "execshim.so" to
-            "c5fe2bab2a689ec789d87e8f16960e86bb7beca33a34da68a12a27544052d8bc",
+            "d2502c24bca30dd9d11a08d5c5c1a78c5cd3004f7288f52bcd2ea89f2703cb0c",
     )
 
     class P3Error(message: String) : RuntimeException(message)
@@ -1291,12 +1291,14 @@ object P3Native {
                 "sandbox opencode port allocation failed: " +
                     (e.message ?: e.toString()))
         }
-        // Sandbox DNS state for tools that can consume it: musl's
-        // default resolver only reads /etc/resolv.conf and port 53,
-        // which an unprivileged App cannot bind (EACCES), so
-        // SandboxDns degrades to a high-port forwarder. Export the
-        // actual endpoint + resolv.conf path instead of pretending
-        // 127.0.0.1:53 works; absence means DNS forwarding is down.
+        // Sandbox DNS: musl/c-ares read /etc/resolv.conf (absent in
+        // the sandbox) and default to 127.0.0.1:53, which an
+        // unprivileged App cannot bind (EACCES), so SandboxDns
+        // degrades to a high-port forwarder. The consumer is
+        // execshim, LD_PRELOADed into the musl opencode process:
+        // it rewrites 127.0.0.1:53 UDP to P3_SANDBOX_DNS and reply
+        // source ports back to 53. Export the actual endpoint;
+        // absence means DNS forwarding is down.
         val resolvConf = SandboxDns.resolvConfFile(stateDir)
         if (resolvConf.isFile) env["P3_RESOLV_CONF"] = resolvConf.path
         if (SandboxDns.isRunning()) {
@@ -1983,6 +1985,13 @@ object P3Native {
         val loader = File(libDir, "ld-musl-aarch64.so.1").path
         val p3 = libDir.parentFile.path
         val script = "#!/bin/sh\n" +
+            "# SandboxDns endpoint (written on forwarder start): feed\n" +
+            "# the execshim DNS redirect even when this wrapper is\n" +
+            "# launched outside sandboxEnv. File wins over inherited\n" +
+            "# env so a forwarder restart on a new port is picked up.\n" +
+            "if [ -f '$p3/etc/sandbox-dns.endpoint' ]; then " +
+            "P3_SANDBOX_DNS=\"\$(cat '$p3/etc/sandbox-dns.endpoint')\"; " +
+            "export P3_SANDBOX_DNS; fi\n" +
             "# P3 wrapper: musl opencode via bundled loader (K70-verified).\n" +
             "# Pin writable dirs under p3/; LD_PRELOAD=execshim.so rewrites\n" +
             "# opencode's private-server re-exec ([loader, serve] ->\n" +
