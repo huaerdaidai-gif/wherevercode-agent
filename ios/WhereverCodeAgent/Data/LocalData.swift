@@ -639,7 +639,7 @@ public final class LocalChatModel: ObservableObject {
 
     public func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isSending else { return }
+        // 纯附件消息也是有效轮次；与 Android 保持空文本+附件一致。\n        guard (!text.isEmpty || !attachedFiles.isEmpty), !isSending else { return }
 
         // 自然语言任务控制：暂停、停止、继续
         if text == "暂停" || text == "暂停任务" {
