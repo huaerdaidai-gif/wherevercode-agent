@@ -79,6 +79,10 @@ object MessageCenterRules {
     /** 每区最多呈现条数（一页读回上限，超出如实截断并计数）。 */
     const val MAX_PER_SECTION = 20
 
+    /** Canonical task terminal states are shared with the task-state contract. */
+    fun isTerminalTaskState(state: String): Boolean =
+        state in wherevercode.agent.core.task.TaskStates.TERMINAL_STATES || state in setOf("done", "approved")
+
     /**
      * 正文里命中的本机别名；未命中返回 null。
      * [selfNames] 传本机身份别名（如 “本机 App”“协调者”“我”）与本机
