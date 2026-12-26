@@ -89,12 +89,12 @@ class SettingsHomeControllerTest {
         assertEquals(
             listOf(
                 "账户", "个人资料", "连接管理", "席位池（小号池）", "仓库授权", "隐私与安全",
-                "跨端同步", "备份与恢复", "待开发", "用量与预算",
+                "跨端同步", "备份与恢复", "用量与预算",
                 "应用", "模型配置", "平台连接与令牌签发", "插件与工具",
                 "Webhook 唤醒与自动触发", "语音与多模态", "消息与通知",
-                "长期记忆", "待开发", "项目上下文规则", "待开发",
-                "工作区", "Agent 偏好与技能", "待开发", "切换深色模式",
-                "首次使用指南", "自主度", "大脑",
+                "长期记忆", "项目上下文规则",
+                "工作区", "Agent 偏好与技能", "切换深色模式",
+                "首次使用指南", "自主度", "大脑", "网关（App 内）",
                 "开发者选项", "关于",
             ),
             texts.dropWhile { it != "账户" },
@@ -130,25 +130,22 @@ class SettingsHomeControllerTest {
         assertEquals("settings_voice", rec.screen)
         clickRow(c.root, "消息与通知")
         assertEquals("notifications", rec.screen)
-        // 未实现：点开只给逐行待开发说明（写清不会发生什么），不路由到假页面。
-        val expectedTodo = mapOf(
-            "备份与恢复" to "【待开发】备份与恢复尚未开发：当前不会备份或恢复任何数据，请勿依赖此入口保存资料。",
-            "长期记忆" to "【待开发】长期记忆尚未开发：当前不会在此保存或读取长期记忆。",
-            "项目上下文规则" to "【待开发】项目上下文规则尚未开发：当前不会在此设置任何规则，也不会对项目生效。",
-            "Agent 偏好与技能" to "【待开发】Agent 偏好与技能尚未开发：当前不会在此保存偏好，也不会启用任何技能。",
+        // 09165bfa：四行已接真实屏（与 iOS 同名），网关行同序。
+        val expectedScreen = mapOf(
+            "备份与恢复" to "settings_backup",
+            "长期记忆" to "settings_memory",
+            "项目上下文规则" to "settings_context",
+            "Agent 偏好与技能" to "settings_personas",
+            "网关（App 内）" to "settings_gateway",
         )
-        for ((title, message) in expectedTodo) {
-            rec.todo = null
-            rec.screen = null
-            rec.section = null
+        for ((title, screen) in expectedScreen) {
+            rec.todo = null; rec.screen = null; rec.section = null
             clickRow(c.root, title)
-            assertEquals(message, rec.todo)
-            assertEquals(null, rec.screen)
-            assertEquals(null, rec.section)
+            assertEquals(screen, rec.screen)
+            assertEquals(null, rec.todo)
         }
-        // 四行待开发徽标，且这四行不带可进入箭头（其余行箭头照旧）。
         val texts = allTexts(c.root)
-        assertEquals(4, texts.count { it == "待开发" })
-        assertEquals(20, texts.count { it == "›" })
+        assertEquals(0, texts.count { it == "待开发" })
+        assertEquals(25, texts.count { it == "›" })
     }
 }
