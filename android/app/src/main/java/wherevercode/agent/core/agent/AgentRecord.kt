@@ -246,7 +246,8 @@ data class AgentRecord(
         if (access == AgentAccess.CLI && binary.isNullOrBlank()) {
             errors += "CLI 接入需要填写二进制名"
         }
-        if (access == AgentAccess.API && baseUrl.isNullOrBlank()) {
+        // 平台席位 API 唤醒的地址在 wakeApiUrl，不走模型 baseUrl。
+        if (access == AgentAccess.API && brainKind != BrainKind.PLATFORM_AGENT && baseUrl.isNullOrBlank()) {
             errors += "API 接入需要填写服务地址 baseUrl"
         }
         val ref = authRef

@@ -634,3 +634,5 @@ final class DmMiddleGptPresentationTests: XCTestCase {
 }
 
 // 87bb 双端同触 CI。
+
+// 87bb access API 平台席位校验。
