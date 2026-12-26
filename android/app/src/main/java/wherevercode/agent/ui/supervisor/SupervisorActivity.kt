@@ -70,12 +70,11 @@ class SupervisorActivity : ComponentActivity() {
                 if (record == null) {
                     null
                 } else {
-                    val secret = if (record.wakeMethod == SeatWakeMethod.API) {
-                        credentialStore.loadWakeApiKey(record.agentId)
-                    } else {
-                        credentialStore.loadWebhookSecret(record.agentId)
-                    }
-                    when (val r = SeatWakeDispatcher.dispatch(record, taskId, "", secret)) {
+                    val webhookSecret = if (record.wakeMethod == SeatWakeMethod.API) null
+                        else credentialStore.loadWebhookSecret(record.agentId)
+                    val apiKey = if (record.wakeMethod == SeatWakeMethod.API)
+                        credentialStore.loadWakeApiKey(record.agentId) else null
+                    when (val r = SeatWakeDispatcher.dispatch(record, taskId, "", webhookSecret, apiKey)) {
                         is WebhookTestResult.Ok -> "已按 ${record.wakeMethod} 叫醒席位（HTTP ${r.httpStatus}），等它用连接器领单进监督面板。"
                         is WebhookTestResult.HttpError -> "叫醒未通：HTTP ${r.httpStatus}（派单已生效，可在监督面板催办）。"
                         is WebhookTestResult.NetworkError -> "叫醒未发出：${r.message}（派单已生效）。"

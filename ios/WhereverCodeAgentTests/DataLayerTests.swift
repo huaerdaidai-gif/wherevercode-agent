@@ -632,3 +632,5 @@ final class DmMiddleGptPresentationTests: XCTestCase {
         XCTAssertThrowsError(try store.load())
     }
 }
+
+// 87bb 双端同触 CI。
