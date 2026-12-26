@@ -318,6 +318,21 @@ object SettingsBackupCodec {
     }
     /** 严格解析：非法/未知键/非字符串（hand_auto_sync 兼容布尔）返回 null。 */
     fun parse(json: String): Map<String, String>? {
+        // org.json 对尾随逗号宽容，严格 JSON 先拒字符串外的 ",}"/",]"。
+        var inString = false
+        var escaped = false
+        var prevNonSpace = ' '
+        for (ch in json) {
+            if (inString) {
+                if (escaped) escaped = false
+                else if (ch == '\\') escaped = true
+                else if (ch == '"') { inString = false; prevNonSpace = ch }
+            } else if (ch == '"') { inString = true; prevNonSpace = ch }
+            else if (!ch.isWhitespace()) {
+                if ((ch == '}' || ch == ']') && prevNonSpace == ',') return null
+                prevNonSpace = ch
+            }
+        }
         return try {
             val tokener = org.json.JSONTokener(json)
             val value = tokener.nextValue()
