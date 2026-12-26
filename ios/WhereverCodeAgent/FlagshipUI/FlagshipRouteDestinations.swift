@@ -1968,6 +1968,9 @@ private struct AddAgentSheet: View {
     @State private var formPlatformChannelId = ""
     @State private var formWebhookUrl = ""
     @State private var formWebhookSecretRef = ""
+    @State private var formWakeUseApi = false
+    @State private var formWakeApiUrl = ""
+    @State private var formWakeApiKey = ""
     @State private var formDirectGithubRead = false
     @State private var webhookTestStatus: String? = nil
     @State private var formCloudHomeIsDevice = false
@@ -2115,6 +2118,13 @@ private struct AddAgentSheet: View {
                         TextField("webhook 签名密钥引用名（可选）", text: $formWebhookSecretRef)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                        Toggle("唤醒方式用 API（关 = webhook；派单时 API 叫醒，席位用连接器领单进监督面板）", isOn: $formWakeUseApi)
+                        if formWakeUseApi {
+                            TextField("API 唤醒地址（https；必填）", text: $formWakeApiUrl)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("API key（只存本机 Keychain 加密保存，留空表示不改）", text: $formWakeApiKey)
+                        }
                         Toggle("直接读 GitHub（该 Agent 能直接读 GitHub 审查完整代码）", isOn: $formDirectGithubRead)
                         Button("发一条测试通知") { sendWebhookTest() }
                         if let webhookTestStatus {
@@ -2451,6 +2461,9 @@ private struct AddAgentSheet: View {
         formPlatformChannelId = r.platformChannelId ?? ""
         formWebhookUrl = r.webhookUrl ?? ""
         formWebhookSecretRef = r.webhookSecretRef ?? ""
+        formWakeUseApi = r.effectiveWakeMethod == .api
+        formWakeApiUrl = r.wakeApiUrl ?? ""
+        formWakeApiKey = ""
         formDirectGithubRead = r.directGithubRead
         formCloudHomeIsDevice = r.cloudHomeDeviceId != nil
         formCloudHomeDeviceId = r.cloudHomeDeviceId ?? ""
@@ -2527,7 +2540,7 @@ private struct AddAgentSheet: View {
             guard !pid.isEmpty else { formError = "平台 Agent 需要填写平台 Agent ID，如 example-agent。"; return }
             guard !phost.isEmpty else { formError = "平台 Agent 需要填写平台地址主机名。"; return }
             rec.kind = .cloud
-            rec.access = .webhook
+            rec.access = formWakeUseApi ? .api : .webhook
             rec.brainKind = "PLATFORM_AGENT"
             rec.adapterId = AgentRecord.platformAdapterId
             rec.platformAgentId = pid
@@ -2535,6 +2548,20 @@ private struct AddAgentSheet: View {
             rec.platformChannelId = formPlatformChannelId.isEmpty ? nil : formPlatformChannelId
             rec.webhookUrl = formWebhookUrl.isEmpty ? nil : formWebhookUrl
             rec.webhookSecretRef = formWebhookSecretRef.isEmpty ? nil : formWebhookSecretRef
+            rec.wakeMethod = formWakeUseApi ? .api : .webhook
+            rec.wakeApiUrl = formWakeApiUrl.isEmpty ? nil : formWakeApiUrl
+            if formWakeUseApi {
+                let ref = "platform-agent:\(finalId):wake-api-key"
+                if !formWakeApiKey.isEmpty {
+                    do { try KeychainStore(account: ref).saveToken(formWakeApiKey) }
+                    catch { formError = "API key 存入 Keychain 失败：\(error.localizedDescription)"; return }
+                    rec.wakeApiKeyRef = ref
+                } else if rec.wakeApiKeyRef == nil {
+                    formError = "API 唤醒需要填写 API key（只存本机 Keychain）。"; return
+                }
+                let wakeErrors = rec.wakeValidationErrors()
+                guard wakeErrors.isEmpty else { formError = wakeErrors.joined(separator: "；"); return }
+            }
             rec.directGithubRead = formDirectGithubRead
             rec.binary = nil
             rec.deviceId = nil
@@ -2565,6 +2592,9 @@ private struct AddAgentSheet: View {
             rec.platformChannelId = nil
             rec.webhookUrl = nil
             rec.webhookSecretRef = nil
+            rec.wakeMethod = nil
+            rec.wakeApiUrl = nil
+            rec.wakeApiKeyRef = nil
             rec.directGithubRead = false
         }
         if formType != .cloudAgent {
