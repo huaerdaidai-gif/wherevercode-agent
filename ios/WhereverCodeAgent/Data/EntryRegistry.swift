@@ -100,7 +100,7 @@ public enum EntryRegistry {
         Entry(id: "feature_team_space", title: "团队空间", group: .feature, status: .todo, parentId: "nav_channels", todoMessage: "团队空间待开发（成员与频道同页的统一空间 + 创建频道尚未开发）", routeId: "team"),
         Entry(id: "feature_message_center", title: "消息中心", group: .feature, status: .implemented, parentId: "nav_channels", todoMessage: nil, routeId: "notifications"),
 
-        // MARK: - 四、控制分组 (35 条)
+        // MARK: - 四、控制分组 (37 条)
         Entry(id: "feature_brain", title: "大脑", group: .feature, status: .implemented, parentId: "nav_feature_center", todoMessage: nil, routeId: "models"),
         Entry(id: "nav_control", title: "控制", group: .drawerTop, status: .implemented, parentId: nil, todoMessage: nil, routeId: "control"),
         Entry(id: "nav_team", title: "Agent 与团队", group: .drawerWorkspace, status: .implemented, parentId: nil, todoMessage: nil, routeId: "agents"),
@@ -111,7 +111,7 @@ public enum EntryRegistry {
         Entry(id: "nav_models_skills", title: "模型与技能", group: .drawerExtensions, status: .todo, parentId: "nav_tools", todoMessage: "模型与技能待开发（工具中心后续批次）", routeId: "models"),
         Entry(id: "nav_custom_modules", title: "自定义模块", group: .drawerExtensions, status: .todo, parentId: nil, todoMessage: "自定义模块待开发（第二步自定义引擎）", routeId: "extensions"),
         Entry(id: "feature_topology", title: "团队拓扑", group: .feature, status: .todo, parentId: "nav_team", todoMessage: "团队拓扑待开发（Agent 与设备连线图 + 在线/离线 + 消息/任务通道）", routeId: "orchestrator"),
-        Entry(id: "feature_usage_cost", title: "用量与成本", group: .feature, status: .todo, parentId: "nav_control", todoMessage: "用量与成本待开发（只是界面，不产生计费调用）", routeId: "usage"),
+        Entry(id: "feature_usage_cost", title: "用量与成本", group: .feature, status: .implemented, parentId: "nav_control", todoMessage: nil, routeId: "usage"),
         Entry(id: "feature_run_logs", title: "运行日志", group: .feature, status: .implemented, parentId: "nav_control", todoMessage: nil, routeId: "activity"),
         Entry(id: "feature_unified_access", title: "统一接入与通信中心", group: .feature, status: .todo, parentId: "nav_tools", todoMessage: "统一接入待开发（MCP / HTTP API / WebSocket / CLI/Worker / Webhook 适配器层）", routeId: "connections"),
         Entry(id: "feature_agent_detail", title: "Agent 详情", group: .feature, status: .implemented, parentId: "nav_team", todoMessage: nil, routeId: "agentdetail"),
