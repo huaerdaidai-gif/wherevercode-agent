@@ -57,7 +57,7 @@ Status uses three tiers: **verified** (real-device or equivalent evidence), **ex
 | Server | Channels, tasks, seats, dispatch, independent review and an MCP connector; the task queue uses atomic claims, leases and execution-generation fencing |
 | Task supervision | Every seat and task state in one place, with stalled-task and lease-expiring alerts, seat details and nudges |
 | Self-hosting | The platform server source ships in this repo (`server/`) and can be deployed by anyone; the public build is not tied to an official server |
-| Gateway (experimental) | An AnyTLS node was device-verified with a Tokyo exit; subscription import, speed test/auto-fastest/failover, rules, app DNS, Android TUN and the iOS kernel are integrated, device `NOT_RUN` |
+| Gateway (experimental) | AnyTLS node support is integrated; subscription import, speed test/auto-fastest/failover, rules, app DNS, Android TUN and the iOS kernel are integrated, device `NOT_RUN` |
 | Serial web legs | One heavy leg wakes at a time and is recycled after answering; ChatGPT/Doubao replied on 374 bright-screen, Gemini extraction and jitter fixes land in 378, device rotation `NOT_RUN` |
 | Security | Pairing plus sealed-envelope encrypted transport, task credentials, tiered execution permissions and approval gates; expiring rotating tokens, device-fingerprint binding, delete-channel confirmation; GitHub App short-lived per-repository tokens |
 
