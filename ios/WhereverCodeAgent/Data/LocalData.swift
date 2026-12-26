@@ -2800,7 +2800,8 @@ public struct ChatComposerBar: View {
                 placeholder: "向 Agent 提问或分派任务",
                 layout: .stacked,
                 sendButtonStyle: .blackCircle,
-                isSending: model.isSending && model.sendingConversationID == model.conversationID,
+                 isSending: model.isSending && model.sendingConversationID == model.conversationID,
+                 hasAttachment: !model.attachedFiles.isEmpty,
                 focused: focused,
                 onTextChange: { model.persistDraft() },
                 onSend: {
