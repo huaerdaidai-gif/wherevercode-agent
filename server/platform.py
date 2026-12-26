@@ -18943,6 +18943,8 @@ def make_handler(service, store, hub=None, webhook_only=False):
     # A fresh hub here keeps old call sites working; main() passes the
     # same hub to both so posts actually reach subscribers.
     hub = hub if hub is not None else ChannelHub()
+    # Origin 5xx window persists in the platform DB across restarts.
+    platform_status.configure_persistence(getattr(store, "db_path", None))
     oauth = PlatformOAuth(store)
     public = PublicMCP(store)
     oauth.public = public
