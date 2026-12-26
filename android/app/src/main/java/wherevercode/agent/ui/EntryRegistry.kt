@@ -331,7 +331,7 @@ object EntryRegistry {
         Entry("feature_events_notifications", "事件页 · 任务状态轨迹", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
             "", "ic_bell", "nav_control", null,
-            "控制台执行日志模块（与运行日志同落点，LOGS 节深链定位）。"),
+            "控制台执行日志模块（与运行日志同落点 LOGS 节；点按经深链定位，见 MainActivity.openRegistryEntry）。"),
         Entry("feature_supervision", "监督", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
             "", "ic_approval", "nav_control", null, null),
