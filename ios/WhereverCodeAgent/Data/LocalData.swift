@@ -1658,9 +1658,11 @@ public struct LocalChatHomeView: View {
                                     }
                                 }
                             }
-                            .onDelete { offsets in
-                                model.deleteConversations(at: offsets, in: filteredHistory)
-                            }
+                             .onDelete { offsets in
+                                 if let index = offsets.first, index < filteredHistory.count {
+                                     pendingDeleteConversation = filteredHistory[index]
+                                 }
+                             }
                         }
                     } header: { Text("历史会话").textCase(nil) }
                 }
