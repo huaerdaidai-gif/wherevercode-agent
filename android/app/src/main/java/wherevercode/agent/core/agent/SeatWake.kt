@@ -1,6 +1,7 @@
 package wherevercode.agent.core.agent
 
 import java.io.IOException
+import java.net.URI
 
 /** 席位唤醒方式：webhook 签名通知，或 API Bearer key 叫醒。 */
 enum class SeatWakeMethod { WEBHOOK, API }
@@ -23,9 +24,18 @@ object SeatWakeDispatcher {
             "}"
 
     fun isAllowedApiUrl(url: String): Boolean {
-        val u = url.trim()
-        return u.startsWith("https://") ||
-            u.startsWith("http://127.0.0.1") || u.startsWith("http://localhost")
+        val uri = try {
+            URI(url.trim())
+        } catch (e: Exception) {
+            return false
+        }
+        if (uri.userInfo != null) return false
+        val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return false
+        return when (uri.scheme?.lowercase()) {
+            "https" -> true
+            "http" -> host == "localhost" || host == "127.0.0.1"
+            else -> false
+        }
     }
 
     fun dispatch(
