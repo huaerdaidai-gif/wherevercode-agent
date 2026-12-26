@@ -3,6 +3,7 @@ package wherevercode.agent.core.team
 import wherevercode.agent.core.task.testTaskScheduler
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -214,6 +215,52 @@ class RemoteTaskDispatcherVerdictTest {
         assertEquals(copy.taskId, env.port.calls[0].taskId)
         assertEquals("example-agent", env.port.calls[0].target.agentId)
         assertEquals(original.taskId, retried.parentTaskId)
+    }
+
+    @Test
+    fun `hanging remote stream times out and lands failed not working`() = runBlocking {
+        // 2026-12-26 Mac OpenCode 真机：远端已干完活但完成回执没回来，
+        // 事件流不结束，任务永停 working。客户端执行超时必须落 failed。
+        val context = RuntimeEnvironment.getApplication()
+        val database = TaskDatabase.inMemory(context)
+        db = database
+        val taskStore = RoomTaskStore(database)
+        val scheduler = testTaskScheduler(taskStore, AgentDiscovery(context))
+        val stepStore = InMemoryTaskStepStore()
+        val hangingPort = object : RemoteAgentChatPort {
+            override fun runAgent(
+                target: RemoteTarget,
+                taskId: String,
+                text: String,
+                timeoutSeconds: Long,
+                goalVersion: Long,
+                epoch: Long,
+            ): Flow<HandEvent> = flow {
+                emit(HandEvent.Progress(2, "执行中…"))
+                delay(60_000) // 永不发 Result/Blocked 终态帧
+            }
+
+            override fun sendControl(
+                target: RemoteTarget,
+                taskId: String,
+                command: RemoteControlCommand,
+            ): Flow<HandEvent> = flowOf()
+        }
+        val dispatcher = RemoteTaskDispatcher(
+            taskStore, scheduler, stepStore, hangingPort,
+            leaseRenewIntervalMs = 3_600_000,
+            executionTimeoutMs = 300,
+        )
+        val queued = queuedRemoteTask()
+        taskStore.createTask(queued)
+        val claimed = checkNotNull(scheduler.claimTaskForMember(queued.taskId, "example-agent", attemptId()))
+
+        val outcome = dispatcher.execute(claimed, target)
+
+        assertTrue(outcome is RemoteTaskOutcome.Failed)
+        val task = taskStore.getTask(queued.taskId)!!
+        assertEquals("failed", task.state)
+        assertTrue(task.error!!.contains("未收到完成回执"))
     }
 
     @Test
