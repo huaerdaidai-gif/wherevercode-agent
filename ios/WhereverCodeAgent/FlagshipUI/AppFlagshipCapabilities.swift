@@ -18,6 +18,8 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
         "supervision", "notifications", "devices", "devicedetail", "modelroute",
         // 工作台 - 连接 (5)
         "models", "mcp", "skills", "connections", "connectmodel",
+        // 用量页接真本机引擎事件计数（与安卓 UsageScreenController 同口径，不编 Token/费用）
+        "usage",
         // 控制台 - 系统 (5)
         "dashboard", "activity", "settings", "onboarding", "audit",
         // 设置 - 智能 (6)
@@ -28,7 +30,7 @@ public struct AppFlagshipCapabilities: FlagshipCapabilityProvider {
     public static let adapterPendingRoutes: Set<String> = [
         "git", "team", "agentresume", "handoff",
         "agentimport", "network", "routes",
-        "usage", "sync", "recovery", "loopguard", "templates",
+        "sync", "recovery", "loopguard", "templates",
         "extensions", "extensiondetail"
     ]
 
