@@ -1828,14 +1828,21 @@ public final class WebSeatEngine: ObservableObject {
                 }
                 if health == .ok { loggedInSeats.insert(seat.seatId) }
                 if health == .hardLogin { loggedInSeats.remove(seat.seatId) }
-                if health != .ok {
-                    setStatus(seat.seatId, health == .hardLogin
-                        ? .needsLogin : .resting)
-                    return health == .hardLogin
-                        ? "发送失败：网页席位未登录，请在席位页登录后重试。"
-                        : "发送失败：网页席位暂时不可用，请稍后重试。"
+                // SOFT proceeds to ask: after serial-recycle
+                // rebuild the page may still be loading past
+                // the 10 s health budget; ask NAV/READY waits
+                // and SEND/CONFIRM prove capability. Only
+                // hard states fail here without asking.
+                switch DirectDmPolicy.healthDecision(health) {
+                case .ask:
+                    return nil
+                case .failLogin:
+                    setStatus(seat.seatId, .needsLogin)
+                    return "发送失败：网页席位未登录，请在席位页登录后重试。"
+                case .failUnavailable:
+                    setStatus(seat.seatId, .resting)
+                    return "发送失败：网页席位暂时不可用，请稍后重试。"
                 }
-                return nil
             },
             ask: {
                 let root = message.threadKey ?? "dm:\(channelId)"
