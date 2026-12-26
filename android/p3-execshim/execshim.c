@@ -26,6 +26,9 @@
  *   OPENCODE_BIN  absolute path of the real opencode binary
  *   P3_LOADER     absolute path of ld-musl-aarch64.so.1
  *   P3_EXECSHIM   absolute path of this shim
+ *   P3_SANDBOX_DNS (optional) 127.0.0.1:<port> of the SandboxDns
+ *     forwarder; enables the DNS redirect at the bottom of this
+ *     file (musl/c-ares default 127.0.0.1:53 UDP -> forwarder).
  *
  * Build (aarch64 musl, no libc link: symbols resolve from the host
  * process's musl libc at load time):
@@ -236,4 +239,159 @@ int posix_spawnp(int *pid, const char *file, const void *actions,
     }
     return spawn_common("posix_spawnp", pid, file, actions, attr,
                         argv, envp);
+}
+
+/* ---- Sandbox DNS redirect (a0968d93 round2) ----
+ * musl/c-ares in the sandbox read /etc/resolv.conf, which does not
+ * exist in the App sandbox, so they default to nameserver
+ * 127.0.0.1:53. An unprivileged App cannot bind 53 (EACCES), so
+ * SandboxDns forwards on a high port instead; a listener alone
+ * does nothing because the resolver never sends there. This shim
+ * is already LD_PRELOADed into the musl opencode process, so it
+ * rewrites UDP destinations 127.0.0.1:53 -> 127.0.0.1:$P3_SANDBOX_DNS
+ * port on connect/sendto/sendmsg, and rewrites the source port of
+ * replies back to 53 on recvfrom/recvmsg (musl and c-ares validate
+ * the reply source). Only loopback :53 UDP is touched; TCP and
+ * non-loopback destinations pass through unchanged. When
+ * P3_SANDBOX_DNS is unset/invalid or names port 53, everything
+ * passes through. Env is read per call so a forwarder restart on a
+ * new port is picked up by new queries. */
+extern int getsockopt(int fd, int level, int optname, void *optval,
+                      unsigned *optlen);
+
+typedef long ssize_t;
+typedef ssize_t (*sendto_fn)(int, const void *, size_t, int,
+                             const void *, unsigned);
+typedef ssize_t (*recvfrom_fn)(int, void *, size_t, int, void *,
+                               unsigned *);
+typedef int (*connect_fn)(int, const void *, unsigned);
+typedef ssize_t (*msg_fn)(int, const void *, int);
+typedef ssize_t (*recvmsg_fn)(int, void *, int);
+
+struct p3_msghdr {
+    void *msg_name;
+    unsigned msg_namelen;
+    void *msg_iov;
+    size_t msg_iovlen;
+    void *msg_control;
+    size_t msg_controllen;
+    int msg_flags;
+};
+
+/* Port from P3_SANDBOX_DNS="127.0.0.1:<port>", or 0 when absent,
+ * malformed, or 53 (no redirect needed/possible). */
+static int dns_redirect_port(void) {
+    const char *env = getenv("P3_SANDBOX_DNS");
+    const char *colon = NULL;
+    long port = 0;
+    if (!env) return 0;
+    for (const char *p = env; *p; p++)
+        if (*p == ':') colon = p;
+    if (!colon || !colon[1]) return 0;
+    for (const char *p = colon + 1; *p; p++) {
+        if (*p < '0' || *p > '9') return 0;
+        port = port * 10 + (*p - '0');
+        if (port > 65535) return 0;
+    }
+    if (port <= 0 || port == 53) return 0;
+    return (int)port;
+}
+
+static int is_udp_socket(int fd) {
+    int type = 0;
+    unsigned len = sizeof(type);
+    if (getsockopt(fd, 1 /*SOL_SOCKET*/, 3 /*SO_TYPE*/, &type, &len) != 0)
+        return 0;
+    return (type & 0xf) == 2 /*SOCK_DGRAM*/;
+}
+
+/* sockaddr_in for 127.0.0.1:<port>? Bytes: family(2, LE host order
+ * on aarch64/x86_64), port big-endian, addr 127.0.0.1. */
+static int is_loopback_port(const unsigned char *sa, unsigned len,
+                            int port) {
+    return sa && len >= 8 && sa[0] == 2 && sa[1] == 0 &&
+           sa[2] == (unsigned char)(port >> 8) &&
+           sa[3] == (unsigned char)(port & 0xff) &&
+           sa[4] == 127 && sa[5] == 0 && sa[6] == 0 && sa[7] == 1;
+}
+
+static void set_port(unsigned char *sa, int port) {
+    sa[2] = (unsigned char)(port >> 8);
+    sa[3] = (unsigned char)(port & 0xff);
+}
+
+int connect(int fd, const void *addr, unsigned len) {
+    connect_fn real_fn = (connect_fn)dlsym(RTLD_NEXT, "connect");
+    int port = dns_redirect_port();
+    if (port && is_loopback_port((const unsigned char *)addr, len, 53) &&
+        is_udp_socket(fd)) {
+        unsigned char copy[128];
+        unsigned n = len < sizeof(copy) ? len : sizeof(copy);
+        for (unsigned i = 0; i < n; i++)
+            copy[i] = ((const unsigned char *)addr)[i];
+        set_port(copy, port);
+        return real_fn(fd, copy, len);
+    }
+    return real_fn(fd, addr, len);
+}
+
+ssize_t sendto(int fd, const void *buf, size_t len, int flags,
+               const void *addr, unsigned alen) {
+    sendto_fn real_fn = (sendto_fn)dlsym(RTLD_NEXT, "sendto");
+    int port = dns_redirect_port();
+    if (port && addr &&
+        is_loopback_port((const unsigned char *)addr, alen, 53) &&
+        is_udp_socket(fd)) {
+        unsigned char copy[128];
+        unsigned n = alen < sizeof(copy) ? alen : sizeof(copy);
+        for (unsigned i = 0; i < n; i++)
+            copy[i] = ((const unsigned char *)addr)[i];
+        set_port(copy, port);
+        return real_fn(fd, buf, len, flags, copy, alen);
+    }
+    return real_fn(fd, buf, len, flags, addr, alen);
+}
+
+ssize_t sendmsg(int fd, const void *msg, int flags) {
+    msg_fn real_fn = (msg_fn)dlsym(RTLD_NEXT, "sendmsg");
+    int port = dns_redirect_port();
+    const struct p3_msghdr *m = (const struct p3_msghdr *)msg;
+    if (port && m && m->msg_name &&
+        is_loopback_port((const unsigned char *)m->msg_name,
+                         m->msg_namelen, 53) &&
+        is_udp_socket(fd)) {
+        unsigned char copy[128];
+        struct p3_msghdr mcopy = *m;
+        unsigned n = m->msg_namelen < sizeof(copy) ? m->msg_namelen
+                                                   : sizeof(copy);
+        for (unsigned i = 0; i < n; i++)
+            copy[i] = ((const unsigned char *)m->msg_name)[i];
+        set_port(copy, port);
+        mcopy.msg_name = copy;
+        return real_fn(fd, &mcopy, flags);
+    }
+    return real_fn(fd, msg, flags);
+}
+
+ssize_t recvfrom(int fd, void *buf, size_t len, int flags, void *addr,
+                 unsigned *alen) {
+    recvfrom_fn real_fn = (recvfrom_fn)dlsym(RTLD_NEXT, "recvfrom");
+    ssize_t rc = real_fn(fd, buf, len, flags, addr, alen);
+    int port = dns_redirect_port();
+    if (rc >= 0 && port && addr && alen &&
+        is_loopback_port((const unsigned char *)addr, *alen, port))
+        set_port((unsigned char *)addr, 53);
+    return rc;
+}
+
+ssize_t recvmsg(int fd, void *msg, int flags) {
+    recvmsg_fn real_fn = (recvmsg_fn)dlsym(RTLD_NEXT, "recvmsg");
+    ssize_t rc = real_fn(fd, msg, flags);
+    int port = dns_redirect_port();
+    struct p3_msghdr *m = (struct p3_msghdr *)msg;
+    if (rc >= 0 && port && m && m->msg_name &&
+        is_loopback_port((const unsigned char *)m->msg_name,
+                         m->msg_namelen, port))
+        set_port((unsigned char *)m->msg_name, 53);
+    return rc;
 }
