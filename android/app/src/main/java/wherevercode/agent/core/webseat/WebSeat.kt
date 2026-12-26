@@ -875,6 +875,26 @@ object DirectDmPolicy {
      * mean accepting (duty/verification gate that separately)
      * and does NOT prove send capability (only SEND/CONFIRM do). */
     fun heartbeatHealthy(loggedIn: Boolean): Boolean = loggedIn
+    /** Direct-DM health decision (mirror iOS). SOFT is
+     * transient (page still loading after serial-recycle
+     * rebuild, probe unanswered, zero viewport): the channel
+     * path survives it by retrying over poll cycles, but a
+     * direct DM has one 180 s window, so SOFT must not fail
+     * the round without asking the page. ask() itself waits
+     * NAV/READY and proves send capability via focus +
+     * SEND/CONFIRM, failing unsubmitted if the page never
+     * becomes usable. Only hard states block: a proven
+     * login page or region block. */
+    enum class HealthDecision { ASK, FAIL_LOGIN, FAIL_UNAVAILABLE }
+    fun healthDecision(health: WebSeatSession.Health): HealthDecision =
+        when (health) {
+            WebSeatSession.Health.OK,
+            WebSeatSession.Health.SOFT -> HealthDecision.ASK
+            WebSeatSession.Health.HARD_LOGIN ->
+                HealthDecision.FAIL_LOGIN
+            WebSeatSession.Health.HARD_BLOCKED ->
+                HealthDecision.FAIL_UNAVAILABLE
+        }
 }
 
 /** Pure health classification: ok requires same site, a
