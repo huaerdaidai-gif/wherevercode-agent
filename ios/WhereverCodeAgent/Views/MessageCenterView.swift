@@ -324,12 +324,11 @@ struct MessageCenterView: View {
                 callerId: LocalPlatform.appAgentID,
                 callerName: LocalPlatform.appAgentName)
             let rows = result["tasks"] as? [[String: Any]] ?? []
-            let terminal: Set<String> = ["approved", "done", "cancelled"]
             return rows.compactMap { row in
                 let channelId = row["channel_id"]
                 if channelId != nil && !(channelId is NSNull) { return nil }
                 let state = row["state"] as? String ?? ""
-                if terminal.contains(state) { return nil }
+                if MessageCenterRules.isTerminalTaskState(state) { return nil }
                 guard let taskId = row["task_id"] as? String, !taskId.isEmpty else { return nil }
                 return PendingTaskEntry(
                     taskId: taskId,
