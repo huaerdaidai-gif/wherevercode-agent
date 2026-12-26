@@ -105,12 +105,65 @@ class SandboxDnsTest {
             assertTrue(SandboxDns.listenPort() > 0)
             assertTrue(SandboxDns.listenPort() != blocker.localPort)
             assertTrue(File(dir, "p3/etc/resolv.conf").isFile)
+            assertEquals(
+                "127.0.0.1:${SandboxDns.listenPort()}",
+                SandboxDns.endpointFile(dir).readText().trim())
             val diag = File(dir, "p3/diag.log").readText()
             assertTrue(diag.contains("event=sandbox_dns"))
             assertTrue(diag.contains("degraded=true"))
         } finally {
             SandboxDns.stop()
             blocker.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun degradedHighPortForwardsUdpQueryAndResponse() {
+        // End to end on the degraded path: primary port occupied
+        // (simulating EACCES on 53), query sent to the actual
+        // high-port endpoint must reach the upstream and the
+        // response must come back with the query ID intact.
+        val dir = Files.createTempDirectory("sandbox-dns-e2e").toFile()
+        val blocker = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val upstream = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        val upstreamThread = thread(isDaemon = true) {
+            val buf = ByteArray(4096)
+            val packet = DatagramPacket(buf, buf.size)
+            upstream.receive(packet)
+            val resp = packet.data.copyOf(packet.length) + byteArrayOf(0x2a)
+            upstream.send(DatagramPacket(
+                resp, resp.size, packet.address, packet.port))
+        }
+        try {
+            val line = SandboxDns.ensureWithUpstreams(
+                dir, listOf("127.0.0.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0,
+                upstreamPort = upstream.localPort)
+            assertTrue(line, line.contains("sandbox_dns degraded"))
+            assertTrue(line, line.contains("shim_redirect=127.0.0.1:53->"))
+            val port = SandboxDns.listenPort()
+            assertTrue(port > 0 && port != blocker.localPort)
+            DatagramSocket().use { client ->
+                client.soTimeout = 3000
+                val query = byteArrayOf(0x42, 0x43, 0x01, 0x00, 0, 1, 0, 0)
+                client.send(DatagramPacket(
+                    query, query.size,
+                    InetAddress.getByName("127.0.0.1"), port))
+                val buf = ByteArray(4096)
+                val resp = DatagramPacket(buf, buf.size)
+                client.receive(resp)
+                assertEquals(query.size + 1, resp.length)
+                assertEquals(0x42.toByte(), resp.data[0])
+                assertEquals(0x43.toByte(), resp.data[1])
+                assertEquals(0x2a.toByte(), resp.data[resp.length - 1])
+                assertEquals(port, resp.port)
+            }
+        } finally {
+            SandboxDns.stop()
+            blocker.close()
+            upstream.close()
+            upstreamThread.join(1000)
             dir.deleteRecursively()
         }
     }
