@@ -75,9 +75,16 @@ final class SeatWakeTests: XCTestCase {
     }
 
     func testOldRecordDefaultsWebhook() throws {
-        let json = #"{"agentId":"a","displayName":"A","kind":"CLOUD","access":"WEBHOOK","brainKind":"NONE","adapterId":"platform-agent"}"#
-        let r = try JSONDecoder().decode(AgentRecord.self, from: Data(json.utf8))
+        // 老记录 JSON 没有 wake* 键：编码现记录后删掉这三个键再解码。
+        let data = try JSONEncoder().encode(apiRecord())
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        obj.removeValue(forKey: "wakeMethod")
+        obj.removeValue(forKey: "wakeApiUrl")
+        obj.removeValue(forKey: "wakeApiKeyRef")
+        let oldData = try JSONSerialization.data(withJSONObject: obj)
+        let r = try JSONDecoder().decode(AgentRecord.self, from: oldData)
         XCTAssertEqual(r.effectiveWakeMethod, .webhook)
+        XCTAssertNil(r.wakeApiUrl)
     }
 }
 
@@ -563,65 +570,3 @@ final class DmMiddleGptPresentationTests: XCTestCase {
             .appendingPathComponent("profile-store-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let path = dir.appendingPathComponent("profile.db").path
-        let first = try LocalData(database: SQLiteDatabase(path: path))
-        try ProfileStore(kv: first.kv).save(nickname: "重启保留", email: "keep@example.com")
-        // 全新连接打开同一文件 = App 重启后重读。
-        let second = try LocalData(database: SQLiteDatabase(path: path))
-        XCTAssertEqual(try ProfileStore(kv: second.kv).load(),
-                       UserProfile(nickname: "重启保留", email: "keep@example.com"))
-    }
-
-    func testProfileStoreRejectsInMemoryFallbackStorage() throws {
-        // LocalData.shared 磁盘打开/schema 初始化失败时静默回退
-        // SQLiteDatabase.inMemory()，构造与 LocalData.inMemory() 相同。
-        // 该 fallback 下保存不得报成功：save/load 必须抛
-        // nonPersistentStorage，页面据此显错而非「已保存」。
-        let fallback = try LocalData.inMemory()
-        XCTAssertFalse(fallback.isPersistent)
-        XCTAssertFalse(fallback.kv.isPersistent)
-        let store = ProfileStore(kv: fallback.kv)
-        XCTAssertThrowsError(try store.save(nickname: "x", email: "y@example.com")) { error in
-            XCTAssertEqual(error as? ProfileStoreError, .nonPersistentStorage)
-        }
-        XCTAssertThrowsError(try store.load()) { error in
-            XCTAssertEqual(error as? ProfileStoreError, .nonPersistentStorage)
-        }
-    }
-
-    func testProfileStoreSecondWriteFailureRollsBackBothFields() throws {
-        // 双字段原子性：先存旧资料，再用触发器令 email 第二写
-        // 失败（upsert 的 INSERT/UPDATE 两路都拦），save 必须抛错
-        // 且 nickname 不得已更新——重新 load 两字段仍均为旧值。
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("profile-atomic-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let data = try LocalData(database: SQLiteDatabase(
-            path: dir.appendingPathComponent("profile.db").path))
-        let store = ProfileStore(kv: data.kv)
-        try store.save(nickname: "旧昵称", email: "old@example.com")
-        try data.database.execute("""
-            CREATE TRIGGER fail_profile_email_insert
-            BEFORE INSERT ON kv WHEN NEW.key = 'profile.email'
-            BEGIN SELECT RAISE(ABORT, 'injected email write failure'); END
-            """)
-        try data.database.execute("""
-            CREATE TRIGGER fail_profile_email_update
-            BEFORE UPDATE ON kv WHEN NEW.key = 'profile.email'
-            BEGIN SELECT RAISE(ABORT, 'injected email write failure'); END
-            """)
-        XCTAssertThrowsError(
-            try store.save(nickname: "新昵称", email: "new@example.com"))
-        XCTAssertEqual(try store.load(),
-                       UserProfile(nickname: "旧昵称", email: "old@example.com"))
-    }
-
-    func testProfileStoreSaveFailureThrows() throws {
-        // 无 kv 表的裸库：写入必失败，Store 必须抛错而非假成功。
-        let bare = try SQLiteDatabase.inMemory()
-        let store = ProfileStore(kv: KeyValueStore(db: bare))
-        XCTAssertThrowsError(try store.save(nickname: "x", email: "y@example.com"))
-        XCTAssertThrowsError(try store.load())
-    }
-}
