@@ -11,6 +11,10 @@ import wherevercode.agent.core.agent.PlatformAgent
 import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformConnectionStore
+import wherevercode.agent.core.agent.SeatWakeDispatcher
+import wherevercode.agent.core.agent.SeatWakeMethod
+import wherevercode.agent.core.agent.SharedPreferencesAgentStore
+import wherevercode.agent.core.agent.WebhookTestResult
 import wherevercode.agent.core.platform.LocalPlatform
 
 const val EXTRA_SUPERVISION_TASK_ID = "wherevercode.agent.extra.SUPERVISION_TASK_ID"
@@ -60,7 +64,24 @@ class SupervisorActivity : ComponentActivity() {
             isLocalSource = useLocal,
             streamEndpoint = endpoint,
             tokenProvider = tokenProvider,
-
+            wakeAfterAssign = { seatId, taskId ->
+                val record = SharedPreferencesAgentStore(applicationContext).listAgents()
+                    .firstOrNull { it.platformAgentId == seatId || it.agentId == seatId }
+                if (record == null) {
+                    null
+                } else {
+                    val secret = if (record.wakeMethod == SeatWakeMethod.API) {
+                        credentialStore.loadWakeApiKey(record.agentId)
+                    } else {
+                        credentialStore.loadWebhookSecret(record.agentId)
+                    }
+                    when (val r = SeatWakeDispatcher.dispatch(record, taskId, "", secret)) {
+                        is WebhookTestResult.Ok -> "已按 ${record.wakeMethod} 叫醒席位（HTTP ${r.httpStatus}），等它用连接器领单进监督面板。"
+                        is WebhookTestResult.HttpError -> "叫醒未通：HTTP ${r.httpStatus}（派单已生效，可在监督面板催办）。"
+                        is WebhookTestResult.NetworkError -> "叫醒未发出：${r.message}（派单已生效）。"
+                    }
+                }
+            },
         )
 
         val composeView = ComposeView(this)
