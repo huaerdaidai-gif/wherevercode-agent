@@ -216,6 +216,10 @@ class P3NativeTest {
         assertTrue(text.contains("execshim.so"))
         assertTrue(text.contains("--argv0"))
         assertTrue(text.contains("OPENCODE_DISABLE_MODELS_FETCH=1"))
+        // Wrapper feeds the SandboxDns endpoint to the execshim
+        // DNS redirect at launch.
+        assertTrue(text.contains("sandbox-dns.endpoint"))
+        assertTrue(text.contains("P3_SANDBOX_DNS"))
         assertTrue(wrapper.canExecute())
     }
 
