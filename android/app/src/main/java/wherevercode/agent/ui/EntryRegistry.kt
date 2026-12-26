@@ -217,7 +217,7 @@ object EntryRegistry {
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerRouter.ID_MESSAGE_CENTER,
             "", "ic_channel_inbox", "nav_channels", null, null),
 
-        // ── 四、控制分组 (35 条) ──
+        // ── 四、控制分组 (37 条) ──
         Entry("feature_brain", "大脑", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_TOOLS_CONNECTIONS,
             "", "ic_cube", "nav_feature_center", null, "点按进模型与连接（设置页大脑分节）。"),
@@ -252,9 +252,9 @@ object EntryRegistry {
             "", "ic_team", "nav_team",
             "团队拓扑待开发（Agent 与设备连线图 + 在线/离线 + 消息/任务通道）", null),
         Entry("feature_usage_cost", "用量与成本", Group.FEATURE,
-            Status.TODO, TargetKind.TODO, "",
-            "", "ic_gauge", "nav_control",
-            "用量与成本待开发（只是界面，不产生计费调用）", null),
+            Status.IMPLEMENTED, TargetKind.ACTION, "usage",
+            "", "ic_gauge", "nav_control", null,
+            "本机引擎事件实数：已完成模型对话轮次与任务/运行事件计数；不编造 Token 与费用数字。"),
         Entry("feature_run_logs", "运行日志", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
             "", "ic_clock", "nav_control", null, "控制台执行日志模块。"),
@@ -328,10 +328,10 @@ object EntryRegistry {
             Status.TODO, TargetKind.TODO, "",
             "", "ic_puzzle", "nav_models_skills",
             "技能与自动化待开发（技能记忆在任务流程内，独立页尚未开发）", null),
-        Entry("feature_events_notifications", "事件与通知", Group.FEATURE,
-            Status.TODO, TargetKind.TODO, "",
-            "", "ic_bell", "nav_control",
-            "事件与通知待开发（事件在控制总览内，独立页尚未开发）", null),
+        Entry("feature_events_notifications", "事件页 · 任务状态轨迹", Group.FEATURE,
+            Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
+            "", "ic_bell", "nav_control", null,
+            "控制台执行日志模块（与运行日志同落点，LOGS 节深链定位）。"),
         Entry("feature_supervision", "监督", Group.FEATURE,
             Status.IMPLEMENTED, TargetKind.DRAWER, DrawerController.ID_CONSOLE,
             "", "ic_approval", "nav_control", null, null),
@@ -439,6 +439,7 @@ object EntryRegistry {
         VOICE_DICTATION,
         CREATE_TASK,
         FEATURE_CENTER,
+        USAGE,
     }
 
     fun resolveAction(target: String): RegistryAction? = when (target) {
@@ -448,6 +449,7 @@ object EntryRegistry {
         "voice" -> RegistryAction.VOICE_DICTATION
         "create_task" -> RegistryAction.CREATE_TASK
         "feature_center" -> RegistryAction.FEATURE_CENTER
+        "usage" -> RegistryAction.USAGE
         else -> null
     }
 
