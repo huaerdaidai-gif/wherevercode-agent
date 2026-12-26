@@ -6965,7 +6965,7 @@ class MainActivity : AppCompatActivity() {
         // 控制台深链：抽屉“待审批”/“运行日志”入口打开控制台并定位到对应模块。
         consoleSection = when (id) {
             "nav_pending_approval" -> ConsoleSnapshot.ConsoleSection.APPROVALS
-            "feature_run_logs" -> ConsoleSnapshot.ConsoleSection.LOGS
+            "feature_run_logs", "feature_events_notifications" -> ConsoleSnapshot.ConsoleSection.LOGS
             else -> null
         }
         when (entry.targetKind) {
@@ -6985,6 +6985,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 EntryRegistry.RegistryAction.CREATE_TASK -> showEntry(DrawerController.ID_TASKS)
                 EntryRegistry.RegistryAction.FEATURE_CENTER -> showFeatureCenterDialog()
+                EntryRegistry.RegistryAction.USAGE -> showUsageScreen()
                 null -> toast("${entry.title}待开发")
             }
             else -> toast("${entry.title}待开发")
