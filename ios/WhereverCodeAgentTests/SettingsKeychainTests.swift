@@ -402,6 +402,28 @@ final class SettingsKeychainTests: XCTestCase {
             .ok)
     }
 
+    func testWebhookReplayMemoryMirrorSurvivesPersistedClear() {
+        let key = "webhook.seenEventIds.v1"
+        let store = WebhookReplayStore()
+        XCTAssertTrue(store.registerIfUnseen(eventId: "mirror-evt", now: 1000, webhookId: "whk_m"))
+        UserDefaults.standard.removeObject(forKey: key)
+        XCTAssertFalse(store.registerIfUnseen(eventId: "mirror-evt", now: 1100, webhookId: "whk_m"))
+        XCTAssertTrue(store.registerIfUnseen(eventId: "mirror-evt", now: 1100, webhookId: "whk_other"))
+    }
+    func testWebhookReplayPersistedExplicitValueNotRevivedByMirror() {
+        let key = "webhook.seenEventIds.v1"
+        let store = WebhookReplayStore()
+        XCTAssertTrue(store.registerIfUnseen(eventId: "revive-evt", now: 1000, webhookId: "whk_r"))
+        UserDefaults.standard.set(["whk_r|revive-evt": 0], forKey: key)
+        XCTAssertTrue(store.registerIfUnseen(eventId: "revive-evt", now: 1100, webhookId: "whk_r"))
+    }
+    func testWebhookReplayLegacyPureEventIdStillBlocks() {
+        let key = "webhook.seenEventIds.v1"
+        UserDefaults.standard.set(["legacy2-evt": 1000], forKey: key)
+        let store = WebhookReplayStore()
+        XCTAssertFalse(store.registerIfUnseen(eventId: "legacy2-evt", now: 1100, webhookId: "whk_x"))
+    }
+
     /// 两阶段验签：verifyIncomingSync 只验签不登记，重复预检
     /// 仍 ok 且不消耗 eventId；registerIncomingSync 原子登记后
     /// 再预检/登记都按重放拒绝。双签名调用方据此先完成全部

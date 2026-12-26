@@ -242,3 +242,5 @@ class EntryRegistryTest {
         assertEquals(null, EntryRegistry.resolveAction("unknown_action_id"))
     }
 }
+
+// control34 round3 same-SHA dual CI
