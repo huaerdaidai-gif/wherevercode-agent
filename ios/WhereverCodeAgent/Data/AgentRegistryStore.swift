@@ -42,9 +42,15 @@ public enum SeatWakeResult: Equatable, Sendable {
 
 public enum SeatWakeDispatcher {
     public static func isAllowedApiUrl(_ raw: String) -> Bool {
-        let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if url.hasPrefix("https://") { return url.count > 8 }
-        return url.hasPrefix("http://127.0.0.1") || url.hasPrefix("http://localhost")
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil, components.password == nil else {
+            return false
+        }
+        if scheme == "https" { return true }
+        return scheme == "http" && (host == "localhost" || host == "127.0.0.1")
     }
 
     public static func payload(seatId: String, taskId: String, title: String) -> [String: String] {
