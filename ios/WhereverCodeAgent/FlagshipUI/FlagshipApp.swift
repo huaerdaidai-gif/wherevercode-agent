@@ -558,7 +558,23 @@ public struct FlagshipDrawerView: View {
         .frame(maxWidth: 320, maxHeight: .infinity)
         .background(Color(red: 0.969, green: 0.969, blue: 0.961).ignoresSafeArea())
         .shadow(color: .black.opacity(0.12), radius: 16, x: 6, y: 0)
-        .onAppear(perform: loadRecentConversations)
+         .onAppear(perform: loadRecentConversations)
+         .confirmationDialog(
+             "删除会话",
+             isPresented: Binding(
+                 get: { pendingDeleteConversation != nil },
+                 set: { if !$0 { pendingDeleteConversation = nil } }),
+             presenting: pendingDeleteConversation
+         ) { conversation in
+             Button("删除", role: .destructive) {
+                 onDeleteConversation?(conversation)
+                 pendingDeleteConversation = nil
+                 loadRecentConversations()
+             }
+             Button("取消", role: .cancel) { pendingDeleteConversation = nil }
+         } message: { conversation in
+             Text("删除“\(conversation.title.isEmpty ? conversation.id : conversation.title)”？全部消息记录都会删除，无法恢复。")
+         }
     }
 
     private func loadRecentConversations() {
