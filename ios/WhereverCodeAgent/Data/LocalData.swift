@@ -1407,7 +1407,7 @@ public struct LocalChatHomeView: View {
                 if model.conversationID != nil {
                     Button {
                         if let convId = model.conversationID, let conv = model.history.first(where: { $0.id == convId }) {
-                            model.deleteConversation(conv)
+                            pendingDeleteConversation = conv
                         } else {
                             model.newConversation()
                         }
@@ -1624,7 +1624,7 @@ public struct LocalChatHomeView: View {
                                     }
                                     Spacer()
                                     Button {
-                                        model.deleteConversation(conv)
+                                        pendingDeleteConversation = conv
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 14))
@@ -1635,7 +1635,7 @@ public struct LocalChatHomeView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
-                                        model.deleteConversation(conv)
+                                        pendingDeleteConversation = conv
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -1647,7 +1647,7 @@ public struct LocalChatHomeView: View {
                                         Label("清空记录", systemImage: "eraser")
                                     }
                                     Button(role: .destructive) {
-                                        model.deleteConversation(conv)
+                                        pendingDeleteConversation = conv
                                     } label: {
                                         Label("删除会话", systemImage: "trash")
                                     }
