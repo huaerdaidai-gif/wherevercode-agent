@@ -368,6 +368,22 @@ final class ChannelParsingTests: XCTestCase {
         XCTAssertEqual(applyingMention("Alice", to: "no token"), "no token")
     }
 
+    func testComposerAuxiliaryOverlayVisibilityPolicy() {
+        // 防抖口径：三类辅助行全隐时悬浮层整层不渲染（零高不遮挡）；
+        // 任一类出现才显示。真布局断言在模拟器测试
+        // FlagshipRoutesParityTests（本文件跑 SPM，无 UIKit）。
+        XCTAssertFalse(ComposerAuxiliaryOverlayPolicy.isVisible(
+            hasMentionCandidates: false, hasTopicHint: false, isTyping: false))
+        XCTAssertTrue(ComposerAuxiliaryOverlayPolicy.isVisible(
+            hasMentionCandidates: true, hasTopicHint: false, isTyping: false))
+        XCTAssertTrue(ComposerAuxiliaryOverlayPolicy.isVisible(
+            hasMentionCandidates: false, hasTopicHint: true, isTyping: false))
+        XCTAssertTrue(ComposerAuxiliaryOverlayPolicy.isVisible(
+            hasMentionCandidates: false, hasTopicHint: false, isTyping: true))
+        XCTAssertTrue(ComposerAuxiliaryOverlayPolicy.isVisible(
+            hasMentionCandidates: true, hasTopicHint: true, isTyping: true))
+    }
+
     func testResolveStructuredMentionsMapsKnownMembersAndFallsBackToNilWhenUnknown() {
         let participants = [
             ChannelParticipant(id: "agent-muse", name: "Muse", role: nil, isAgent: true, isSelf: false),

@@ -461,6 +461,31 @@ public struct DialogMessageListView<Content: View, Trailing: View>: View {
 
 // MARK: - 输入区
 
+/// 输入框防抖悬浮容器：易变辅助行叠在消息列表底部，不进输入区
+/// 纵向布局。isVisible=false 时整层不渲染（零高、无背景、不抢
+/// 点按），不许常驻一块背景盖住列表尾部；可见性口径见
+/// ComposerAuxiliaryOverlayPolicy（Services/ChannelFeed，SPM 可测）。
+public struct DialogComposerAuxiliaryOverlay<Content: View>: View {
+    private let isVisible: Bool
+    private let content: Content
+
+    public init(isVisible: Bool, @ViewBuilder content: () -> Content) {
+        self.isVisible = isVisible
+        self.content = content()
+    }
+
+    public var body: some View {
+        if isVisible {
+            VStack(alignment: .leading, spacing: 2) {
+                content
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // 悬浮层背景随系统深浅色走，不写死浅色（深色模式下不刺眼）。
+            .background(Color(UIColor.systemBackground))
+        }
+    }
+}
+
 /// 对话输入区核心：文本框 + 发送状态钮状态机 + 上/下/前置/尾随
 /// 插槽。两页排布是既有家规，作排布参数保留，不抹平：
 /// - stacked（单聊）：附件条（above 插槽）+ 纵向文本框 + 底行
@@ -617,6 +642,10 @@ public struct DialogComposerView<Above: View, Leading: View, Accessory: View, Be
                 }
             }
                 .font(.system(size: 14))
+                // 防抖：空文本占位符与有文本时内在高度不同
+                // （实测 22 vs 18.667），不锁最小高会让整行
+                // 输入区在首字输入时收缩、输入框上下跳。
+                .frame(minHeight: 22)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 18))

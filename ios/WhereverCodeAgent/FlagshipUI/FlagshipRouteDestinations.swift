@@ -4838,6 +4838,9 @@ public struct ChannelDetailWorkspaceView: View {
     /// 不显示返回钮，频道名可点开切换面板。
     public var embedded: Bool = false
     public var onOpenSwitchPanel: () -> Void = {}
+    /// 布局回归播种（默认空，生产路径不变）：测试挂载真实路由时
+    /// 预置 @候选名单，验证辅助行显隐不顶动输入框。
+    public var mentionCandidateNamesSeed: [String] = []
 
     @State private var showFilesPage = false
     @State private var showTasksPage = false
@@ -4942,7 +4945,11 @@ public struct ChannelDetailWorkspaceView: View {
         dmItem: DirectMessageItem? = nil,
         onNavigateRoute: @escaping (String) -> Void = { _ in },
         embedded: Bool = false,
-        onOpenSwitchPanel: @escaping () -> Void = {}
+        onOpenSwitchPanel: @escaping () -> Void = {},
+        initialComposerText: String = "",
+        initialTypingSenderName: String? = nil,
+        initialActiveTopicThreadRootId: String? = nil,
+        mentionCandidateNamesSeed: [String] = []
     ) {
         self.appState = appState
         self.channelItem = channelItem
@@ -4950,6 +4957,12 @@ public struct ChannelDetailWorkspaceView: View {
         self.onNavigateRoute = onNavigateRoute
         self.embedded = embedded
         self.onOpenSwitchPanel = onOpenSwitchPanel
+        self.mentionCandidateNamesSeed = mentionCandidateNamesSeed
+        _composerText = State(initialValue: initialComposerText)
+        _typingSenderName = State(initialValue: initialTypingSenderName)
+        _activeTopicThreadRootId = State(
+            initialValue: initialActiveTopicThreadRootId
+        )
     }
 
     private var displayName: String {
@@ -5394,6 +5407,7 @@ public struct ChannelDetailWorkspaceView: View {
             if !scheduledForChannel.isEmpty {
                 scheduledStrip
             }
+            Group {
             if messages.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "bubble.left.and.bubble.right")
@@ -5458,6 +5472,11 @@ public struct ChannelDetailWorkspaceView: View {
                 // 切换频道/私聊即重建列表：首次落底状态复位，
                 // 每个会话进入都落到最新（DialogMessageListView 口径）。
                 .id(currentChannelId)
+            }
+            }
+            // 输入框防抖：易变辅助行悬浮叠消息区底部，不进输入区排版。
+            .overlay(alignment: .bottom) {
+                composerAuxiliaryOverlay
             }
 
             composerSection
@@ -6054,6 +6073,36 @@ public struct ChannelDetailWorkspaceView: View {
         }
     }
 
+    /// 易变辅助行悬浮层：@候选/话题提示/正在输入叠在消息列表底部，
+    /// 显隐只盖列表尾部，不顶动下方输入框（与安卓同口径防抖）；
+    /// 三类全隐时整层不渲染，零高不遮挡不抢点按。
+    private var composerAuxiliaryOverlay: some View {
+        DialogComposerAuxiliaryOverlay(
+            isVisible: ComposerAuxiliaryOverlayPolicy.isVisible(
+                hasMentionCandidates: !mentionMatches(
+                    in: composerText, memberNames: mentionCandidateNames
+                ).isEmpty,
+                hasTopicHint: activeTopicThreadRootId != nil
+                    || replyingTo != nil
+                    || composerText.contains("@"),
+                isTyping: typingSenderName != nil
+            )
+        ) {
+            mentionBar
+            topicContextHint
+            if let typing = typingSenderName {
+                HStack(spacing: 6) {
+                    Text("\(typing) 正在输入…")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 2)
+            }
+        }
+    }
+
     // MARK: - 输入框区域（对话组件收敛：与单聊共用 DialogComposerView，
     // inline 排布；发送方式/回复横幅/附件条走 above 插槽，「＋」菜单走
     // leading 插槽，超限提示/边界文案走 below 插槽，内容逐字不变）
@@ -6070,8 +6119,6 @@ public struct ChannelDetailWorkspaceView: View {
             inputAccessibilityID: "channel.composer.input",
             sendAccessibilityID: "channel.composer.send"
         ) {
-            mentionBar
-            topicContextHint
             // 发送方式（批D，与安卓频道发送区同构）：仅讨论 / 作为任务发送。
             Picker("发送方式", selection: $sendAsTask) {
                 Text("仅讨论").tag(false)
@@ -6098,17 +6145,6 @@ public struct ChannelDetailWorkspaceView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 4)
-            }
-
-            if let typing = typingSenderName {
-                HStack(spacing: 6) {
-                    Text("\(typing) 正在输入…")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 2)
             }
 
             if let att = selectedAttachment {
@@ -6242,6 +6278,9 @@ public struct ChannelDetailWorkspaceView: View {
     /// @ 候选名单（与安卓 updateMentionBar 同口径）：成员显示名去重
     /// 保序；本人有 @所有人 权限时「所有人」列在最前。
     private var mentionCandidateNames: [String] {
+        if !mentionCandidateNamesSeed.isEmpty {
+            return mentionCandidateNamesSeed
+        }
         var names: [String] = []
         if localCanMentionAll(in: currentChannelId) { names.append("所有人") }
         for name in channelParticipants.map(\.name) where !name.isEmpty && !names.contains(name) {

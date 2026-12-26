@@ -20,6 +20,7 @@ import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.agent.ChannelConnectionState
 import wherevercode.agent.core.agent.ChannelSummary
 import wherevercode.agent.core.agent.PlatformChannelMessage
+import wherevercode.agent.core.team.TeamChannelMember
 import wherevercode.agent.core.team.TeamThread
 import wherevercode.agent.core.team.TeamThreadMessage
 
@@ -559,6 +560,74 @@ class TeamChannelControllerTest {
         )
     }
 
+    // 输入框防抖：正在输入/话题提示显隐是悬浮层，不许顶动输入框。
+    @Test
+    fun `typing and topic hint toggles do not move composer input`() {
+        val controller = TeamChannelController(
+            RuntimeEnvironment.getApplication(),
+            onOpenChatWithAgent = {}, onPost = {}, onMarkRead = {}, onNewRound = {},
+            onRefresh = {}, onCreateTask = { _, _ -> },
+        )
+        controller.root.visibility = View.VISIBLE
+        val snapshot = baseSnapshot().copy(
+            channels = twoChannels(),
+            members = listOf(
+                TeamChannelMember(agentId = "funk", displayName = "Funk"),
+            ),
+            messages = (1..5).map { channelMessage("j$it", "抖动消息 $it") },
+        )
+        controller.render(snapshot)
+        layoutRoot(controller.root)
+        fun composerAuxOverlay(): View {
+            val found = mutableListOf<View>()
+            fun walk(view: View) {
+                if (view.tag == "channel.composerAuxOverlay") found += view
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i))
+                }
+            }
+            walk(controller.root)
+            return found.single()
+        }
+        // 辅助行全隐：悬浮层整层 GONE、零高，不画背景不抢点按。
+        assertEquals(View.GONE, composerAuxOverlay().visibility)
+        assertEquals(0, composerAuxOverlay().height)
+        fun composerInput(): EditText {
+            val found = mutableListOf<EditText>()
+            fun walk(view: View) {
+                if (view is EditText && view.hint?.contains("给频道发一条消息") == true) {
+                    found += view
+                }
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i))
+                }
+            }
+            walk(controller.root)
+            return found.single()
+        }
+        val before = locationY(composerInput())
+        controller.render(snapshot.copy(typingSenderName = "Funk"))
+        // append 模拟真打字：光标在 @ 后且触发 TextWatcher 出候选。
+        composerInput().append("@")
+        layoutRoot(controller.root)
+        // @候选必须真出现（此前成员为空只测了 typing/topic），
+        // 且三类辅助行同显时输入框位置仍不变。
+        assertTrue(
+            visibleTexts(controller.root).any { it.text.toString() == "@Funk" },
+        )
+        assertEquals(View.VISIBLE, composerAuxOverlay().visibility)
+        assertTrue(composerAuxOverlay().height > 0)
+        assertEquals(before, locationY(composerInput()))
+        controller.render(snapshot)
+        composerInput().setText("")
+        layoutRoot(controller.root)
+        assertEquals(before, locationY(composerInput()))
+        // 辅助行全隐后悬浮层回到 GONE：不绘制、不参与点按命中，
+        // 不常驻遮挡列表尾部（GONE 后 bounds 可能留旧值，不以 height 判）。
+        assertEquals(View.GONE, composerAuxOverlay().visibility)
+        assertFalse(composerAuxOverlay().isShown)
+    }
+
     @Test
     fun `topic drawer id falls back to root message and filters blank ids`() {
         fun msg(id: String) = TeamThreadMessage(messageId = id, senderId = "a", senderName = "A", text = "hi")
@@ -740,3 +809,5 @@ class TeamChannelControllerTest {
     }
 
 }
+
+// 输入框防抖同头双端 CI 实跑标记（round3）：listHost 为 FrameLayout（TeamChannelController.kt），辅助层 bottom gravity overlay。

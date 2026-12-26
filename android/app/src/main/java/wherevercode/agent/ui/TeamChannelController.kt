@@ -455,6 +455,35 @@ class TeamChannelController(
         visibility = View.GONE
         addView(mentionBar)
     }
+    /**
+     * 输入框防抖悬浮层：正在输入/@候选/话题提示叠在消息列表底部，
+     * 不进 root 纵向排版。辅助行全隐时整层 GONE——零高、不画背景、
+     * 不参与点按命中，不许常驻一块背景盖住列表尾部（与 iOS 同口径）。
+     */
+    private val composerAuxOverlay: LinearLayout = UiKit.vertical(context).apply {
+        tag = "channel.composerAuxOverlay"
+        visibility = View.GONE
+        setBackgroundColor(
+            androidx.core.content.ContextCompat.getColor(context, R.color.surface),
+        )
+        addView(typingBanner)
+        addView(mentionScroller)
+        addView(topicHintLine)
+    }
+
+    /** 任一辅助行可见才显示悬浮层；全隐整层 GONE。每次改辅助行显隐后调用。 */
+    private fun syncComposerAuxOverlayVisibility() {
+        composerAuxOverlay.visibility = if (
+            typingBanner.visibility == View.VISIBLE ||
+            mentionScroller.visibility == View.VISIBLE ||
+            topicHintLine.visibility == View.VISIBLE
+        ) {
+            View.VISIBLE
+        } else {
+            View.GONE
+        }
+    }
+
     private var mentionRangeStart: Int = -1
     private var mentionRangeEnd: Int = -1
 
@@ -586,13 +615,20 @@ class TeamChannelController(
                 },
             )
         }
+        // 输入框防抖：易变辅助行悬浮叠在消息列表底部（composerAuxOverlay），
+        // 显隐只盖住列表尾部，不参与 root 纵向排版，输入框位置恒定；
+        // 全隐时整层 GONE，零高不遮挡不抢点按。
+        listHost.addView(
+            composerAuxOverlay,
+            android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT,
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { gravity = android.view.Gravity.BOTTOM },
+        )
         root.addView(listHost)
         messageListView.scrollView.setOnScrollChangeListener { _, _, _, _, _ ->
             updateScrollBottomButton()
         }
-        root.addView(typingBanner)
-        root.addView(mentionScroller)
-        root.addView(topicHintLine)
         // 全量对齐批：回复条移到输入栏正上方（iOS 回复条同位，此前在列表上方）。
         root.addView(replyBanner)
         inputBar = buildInputBar()
@@ -624,6 +660,7 @@ class TeamChannelController(
         inputBar.visibility = v
         if (!visible) mentionScroller.visibility = View.GONE
         if (!visible) topicHintLine.visibility = View.GONE
+        syncComposerAuxOverlayVisibility()
     }
 
     private fun buildInputBar(): LinearLayout {
@@ -764,6 +801,7 @@ class TeamChannelController(
             }
             else -> topicHintLine.visibility = View.GONE
         }
+        syncComposerAuxOverlayVisibility()
     }
 
     /** 日期分隔条（2026-11-28 与 iOS 对齐）：居中灰字胶囊，跨天才出。 */
@@ -996,6 +1034,7 @@ class TeamChannelController(
         } else {
             typingBanner.visibility = View.GONE
         }
+        syncComposerAuxOverlayVisibility()
         // 271 正文签名：只比会影响正文/固定头的内容。连接状态、诊断
         // 原文、轮次、临时提示、正在输入、成员在线态（presence）都
         // 只影响上方已更新的轻量头部行——270 把整个 snapshot 进签名，
@@ -2099,6 +2138,7 @@ class TeamChannelController(
         }
         if (at < 0 || (at > 0 && text[at - 1] != ' ' && text[at - 1] != '\n')) {
             mentionScroller.visibility = View.GONE
+            syncComposerAuxOverlayVisibility()
             return
         }
         val token = text.substring(at + 1, caret)
@@ -2107,6 +2147,7 @@ class TeamChannelController(
         val matches = mentionCandidateMatches(names, token)
         if (matches.isEmpty()) {
             mentionScroller.visibility = View.GONE
+            syncComposerAuxOverlayVisibility()
             return
         }
         mentionRangeStart = at
@@ -2126,6 +2167,7 @@ class TeamChannelController(
             )
         }
         mentionScroller.visibility = View.VISIBLE
+        syncComposerAuxOverlayVisibility()
     }
 
     private fun applyMention(name: String) {
@@ -2139,6 +2181,7 @@ class TeamChannelController(
             (mentionRangeStart + name.length + 2).coerceAtMost(newText.length),
         )
         mentionScroller.visibility = View.GONE
+        syncComposerAuxOverlayVisibility()
     }
 
     private fun showTopicThreadsDialog(snapshot: TeamChannelSnapshot) {
