@@ -353,7 +353,7 @@ struct AutonomySettingsView: View {
     }
 }
 
-// MARK: - 开发者选项
+// MARK: - 开发者选项（09165bfa 与 Android 诊断同口径）
 
 /// Android's DEV block opens with a 本机信息 card; the values
 /// here are read live from the device and the bundle.

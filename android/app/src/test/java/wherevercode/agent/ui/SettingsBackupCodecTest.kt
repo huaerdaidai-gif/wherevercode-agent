@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+// 09165bfa 设置对齐
 class SettingsBackupCodecTest {
     @Test fun `export parse roundtrip whitelist only`() {
         val json = SettingsBackupCodec.export(mapOf(
