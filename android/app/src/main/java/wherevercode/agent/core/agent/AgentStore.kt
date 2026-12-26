@@ -122,6 +122,9 @@ class SharedPreferencesAgentStore(context: Context) : AgentStore {
             obj.put("platformChannelId", agent.platformChannelId)
             obj.put("webhookUrl", agent.webhookUrl)
             obj.put("webhookSecretRef", agent.webhookSecretRef)
+            obj.put("wakeMethod", agent.wakeMethod.name)
+            obj.put("wakeApiUrl", agent.wakeApiUrl)
+            obj.put("wakeApiKeyRef", agent.wakeApiKeyRef)
             obj.put("directGithubRead", agent.directGithubRead)
             // 云端 Agent 字段（仅 CLOUD_AGENT 有值；缺省为空/true/null，老数据照常读）。
             val cloudRoles = JSONArray()
@@ -199,6 +202,9 @@ class SharedPreferencesAgentStore(context: Context) : AgentStore {
                 platformChannelId = if (obj.isNull("platformChannelId")) null else obj.optString("platformChannelId", ""),
                 webhookUrl = if (obj.isNull("webhookUrl")) null else obj.optString("webhookUrl", ""),
                 webhookSecretRef = if (obj.isNull("webhookSecretRef")) null else obj.optString("webhookSecretRef", ""),
+                wakeMethod = runCatching { SeatWakeMethod.valueOf(obj.optString("wakeMethod", "WEBHOOK")) }.getOrDefault(SeatWakeMethod.WEBHOOK),
+                wakeApiUrl = if (obj.isNull("wakeApiUrl")) null else obj.optString("wakeApiUrl", ""),
+                wakeApiKeyRef = if (obj.isNull("wakeApiKeyRef")) null else obj.optString("wakeApiKeyRef", ""),
                 directGithubRead = obj.optBoolean("directGithubRead", false),
                 cloudRoles = run {
                     val roles = mutableListOf<String>()
