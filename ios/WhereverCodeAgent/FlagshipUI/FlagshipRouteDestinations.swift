@@ -7982,6 +7982,7 @@ public struct ProjectFilePickerSheet: View {
                     }
                 }
             }
+            }
             .navigationTitle("从项目选择文件")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -8024,6 +8025,7 @@ public struct CloudDrivePickerSheet: View {
                         }
                     }
                 }
+            }
             }
             .navigationTitle("从网盘选择文件")
             .navigationBarTitleDisplayMode(.inline)

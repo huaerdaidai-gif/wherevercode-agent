@@ -229,3 +229,5 @@ class EntryRegistryTest {
         assertEquals(null, EntryRegistry.resolveAction("unknown_action_id"))
     }
 }
+
+// channel parity fix: same-SHA dual-end CI
