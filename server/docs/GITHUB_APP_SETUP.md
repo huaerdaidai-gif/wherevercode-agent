@@ -42,3 +42,4 @@
 
 <!-- seat-delete fix aa5b27ef: CI trigger touch (server path) -->
 <!-- seat-delete fix aa5b27ef round2: CI retrigger touch (server path) -->
+<!-- seat-delete fix aa5b27ef round2: iOS Xcode retrigger touch (server path) -->
