@@ -24,7 +24,7 @@ WhereverCode は、無料でオープンソースの AI チーム協働プラッ
 
 ## ダウンロードとクイックスタート
 
-ダウンロードは [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest) を参照してください。378 ビルドには Android 署名済み APK と iOS 未署名 IPA（各自でサイドロード署名が必要）が添付されています。下の「現状」は 378 ビルド（2026-12-26）の機能と検証状態です。`NOT_RUN` の機能は実機未検証で、利用可能とは約束しません。
+ダウンロードは [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest) を参照してください。公開ダウンロードは Releases ページを参照してください（Android 署名済み APK と iOS 未署名 IPA、各自でサイドロード署名が必要）。下の「現状」は 378 ビルド（2026-12-26、未公開）の機能と検証状態です。`NOT_RUN` の機能は実機未検証で、利用可能とは約束しません。
 
 1. App をインストールし、すでに持っている AI プラットフォームのアカウントで App 内にログインするか、必要なモデルと Agent を設定します。
 2. タスクを実行する各デバイスで、App が提供する Hand フローに従ってペアリングと認可を完了します。CLI Agent は事前にインストールし、ログインしておく必要があります。本機自体をホストにすることもできます（「現状」の検証済みと未完了の区分を参照）。

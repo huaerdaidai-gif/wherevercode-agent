@@ -24,7 +24,7 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 ## 下载与快速开始
 
-下载见 [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)：378 包附 Android 签名 APK 与 iOS 未签名 IPA（须自行侧载签名）。下文「现状」记录 378 包（2026-12-26）的能力与验证状态；标 `NOT_RUN` 的功能尚未真机验证，不承诺可用。
+下载见 [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest)：公开下载以 Releases 页为准（Android 签名 APK 与 iOS 未签名 IPA，须自行侧载签名）。下文「现状」记录 378 包（2026-12-26，尚未公开发布）的能力与验证状态；标 `NOT_RUN` 的功能尚未真机验证，不承诺可用。
 
 1. 安装 App，在 App 内登录你已有的 AI 平台账号，或配置所需的模型与 Agent。
 2. 在要执行任务的设备上，按 App 提供的 Hand 流程完成配对与授权；已有 CLI Agent 需要预先安装并登录。也可以直接用本机当主机（见「现状」中已验证与未完成项的区分）。
