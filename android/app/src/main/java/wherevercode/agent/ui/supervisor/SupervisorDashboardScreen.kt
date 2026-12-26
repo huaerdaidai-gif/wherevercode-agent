@@ -1051,7 +1051,7 @@ fun SupervisorSeatDetailScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "确认删除席位「${seat.name}」（ID：${seat.id}）？\n机主删除席位：软删除并撤销该席位令牌，任务和消息历史保留。最后一个 owner 或仍有未结任务的席位会被服务端拒绝。",
+                        "确认删除席位「${seat.name}」（ID：${seat.id}）？\n机主删除席位：软删除并撤销该席位令牌，任务和消息历史保留。机主席位不可删除；仍有 claimed 在途单的席位会被服务端拒绝，未领取的排队单将解绑为未指派。",
                         fontSize = 13.sp,
                     )
                     if (deletingSeat) {
