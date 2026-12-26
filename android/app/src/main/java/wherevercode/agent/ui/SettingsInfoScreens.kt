@@ -307,3 +307,128 @@ class UsageScreenController(
         root.scrollTo(0, 0)
     }
 }
+/** 设置备份纯逻辑（与 iOS recovery 同口径）：只导出/恢复白名单键，自主度全权不进备份。 */
+object SettingsBackupCodec {
+    val WHITELIST = listOf("project_context_rules", "agent_preferences", "hand_auto_sync")
+    fun export(values: Map<String, String>): String =
+        WHITELIST.joinToString(",", "{", "}") { k ->
+            "\"$k\":\"${(values[k] ?: "").replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n")}\""
+        }
+    /** 解析白名单字符串键；非法返回 null，非白名单键忽略。 */
+    fun parse(json: String): Map<String, String>? {
+        val t = json.trim()
+        if (!t.startsWith("{") || !t.endsWith("}")) return null
+        val out = mutableMapOf<String, String>()
+        for (k in WHITELIST) {
+            val m = Regex("\"" + Regex.escape(k) + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").find(t) ?: continue
+            out[k] = m.groupValues[1].replace("\\n", "\n").replace("\\\"", "\"").replace("\\\\", "\\")
+        }
+        return out
+    }
+}
+
+/** 通用文本设置屏（项目上下文规则 / Agent 偏好与技能，与 iOS 同名同保存口径）。 */
+class SettingsTextScreenController(
+    private val context: Context,
+    private val title: String,
+    private val hint: String,
+    private val onBack: () -> Unit,
+    private val initial: () -> String,
+    private val onSave: (String) -> Unit,
+) {
+    val root: ScrollView = InfoScreenChrome.scrollRoot(context)
+    private val input = EditText(context).apply {
+        hint = this@SettingsTextScreenController.hint
+        minLines = 4
+    }
+    private val status = InfoScreenChrome.bodyText(context, "")
+    init {
+        val content = InfoScreenChrome.content(context)
+        content.addView(InfoScreenChrome.header(context, title, onBack))
+        content.addView(InfoScreenChrome.sectionLabel(context, title))
+        val card = InfoScreenChrome.card(context)
+        card.addView(InfoScreenChrome.bodyText(context, "$title（本机持久保存，纳入设置备份）："))
+        card.addView(input)
+        card.addView(status)
+        content.addView(card)
+        content.addView(UiKit.text(context, "保存", 13f, R.color.accent, bold = true).apply {
+            setBackgroundResource(R.drawable.bg_chip_accent)
+            setPadding(InfoScreenChrome.dp(context, 16), InfoScreenChrome.dp(context, 9),
+                InfoScreenChrome.dp(context, 16), InfoScreenChrome.dp(context, 9))
+            setOnClickListener {
+                onSave(input.text.toString())
+                status.text = if (input.text.isEmpty()) "尚未填写。" else "已保存 ${input.text.length} 字，重启保留。"
+            }
+        })
+        root.addView(content)
+    }
+    fun refresh() {
+        input.setText(initial())
+        status.text = if (input.text.isEmpty()) "尚未填写。" else "已保存 ${input.text.length} 字，重启保留。"
+    }
+}
+
+/** 长期记忆屏（与 iOS memory 同口径：本机新增/列表）。 */
+class SettingsMemoryScreenController(
+    private val context: Context,
+    private val onBack: () -> Unit,
+    private val entries: () -> List<String>,
+    private val onAdd: (String) -> Unit,
+) {
+    val root: ScrollView = InfoScreenChrome.scrollRoot(context)
+    private val container = InfoScreenChrome.content(context)
+    private val input = EditText(context).apply { hint = "新增长期记忆"; setSingleLine(true) }
+    init {
+        container.addView(InfoScreenChrome.header(context, "长期记忆", onBack))
+        root.addView(container)
+    }
+    fun refresh() {
+        while (container.childCount > 1) container.removeViewAt(1)
+        container.addView(InfoScreenChrome.sectionLabel(context, "新增长期记忆"))
+        val addCard = InfoScreenChrome.card(context)
+        addCard.addView(input)
+        addCard.addView(UiKit.text(context, "添加", 13f, R.color.accent, bold = true).apply {
+            setOnClickListener {
+                val v = input.text.toString().trim()
+                if (v.isNotEmpty()) { onAdd(v); input.setText(""); refresh() }
+            }
+        })
+        container.addView(addCard)
+        val list = entries()
+        container.addView(InfoScreenChrome.sectionLabel(context, "已保存记忆 (${list.size})"))
+        val card = InfoScreenChrome.card(context)
+        if (list.isEmpty()) card.addView(InfoScreenChrome.bodyText(context, "暂无长期记忆条目"))
+        list.forEach { card.addView(InfoScreenChrome.bodyText(context, it)) }
+        container.addView(card)
+    }
+}
+
+/** 备份与恢复屏（与 iOS recovery 同口径：导出 JSON / 粘贴恢复白名单键）。 */
+class SettingsBackupScreenController(
+    private val context: Context,
+    private val onBack: () -> Unit,
+    private val exportJson: () -> String,
+    private val onRestore: (String) -> String,
+) {
+    val root: ScrollView = InfoScreenChrome.scrollRoot(context)
+    private val exportView = InfoScreenChrome.bodyText(context, "")
+    private val restoreInput = EditText(context).apply { hint = "粘贴备份 JSON 恢复"; minLines = 3 }
+    private val status = InfoScreenChrome.bodyText(context, "")
+    init {
+        val content = InfoScreenChrome.content(context)
+        content.addView(InfoScreenChrome.header(context, "备份与恢复", onBack))
+        content.addView(InfoScreenChrome.sectionLabel(context, "备份与恢复（本机设置）"))
+        val card = InfoScreenChrome.card(context)
+        card.addView(InfoScreenChrome.bodyText(context,
+            "导出本机设置（上下文规则/Agent偏好/同步策略）为 JSON；恢复时粘贴 JSON 只写回白名单键，自主度全权开关不进备份、恢复不能开启，非法内容拒绝并报错。"))
+        card.addView(exportView)
+        card.addView(restoreInput)
+        card.addView(status)
+        card.addView(UiKit.text(context, "恢复", 13f, R.color.accent, bold = true).apply {
+            setOnClickListener { status.text = onRestore(restoreInput.text.toString()); refresh() }
+        })
+        content.addView(card)
+        root.addView(content)
+    }
+    fun refresh() { exportView.text = exportJson() }
+}
