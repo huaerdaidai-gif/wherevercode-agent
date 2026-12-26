@@ -26,6 +26,94 @@ public enum AgentLoginState: String, Codable, CaseIterable, Equatable, Sendable 
     case notLoggedIn = "NOT_LOGGED_IN"
 }
 
+
+/// 席位唤醒方式：webhook（签名 POST）或 API（Bearer key POST）。
+/// 与 Android SeatWakeMethod 同口径；key/secret 只存 Keychain，
+/// 记录里只存引用名。
+public enum SeatWakeMethod: String, Codable, CaseIterable, Equatable, Sendable {
+    case webhook = "WEBHOOK"
+    case api = "API"
+}
+
+public enum SeatWakeResult: Equatable, Sendable {
+    case ok(httpStatus: Int)
+    case failed(String)
+}
+
+public enum SeatWakeDispatcher {
+    public static func isAllowedApiUrl(_ raw: String) -> Bool {
+        let url = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if url.hasPrefix("https://") { return url.count > 8 }
+        return url.hasPrefix("http://127.0.0.1") || url.hasPrefix("http://localhost")
+    }
+
+    public static func payload(seatId: String, taskId: String, title: String) -> [String: String] {
+        [
+            "event": "task_assigned",
+            "source": "wherevercode-app",
+            "seat_id": seatId,
+            "task_id": taskId,
+            "title": title,
+            "action": "claim_via_connector",
+            "supervisor": "supervision_panel",
+        ]
+    }
+
+    /// 派单叫醒：API 带 Bearer key，webhook 带 HMAC 签名。
+    /// 2xx 只证明端点收到叫醒，不证明席位已领单。
+    public static func dispatch(
+        record: AgentRecord,
+        taskId: String,
+        title: String,
+        secret: String?,
+        transport: ((URL, [String: String], Data) async throws -> Int)? = nil
+    ) async -> SeatWakeResult {
+        let seatId = (record.platformAgentId?.isEmpty == false ? record.platformAgentId! : record.agentId)
+        guard !seatId.isEmpty, !taskId.isEmpty else { return .failed("席位或任务为空，未叫醒") }
+        let method = record.effectiveWakeMethod
+        let urlString: String?
+        var headers = ["Content-Type": "application/json"]
+        let bodyObject = payload(seatId: seatId, taskId: taskId, title: title)
+        guard let body = try? JSONSerialization.data(withJSONObject: bodyObject, options: [.sortedKeys]) else {
+            return .failed("叫醒载荷组装失败")
+        }
+        switch method {
+        case .api:
+            urlString = record.wakeApiUrl
+            guard let urlString, isAllowedApiUrl(urlString) else {
+                return .failed("API 唤醒地址须为 https（本机允许 http://127.0.0.1/localhost）")
+            }
+            guard let secret, !secret.isEmpty else { return .failed("API key 未保存，未叫醒") }
+            headers["Authorization"] = "Bearer \(secret)"
+        case .webhook:
+            urlString = record.webhookUrl
+            guard let urlString, urlString.hasPrefix("http://") || urlString.hasPrefix("https://") else {
+                return .failed("webhook 地址未填，未叫醒")
+            }
+            if let secret, !secret.isEmpty {
+                for (k, v) in WebhookSigning.signedHeaders(secret: secret, timestamp: Int(Date().timeIntervalSince1970), eventId: taskId, body: body) { headers[k] = v }
+            }
+        }
+        guard let urlString, let url = URL(string: urlString) else { return .failed("唤醒地址无效") }
+        do {
+            let status: Int
+            if let transport {
+                status = try await transport(url, headers, body)
+            } else {
+                var request = URLRequest(url: url)
+                request.httpMethod = "POST"
+                request.httpBody = body
+                for (k, v) in headers { request.setValue(v, forHTTPHeaderField: k) }
+                let (_, response) = try await URLSession.shared.data(for: request)
+                status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            }
+            return (200..<300).contains(status) ? .ok(httpStatus: status) : .failed("叫醒端点回 HTTP \(status)")
+        } catch {
+            return .failed("叫醒请求失败：\(error.localizedDescription)")
+        }
+    }
+}
+
 public struct AgentRecord: Equatable, Codable, Identifiable, Sendable {
     public var id: String { agentId }
     public var agentId: String
@@ -62,6 +150,10 @@ public struct AgentRecord: Equatable, Codable, Identifiable, Sendable {
     public var platformChannelId: String?
     public var webhookUrl: String?
     public var webhookSecretRef: String?
+    /// 唤醒方式（老记录缺省 webhook）；API key 只存引用名，值在 Keychain。
+    public var wakeMethod: SeatWakeMethod?
+    public var wakeApiUrl: String?
+    public var wakeApiKeyRef: String?
     public var directGithubRead: Bool = false
     // Cloud-agent fields.
     public var cloudRoles: [String] = []
@@ -69,6 +161,21 @@ public struct AgentRecord: Equatable, Codable, Identifiable, Sendable {
     public var cloudHomeDeviceId: String?
     public var createdAtEpochSeconds: Int64 = 0
     public var updatedAtEpochSeconds: Int64 = 0
+
+    public var effectiveWakeMethod: SeatWakeMethod { wakeMethod ?? .webhook }
+
+    /// 唤醒配置校验（与 Android AgentRecord.validate 同口径）。
+    public func wakeValidationErrors() -> [String] {
+        guard effectiveWakeMethod == .api else { return [] }
+        var errors: [String] = []
+        if let url = wakeApiUrl, SeatWakeDispatcher.isAllowedApiUrl(url) {} else {
+            errors.append("API 唤醒地址须为 https（本机允许 http://127.0.0.1/localhost）")
+        }
+        if (wakeApiKeyRef ?? "").isEmpty {
+            errors.append("API 唤醒需要填写 API key（只存本机 Keychain，记录里只存引用名）")
+        }
+        return errors
+    }
 
     public var isDeviceHost: Bool {
         kind == .device && access == .app && agentId == deviceId
