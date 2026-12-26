@@ -434,4 +434,32 @@ final class SettingsKeychainTests: XCTestCase {
             WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_bbb"),
             .ok)
     }
+
+    /// 回归（既有间歇失败）：UserDefaults.standard 是进程全局单例，
+    /// 并行测试中其他用例 removeObject 清键曾抹掉已登记的重放记录，
+    /// 使刚登记事件的重放被当新事件放行。进程内镜像登记后，同一
+    /// Webhook 同一 eventId 在清键后仍应按重放拒绝；不同 Webhook
+    /// 同 eventId 仍隔离放行。
+    func testWebhookReplaySurvivesDefaultsClearWithinProcess() {
+        let eventId = "replay-survives-clear-\(UUID().uuidString)"
+        let body = Data("{\"event\":\"survive-clear\"}".utf8)
+        let headers = WebhookSigning.signedHeaders(
+            secret: "s3cret", timestamp: 1000, eventId: eventId, body: body)
+        XCTAssertEqual(
+            WebhookSigning.registerIncomingSync(headers: headers, now: 1100, webhookId: "whk_survive"),
+            .ok)
+        // 模拟并行用例清键：持久层记录被抹除。
+        UserDefaults.standard.removeObject(forKey: "webhook.seenEventIds.v1")
+        // 同 Webhook 重放同一 eventId 仍拒绝（进程内镜像兜底）。
+        XCTAssertEqual(
+            WebhookSigning.registerIncomingSync(headers: headers, now: 1100, webhookId: "whk_survive"),
+            .replayedEvent)
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_survive"),
+            .replayedEvent)
+        // 不同 Webhook 同 eventId 仍隔离放行。
+        XCTAssertEqual(
+            WebhookSigning.verifyIncomingSync(headers: headers, body: body, secret: "s3cret", now: 1100, webhookId: "whk_other"),
+            .ok)
+    }
 }
