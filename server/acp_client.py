@@ -964,11 +964,8 @@ class AcpClient:
         deadline = time.time() + max(0.5, float(timeout))
         while True:
             msg = self._read_message(deadline=deadline, watch_conn=watch_conn)
-            # Response to our request. Some ACP agents echo the JSON-RPC
-            # id as a string; treating that as a non-response would hang
-            # the turn until timeout even though the agent already ended
-            # it (stopReason in hand), so match int/str forms alike.
-            if str(msg.get("id")) == str(req_id) and ("result" in msg or "error" in msg):
+            # Response to our request
+            if msg.get("id") == req_id and ("result" in msg or "error" in msg):
                 if "error" in msg and msg["error"] is not None:
                     err = msg["error"]
                     if isinstance(err, dict):
