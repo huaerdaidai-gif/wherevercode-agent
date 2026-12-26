@@ -229,9 +229,13 @@ class EntryRegistryTest {
         assertEquals(DrawerController.ID_CONSOLE, events.target)
         assertEquals("nav_control", events.parentId)
         assertEquals(null, events.todoMessage)
+        // 深链路由至 LOGS 控制台，与 iOS 事件页同落点。
+        assertTrue(events.note.contains("LOGS"))
         val usage = EntryRegistry.find("feature_usage_cost")!!
         assertEquals(Status.IMPLEMENTED, usage.status)
         assertEquals(EntryRegistry.RegistryAction.USAGE, EntryRegistry.resolveAction(usage.target))
+        // 用量页只数引擎事件实数、不编造 Token/费用数字（与 iOS 同口径）。
+        assertTrue(usage.note.contains("不编造"))
     }
 
     @Test
