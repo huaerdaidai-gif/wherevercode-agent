@@ -23,6 +23,7 @@ object SeatWakeDispatcher {
             "\"supervisor\":\"supervision_panel\"" +
             "}"
 
+    // URL 解析后 host 精确匹配：https 放行，HTTP 仅 localhost/127.0.0.1。
     fun isAllowedApiUrl(url: String): Boolean {
         val uri = try {
             URI(url.trim())

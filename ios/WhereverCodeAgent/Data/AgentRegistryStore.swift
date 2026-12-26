@@ -41,6 +41,7 @@ public enum SeatWakeResult: Equatable, Sendable {
 }
 
 public enum SeatWakeDispatcher {
+    // URL 解析后 host 精确匹配：https 放行，HTTP 仅 localhost/127.0.0.1。
     public static func isAllowedApiUrl(_ raw: String) -> Bool {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let components = URLComponents(string: trimmed),
