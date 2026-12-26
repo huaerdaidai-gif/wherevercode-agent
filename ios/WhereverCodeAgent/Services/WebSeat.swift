@@ -1296,6 +1296,28 @@ public enum DirectDmPolicy {
     /// it (the old status==online mapping) made the platform see
     /// healthy=0 forever. Accepting stays gated separately.
     public static func heartbeatHealthy(loggedIn: Bool) -> Bool { loggedIn }
+    /// Direct-DM health decision (mirror Android). SOFT is
+    /// transient (page still loading after serial-recycle
+    /// rebuild, probe unanswered, zero viewport): the channel
+    /// path survives it by retrying over poll cycles, but a
+    /// direct DM has one 180 s window, so SOFT must not fail
+    /// the round without asking the page. ask itself waits
+    /// NAV/READY and proves send capability via focus +
+    /// SEND/CONFIRM, failing unsubmitted if the page never
+    /// becomes usable. Only hard states block: a proven
+    /// login page or region block.
+    public enum HealthDecision: Equatable, Sendable {
+        case ask, failLogin, failUnavailable
+    }
+    public static func healthDecision(
+        _ health: WebSeatSession.Health
+    ) -> HealthDecision {
+        switch health {
+        case .ok, .soft: return .ask
+        case .hardLogin: return .failLogin
+        case .hardBlocked: return .failUnavailable
+        }
+    }
 }
 
 /// Pure health classification (mirror of Android): ok
