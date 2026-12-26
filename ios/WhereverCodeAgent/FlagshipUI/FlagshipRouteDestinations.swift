@@ -8926,6 +8926,15 @@ public struct DeveloperDiagnosticsScreen: View {
 
     public var body: some View {
         List {
+            // 与 Android 开发者诊断同口径：本机信息置顶；网关入口在设置「网关（App 内）」（iOS 无全局 TUN）。
+            Section {
+                LabeledContent("设备型号", value: UIDevice.current.model)
+                LabeledContent("系统版本", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+                LabeledContent("App 版本", value: SettingsVersionInfo.versionString)
+                LabeledContent("Bundle ID", value: "wherevercode.agent")
+                Text("网关设置在设置页「网关（App 内）」；iOS 无全局 TUN（需付费 Network Extension），与 Android 页内 TUN 口径不同，明标不假装一致。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: { Text("本机信息").textCase(nil) }
             Section {
                 LabeledContent("Keychain 安全级别", value: "WhenUnlockedThisDeviceOnly")
                 LabeledContent("ATS 网络边界", value: "强制 HTTPS (无明文)")
