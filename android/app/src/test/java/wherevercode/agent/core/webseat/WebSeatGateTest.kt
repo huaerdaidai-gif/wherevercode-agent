@@ -109,6 +109,20 @@ class WebSeatGateTest {
         assertFalse(DirectDmPolicy.shouldRetryAsk(5.0, submitted = true))
         assertTrue(DirectDmPolicy.heartbeatHealthy(loggedIn = true))
         assertFalse(DirectDmPolicy.heartbeatHealthy(loggedIn = false))
+        // Direct DM: SOFT (page loading after serial-recycle
+        // rebuild) must ask the page, not fail resting;
+        // only hard states block without asking.
+        assertEquals(DirectDmPolicy.HealthDecision.ASK,
+            DirectDmPolicy.healthDecision(WebSeatSession.Health.OK))
+        assertEquals(DirectDmPolicy.HealthDecision.ASK,
+            DirectDmPolicy.healthDecision(WebSeatSession.Health.SOFT))
+        assertEquals(DirectDmPolicy.HealthDecision.FAIL_LOGIN,
+            DirectDmPolicy.healthDecision(
+                WebSeatSession.Health.HARD_LOGIN))
+        assertEquals(
+            DirectDmPolicy.HealthDecision.FAIL_UNAVAILABLE,
+            DirectDmPolicy.healthDecision(
+                WebSeatSession.Health.HARD_BLOCKED))
         assertTrue(WebSeatHostPolicy.isSameSite(
             "https://chat.openai.com/", "https://chatgpt.com/c/abc"))
         assertFalse(WebSeatHostPolicy.isSameSite(
