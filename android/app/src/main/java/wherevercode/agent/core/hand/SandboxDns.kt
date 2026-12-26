@@ -28,10 +28,15 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object SandboxDns {
     const val LISTEN_PORT = 53
+    /** Unprivileged fallback when binding 53 is denied (EACCES). */
+    const val FALLBACK_PORT = 15353
     val FALLBACK_SERVERS = listOf("223.5.5.5", "1.1.1.1")
 
     @Volatile
     private var forwarder: DnsForwarder? = null
+
+    @Volatile
+    private var degraded: Boolean = false
 
     /** 系统 DNS 优先、去重、只留 IP 字面；空则退 fallback。 */
     fun pickUpstreams(systemServers: List<String>): List<String> {
@@ -81,49 +86,96 @@ object SandboxDns {
     /**
      * 起转发器（幂等）+ 写 resolv.conf。返回状态行；失败不抛，
      * diag.log 记 sandbox_dns 事件，调用方不被 DNS 拖死。
+     *
+     * 权限降级：53 是特权端口，普通 App 绑必 EACCES（378 真机
+     * diag 即此），旧实现绑失败只记日志、resolv.conf 写在
+     * p3/etc 下 musl 也不读，等于无降级。现在 53 失败自动降到
+     * [FALLBACK_PORT]（再失败用临时端口）继续转发，状态行与
+     * diag 明确标 degraded，实际端点经 sandboxEnv 的
+     * P3_SANDBOX_DNS / P3_RESOLV_CONF 出口给能消费的工具；
+     * 不假装 127.0.0.1:53 已修好，musl 默认解析仍须真机验。
      */
     @Synchronized
-    fun ensure(context: Context, stateDir: File): String {
-        val upstreams = pickUpstreams(systemDnsServers(context))
+    fun ensure(context: Context, stateDir: File): String =
+        ensureWithUpstreams(stateDir, systemDnsServers(context))
+
+    @Synchronized
+    fun ensureWithUpstreams(
+        stateDir: File,
+        systemServers: List<String>,
+        primaryPort: Int = LISTEN_PORT,
+        fallbackPort: Int = FALLBACK_PORT,
+    ): String {
+        val upstreams = pickUpstreams(systemServers)
         val conf = runCatching { writeResolvConf(stateDir, upstreams) }
             .getOrNull()
         val existing = forwarder
         if (existing != null && existing.isRunning()) {
             return "sandbox_dns already_running port=${existing.port} " +
+                "degraded=$degraded " +
                 "upstreams=${upstreams.joinToString(",")}"
         }
-        return try {
-            val started = DnsForwarder(
-                upstreams.map { InetSocketAddress(it, 53) },
-                LISTEN_PORT,
-            )
-            val port = started.start()
-            forwarder = started
-            val line = "sandbox_dns listening 127.0.0.1:$port " +
-                "upstreams=${upstreams.joinToString(",")} " +
-                "resolv_conf=${conf?.absolutePath ?: "write_failed"}"
-            P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
-                "enabled" to true, "port" to port,
-                "upstreams" to upstreams.joinToString(",")))
-            line
-        } catch (e: Exception) {
-            forwarder = null
-            P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
-                "enabled" to false,
-                "error" to (e.message ?: e.toString()),
-                "upstreams" to upstreams.joinToString(",")))
-            "sandbox_dns bind_failed: ${e.message} " +
-                "(resolv_conf=${conf?.absolutePath ?: "write_failed"})"
+        val candidates = listOf(
+            primaryPort to false, fallbackPort to true, 0 to true,
+        ).distinctBy { it.first }
+        var primaryError: Exception? = null
+        var lastError: Exception? = null
+        for ((port, isFallback) in candidates) {
+            try {
+                val started = DnsForwarder(
+                    upstreams.map { InetSocketAddress(it, 53) }, port)
+                val bound = started.start()
+                forwarder = started
+                degraded = isFallback
+                val line = if (!isFallback) {
+                    "sandbox_dns listening 127.0.0.1:$bound " +
+                        "upstreams=${upstreams.joinToString(",")} " +
+                        "resolv_conf=" +
+                        (conf?.absolutePath ?: "write_failed")
+                } else {
+                    "sandbox_dns degraded fallback_port=127.0.0.1:$bound " +
+                        "primary_bind_failed=${primaryError?.message} " +
+                        "upstreams=${upstreams.joinToString(",")} " +
+                        "resolv_conf=" +
+                        (conf?.absolutePath ?: "write_failed")
+                }
+                P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
+                    "enabled" to true, "degraded" to isFallback,
+                    "port" to bound,
+                    "error" to (primaryError?.message ?: ""),
+                    "upstreams" to upstreams.joinToString(",")))
+                return line
+            } catch (e: Exception) {
+                lastError = e
+                if (!isFallback) primaryError = e
+            }
         }
+        forwarder = null
+        degraded = false
+        P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
+            "enabled" to false, "degraded" to false,
+            "error" to "primary=${primaryError?.message} " +
+                "fallback=${lastError?.message}",
+            "upstreams" to upstreams.joinToString(",")))
+        return "sandbox_dns bind_failed: ${primaryError?.message}; " +
+            "fallback_failed: ${lastError?.message} " +
+            "(resolv_conf=${conf?.absolutePath ?: "write_failed"})"
     }
 
     @Synchronized
     fun stop() {
         forwarder?.stop()
         forwarder = null
+        degraded = false
     }
 
     fun isRunning(): Boolean = forwarder?.isRunning() == true
+
+    /** True when running on the fallback port, not 53. */
+    fun isDegraded(): Boolean = degraded && isRunning()
+
+    /** Actual listen port, or -1 when the forwarder is down. */
+    fun listenPort(): Int = if (isRunning()) forwarder!!.port else -1
 }
 
 /**
