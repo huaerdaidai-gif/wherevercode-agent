@@ -51,7 +51,14 @@ class SeatWakeTest {
         assertFalse(fake.body.contains("sign-secret"))
         assertTrue(SeatWakeDispatcher.isAllowedApiUrl("https://a.example/wake"))
         assertTrue(SeatWakeDispatcher.isAllowedApiUrl("http://127.0.0.1:8080/wake"))
+        assertTrue(SeatWakeDispatcher.isAllowedApiUrl("http://localhost:8080/wake"))
         assertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://a.example/wake"))
+        assertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://localhost.attacker.example/wake"))
+        assertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://127.0.0.1.attacker.example/wake"))
+        assertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://localhost.evil/wake"))
+        assertFalse(SeatWakeDispatcher.isAllowedApiUrl("https:///wake"))
+        assertFalse(SeatWakeDispatcher.isAllowedApiUrl("https://user@a.example/wake"))
+        assertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://user@localhost:8080/wake"))
     }
 
     @Test fun apiRecordValidationRequiresUrlAndKeyRef() {
