@@ -252,6 +252,7 @@ public struct FlagshipDrawerView: View {
     public var onOpenFeatureCenter: () -> Void
 
     @State private var recentConversations: [Conversation] = []
+    @State private var pendingDeleteConversation: Conversation?
 
     public init(
         isOpen: Binding<Bool>,
@@ -280,7 +281,16 @@ public struct FlagshipDrawerView: View {
     private var filteredConversations: [Conversation] {
         let q = searchChatQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return recentConversations }
-        return recentConversations.filter { $0.title.lowercased().contains(q) }
+        return recentConversations.filter { conversation in
+            if conversation.title.lowercased().contains(q)
+                || conversation.id.lowercased().contains(q)
+                || (conversation.brainId?.lowercased().contains(q) ?? false) {
+                return true
+            }
+            let messages = (try? LocalData.shared.conversations.listMessages(
+                conversationId: conversation.id, limit: nil)) ?? []
+            return messages.contains { $0.content.lowercased().contains(q) }
+        }
     }
 
     public var body: some View {
