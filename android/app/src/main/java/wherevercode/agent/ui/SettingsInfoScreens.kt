@@ -378,7 +378,7 @@ class SettingsTextScreenController(
         content.addView(InfoScreenChrome.header(context, title, onBack))
         content.addView(InfoScreenChrome.sectionLabel(context, title))
         val card = InfoScreenChrome.card(context)
-        card.addView(InfoScreenChrome.bodyText(context, "$title（本机持久保存，纳入设置备份）："))
+        card.addView(InfoScreenChrome.bodyText(context, "$title（本机持久保存，纳入设置备份；仅保存，不影响 Agent/项目执行）："))
         card.addView(input)
         card.addView(status)
         content.addView(card)
@@ -416,7 +416,7 @@ class SettingsMemoryScreenController(
     fun refresh() {
         while (container.childCount > 1) container.removeViewAt(1)
         container.addView(InfoScreenChrome.sectionLabel(context, "新增长期记忆"))
-        container.addView(InfoScreenChrome.bodyText(context, "长期记忆仅存本机，隐私刻意排除在设置备份之外，导出/恢复不会保留。"))
+        container.addView(InfoScreenChrome.bodyText(context, "本机手动备忘录：仅存本机供手动查看，Agent 不会读取或使用，不称 Agent 可用长期记忆；隐私刻意排除在设置备份之外，导出/恢复不会保留。"))
         val addCard = InfoScreenChrome.card(context)
         addCard.addView(input)
         addCard.addView(UiKit.text(context, "添加", 13f, R.color.accent, bold = true).apply {
