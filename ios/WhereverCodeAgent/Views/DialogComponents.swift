@@ -642,6 +642,10 @@ public struct DialogComposerView<Above: View, Leading: View, Accessory: View, Be
                 }
             }
                 .font(.system(size: 14))
+                // 防抖：空文本占位符与有文本时内在高度不同
+                // （实测 22 vs 18.667），不锁最小高会让整行
+                // 输入区在首字输入时收缩、输入框上下跳。
+                .frame(minHeight: 22)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 18))

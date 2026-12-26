@@ -648,7 +648,11 @@ final class FlagshipRoutesParityTests: XCTestCase {
             // 渲染整页，数输入区上方条带内的深色像素：辅助行
             // （正在输入/@候选/话题提示文字）画在此条带内；
             // 全隐时条带只有页面底色，无覆盖层。
-            let renderer = UIGraphicsImageRenderer(bounds: host.view.bounds)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let renderer = UIGraphicsImageRenderer(
+                bounds: host.view.bounds, format: format
+            )
             let image = renderer.image { _ in
                 host.view.drawHierarchy(
                     in: host.view.bounds, afterScreenUpdates: true
@@ -671,8 +675,9 @@ final class FlagshipRoutesParityTests: XCTestCase {
                     let stripTop = max(0, Int(frame.minY) - 140)
                     let stripBottom = max(stripTop, Int(frame.minY) - 52)
                     for y in stripTop..<stripBottom {
-                        // CGContext 原点在左下，翻转行序对齐 UIKit 坐标。
-                        let row = height - 1 - y
+                        // 位图缓冲行序与 UIKit 一致（首行在上），
+                        // 直接按 y 取行；此前翻转取到了页眉条带。
+                        let row = y
                         for x in 8..<280 {
                             let offset = (row * width + x) * 4
                             let r = Double(pixels[offset]) / 255
@@ -698,22 +703,26 @@ final class FlagshipRoutesParityTests: XCTestCase {
         for scenario in scenarios.dropFirst() {
             let result = measure(scenario)
             XCTAssertEqual(
-                result.frame.minY, baseline.frame.minY, accuracy: 4.0,
+                result.frame.minY, baseline.frame.minY, accuracy: 0.5,
                 "场景 \(scenario.name)：输入框 minY 被辅助行顶动"
             )
             XCTAssertEqual(
-                result.frame.height, baseline.frame.height, accuracy: 4.0,
+                result.frame.height, baseline.frame.height, accuracy: 0.5,
                 "场景 \(scenario.name)：输入框高度变化"
             )
             XCTAssertEqual(
-                result.frame.width, baseline.frame.width, accuracy: 4.0,
+                result.frame.width, baseline.frame.width, accuracy: 0.5,
                 "场景 \(scenario.name)：输入框宽度变化"
             )
             if scenario.expectAuxiliary {
+                XCTAssertGreaterThan(
+                    result.darkPixels, baseline.darkPixels + 20,
+                    "场景 \(scenario.name)：辅助行未渲染在输入区上方条带"
+                        + "（基线 \(baseline.darkPixels)，实测 \(result.darkPixels)）"
+                )
             }
         }
     }
     #endif
 }
 
-// 输入框防抖同头双端 CI 实跑标记（round3）：真实路由 frame 回归随本头 Xcode 实跑。
