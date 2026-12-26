@@ -350,6 +350,16 @@ final class WebSeatTests: XCTestCase {
         // needsVerify but logged in must heartbeat healthy.
         XCTAssertTrue(DirectDmPolicy.heartbeatHealthy(loggedIn: true))
         XCTAssertFalse(DirectDmPolicy.heartbeatHealthy(loggedIn: false))
+        // Direct DM: SOFT (page loading after serial-recycle
+        // rebuild) must ask the page, not fail resting;
+        // only hard states block without asking.
+        XCTAssertEqual(DirectDmPolicy.healthDecision(.ok), .ask)
+        XCTAssertEqual(DirectDmPolicy.healthDecision(.soft), .ask)
+        XCTAssertEqual(
+            DirectDmPolicy.healthDecision(.hardLogin), .failLogin)
+        XCTAssertEqual(
+            DirectDmPolicy.healthDecision(.hardBlocked),
+            .failUnavailable)
     }
 
 
