@@ -89,7 +89,7 @@ class EntryRegistryTest {
         val suggestion = EntryRegistry.find("home_dev_app")!!
         assertEquals("开发一个 App", EntryRegistry.listSubtitle(suggestion))
         val usage = EntryRegistry.find("feature_usage_cost")!!
-        assertTrue(EntryRegistry.listSubtitle(usage).contains("待开发"))
+        assertFalse(EntryRegistry.listSubtitle(usage).contains("待开发"))
         EntryRegistry.ENTRIES.forEach { entry ->
             assertFalse(
                 "副标题不应再是英文 route id：${entry.id} -> ${EntryRegistry.listSubtitle(entry)}",
@@ -122,10 +122,14 @@ class EntryRegistryTest {
         assertEquals(Status.IMPLEMENTED, logs.status)
         assertEquals(EntryRegistry.TargetKind.DRAWER, logs.targetKind)
         assertEquals(DrawerController.ID_CONSOLE, logs.target)
-        // 用量与成本仍是待开发：大脑不返回用量，不编数字。
+        // 用量与成本已接真本机用量屏（UsageScreenController 只数引擎事件实数，
+        // 不编 Token/费用数字），与 iOS usage 页同口径，不再标待开发。
         val usage = EntryRegistry.find("feature_usage_cost")!!
-        assertEquals(Status.TODO, usage.status)
-        assertTrue(usage.todoMessage!!.contains("待开发"))
+        assertEquals(Status.IMPLEMENTED, usage.status)
+        assertEquals(EntryRegistry.TargetKind.ACTION, usage.targetKind)
+        assertEquals("usage", usage.target)
+        assertEquals(EntryRegistry.RegistryAction.USAGE, EntryRegistry.resolveAction(usage.target))
+        assertEquals(null, usage.todoMessage)
     }
 
     @Test
@@ -212,6 +216,22 @@ class EntryRegistryTest {
         assertEquals(EntryRegistry.TargetKind.ACTION, voice.targetKind)
         assertEquals("voice", voice.target)
         assertEquals(EntryRegistry.RegistryAction.VOICE_DICTATION, EntryRegistry.resolveAction(voice.target))
+    }
+
+    @Test
+    fun `events notifications and usage are implemented like iOS`() {
+        // 双端对齐（控制34项核查）：事件页与用量页双端均有真落点，
+        // 安卓此前误标待开发（假待开发），现与 iOS 同为已实现。
+        val events = EntryRegistry.find("feature_events_notifications")!!
+        assertEquals("事件页 · 任务状态轨迹", events.title)
+        assertEquals(Status.IMPLEMENTED, events.status)
+        assertEquals(EntryRegistry.TargetKind.DRAWER, events.targetKind)
+        assertEquals(DrawerController.ID_CONSOLE, events.target)
+        assertEquals("nav_control", events.parentId)
+        assertEquals(null, events.todoMessage)
+        val usage = EntryRegistry.find("feature_usage_cost")!!
+        assertEquals(Status.IMPLEMENTED, usage.status)
+        assertEquals(EntryRegistry.RegistryAction.USAGE, EntryRegistry.resolveAction(usage.target))
     }
 
     @Test
