@@ -1,5 +1,8 @@
 package wherevercode.agent.ui
 
+// 双端对齐规矩：与 iOS EntryRegistry 同批变更须同 SHA 实跑 Android Compile/Lint 与 iOS 实质 CI；
+// 路径过滤按 push diff，单端变更会 skipped 另一端，不得以 Gate success 或父头 CI 替代。
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
