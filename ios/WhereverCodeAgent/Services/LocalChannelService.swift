@@ -2065,9 +2065,11 @@ public final class WebhookReplayStore: @unchecked Sendable {
     public init() {}
     private func loadPrunedSeen(now: Int) -> [String: Int] {
         let persisted = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
-        // 持久层与进程内镜像取并集后按时间窗剪枝；内存中更新的登记优先。
+        // 镜像只补持久层缺失的键（防并行清键抹除登记）；持久层
+        // 同键已有显式值时以持久层为准，避免镜像复活已被回拨
+        // 过期/清理的旧记录（legacy 升级兼容测试锁定此语义）。
         var seen = persisted
-        for (k, v) in memorySeen where (seen[k] ?? Int.min) < v { seen[k] = v }
+        for (k, v) in memorySeen where seen[k] == nil { seen[k] = v }
         let pruned = seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
         memorySeen = pruned
         return pruned
