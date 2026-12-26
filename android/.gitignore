@@ -5,3 +5,4 @@ build/
 app/build/
 # Node runtime is provisioned by CI on every build, never committed.
 app/src/main/jniLibs/
+# seat-delete fix aa5b27ef: CI trigger touch (android path)

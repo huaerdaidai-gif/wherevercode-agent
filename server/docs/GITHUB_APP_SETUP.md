@@ -39,3 +39,5 @@
    `V5_GITHUB_TOKEN` 行，再到 GitHub 把旧 PAT 吊销。
    此后共用 PAT 彻底退场；新项目接入只需在 App 安装里勾上新仓库，
    并把仓库加进服务端白名单。
+
+<!-- seat-delete fix aa5b27ef: CI trigger touch (server path) -->
