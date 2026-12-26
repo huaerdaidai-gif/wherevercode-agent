@@ -20031,6 +20031,9 @@ def main():
                         format="%(asctime)s %(levelname)s %(message)s")
     lease = args.lease_seconds or int(os.environ.get("V5_LEASE_SECONDS") or LEASE_SECONDS)
     store = Store(args.db, lease_seconds=lease)
+    # Persist the 24h origin 5xx window beside the DB from the first
+    # response, so a restart does not clear the status counts.
+    platform_status.configure_http_error_store(args.db)
     hub = ChannelHub()
     data_dir = os.path.dirname(os.path.abspath(args.db))
     awm_dir = os.path.join(data_dir, "awm")
