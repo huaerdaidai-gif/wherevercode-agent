@@ -1,6 +1,7 @@
 package wherevercode.agent.core.hand
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -167,4 +168,31 @@ class SandboxDnsTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun endpointRefreshedWhenAlreadyRunningAndDeletedOnStop() {
+        val dir = Files.createTempDirectory("sandbox-dns-endpoint").toFile()
+        val blocker = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        try {
+            SandboxDns.ensureWithUpstreams(
+                dir, listOf("192.168.1.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0)
+            val port = SandboxDns.listenPort()
+            SandboxDns.endpointFile(dir).writeText("127.0.0.1:1\n")
+            val line = SandboxDns.ensureWithUpstreams(
+                dir, listOf("192.168.1.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0)
+            assertTrue(line, line.contains("already_running"))
+            assertEquals(
+                "127.0.0.1:$port",
+                SandboxDns.endpointFile(dir).readText().trim())
+            SandboxDns.stop()
+            assertFalse(SandboxDns.endpointFile(dir).exists())
+        } finally {
+            SandboxDns.stop()
+            blocker.close()
+            dir.deleteRecursively()
+        }
+    }
+
 }

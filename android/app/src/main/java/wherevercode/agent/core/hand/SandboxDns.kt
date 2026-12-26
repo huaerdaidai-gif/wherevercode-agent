@@ -39,6 +39,9 @@ object SandboxDns {
     @Volatile
     private var degraded: Boolean = false
 
+    @Volatile
+    private var lastStateDir: File? = null
+
     /** 系统 DNS 优先、去重、只留 IP 字面；空则退 fallback。 */
     fun pickUpstreams(systemServers: List<String>): List<String> {
         val cleaned = systemServers.map { it.trim() }
@@ -127,8 +130,10 @@ object SandboxDns {
         val upstreams = pickUpstreams(systemServers)
         val conf = runCatching { writeResolvConf(stateDir, upstreams) }
             .getOrNull()
+        lastStateDir = stateDir
         val existing = forwarder
         if (existing != null && existing.isRunning()) {
+            runCatching { writeEndpoint(stateDir, existing.port) }
             return "sandbox_dns already_running port=${existing.port} " +
                 "degraded=$degraded " +
                 "upstreams=${upstreams.joinToString(",")}"
@@ -172,6 +177,7 @@ object SandboxDns {
         }
         forwarder = null
         degraded = false
+        runCatching { endpointFile(stateDir).delete() }
         P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
             "enabled" to false, "degraded" to false,
             "error" to "primary=${primaryError?.message} " +
@@ -187,6 +193,7 @@ object SandboxDns {
         forwarder?.stop()
         forwarder = null
         degraded = false
+        lastStateDir?.let { runCatching { endpointFile(it).delete() } }
     }
 
     fun isRunning(): Boolean = forwarder?.isRunning() == true
