@@ -162,6 +162,8 @@ import wherevercode.agent.core.agent.SeatPoolRepository
 import wherevercode.agent.core.agent.PlatformChatPort
 import wherevercode.agent.core.agent.PlatformProbeResult
 import wherevercode.agent.core.agent.PlatformWebhookTester
+import wherevercode.agent.core.agent.SeatWakeDispatcher
+import wherevercode.agent.core.agent.SeatWakeMethod
 import wherevercode.agent.core.agent.WebhookTestResult
 import wherevercode.agent.core.agent.SharedPreferencesAgentStore
 import wherevercode.agent.core.agent.SharedPreferencesManusTaskIdStore
@@ -13335,6 +13337,12 @@ class MainActivity : AppCompatActivity() {
         )
         val webhookUrlField = field("webhook 地址（可选；唤醒配置已在平台上，这里只供测试通知用）", existing?.webhookUrl)
         val webhookSecretField = field("webhook 签名密钥值（可选；只存本机 Keystore，留空表示不改）", null, password = true)
+        val wakeApiBox = CheckBox(this).apply {
+            text = "唤醒方式用 API（不勾 = webhook；派单时 API 叫醒，席位用连接器领单进监督面板）"
+            isChecked = existing?.wakeMethod == SeatWakeMethod.API
+        }
+        val wakeApiUrlField = field("API 唤醒地址（https；API 方式必填）", existing?.wakeApiUrl)
+        val wakeApiKeyField = field("API key（只存本机 Keystore 加密保存，留空表示不改）", null, password = true)
         val platformTokenField = field("App 的平台凭证值（在平台服务器终端签发后填入（v5_ 开头）；只存本机 Keystore，留空表示不改）", null, password = true)
         val directGithubBox = CheckBox(this).apply {
             text = "直接读 GitHub（该 Agent 能直接读 GitHub 审查完整代码）"
@@ -13401,6 +13409,11 @@ class MainActivity : AppCompatActivity() {
         platformSection.addView(webhookUrlField)
         platformSection.addView(label("webhook 签名密钥值"))
         platformSection.addView(webhookSecretField)
+        platformSection.addView(wakeApiBox)
+        platformSection.addView(label("API 唤醒地址"))
+        platformSection.addView(wakeApiUrlField)
+        platformSection.addView(label("API key"))
+        platformSection.addView(wakeApiKeyField)
         platformSection.addView(label("App 的平台凭证值"))
         platformSection.addView(platformTokenField)
         platformSection.addView(directGithubBox)
@@ -13685,6 +13698,15 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             null
                         },
+                        wakeMethod = if (wakeApiBox.isChecked) SeatWakeMethod.API else SeatWakeMethod.WEBHOOK,
+                        wakeApiUrl = wakeApiUrlField.text.toString(),
+                        wakeApiKeyRef = if (wakeApiKeyField.text.toString().isNotBlank() ||
+                            existing?.wakeApiKeyRef != null
+                        ) {
+                            PlatformAgentCredentialStore.wakeApiKeyRefFor(finalId)
+                        } else {
+                            null
+                        },
                         directGithubRead = directGithubBox.isChecked,
                         capabilities = capsField.text.toString().split(",").map { it.trim() }.filter { it.isNotEmpty() },
                         dispatchable = dispatchableBox.isChecked,
@@ -13707,6 +13729,10 @@ class MainActivity : AppCompatActivity() {
                                 val typedSecret = webhookSecretField.text.toString()
                                 if (typedSecret.isNotBlank()) {
                                     platformCredentialStore.saveWebhookSecret(finalId, typedSecret)
+                                }
+                                val typedWakeKey = wakeApiKeyField.text.toString()
+                                if (typedWakeKey.isNotBlank()) {
+                                    platformCredentialStore.saveWakeApiKey(finalId, typedWakeKey)
                                 }
                                 agentStore.saveAgent(record)
                             } catch (e: Exception) {
