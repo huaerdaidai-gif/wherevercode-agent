@@ -8926,7 +8926,7 @@ public struct DeveloperDiagnosticsScreen: View {
 
     public var body: some View {
         List {
-            // 与 Android 开发者诊断同口径：本机信息置顶；网关入口在设置「网关（App 内）」（iOS 无全局 TUN）。
+            // 与 Android 开发者诊断同口径（09165bfa）：本机信息置顶；网关入口在设置「网关（App 内）」（iOS 无全局 TUN）。
             Section {
                 LabeledContent("设备型号", value: UIDevice.current.model)
                 LabeledContent("系统版本", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
