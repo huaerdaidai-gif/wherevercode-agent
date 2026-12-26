@@ -88,4 +88,30 @@ class SandboxDnsTest {
             upstreamThread.join(1000)
         }
     }
+
+    @Test
+    fun ensureDegradesToFallbackPortWhenPrimaryBindFails() {
+        // 53 is privileged for an unprivileged App (EACCES on
+        // device); simulate by occupying the primary port.
+        val dir = Files.createTempDirectory("sandbox-dns-fallback").toFile()
+        val blocker = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        try {
+            val line = SandboxDns.ensureWithUpstreams(
+                dir, listOf("192.168.1.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0)
+            assertTrue(line, line.contains("sandbox_dns degraded"))
+            assertTrue(SandboxDns.isRunning())
+            assertTrue(SandboxDns.isDegraded())
+            assertTrue(SandboxDns.listenPort() > 0)
+            assertTrue(SandboxDns.listenPort() != blocker.localPort)
+            assertTrue(File(dir, "p3/etc/resolv.conf").isFile)
+            val diag = File(dir, "p3/diag.log").readText()
+            assertTrue(diag.contains("event=sandbox_dns"))
+            assertTrue(diag.contains("degraded=true"))
+        } finally {
+            SandboxDns.stop()
+            blocker.close()
+            dir.deleteRecursively()
+        }
+    }
 }
