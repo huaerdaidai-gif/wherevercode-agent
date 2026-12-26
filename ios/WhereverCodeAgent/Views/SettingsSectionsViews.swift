@@ -1,3 +1,4 @@
+// 09165bfa round3: 项目上下文/Agent偏好仅保存明标，长期记忆为本机手动备忘录。
 // WhereverCode Agent — iOS
 //
 // Settings section pages for the unified settings home
