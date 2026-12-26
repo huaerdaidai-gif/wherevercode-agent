@@ -10945,12 +10945,11 @@ class MainActivity : AppCompatActivity() {
                 LocalPlatform.APP_AGENT_NAME,
             )
             val rows = result.optJSONArray("tasks") ?: return emptyList()
-            val terminal = setOf("approved", "done", "cancelled")
             (0 until rows.length()).mapNotNull { i ->
                 val row = rows.optJSONObject(i) ?: return@mapNotNull null
                 if (!row.isNull("channel_id")) return@mapNotNull null
                 val state = row.optString("state", "")
-                if (state in terminal) return@mapNotNull null
+                if (wherevercode.agent.core.message.MessageCenterRules.isTerminalTaskState(state)) return@mapNotNull null
                 wherevercode.agent.core.message.PendingTaskEntry(
                     taskId = row.optString("task_id", ""),
                     title = row.optString("title", ""),
