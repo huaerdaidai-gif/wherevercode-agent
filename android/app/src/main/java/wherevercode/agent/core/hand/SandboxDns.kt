@@ -25,6 +25,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * 绑 53 失败（被占/系统不许）只记 diag 不崩、不假装已修；
  * 转发只回环监听，不对外提供 DNS 服务。真机 NOT_RUN 如实标注，
  * 以 diag.log 的 sandbox_dns 行与沙盒真实回复为准。
+ * round2: execshim 重定向见 ensureWithUpstreams 注释。
  */
 object SandboxDns {
     const val LISTEN_PORT = 53
