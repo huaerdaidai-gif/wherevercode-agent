@@ -4,6 +4,8 @@ import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
 import android.os.SystemClock
+import android.content.Intent
+import android.os.PowerManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
@@ -684,7 +686,29 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return if (ok) "INPUT_SET" else "REJECTED_PERFORM_FAILED"
     }
 
+    fun wakeToFront(): String {
+        return try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "wherevercode:screenleg-wake")
+            wl.acquire(10_000)
+            val intent = packageManager.getLaunchIntentForPackage(packageName)
+                ?: return "REJECTED_NO_LAUNCH_INTENT"
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(intent)
+            auditLog.add("wake_front", packageName, "started")
+            "DONE"
+        } catch (e: Exception) {
+            auditLog.add("wake_front", packageName, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
     fun globalAction(name: String): String {
+        if (name.lowercase() in setOf("wake", "front", "wake_front")) return wakeToFront()
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME

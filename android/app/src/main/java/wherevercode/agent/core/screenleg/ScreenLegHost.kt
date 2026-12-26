@@ -61,7 +61,7 @@ object ScreenLegHost {
                 "screen_input" -> JSONObject().put("outcome",
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
                 "screen_global" -> JSONObject().put("outcome",
-                    svc.globalAction(args.optString("name", "back")))
+                    svc.globalAction(args.optString("name", args.optString("action", "back"))))
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
