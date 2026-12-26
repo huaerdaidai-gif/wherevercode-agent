@@ -1189,4 +1189,129 @@ class P3NativeTest {
         assertTrue(log.contains("diag truncated"))
         assertFalse(log.contains('\uFFFD'))
     }
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /**
+     * Raw HTTP/1.1 responder on loopback. The handler receives the
+     * request index and Range header and returns the exact response
+     * bytes; the socket then closes, so a handler may deliberately
+     * truncate the body. Returns server to recorded Range headers.
+     */
+    private fun httpServer(
+        handler: (Int, String?) -> ByteArray,
+    ): Pair<java.net.ServerSocket, MutableList<String?>> {
+        val server = java.net.ServerSocket(
+            0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val ranges = java.util.Collections.synchronizedList(
+            mutableListOf<String?>())
+        kotlin.concurrent.thread(isDaemon = true) {
+            var index = 0
+            while (!server.isClosed) {
+                try {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader =
+                            socket.getInputStream().bufferedReader()
+                        var range: String? = null
+                        while (true) {
+                            val line = reader.readLine() ?: break
+                            if (line.isEmpty()) break
+                            if (line.startsWith("Range:", true)) {
+                                range = line.substringAfter(':').trim()
+                            }
+                        }
+                        ranges.add(range)
+                        val response = handler(index++, range)
+                        socket.getOutputStream().write(response)
+                        socket.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {
+                    if (server.isClosed) break
+                }
+            }
+        }
+        return server to ranges
+    }
+
+    private fun httpResponse(
+        status: String, headers: Map<String, String>, body: ByteArray,
+    ): ByteArray {
+        val head = buildString {
+            append("HTTP/1.1 ").append(status).append("\r\n")
+            for ((k, v) in headers) {
+                append(k).append(": ").append(v).append("\r\n")
+            }
+            append("Connection: close\r\n\r\n")
+        }
+        return head.toByteArray(Charsets.US_ASCII) + body
+    }
+
+    @Test
+    fun `download resumes partial after truncated stream`() {
+        val payload = ByteArray(100_000) { (it % 251).toByte() }
+        val (server, ranges) = httpServer { index, range ->
+            if (index == 0) {
+                // Full length promised, body cut at 40k then close:
+                // the device ProtocolException/incomplete case.
+                httpResponse("200 OK",
+                    mapOf("Content-Length" to payload.size.toString()),
+                    payload.copyOfRange(0, 40_000))
+            } else {
+                val start = range!!.removePrefix("bytes=")
+                    .removeSuffix("-").toInt()
+                httpResponse("206 Partial Content", mapOf(
+                    "Content-Range" to
+                        "bytes $start-${payload.size - 1}/${payload.size}",
+                    "Content-Length" to
+                        (payload.size - start).toString()),
+                    payload.copyOfRange(start, payload.size))
+            }
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            P3Native.downloadTarball(
+                "http://127.0.0.1:${server.localPort}/opencode.tar.gz",
+                dest, state, expectedSha256 = sha256Hex(payload),
+                maxAttempts = 3, retryDelayMs = 1)
+            assertTrue(dest.readBytes().contentEquals(payload))
+            assertEquals(null, ranges[0])
+            assertEquals("bytes=40000-", ranges[1])
+            assertFalse(File(dest.path + ".tmp").exists())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `download restarts when range ignored and on sha mismatch`() {
+        val payload = ByteArray(50_000) { (it % 241).toByte() }
+        val wrong = ByteArray(payload.size) { 7 }
+        val (server, ranges) = httpServer { index, _ ->
+            // Always 200 full body (Range ignored); first body is
+            // corrupt, so SHA-256 must reject it and retry clean.
+            httpResponse("200 OK",
+                mapOf("Content-Length" to payload.size.toString()),
+                if (index == 0) wrong else payload)
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            dest.parentFile.mkdirs()
+            File(dest.path + ".tmp").writeText("garbage")
+            P3Native.downloadTarball(
+                "http://127.0.0.1:${server.localPort}/opencode.tar.gz",
+                dest, state, expectedSha256 = sha256Hex(payload),
+                maxAttempts = 3, retryDelayMs = 1)
+            assertTrue(dest.readBytes().contentEquals(payload))
+            assertEquals("bytes=7-", ranges[0])
+            // Corrupt file deleted: retry sends no Range.
+            assertEquals(null, ranges[1])
+        } finally {
+            server.close()
+        }
+    }
 }
