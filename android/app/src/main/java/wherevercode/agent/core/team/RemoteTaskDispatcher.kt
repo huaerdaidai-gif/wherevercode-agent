@@ -9,6 +9,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import wherevercode.agent.core.mcp.HandClient
 import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
@@ -81,6 +82,15 @@ class RemoteTaskDispatcher(
      * integrity check in transit). One fetch per delay; never unbounded.
      */
     private val artifactRetryDelaysMs: List<Long> = DEFAULT_ARTIFACT_RETRY_DELAYS_MS,
+    /**
+     * 客户端执行超时（毫秒）：远端/ACP 事件流不结束（无 Result/Blocked
+     * 终态帧）时 collect 会永挂、租约被 renewJob 一直续，任务永停
+     * working 无完成事件（2026-12-26 Mac OpenCode 真机：文件已生成、
+     * 任务库 state=working）。默认远端超时 + 60 秒宽限：服务端先按
+     * 自己的 deadline 回终态，客户端只兜底连接/回包丢失。超时落
+     * failed，不伪造完成。测试可注入小值。
+     */
+    private val executionTimeoutMs: Long = (DEFAULT_TIMEOUT_SECONDS + 60) * 1000,
 ) {
     /** A delivered artifact that does not match its declared size/SHA-256. */
     private class ArtifactIntegrityException(message: String) : Exception(message)
@@ -133,7 +143,21 @@ class RemoteTaskDispatcher(
                     }
                 }
                 try {
-                    runRemote(started, target, startGoalVersion, attemptId)
+                    // 超时兜底：事件流无终态帧永挂时落 failed（见
+                    // executionTimeoutMs）；用户停止的 CancellationException
+                    // 不被 withTimeoutOrNull 吞，仍走下面的 cancelled。
+                    val outcome = withTimeoutOrNull(executionTimeoutMs) {
+                        runRemote(started, target, startGoalVersion, attemptId)
+                    }
+                    if (outcome == null) {
+                        val reason = "远端执行超时（${executionTimeoutMs / 1000} 秒）未收到完成回执：" +
+                            "任务已落失败，请检查远端设备后重新派发"
+                        stepStore.closeRunningSteps(task.taskId)
+                        finishAsFailed(task.taskId, reason, attemptId)
+                        RemoteTaskOutcome.Failed(reason)
+                    } else {
+                        outcome
+                    }
                 } catch (e: CancellationException) {
                     stepStore.closeRunningSteps(task.taskId)
                     finishAsCancelled(task.taskId, "任务被用户停止。", attemptId)
