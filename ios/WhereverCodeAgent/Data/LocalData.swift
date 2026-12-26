@@ -1670,7 +1670,16 @@ public struct LocalChatHomeView: View {
                 .toolbar {
                     Button("完成") { model.showHistory = false }
                 }
-                .onDisappear { query = "" }
+                 .onDisappear { query = "" }
+                 .confirmationDialog("删除会话", isPresented: Binding(get: { pendingDeleteConversation != nil }, set: { if !$0 { pendingDeleteConversation = nil } }), presenting: pendingDeleteConversation) { conversation in
+                     Button("删除", role: .destructive) {
+                         model.deleteConversation(conversation)
+                         pendingDeleteConversation = nil
+                     }
+                     Button("取消", role: .cancel) { pendingDeleteConversation = nil }
+                 } message: { conversation in
+                     Text("确定删除“\(conversation.title)”吗？")
+                 }
             }
         }
     }
