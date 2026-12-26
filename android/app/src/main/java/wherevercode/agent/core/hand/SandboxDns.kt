@@ -73,6 +73,19 @@ object SandboxDns {
         return file
     }
 
+    /** Actual forwarder endpoint, read by the opencode wrapper at
+     * launch to export P3_SANDBOX_DNS for the execshim DNS redirect
+     * (musl/c-ares default 127.0.0.1:53 UDP -> this endpoint). */
+    fun endpointFile(stateDir: File): File =
+        File(stateDir, "p3/etc/sandbox-dns.endpoint")
+
+    fun writeEndpoint(stateDir: File, port: Int): File {
+        val file = endpointFile(stateDir)
+        file.parentFile?.mkdirs()
+        file.writeText("127.0.0.1:$port\n")
+        return file
+    }
+
     fun systemDnsServers(context: Context): List<String> = try {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
             as ConnectivityManager
@@ -91,9 +104,12 @@ object SandboxDns {
      * diag 即此），旧实现绑失败只记日志、resolv.conf 写在
      * p3/etc 下 musl 也不读，等于无降级。现在 53 失败自动降到
      * [FALLBACK_PORT]（再失败用临时端口）继续转发，状态行与
-     * diag 明确标 degraded，实际端点经 sandboxEnv 的
-     * P3_SANDBOX_DNS / P3_RESOLV_CONF 出口给能消费的工具；
-     * 不假装 127.0.0.1:53 已修好，musl 默认解析仍须真机验。
+     * diag 明确标 degraded。musl/c-ares 不读 p3/etc/resolv.conf、
+     * 也不认 P3_SANDBOX_DNS，默认只发 127.0.0.1:53；端到端消费
+     * 靠 execshim（已 LD_PRELOAD 进 musl opencode 进程）把
+     * 127.0.0.1:53 UDP 改到本转发器高端口、回包源端口改回 53，
+     * 端点经 sandboxEnv 的 P3_SANDBOX_DNS 与 endpoint 文件
+     * （wrapper 启动注入）出口。真机解析仍须验，不假装已通。
      */
     @Synchronized
     fun ensure(context: Context, stateDir: File): String =
@@ -105,6 +121,7 @@ object SandboxDns {
         systemServers: List<String>,
         primaryPort: Int = LISTEN_PORT,
         fallbackPort: Int = FALLBACK_PORT,
+        upstreamPort: Int = 53,
     ): String {
         val upstreams = pickUpstreams(systemServers)
         val conf = runCatching { writeResolvConf(stateDir, upstreams) }
@@ -123,10 +140,11 @@ object SandboxDns {
         for ((port, isFallback) in candidates) {
             try {
                 val started = DnsForwarder(
-                    upstreams.map { InetSocketAddress(it, 53) }, port)
+                    upstreams.map { InetSocketAddress(it, upstreamPort) }, port)
                 val bound = started.start()
                 forwarder = started
                 degraded = isFallback
+                runCatching { writeEndpoint(stateDir, bound) }
                 val line = if (!isFallback) {
                     "sandbox_dns listening 127.0.0.1:$bound " +
                         "upstreams=${upstreams.joinToString(",")} " +
@@ -134,6 +152,7 @@ object SandboxDns {
                         (conf?.absolutePath ?: "write_failed")
                 } else {
                     "sandbox_dns degraded fallback_port=127.0.0.1:$bound " +
+                        "shim_redirect=127.0.0.1:53->127.0.0.1:$bound " +
                         "primary_bind_failed=${primaryError?.message} " +
                         "upstreams=${upstreams.joinToString(",")} " +
                         "resolv_conf=" +
