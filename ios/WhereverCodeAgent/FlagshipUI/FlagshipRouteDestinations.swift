@@ -1,6 +1,7 @@
 import CryptoKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 public struct FlagshipRouteDestinationView: View {
     public let route: FlagshipRoute
