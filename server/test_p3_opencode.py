@@ -418,6 +418,27 @@ class P3SandboxProbeContractTest(unittest.TestCase):
         self.assertIn("busyMessage", self.shell)
         self.assertIn("shell_timeout", self.shell)
 
+    def test_execshim_dns_redirect_contract(self):
+        # a0968d93 r2: musl/c-ares default to 127.0.0.1:53 and do
+        # not consume P3_SANDBOX_DNS; the LD_PRELOAD shim must
+        # rewrite UDP :53 to the forwarder and reply sources back.
+        shim = self._read("android/p3-execshim/execshim.c")
+        for sym in ("int connect(", "ssize_t sendto(", "ssize_t sendmsg(",
+                    "ssize_t recvfrom(", "ssize_t recvmsg(",
+                    "P3_SANDBOX_DNS", "dns_redirect_port"):
+            self.assertIn(sym, shim)
+        self.assertIn("sandbox-dns.endpoint", self.native)
+        # Pinned hash in both Kotlin sites must match the shipped
+        # asset, so a rebuilt shim cannot drift from its pin.
+        asset = os.path.join(
+            _REPO, "android/app/src/main/assets/p3/execshim.so")
+        digest = hashlib.sha256(open(asset, "rb").read()).hexdigest()
+        self.assertIn(digest, self.native)
+        host = self._read(
+            "android/app/src/main/java/wherevercode/agent/"
+            "HandHostService.kt")
+        self.assertIn(digest, host)
+
     def test_no_zero_host_binding_in_sandbox_hosting(self):
         # Sandbox serve must stay loopback; 0.0.0.0 exposure has no
         # requirement and must not creep into the hosting layer.
