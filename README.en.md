@@ -20,11 +20,11 @@ Open source · Native Android / iOS · Local-first · Free first, paid optional
 | --- | --- | --- | --- |
 | ![Home](docs/images/home.png) | ![Control](docs/images/control.png) | ![Channel](docs/images/channel.png) | ![Supervision](docs/images/supervision.png) |
 
-> These are existing repository screenshots illustrating the information architecture. They are **not build-334 on-device screenshots**; build-334 device screenshots will be added after on-device verification, and older images are not presented as the new build.
+> These are existing repository screenshots illustrating the information architecture. They are **not build-378 on-device screenshots**; build-378 device screenshots will be added after on-device verification, and older images are not presented as the new build.
 
 ## Download & Quick Start
 
-Downloads are on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest): v0.5.8-334 includes a signed Android APK and an unsigned iOS IPA (sideload and sign it yourself). The "Current status" section below records build 334 (2026-12-19); features marked `NOT_RUN` are not yet device-verified and carry no availability promise.
+Downloads are on [GitHub Releases](https://github.com/huaerdaidai-gif/wherevercode-agent/releases/latest): Build 378 includes a signed Android APK and an unsigned iOS IPA (sideload and sign it yourself). The "Current status" section below records build 378 (2026-12-26); features marked `NOT_RUN` are not yet device-verified and carry no availability promise.
 
 1. Install the app, then sign in inside the app with the AI platform accounts you already have, or configure the models and Agents you need.
 2. On each device that will run tasks, complete pairing and authorization through the Hand flow provided by the app; CLI Agents must already be installed and signed in. You can also use the phone itself as the host (see the verified vs. not-yet-done split under "Current status").
@@ -38,9 +38,9 @@ You may already use Codex, Claude Code, Antigravity, Grok Build or Kiro on your 
 
 Our division of labor: **the user owns the goals, direction, decisions and approvals; professional AI handles planning, coding, testing, review and delivery.** The platform only dispatches, schedules and coordinates; it provides no compute and does not pretend to be an Agent. No fixed vendor or permanent role is baked in; devices, Agents and models are managed strictly separately, and code and workspaces stay preferentially on devices you control. When cloud AI is invoked, the context you authorize is still processed by that service.
 
-## Current Status (build 334 · 2026-12-19)
+## Current Status (build 378 · 2026-12-26)
 
-Status uses three tiers: **verified** (real-device or equivalent evidence), **experimental** (integrated but not yet device-verified, marked `NOT_RUN`), and **not supported** (not implemented or not opened yet). Only what has been verified on a real device is described as working; "code written / CI green" is never presented as "already usable". Build 334's new four-provider channels, settings, opencode and screen-off related features are still `NOT_RUN` on real devices (verification runs in parallel); among the 27 web seats, any not yet device-verified is a candidate only, with no availability promise.
+Status uses three tiers: **verified** (real-device or equivalent evidence), **experimental** (integrated but not yet device-verified, marked `NOT_RUN`), and **not supported** (not implemented or not opened yet). Only what has been verified on a real device is described as working; "code written / CI green" is never presented as "already usable". Build 378's gateway, subscription import, serial web legs and composer jitter fix are still `NOT_RUN` on real devices; any web seat not yet device-verified is a candidate only, with no availability promise.
 
 ### Implemented and verified
 
@@ -57,13 +57,15 @@ Status uses three tiers: **verified** (real-device or equivalent evidence), **ex
 | Server | Channels, tasks, seats, dispatch, independent review and an MCP connector; the task queue uses atomic claims, leases and execution-generation fencing |
 | Task supervision | Every seat and task state in one place, with stalled-task and lease-expiring alerts, seat details and nudges |
 | Self-hosting | The platform server source ships in this repo (`server/`) and can be deployed by anyone; the public build is not tied to an official server |
+| Gateway (experimental) | An AnyTLS node was device-verified with a Tokyo exit; subscription import, speed test/auto-fastest/failover, rules, app DNS, Android TUN and the iOS kernel are integrated, device `NOT_RUN` |
+| Serial web legs | One heavy leg wakes at a time and is recycled after answering; ChatGPT/Doubao replied on 374 bright-screen, Gemini extraction and jitter fixes land in 378, device rotation `NOT_RUN` |
 | Security | Pairing plus sealed-envelope encrypted transport, task credentials, tiered execution permissions and approval gates; expiring rotating tokens, device-fingerprint binding, delete-channel confirmation; GitHub App short-lived per-repository tokens |
 
 ### Not working yet / not verified (labeled as such)
 
 | Item | Status |
 | --- | --- |
-| Build 334 additions | Four-provider channels, settings, opencode and screen-off features are integrated; on-device verification is `NOT_RUN`; unverified web seats among the 27 are candidates only |
+| Build 378 additions | Gateway subscription/nodes/TUN, Gemini extraction and composer jitter are integrated; on-device verification is `NOT_RUN`; 30-minute serial rotation and screen-off unplugged are unverified |
 | GPT / Gemini DM replies | Still `NOT_RUN`; they take no tasks until all four gates — sign-in, send, extract, complete — have passed |
 | opencode live reply through the relay | Not verified; the injection fix has passed independent final review and is pending merge into a build, after which it still needs on-device re-verification |
 | NAT hole punching | Has not succeeded on a real device |
