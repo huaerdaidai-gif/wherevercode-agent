@@ -66,7 +66,14 @@ final class SeatWakeTests: XCTestCase {
     func testApiUrlRulesAndValidation() {
         XCTAssertTrue(SeatWakeDispatcher.isAllowedApiUrl("https://a.example.com"))
         XCTAssertTrue(SeatWakeDispatcher.isAllowedApiUrl("http://127.0.0.1:8080"))
+        XCTAssertTrue(SeatWakeDispatcher.isAllowedApiUrl("http://localhost:8080"))
         XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://a.example.com"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://localhost.attacker.example"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://127.0.0.1.attacker.example"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://localhost.evil"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("https:///wake"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("https://user@a.example.com"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://user@localhost:8080"))
         XCTAssertTrue(apiRecord().wakeValidationErrors().isEmpty)
         var bad = apiRecord()
         bad.wakeApiUrl = "http://a.example.com"
