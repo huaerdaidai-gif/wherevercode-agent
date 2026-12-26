@@ -57,7 +57,7 @@ object P3Native {
         // without it opencode's ACP private-server re-exec is
         // [loader, "serve", ...] and exits before readiness.
         "execshim.so" to
-            "d2502c24bca30dd9d11a08d5c5c1a78c5cd3004f7288f52bcd2ea89f2703cb0c",
+            "1ed4eeeeb6160f27070e4ce27a65050783c7cf83be3e8f0bf2dca0313745577b",
     )
 
     class P3Error(message: String) : RuntimeException(message)
