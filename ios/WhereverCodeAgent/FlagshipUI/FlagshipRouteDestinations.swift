@@ -4878,6 +4878,7 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var showAttachmentActionSheet = false
     @State private var showProjectFilePicker = false
     @State private var showCloudDrivePicker = false
+    @State private var showLocalFileImporter = false
     @State private var showLinkTaskPicker = false
     @State private var selectedAgentProfile: PlatformChannelMessage? = nil
     @State private var showChannelSettingsSheet = false
@@ -5084,6 +5085,27 @@ public struct ChannelDetailWorkspaceView: View {
             CloudDrivePickerSheet { selectedCloudFile in
                 selectedAttachment = selectedCloudFile
             }
+        }
+        .fileImporter(
+            isPresented: $showLocalFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+                .map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
+                ?? "大小未知"
+            selectedAttachment = ChannelFile(
+                id: UUID().uuidString,
+                fileName: url.lastPathComponent,
+                fileSize: size,
+                fileType: url.pathExtension.isEmpty ? "file" : url.pathExtension,
+                uploaderName: "我",
+                sourceKind: "local",
+                ref: url.absoluteString
+            )
         }
         .sheet(isPresented: $showLinkTaskPicker) {
             LinkTaskPickerSheet(tasks: activeTasks) { linkedTask in
@@ -6193,15 +6215,7 @@ public struct ChannelDetailWorkspaceView: View {
             // 单一「＋」展开入口：上传附件、从项目选择、从网盘选择、关联任务
             Menu {
                 Button {
-                    // 上传本地附件模拟
-                    selectedAttachment = ChannelFile(
-                        id: UUID().uuidString,
-                        fileName: "evidence_ios_v5.png",
-                        fileSize: "2.4 MB",
-                        fileType: "image",
-                        uploaderName: "我",
-                        sourceKind: "local"
-                    )
+                    showLocalFileImporter = true
                 } label: {
                     Label("上传附件", systemImage: "arrow.up.doc")
                 }
@@ -7943,17 +7957,26 @@ public struct ProjectFilePickerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            List(sampleProjectFiles) { file in
-                Button {
-                    onSelect(file)
-                    dismiss()
-                } label: {
+            Group {
+                if sampleProjectFiles.isEmpty {
+                    ContentUnavailableView(
+                        "暂无项目文件",
+                        systemImage: "folder",
+                        description: Text("项目文件数据源尚未接入；这里不会展示虚构文件。")
+                    )
+                } else {
+                    List(sampleProjectFiles) { file in
+                        Button {
+                            onSelect(file)
+                            dismiss()
+                        } label: {
                     HStack {
                         Image(systemName: "folder.fill")
                             .foregroundStyle(.blue)
                         VStack(alignment: .leading) {
                             Text(file.fileName).font(.headline)
                             Text("\(file.fileSize) · \(file.associatedProjectName ?? "")").font(.caption).foregroundStyle(.secondary)
+                        }
                         }
                     }
                 }
@@ -7977,17 +8000,26 @@ public struct CloudDrivePickerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            List(sampleCloudFiles) { file in
-                Button {
-                    onSelect(file)
-                    dismiss()
-                } label: {
+            Group {
+                if sampleCloudFiles.isEmpty {
+                    ContentUnavailableView(
+                        "暂无网盘文件",
+                        systemImage: "cloud",
+                        description: Text("网盘数据源尚未接入；这里不会展示虚构文件。")
+                    )
+                } else {
+                    List(sampleCloudFiles) { file in
+                        Button {
+                            onSelect(file)
+                            dismiss()
+                        } label: {
                     HStack {
                         Image(systemName: "cloud.fill")
                             .foregroundStyle(Color(red: 0.82, green: 0.49, blue: 0.35))
                         VStack(alignment: .leading) {
                             Text(file.fileName).font(.headline)
                             Text("\(file.fileSize) · 来源: \(file.uploaderName)").font(.caption).foregroundStyle(.secondary)
+                        }
                         }
                     }
                 }
