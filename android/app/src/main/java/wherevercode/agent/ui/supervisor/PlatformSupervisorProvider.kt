@@ -192,7 +192,14 @@ class PlatformSupervisorProvider(
         val args = SupervisorTaskActionPayload.buildReassignArgs(taskId, agentId, reason, expectedVersion)
         val result = transport.callTool(SupervisorTaskExecutionAction.REASSIGN.toolName, args)
         val newAssignee = result.optJSONObject("task")?.optString("assignee_name", "")?.ifBlank { agentId } ?: agentId
-        val wakeNote = wakeAfterAssign?.invoke(agentId, taskId)
+        if (!result.optBoolean("ok", false)) {
+            return@withContext parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "")
+        }
+        val wakeNote = try {
+            wakeAfterAssign?.invoke(agentId, taskId)
+        } catch (e: Exception) {
+            "唤醒失败：${e.message ?: e.javaClass.simpleName}（任务已转派）。"
+        }
         parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。" + (wakeNote?.let { " $it" } ?: ""))
     }
 

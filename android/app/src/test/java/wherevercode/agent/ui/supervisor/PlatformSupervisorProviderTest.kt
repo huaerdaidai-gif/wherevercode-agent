@@ -740,4 +740,29 @@ class PlatformSupervisorProviderTest {
             assertEquals("seat offline", e.message)
         }
     }
+
+    @Test
+    fun `reassign wake exception is isolated and task stays reassigned`() = runTest {
+        val http = FakeMcpHttpClient { call ->
+            when (call.toolName) {
+                "reassign_task" -> toolSuccessEnvelope(
+                    JSONObject("""{"ok":true,"state":"queued","task":{"assignee_name":"muse2"}}"""),
+                )
+                else -> fail("Unexpected tool: ${call.toolName}") as Nothing
+            }
+        }
+        val transport = PlatformChannelMcpTransport(
+            tokenProvider = { "tok" },
+            httpClient = http,
+            endpoint = "https://platform.example.test/api/open/v1/mcp",
+        )
+        val provider = PlatformSupervisorProvider(
+            transport,
+            wakeAfterAssign = { _, _ -> throw IllegalStateException("keystore boom") },
+        )
+        val result = provider.reassignTask("task-1", "muse2", "why", 3)
+        assertTrue(result.ok)
+        assertTrue(result.message.contains("任务已转派"))
+        assertTrue(result.message.contains("唤醒失败"))
+    }
 }
