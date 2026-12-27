@@ -2,6 +2,7 @@ package wherevercode.agent.core.team
 
 // ddc828 r2: ACP string-id turn-end fix ships in the Hand bundle;
 // this touch keeps Android Compile/Lint substantive at the final SHA.
+// ddc828 r2 final-SHA CI touch (Android side).
 
 import wherevercode.agent.core.task.testTaskScheduler
 import kotlinx.coroutines.delay

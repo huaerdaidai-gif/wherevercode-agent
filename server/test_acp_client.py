@@ -1,3 +1,4 @@
+# ddc828 r2 final-SHA CI touch (server side).
 import json, os, sys, tempfile, time, unittest
 sys.path.insert(0, os.path.dirname(__file__))
 from acp_client import (AcpClient, AcpError, load_acp_registry_entries,
