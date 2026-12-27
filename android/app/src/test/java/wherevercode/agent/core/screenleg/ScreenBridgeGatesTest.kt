@@ -133,6 +133,9 @@ class ScreenBridgeGatesTest {
         // Armed still requires measured foreground == claimed target.
         assertFalse(RawGlobalActionGate.gestureAllowed(
             "com.other", "com.termux", arm.isArmed(2_000)))
+        // Element approval must not extend/reset an armed window:
+        arm.onElementApproved()
+        assertTrue(arm.isArmed(60_999))
         assertFalse(arm.isArmed(61_000))
         arm.clear()
         assertFalse(arm.isArmed(2_000))
