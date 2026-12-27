@@ -163,6 +163,36 @@ int main(void) {
         close(fd);
     }
 
+    /* endpoint switch A->B, unset, malformed, port=53 passthrough */
+    int efd2 = socket(AF_INET, SOCK_DGRAM, 0);
+    struct sockaddr_in ea2 = {0};
+    ea2.sin_family = AF_INET; ea2.sin_addr.s_addr = htonl(0x7f000001);
+    if (bind(efd2, (struct sockaddr *)&ea2, sizeof ea2)) { perror("bind2"); return 1; }
+    socklen_t el2 = sizeof ea2; getsockname(efd2, (struct sockaddr *)&ea2, &el2);
+    pthread_t th2; pthread_create(&th2, NULL, echo_thread, &efd2);
+    char env2[64]; snprintf(env2, sizeof env2, "127.0.0.1:%d", ntohs(ea2.sin_port));
+    setenv("P3_SANDBOX_DNS", env2, 1);
+    fd = udp_fd(2000);
+    CHECK(sendto(fd, "swch", 4, 0, (struct sockaddr *)&dst, sizeof dst) == 4, "switch sendto");
+    CHECK(expect_reply53(fd, "swch"), "endpoint A->B switch redirect");
+    close(fd);
+    unsetenv("P3_SANDBOX_DNS");
+    fd = udp_fd(1000);
+    ssize_t un = sendto(fd, "none", 4, 0, (struct sockaddr *)&dst, sizeof dst);
+    CHECK(un < 0 || expect_no_reply(fd), "unset passthrough no redirect");
+    close(fd);
+    setenv("P3_SANDBOX_DNS", "garbage", 1);
+    fd = udp_fd(1000);
+    un = sendto(fd, "bad!", 4, 0, (struct sockaddr *)&dst, sizeof dst);
+    CHECK(un < 0 || expect_no_reply(fd), "malformed passthrough no redirect");
+    close(fd);
+    setenv("P3_SANDBOX_DNS", "127.0.0.1:53", 1);
+    fd = udp_fd(1000);
+    un = sendto(fd, "p53!", 4, 0, (struct sockaddr *)&dst, sizeof dst);
+    CHECK(un < 0 || expect_no_reply(fd), "port53 passthrough no redirect");
+    close(fd);
+    setenv("P3_SANDBOX_DNS", env, 1);
+
     printf("PASS dns redirect sendto+connect+sendmsg, recvfrom+recvmsg src53, oversized passthrough, short-cap 0..7\n");
     return 0;
 }
