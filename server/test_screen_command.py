@@ -15,16 +15,16 @@ class ScreenCommandTest(unittest.TestCase):
                 "muse", "screen_observe", {}, wait_seconds=10))
         t = threading.Thread(target=create); t.start()
         time.sleep(0.3)
-        claimed = self.store.screen_command_claim("app")["command"]
+        claimed = self.store.screen_command_claim("app", "inst-1")["command"]
         self.assertEqual(claimed["action"], "screen_observe")
         self.store.screen_command_result(
-            "app", claimed["command_id"], {"elements": 3})
+            "app", claimed["command_id"], {"elements": 3}, instance_id="inst-1")
         t.join(5)
         self.assertEqual(out["state"], "done")
         self.assertEqual(out["result"], {"elements": 3})
     def test_only_app_claims(self):
         with self.assertRaises(pf.PlatformError):
-            self.store.screen_command_claim("muse")
+            self.store.screen_command_claim("muse", "inst-1")
     def test_bad_action(self):
         with self.assertRaises(pf.PlatformError):
             self.store.screen_command_create("muse", "rm_rf", {})
@@ -40,14 +40,14 @@ class ScreenCommandTest(unittest.TestCase):
     def test_wake_front_alias_and_claimed_by(self):
         r = self.store.screen_command_create(
             "muse", "wake_front", {}, wait_seconds=0)
-        claimed = self.store.screen_command_claim("app")["command"]
+        claimed = self.store.screen_command_claim("app", "inst-1")["command"]
         self.assertEqual(claimed["action"], "screen_global")
         self.assertEqual(claimed["args"], {"name": "wake_front"})
         with self.assertRaises(pf.PlatformError):
             self.store.screen_command_result(
-                "local-app", claimed["command_id"], {})
+                "local-app", claimed["command_id"], {}, instance_id="inst-1")
         ok = self.store.screen_command_result(
-            "app", claimed["command_id"], {"outcome": "DONE"})
+            "app", claimed["command_id"], {"outcome": "DONE"}, instance_id="inst-1")
         self.assertEqual(ok["state"], "done")
     def test_dispatch_requires_coordinator(self):
         with self.assertRaises(pf.PlatformError):

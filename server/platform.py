@@ -9776,6 +9776,8 @@ class Store:
             time.sleep(0.25)
 
     def screen_command_claim(self, agent_id, instance_id=None):
+        if not instance_id:
+            raise PlatformError("instance_id 必填", 400, "instance_required")
         agent_id = self.resolve_seat_id(agent_id)
         if agent_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("只有设备 App 席位可领取屏幕命令", 403,
@@ -9808,6 +9810,8 @@ class Store:
 
     def screen_command_result(self, agent_id, command_id, result,
                               instance_id=None):
+        if not instance_id:
+            raise PlatformError("instance_id 必填", 400, "instance_required")
         agent_id = self.resolve_seat_id(agent_id)
         if agent_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("只有设备 App 席位可回屏幕命令结果", 403,
@@ -9823,8 +9827,7 @@ class Store:
                 "UPDATE screen_commands SET state='done',"
                 " result_json=?, finished_at=? WHERE id=?"
                 " AND state='claimed' AND claimed_by=?"
-                " AND (claimed_instance_id IS NULL"
-                " OR claimed_instance_id=?)",
+                " AND claimed_instance_id=?",
                 (result_json, _now(), command_id, agent_id,
                  instance_id))
             self._conn.commit()
@@ -15173,13 +15176,15 @@ AGENT_TOOL_DEFS = [
         ["action"])},
     {"name": "agent_screen_command_claim",
      "description": "设备 App 席位领取一条排队的屏幕命令（内部桥用）。",
-     "inputSchema": _schema({}, [])},
+     "inputSchema": _schema({
+         "instance_id": _string("App 实例编号", 120)}, ["instance_id"])},
     {"name": "agent_screen_command_result",
      "description": "设备 App 席位回屏幕命令执行结果（内部桥用）。",
      "inputSchema": _schema({
          "command_id": _string("命令编号", 120),
+         "instance_id": _string("App 实例编号", 120),
          "result": {"type": "object", "description": "屏幕腿结果对象"}},
-        ["command_id", "result"])},
+        ["command_id", "instance_id", "result"])},
     {"name": "agent_channel_post",
      "description": "往一个频道发消息。消息内容里 @ 具体 Agent 时，"
                     "收件方看到的是 @<对方名字> 形式的文本；发消息就是 @ 他的方式。"
