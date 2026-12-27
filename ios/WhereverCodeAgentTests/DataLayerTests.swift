@@ -12,7 +12,7 @@ import XCTest
 @testable import WhereverCodeAgent
 
 
-// SeatWake URL host exact-match regression (round2, dual CI).
+// SeatWake URL host exact-match + assigned-ok gate regression (round3, dual CI).
 final class SeatWakeTests: XCTestCase {
     private func apiRecord() -> AgentRecord {
         var r = AgentRecord.platformAgent(agentId: "seat1", displayName: "Seat1", platformAgentId: "muse9", platformHost: "example.com")

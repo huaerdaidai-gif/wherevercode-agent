@@ -772,9 +772,9 @@ class PlatformSupervisorProviderTest {
         fun providerFor(ok: Boolean): PlatformSupervisorProvider {
             val http = FakeMcpHttpClient { call ->
                 val payload = if (ok) {
-                    JSONObject("{"ok":true,"state":"queued","task":{"assignee_id":"muse2","assignee_name":"muse2"}}")
+                    JSONObject("""{"ok":true,"state":"queued","task":{"assignee_id":"muse2","assignee_name":"muse2"}}""")
                 } else {
-                    JSONObject("{"ok":false,"error":"nope"}")
+                    JSONObject("""{"ok":false,"error":"nope"}""")
                 }
                 toolSuccessEnvelope(payload)
             }
