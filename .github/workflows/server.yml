@@ -38,11 +38,27 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(server/|scripts/check_coverage\.py$|scripts/package_hand\.py$|android/app/src/main/assets/install/|\.github/workflows/server\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(server/|android/p3-execshim/|scripts/check_coverage\.py$|scripts/package_hand\.py$|android/app/src/main/assets/install/|\.github/workflows/server\.yml$)'; then
             echo "server=true" >> "$GITHUB_OUTPUT"
           else
             echo "server=false" >> "$GITHUB_OUTPUT"
           fi
+
+  execshim-harness:
+    name: Execshim DNS Harness
+    needs: [changes]
+    if: ${{ needs.changes.outputs.server == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Build and run execshim DNS redirect harness
+        run: |
+          set -euo pipefail
+          cd android/p3-execshim
+          gcc -shared -fPIC -O2 -o /tmp/execshim_host.so execshim.c -ldl
+          gcc -O2 -o /tmp/test_dns_redirect test_dns_redirect.c -pthread
+          LD_PRELOAD=/tmp/execshim_host.so /tmp/test_dns_redirect
 
   hand-server-tests-run:
     name: Run Hand Server Tests
