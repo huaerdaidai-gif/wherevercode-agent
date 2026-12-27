@@ -378,9 +378,14 @@ ssize_t sendmsg(int fd, const void *msg, int flags) {
 ssize_t recvfrom(int fd, void *buf, size_t len, int flags, void *addr,
                  unsigned *alen) {
     recvfrom_fn real_fn = (recvfrom_fn)dlsym(RTLD_NEXT, "recvfrom");
+    /* Save caller capacity before the kernel overwrites *alen with
+     * the actual length: a buffer smaller than 8 bytes must never
+     * be read or rewritten past its capacity. */
+    unsigned capacity = alen ? *alen : 0;
     ssize_t rc = real_fn(fd, buf, len, flags, addr, alen);
     int port = dns_redirect_port();
-    if (rc >= 0 && port && addr && alen && is_udp_socket(fd) &&
+    if (rc >= 0 && port && addr && alen && capacity >= 8 && *alen >= 8 &&
+        is_udp_socket(fd) &&
         is_loopback_port((const unsigned char *)addr, *alen, port))
         set_port((unsigned char *)addr, 53);
     return rc;
@@ -388,10 +393,14 @@ ssize_t recvfrom(int fd, void *buf, size_t len, int flags, void *addr,
 
 ssize_t recvmsg(int fd, void *msg, int flags) {
     recvmsg_fn real_fn = (recvmsg_fn)dlsym(RTLD_NEXT, "recvmsg");
+    struct p3_msghdr *m = (struct p3_msghdr *)msg;
+    /* Same capacity rule as recvfrom: msg_namelen is overwritten
+     * with the actual length, so keep the caller's capacity. */
+    unsigned capacity = m ? m->msg_namelen : 0;
     ssize_t rc = real_fn(fd, msg, flags);
     int port = dns_redirect_port();
-    struct p3_msghdr *m = (struct p3_msghdr *)msg;
-    if (rc >= 0 && port && m && m->msg_name && is_udp_socket(fd) &&
+    if (rc >= 0 && port && m && m->msg_name && capacity >= 8 &&
+        m->msg_namelen >= 8 && is_udp_socket(fd) &&
         is_loopback_port((const unsigned char *)m->msg_name,
                          m->msg_namelen, port))
         set_port((unsigned char *)m->msg_name, 53);

@@ -133,6 +133,36 @@ int main(void) {
     CHECK(cr < 0 || expect_no_reply(fd), "oversized connect not redirected");
     close(fd);
 
-    printf("PASS dns redirect sendto+connect+sendmsg, recvfrom+recvmsg src53, oversized passthrough\n");
+    /* short receive capacity 0..7: never read/rewrite past it */
+    for (unsigned cap = 0; cap < 8; cap++) {
+        fd = udp_fd(2000);
+        CHECK(sendto(fd, "tiny", 4, 0, (struct sockaddr *)&dst, sizeof dst) == 4,
+              "short-cap sendto sent");
+        unsigned char raw[16]; memset(raw, 0xAA, sizeof raw);
+        char tbuf[64]; socklen_t tl = cap;
+        ssize_t tn = recvfrom(fd, tbuf, sizeof tbuf, 0,
+                              (struct sockaddr *)raw, &tl);
+        int canary = 1;
+        for (unsigned i = cap; i < sizeof raw; i++) if (raw[i] != 0xAA) canary = 0;
+        CHECK(tn == 4 && !memcmp(tbuf, "tiny", 4) && canary,
+              "short-cap recvfrom untouched past capacity");
+        close(fd);
+        fd = udp_fd(2000);
+        CHECK(sendto(fd, "tiny", 4, 0, (struct sockaddr *)&dst, sizeof dst) == 4,
+              "short-cap sendto sent (msg)");
+        memset(raw, 0xAA, sizeof raw);
+        struct iovec tiov = {tbuf, sizeof tbuf};
+        struct msghdr tmh = {0};
+        tmh.msg_name = raw; tmh.msg_namelen = cap;
+        tmh.msg_iov = &tiov; tmh.msg_iovlen = 1;
+        tn = recvmsg(fd, &tmh, 0);
+        canary = 1;
+        for (unsigned i = cap; i < sizeof raw; i++) if (raw[i] != 0xAA) canary = 0;
+        CHECK(tn == 4 && !memcmp(tbuf, "tiny", 4) && canary,
+              "short-cap recvmsg untouched past capacity");
+        close(fd);
+    }
+
+    printf("PASS dns redirect sendto+connect+sendmsg, recvfrom+recvmsg src53, oversized passthrough, short-cap 0..7\n");
     return 0;
 }
