@@ -40,6 +40,18 @@ class AttachmentTest(unittest.TestCase):
     def test_non_member_rejected(self):
         with self.assertRaises(pf.PlatformError):
             self.upload("mallory", b"x" * 10)
+    def test_cross_channel_ref_rejected_on_post(self):
+        r = self.upload("alice", b"secret" * 10)
+        c = self.store._conn
+        c.execute("INSERT INTO channels (id, name, created_at) VALUES ('ch2','c2',0)")
+        c.execute("INSERT INTO channel_members (channel_id, agent_id, agent_name, joined_at) VALUES ('ch2','alice','alice',0)")
+        c.commit()
+        with self.assertRaises(pf.PlatformError):
+            self.store.post_message("alice", "Alice", "ch2", "hi",
+                                    attachment_ref=r["attachment_ref"])
+        ok = self.store.post_message("alice", "Alice", "ch1", "hi",
+                                     attachment_ref=r["attachment_ref"])
+        self.assertTrue(ok)
     def test_sha_mismatch_rejected(self):
         r = self.store.upload_channel_attachment("alice", "ch1", file_name="a", total_size=3, sha256="0"*64)
         self.store.upload_channel_attachment("alice", "ch1", upload_id=r["upload_id"], chunk_base64=base64.b64encode(b"abc").decode())

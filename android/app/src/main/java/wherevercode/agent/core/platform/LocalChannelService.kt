@@ -774,6 +774,12 @@ class LocalChannelService(
         val channel = requireChannel(reqText(args, "channel_id", 120))
         val text = reqText(args, "text", MAX_POST_CHARS)
         val attachmentRef = args.optString("attachment_ref", "").trim().take(500).ifBlank { null }
+        if (attachmentRef != null && attachmentRef.startsWith("att:")) {
+            val row = attachments[attachmentRef.removePrefix("att:")]
+            if (row == null || row[0] != channel.id) {
+                throw LocalServiceException("附件不存在于该频道")
+            }
+        }
         val replyTo = args.optString("reply_to", "").takeIf { it.isNotBlank() }?.also {
             if (it.length > 120) throw LocalServiceException("reply_to 格式无效")
         }

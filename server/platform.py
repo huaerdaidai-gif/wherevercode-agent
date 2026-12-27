@@ -9912,6 +9912,15 @@ class Store:
             "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
         if ch is None:
             raise PlatformError("频道不存在", 404, "channel_not_found")
+        if attachment_ref is not None and attachment_ref.startswith("att:"):
+            # 真上传附件必须属于本频道，防跨频道引用他人附件。
+            att = self._conn.execute(
+                "SELECT id FROM channel_attachments"
+                " WHERE id=? AND channel_id=?",
+                (attachment_ref[4:].strip(), channel_id)).fetchone()
+            if att is None:
+                raise PlatformError("附件不存在于该频道", 404,
+                                    "attachment_not_found")
         # Dual-leg dedup (350, narrowed on Claude review): ONLY an
         # explicit logical request (logical_request_id or
         # claim_message_id) is deduped. A plain reply_to is an

@@ -6624,6 +6624,8 @@ public struct ChannelDetailWorkspaceView: View {
             do {
                 let ref = try await transport.uploadAttachment(
                     channelID: channelID, fileName: att.fileName, data: data)
+                // 上传期间切了频道：引用属于原频道，不得挂到当前频道。
+                guard currentChannelId == channelID else { return }
                 pendingAttachmentRef = ref
                 attachmentUploadFailed = false
             } catch {

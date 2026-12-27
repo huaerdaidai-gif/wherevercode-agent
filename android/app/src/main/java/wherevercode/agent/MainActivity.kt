@@ -11758,6 +11758,11 @@ class MainActivity : AppCompatActivity() {
                 )
                 val ref = transport.uploadAttachment(channelId, name, data)
                 runOnUiThread {
+                    // 上传期间切了频道：引用属于原频道，不得挂到当前频道。
+                    if (activeTeamChannelId() != channelId) {
+                        android.widget.Toast.makeText(this, "频道已切换，附件未挂到当前频道", android.widget.Toast.LENGTH_LONG).show()
+                        return@runOnUiThread
+                    }
                     if (::teamChannelController.isInitialized) {
                         teamChannelController.setPendingAttachmentRef(ref)
                     }

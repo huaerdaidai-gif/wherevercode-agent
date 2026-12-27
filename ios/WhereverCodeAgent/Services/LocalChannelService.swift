@@ -862,6 +862,12 @@ public final class LocalChannelService {
         let text = try reqText(args, "text", Self.maxPostChars)
         let attachmentRaw = optString(args, "attachment_ref").trimmingCharacters(in: .whitespacesAndNewlines)
         let attachmentRef: String? = attachmentRaw.isEmpty ? nil : String(attachmentRaw.prefix(500))
+        if let ref = attachmentRef, ref.hasPrefix("att:") {
+            let row = attachments[String(ref.dropFirst(4))]
+            if row == nil || row?[0] != channel.id {
+                throw LocalServiceError("附件不存在于该频道")
+            }
+        }
         var replyTo: String? = nil
         let replyRaw = optString(args, "reply_to")
         if !replyRaw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
