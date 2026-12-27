@@ -111,3 +111,16 @@ internal object RawGlobalActionGate {
         return humanArmed
     }
 }
+
+/**
+ * Human arm state for raw control. ONLY the dedicated diagnostics-page
+ * human entry arms it; approving a single element confirmation must
+ * never arm raw control (review 2d762558) -- there is deliberately no
+ * arm call on the element-approval path.
+ */
+internal class RawControlArmState {
+    @Volatile private var armedUntilMs: Long = 0
+    fun armByHuman(nowMs: Long, ttlMs: Long) { armedUntilMs = nowMs + ttlMs }
+    fun isArmed(nowMs: Long): Boolean = nowMs < armedUntilMs
+    fun clear() { armedUntilMs = 0 }
+}

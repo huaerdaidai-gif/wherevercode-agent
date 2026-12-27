@@ -112,4 +112,27 @@ class ScreenBridgeGatesTest {
         assertFalse(RawGlobalActionGate.launchAllowed("", true))
         assertFalse(RawGlobalActionGate.launchAllowed("  ", true))
     }
+
+    @Test
+    fun elementApprovalDoesNotArmRawControl() {
+        // Review 2d762558: only the dedicated human entry arms raw
+        // control; a fresh state (element approval path) stays disarmed,
+        // so third-party tap/swipe/launch are all refused.
+        val arm = RawControlArmState()
+        assertFalse(arm.isArmed(1_000))
+        assertFalse(RawGlobalActionGate.gestureAllowed(
+            "com.termux", "com.termux", arm.isArmed(1_000)))
+        assertFalse(RawGlobalActionGate.launchAllowed(
+            "com.termux", arm.isArmed(1_000)))
+        arm.armByHuman(1_000, 60_000)
+        assertTrue(arm.isArmed(2_000))
+        assertTrue(RawGlobalActionGate.gestureAllowed(
+            "com.termux", "com.termux", arm.isArmed(2_000)))
+        // Armed still requires measured foreground == claimed target.
+        assertFalse(RawGlobalActionGate.gestureAllowed(
+            "com.other", "com.termux", arm.isArmed(2_000)))
+        assertFalse(arm.isArmed(61_000))
+        arm.clear()
+        assertFalse(arm.isArmed(2_000))
+    }
 }

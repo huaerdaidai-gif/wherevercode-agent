@@ -67,16 +67,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     // Human-armed window for raw coordinate gestures / launch of other
     // Apps (review 43e05589). Armed only from the diagnostics page
     // approve path; the agent cannot arm it through the host channel.
-    @Volatile private var rawControlArmedUntilMs: Long = 0
+    private val rawControlArm = RawControlArmState()
 
+    /** Dedicated diagnostics-page human entry ONLY. Element approval
+     *  (approvePending) must never call this (review 2d762558). */
     fun armRawControlByHuman() {
-        rawControlArmedUntilMs =
-            System.currentTimeMillis() + ConfirmationGate.APPROVED_TTL_MS
+        rawControlArm.armByHuman(
+            System.currentTimeMillis(), ConfirmationGate.APPROVED_TTL_MS)
         auditLog.add("raw_control_arm", "human", "armed")
     }
 
     private fun rawControlArmed(): Boolean =
-        System.currentTimeMillis() < rawControlArmedUntilMs
+        rawControlArm.isArmed(System.currentTimeMillis())
 
     private fun measuredForegroundPackage(): String? =
         try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
@@ -606,7 +608,6 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             return msg
         }
         scheduleConfirmationExpiryCheck(ConfirmationGate.APPROVED_TTL_MS + 500)
-        armRawControlByHuman()
         var result = "已批准 id=${pending.id}「${pending.label}」正在执行中"
         val started = approvedCoordinator.tryRun(
             pending.id, System::currentTimeMillis, maxAttempts = 1,
