@@ -9738,7 +9738,11 @@ class Store:
         # stay inside the App; PIN lock surfaces as WAITING_USER_AUTH
         # from the device result, never bypassed here.
         agent_id = self.resolve_seat_id(agent_id)
-        if agent_id not in ("muse", "owner") and not self.active_grants(agent_id):
+        # Least privilege: a project/channel coordinator grant is NOT
+        # screen-control authorization. Only the explicit coordinator
+        # identities may dispatch global screen commands; any future
+        # delegation needs its own scoped, revocable screen grant.
+        if agent_id not in ("muse", "owner"):
             raise PlatformError("只有协调者席位可下发屏幕命令", 403,
                                 "screen_dispatch_forbidden")
         if action == "wake_front":

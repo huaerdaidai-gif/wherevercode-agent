@@ -53,6 +53,24 @@ class ScreenCommandTest(unittest.TestCase):
         with self.assertRaises(pf.PlatformError):
             self.store.screen_command_create(
                 "muse1", "screen_observe", {}, wait_seconds=0)
+    def test_project_grant_is_not_screen_authorization(self):
+        # An active project/channel coordinator grant must not be
+        # promoted to global screen control.
+        self.store._conn.execute(
+            "INSERT INTO coordinator_grants (grant_id, agent_id,"
+            " project_id, cloud_channel_id, granted_by, created_at,"
+            " revoked_at) VALUES ('g1','muse1','proj-1',NULL,'owner',0,NULL)")
+        self.store._conn.commit()
+        self.assertTrue(self.store.active_grants("muse1"))
+        for action in ("screen_observe", "screen_click", "screen_input",
+                       "screen_global", "screen_stop"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+        # Explicit coordinator identities still work.
+        r = self.store.screen_command_create(
+            "owner", "screen_status", {}, wait_seconds=0)
+        self.assertEqual(r["state"], "queued")
     def test_instance_binding(self):
         self.store.screen_command_create(
             "muse", "screen_observe", {}, wait_seconds=0)
