@@ -786,11 +786,13 @@ class PlatformSupervisorProviderTest {
         }
         assertTrue(providerFor(true).reassignTask("t1", "muse2", "why", 1).ok)
         assertEquals(1, wakes)
-        assertFalse(providerFor(false).reassignTask("t1", "muse2", "why", 1).ok)
+        try { providerFor(false).reassignTask("t1", "muse2", "why", 1); fail("expected rejection") }
+        catch (e: IllegalStateException) { assertEquals("nope", e.message) }
         assertEquals(1, wakes)
         assertTrue(providerFor(true).requeueTask("t1", "again", 2).ok)
         assertEquals(2, wakes)
-        assertFalse(providerFor(false).requeueTask("t1", "again", 2).ok)
+        try { providerFor(false).requeueTask("t1", "again", 2); fail("expected rejection") }
+        catch (e: IllegalStateException) { assertEquals("nope", e.message) }
         assertEquals(2, wakes)
     }
 }
