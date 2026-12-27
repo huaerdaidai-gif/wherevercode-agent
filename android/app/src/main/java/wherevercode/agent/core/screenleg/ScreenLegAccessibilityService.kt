@@ -861,6 +861,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
+        rawControlArm.clear()
         confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
         auditLog.add("emergency_stop", "", cancelled.toString())
