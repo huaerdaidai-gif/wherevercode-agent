@@ -82,6 +82,22 @@ final class SeatWakeTests: XCTestCase {
         XCTAssertEqual(bad.wakeValidationErrors().count, 2)
     }
 
+    func testAssignedOkGateWakesOnceAndFailureWakesZero() async {
+        var calls = 0
+        let failed = await SeatWakeDispatcher.dispatchIfAssigned(assignedOk: false, record: apiRecord(), taskId: "t", title: "T", secret: "k") { _, _, _ in
+            calls += 1
+            return 200
+        }
+        XCTAssertNil(failed)
+        XCTAssertEqual(calls, 0)
+        let ok = await SeatWakeDispatcher.dispatchIfAssigned(assignedOk: true, record: apiRecord(), taskId: "t", title: "T", secret: "k") { _, _, _ in
+            calls += 1
+            return 200
+        }
+        XCTAssertEqual(ok, .ok(httpStatus: 200))
+        XCTAssertEqual(calls, 1)
+    }
+
     func testOldRecordDefaultsWebhook() throws {
         // 老记录 JSON 没有 wake* 键：编码现记录后删掉这三个键再解码。
         let data = try JSONEncoder().encode(apiRecord())
