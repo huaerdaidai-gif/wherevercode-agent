@@ -40,6 +40,13 @@ _db_path = None
 # also configures from its db_path argument. Without a usable path
 # (None / ":memory:" / write failure) recording falls back to the
 # in-process ring and the payload says so (source/reset_on_restart).
+# A persistence failure cannot record itself in the failing DB, so
+# it also writes a sidecar marker next to the DB file
+# (<db>.platform-status-degraded, epoch of latest failure). On the
+# next successful DB access the marker is migrated into the meta
+# table (last_persistence_failure_at) and removed, so the degraded
+# window survives process restarts and DB recovery instead of
+# origin_complete flipping back to True over a lost fallback ring.
 # Edge (Cloudflare/tunnel) 530s never reach this process and have no
 # verifiable source here, so edge_count_530 stays null and
 # complete/edge_530_covered stay False; origin_complete covers only
@@ -64,6 +71,68 @@ def _connect_locked():
     return conn
 
 
+def _degraded_marker_path():
+    return (_db_path + ".platform-status-degraded") if _db_path else None
+
+
+def _note_persistence_failure_locked(stamp):
+    """Remember a persistence failure in memory and on disk.
+
+    The sidecar write is best-effort: if the DB directory itself is
+    unwritable nothing can persist, and the in-process timestamp
+    still degrades this process. Never raises.
+    """
+    global _last_persistence_failure_at
+    if (_last_persistence_failure_at is None
+            or stamp > _last_persistence_failure_at):
+        _last_persistence_failure_at = stamp
+    path = _degraded_marker_path()
+    if path:
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(repr(float(stamp)))
+        except OSError:
+            pass
+
+
+def _read_degraded_marker_locked():
+    path = _degraded_marker_path()
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            return float(handle.read().strip())
+    except (OSError, ValueError):
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return None
+
+
+def _absorb_degraded_marker_locked(conn):
+    """Migrate sidecar marker into meta; return latest failure epoch.
+
+    Caller holds _lock and an open connection; commits are the
+    caller's. The marker file is removed only after the meta row
+    is written in this transaction.
+    """
+    global _last_persistence_failure_at
+    latest = _meta_get_locked(conn, "last_persistence_failure_at")
+    marker = _read_degraded_marker_locked()
+    if marker is not None and (latest is None or marker > latest):
+        latest = marker
+        _meta_set_locked(conn, "last_persistence_failure_at", latest)
+    if marker is not None:
+        try:
+            os.unlink(_degraded_marker_path())
+        except OSError:
+            pass
+    if latest is not None and (_last_persistence_failure_at is None
+                               or latest > _last_persistence_failure_at):
+        _last_persistence_failure_at = latest
+    return latest
+
+
 def configure_persistence(db_path):
     """Point origin-5xx persistence at the platform DB file.
 
@@ -79,10 +148,13 @@ def configure_persistence(db_path):
         _db_path = str(db_path)
         try:
             conn = _connect_locked()
-            conn.commit()
-            conn.close()
+            try:
+                _absorb_degraded_marker_locked(conn)
+                conn.commit()
+            finally:
+                conn.close()
         except Exception:
-            _last_persistence_failure_at = time.time()
+            _note_persistence_failure_locked(time.time())
             return False
         return True
 
@@ -154,7 +226,7 @@ def record_http_status(status, now=None):
                     conn.close()
                 return
             except Exception:
-                _last_persistence_failure_at = stamp
+                _note_persistence_failure_locked(stamp)
         _http_5xx_events.append((stamp, code))
         _prune_locked(stamp)
 
@@ -196,6 +268,7 @@ def http_error_counts_24h(now=None):
                         " FROM platform_http_5xx_events"
                         " WHERE ts >= ?", (cutoff,)).fetchone()
                     count_5xx, origin_530 = int(row[0]), int(row[1])
+                    _absorb_degraded_marker_locked(conn)
                     dropped = int(_meta_get_locked(conn, "dropped") or 0)
                     last_dropped_at = _meta_get_locked(
                         conn, "last_dropped_at")
@@ -210,7 +283,7 @@ def http_error_counts_24h(now=None):
                 origin_530 += sum(1 for _, c in fallback if c == 530)
                 persistent = True
             except Exception:
-                _last_persistence_failure_at = stamp
+                _note_persistence_failure_locked(stamp)
         if not persistent:
             _prune_locked(stamp)
             events = list(_http_5xx_events)
@@ -239,6 +312,9 @@ def http_error_counts_24h(now=None):
         "capacity": _MAX_EVENTS,
         "dropped": dropped,
         "edge_530_covered": False,
+        "degraded": bool(failed_in_window),
+        "last_persistence_failure_at": _iso(
+            _last_persistence_failure_at),
     }
 
 
@@ -250,6 +326,12 @@ def _reset_http_error_events():
         _dropped = 0
         _last_dropped_at = None
         _last_persistence_failure_at = None
+        marker = _degraded_marker_path()
+        if marker:
+            try:
+                os.unlink(marker)
+            except OSError:
+                pass
         if _db_path:
             try:
                 conn = _connect_locked()

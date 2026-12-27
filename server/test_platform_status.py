@@ -181,6 +181,47 @@ class PlatformStatusTest(unittest.TestCase):
         self.assertFalse(counts["origin_complete"])
         self.assertFalse(counts["complete"])
 
+    def test_degraded_marker_survives_restart_and_db_recovery(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v5.db")
+            self.assertTrue(
+                platform_status.configure_persistence(db_path))
+            platform_status.record_http_status(502, now - 120)
+            # DB becomes unopenable (path replaced by a directory):
+            # the 530 lands only in the in-process fallback ring.
+            os.rename(db_path, db_path + ".saved")
+            os.mkdir(db_path)
+            platform_status.record_http_status(530, now - 60)
+            counts = platform_status.http_error_counts_24h(now)
+            self.assertFalse(counts["origin_complete"])
+            self.assertTrue(counts["degraded"])
+            # Restart while DB still down: fallback ring and the
+            # in-memory failure timestamp are lost.
+            platform_status._simulate_restart_for_test()
+            # DB recovers with only the pre-failure rows.
+            os.rmdir(db_path)
+            os.rename(db_path + ".saved", db_path)
+            self.assertTrue(
+                platform_status.configure_persistence(db_path))
+            counts = platform_status.http_error_counts_24h(now)
+            # The lost fallback event must keep origin incomplete:
+            # recovery must not flip origin_complete back to True.
+            self.assertTrue(counts["persistent"])
+            self.assertFalse(counts["origin_complete"])
+            self.assertTrue(counts["degraded"])
+            self.assertIsNotNone(counts["last_persistence_failure_at"])
+            self.assertFalse(counts["complete"])
+            self.assertIsNone(counts["edge_count_530"])
+            self.assertFalse(counts["edge_530_covered"])
+            # A further restart still must not misreport complete
+            # (marker migrated into the DB meta table).
+            platform_status._simulate_restart_for_test()
+            counts = platform_status.http_error_counts_24h(now)
+            self.assertTrue(counts["persistent"])
+            self.assertFalse(counts["origin_complete"])
+            self.assertTrue(counts["degraded"])
+
     def test_backup_env_and_unconfigured(self):
         self.assertIsNone(platform_status._last_backup_at({}))
         stamp = platform_status._last_backup_at(
