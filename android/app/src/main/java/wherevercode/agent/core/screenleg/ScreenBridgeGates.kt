@@ -78,3 +78,36 @@ internal object CoordinateParser {
         return values
     }
 }
+
+/**
+ * Raw global-action gate (review 43e05589): coordinate tap/swipe and
+ * launch:<package> bypass element identity, so they get the same
+ * tiering as element clicks, fail-closed:
+ * - measured foreground unknown/blank -> deny (never guess the target);
+ * - own App measured in foreground -> direct (same tier as own clicks);
+ * - any other App -> only while a human approval is armed
+ *   (diagnostics-page approve), otherwise deny. The agent setting a
+ *   target package is NOT authorization: measured foreground must also
+ *   match the claimed target for gestures.
+ */
+internal object RawGlobalActionGate {
+    const val OWN_PACKAGE = "wherevercode.agent"
+
+    fun gestureAllowed(
+        measuredForeground: String?,
+        claimedTarget: String?,
+        humanArmed: Boolean,
+    ): Boolean {
+        if (measuredForeground.isNullOrBlank()) return false
+        if (claimedTarget.isNullOrBlank()) return false
+        if (measuredForeground != claimedTarget) return false
+        if (measuredForeground == OWN_PACKAGE) return true
+        return humanArmed
+    }
+
+    fun launchAllowed(packageToLaunch: String, humanArmed: Boolean): Boolean {
+        if (packageToLaunch.isBlank()) return false
+        if (packageToLaunch == OWN_PACKAGE) return true
+        return humanArmed
+    }
+}

@@ -84,4 +84,32 @@ class ScreenBridgeGatesTest {
         assertNull(CoordinateParser.parse("1,2,3,4,5", 4))
         assertNull(CoordinateParser.parse("", 2))
     }
+
+    @Test
+    fun rawGestureGateFailsClosedForOtherApps() {
+        val own = RawGlobalActionGate.OWN_PACKAGE
+        // Own App measured in foreground: direct, same tier as own clicks.
+        assertTrue(RawGlobalActionGate.gestureAllowed(own, own, false))
+        // Other App without human approval: never injected.
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", "com.termux", false))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme", false))
+        // Other App with human approval armed: allowed.
+        assertTrue(RawGlobalActionGate.gestureAllowed("com.termux", "com.termux", true))
+        // Unknown foreground or mismatched target: fail-closed even armed.
+        assertFalse(RawGlobalActionGate.gestureAllowed(null, "com.termux", true))
+        assertFalse(RawGlobalActionGate.gestureAllowed("", "com.termux", true))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", null, true))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", own, true))
+        assertFalse(RawGlobalActionGate.gestureAllowed(own, "com.termux", true))
+    }
+
+    @Test
+    fun launchGateRequiresHumanApprovalForOtherApps() {
+        val own = RawGlobalActionGate.OWN_PACKAGE
+        assertTrue(RawGlobalActionGate.launchAllowed(own, false))
+        assertFalse(RawGlobalActionGate.launchAllowed("com.termux", false))
+        assertTrue(RawGlobalActionGate.launchAllowed("com.termux", true))
+        assertFalse(RawGlobalActionGate.launchAllowed("", true))
+        assertFalse(RawGlobalActionGate.launchAllowed("  ", true))
+    }
 }
