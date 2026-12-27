@@ -39,4 +39,11 @@ class SettingsBackupCodecTest {
     @Test fun `hand auto sync bool accepted`() {
         assertEquals("true", SettingsBackupCodec.parse("{\"hand_auto_sync\":true}")!!["hand_auto_sync"])
     }
+    @Test fun `strict json syntax`() {
+        assertNull(SettingsBackupCodec.parse("{'project_context_rules':'x'}"))
+        assertNull(SettingsBackupCodec.parse("{project_context_rules:\"x\"}"))
+        assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":x}"))
+        assertEquals("x", SettingsBackupCodec.parse("{\"project_context_rules\":\"x\"}  \n")!!["project_context_rules"])
+        assertEquals("x", SettingsBackupCodec.parse("  {\"project_context_rules\":\"x\"}")!!["project_context_rules"])
+    }
 }

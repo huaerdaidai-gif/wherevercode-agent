@@ -331,11 +331,13 @@ object SettingsBackupCodec {
             } else if (ch == '"') { inString = true; prevNonSpace = ch }
             else if (!ch.isWhitespace()) {
                 if ((ch == '}' || ch == ']') && prevNonSpace == ',') return null
+                // 严格 JSON：字符串外只许结构符/数字/true/false/null 字母，拒单引号与未加引号键值。
+                if (ch !in "{}[],:-+.eE0123456789truefalsn") return null
                 prevNonSpace = ch
             }
         }
         return try {
-            val tokener = org.json.JSONTokener(json)
+            val tokener = org.json.JSONTokener(json.trim())
             val value = tokener.nextValue()
             if (tokener.more()) return null
             val obj = value as? org.json.JSONObject ?: return null
