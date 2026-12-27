@@ -56,6 +56,7 @@ class LocalChannelServiceTest {
     fun `attachment upload download dedupe and member gate`() {
         val service = newService()
         val channelId = makeChannel(service)
+        service.registerAgent("bob", "Bob")
         call(service, "agent_channel_add_member", JSONObject()
             .put("channel_id", channelId).put("agent_id", "bob")
             .put("agent_name", "Bob"))

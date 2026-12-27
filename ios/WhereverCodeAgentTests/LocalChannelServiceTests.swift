@@ -74,6 +74,7 @@ final class LocalChannelServiceTests: XCTestCase {
     func testAttachmentUploadDownloadDedupeAndMemberGate() throws {
         let service = newService()
         let channelId = try makeChannel(service)
+        service.registerAgent(agentId: "bob", agentName: "Bob")
         _ = try call(service, "agent_channel_add_member",
                      ["channel_id": channelId, "agent_id": "bob",
                       "agent_name": "Bob"])
