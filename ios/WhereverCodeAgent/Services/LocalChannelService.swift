@@ -797,7 +797,7 @@ public final class LocalChannelService {
             let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
             attachmentUploads[uid] = ["channel_id": channelId, "caller": callerId,
                                       "file_name": fileName, "total": total,
-                                      "sha256": sha, "buf": ""]
+                                      "sha256": sha, "buf": Data()]
             return ["upload_id": uid, "received": 0, "total_size": total,
                     "complete": false]
         }
@@ -806,17 +806,17 @@ public final class LocalChannelService {
               up["caller"] as? String == callerId else {
             throw LocalServiceError("上传会话不存在")
         }
-        var buf = up["buf"] as? String ?? ""
+        var buf = up["buf"] as? Data ?? Data()
         if let chunk = args["chunk_base64"] as? String, !chunk.isEmpty {
             guard let raw = Data(base64Encoded: chunk) else {
                 throw LocalServiceError("chunk_base64 不是合法 base64")
             }
             if raw.count > 32 * 1024 { throw LocalServiceError("单片超过 32KB") }
-            buf += chunk
+            buf += raw
             up["buf"] = buf
             attachmentUploads[uploadId] = up
         }
-        let data = Data(base64Encoded: buf) ?? Data()
+        let data = buf
         let total = up["total"] as? Int ?? 0
         if !(args["finish"] as? Bool ?? false) {
             return ["upload_id": uploadId, "received": data.count,
@@ -829,7 +829,7 @@ public final class LocalChannelService {
             throw LocalServiceError("附件 sha256 不一致，拒绝落库")
         }
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        attachments[id] = [channelId, up["file_name"] as? String ?? "", digest, buf]
+        attachments[id] = [channelId, up["file_name"] as? String ?? "", digest, buf.base64EncodedString()]
         attachmentUploads.removeValue(forKey: uploadId)
         persist()
         return ["attachment_ref": "att:\(id)",

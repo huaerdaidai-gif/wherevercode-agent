@@ -718,34 +718,34 @@ class LocalChannelService(
                 }
             }
             val uid = UUID.randomUUID().toString().replace("-", "")
-            attachmentUploads[uid] = arrayOf(channelId, callerId, fileName, total, sha, StringBuilder())
+            attachmentUploads[uid] = arrayOf(channelId, callerId, fileName, total, sha, java.io.ByteArrayOutputStream())
             return JSONObject().put("upload_id", uid).put("received", 0)
                 .put("total_size", total).put("complete", false)
         }
         val up = attachmentUploads[uploadId]
             ?: throw LocalServiceException("上传会话不存在")
         if (up[0] != channelId || up[1] != callerId) throw LocalServiceException("上传会话不存在")
-        val buf = up[5] as StringBuilder
+        val buf = up[5] as java.io.ByteArrayOutputStream
         val chunk = args.optString("chunk_base64", "")
         if (chunk.isNotBlank()) {
             val raw = try {
                 java.util.Base64.getDecoder().decode(chunk)
             } catch (_: Exception) { throw LocalServiceException("chunk_base64 不是合法 base64") }
             if (raw.size > 32 * 1024) throw LocalServiceException("单片超过 32KB")
-            buf.append(chunk)
+            buf.write(raw)
         }
-        val received = java.util.Base64.getDecoder().decode(buf.toString()).size
+        val received = buf.size()
         if (!args.optBoolean("finish", false)) {
             return JSONObject().put("upload_id", uploadId).put("received", received)
                 .put("total_size", up[3] as Int).put("complete", false)
         }
-        val data = java.util.Base64.getDecoder().decode(buf.toString())
+        val data = buf.toByteArray()
         if (data.size != up[3] as Int) throw LocalServiceException("附件未传完")
         val digest = MessageDigest.getInstance("SHA-256").digest(data)
             .joinToString("") { "%02x".format(it) }
         if (digest != up[4]) throw LocalServiceException("附件 sha256 不一致，拒绝落库")
         val id = UUID.randomUUID().toString().replace("-", "")
-        attachments[id] = arrayOf(channelId, up[2] as String, digest, buf.toString())
+        attachments[id] = arrayOf(channelId, up[2] as String, digest, java.util.Base64.getEncoder().encodeToString(data))
         attachmentUploads.remove(uploadId)
         persist()
         return JSONObject().put("attachment_ref", "att:$id")
