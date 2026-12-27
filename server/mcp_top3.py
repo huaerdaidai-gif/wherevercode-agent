@@ -94,7 +94,7 @@ def cancel_review(store, agent, task_id, reason):
             raise ValueError("task_id 不是审查子单")
         if not _visible(store, agent, row):
             raise PermissionError("无权取消该审查子单")
-        if row["state"] not in ("queued", "claimed", "reviewing", "submitted"):
+        if row["state"] not in ("queued", "claimed", "dispatched", "reviewing", "submitted"):
             raise ValueError("审查子单当前状态不可取消")
         parent = store._conn.execute("SELECT * FROM tasks WHERE task_id=?", (row["parent_id"],)).fetchone()
         if parent is None:
