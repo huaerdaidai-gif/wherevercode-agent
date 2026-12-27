@@ -6,7 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import wherevercode.agent.brain.BrainKind
 
-// SeatWake URL host exact-match regression (round2).
+// SeatWake URL host exact-match regression (round2, dual CI).
 class SeatWakeTest {
     private class FakeClient : WebhookHttpClient {
         var url = ""; var headers: Map<String, String> = emptyMap(); var body = ""
