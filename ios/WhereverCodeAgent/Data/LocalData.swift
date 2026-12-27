@@ -1340,7 +1340,7 @@ public struct LocalChatHomeView: View {
     @State private var greetingDismissed = false
     @StateObject private var replySpeaker = ReplySpeaker()
     @State private var query = ""
-    @State private var pendingDeleteConversation: Conversation?
+    @State private var pendingDeleteConversations: [Conversation] = []
     @FocusState private var inputFocused: Bool
 
     public init(
@@ -1408,7 +1408,7 @@ public struct LocalChatHomeView: View {
                 if model.conversationID != nil {
                     Button {
                         if let convId = model.conversationID, let conv = model.history.first(where: { $0.id == convId }) {
-                            pendingDeleteConversation = conv
+                            pendingDeleteConversations = [conv]
                         } else {
                             model.newConversation()
                         }
@@ -1625,7 +1625,7 @@ public struct LocalChatHomeView: View {
                                     }
                                     Spacer()
                                     Button {
-                                        pendingDeleteConversation = conv
+                                        pendingDeleteConversations = [conv]
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 14))
@@ -1636,7 +1636,7 @@ public struct LocalChatHomeView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
-                                        pendingDeleteConversation = conv
+                                        pendingDeleteConversations = [conv]
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -1648,7 +1648,7 @@ public struct LocalChatHomeView: View {
                                         Label("清空记录", systemImage: "eraser")
                                     }
                                     Button(role: .destructive) {
-                                        pendingDeleteConversation = conv
+                                        pendingDeleteConversations = [conv]
                                     } label: {
                                         Label("删除会话", systemImage: "trash")
                                     }
@@ -1660,8 +1660,8 @@ public struct LocalChatHomeView: View {
                                 }
                             }
                              .onDelete { offsets in
-                                 if let index = offsets.first, index < filteredHistory.count {
-                                     pendingDeleteConversation = filteredHistory[index]
+                                 pendingDeleteConversations = offsets.compactMap {
+                                     $0 < filteredHistory.count ? filteredHistory[$0] : nil
                                  }
                              }
                         }
@@ -1672,14 +1672,14 @@ public struct LocalChatHomeView: View {
                     Button("完成") { model.showHistory = false }
                 }
                  .onDisappear { query = "" }
-                 .confirmationDialog("删除会话", isPresented: Binding(get: { pendingDeleteConversation != nil }, set: { if !$0 { pendingDeleteConversation = nil } }), presenting: pendingDeleteConversation) { conversation in
+                 .confirmationDialog("删除会话", isPresented: Binding(get: { !pendingDeleteConversations.isEmpty }, set: { if !$0 { pendingDeleteConversations = [] } })) {
                      Button("删除", role: .destructive) {
-                         model.deleteConversation(conversation)
-                         pendingDeleteConversation = nil
+                         pendingDeleteConversations.forEach { model.deleteConversation($0) }
+                         pendingDeleteConversations = []
                      }
-                     Button("取消", role: .cancel) { pendingDeleteConversation = nil }
-                 } message: { conversation in
-                     Text("确定删除“\(conversation.title)”吗？")
+                     Button("取消", role: .cancel) { pendingDeleteConversations = [] }
+                 } message: {
+                     Text("确定删除选中的 \(pendingDeleteConversations.count) 个会话吗？全部消息记录都会删除，无法恢复。")
                  }
             }
         }
