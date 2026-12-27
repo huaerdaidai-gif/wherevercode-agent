@@ -1,0 +1,40 @@
+"""P0 Native Tool Bridge command queue."""
+import os, sys, tempfile, threading, time, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import platform as pf
+
+class ScreenCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = pf.Store(os.path.join(self.tmp.name, "v5.db"))
+    def tearDown(self): self.tmp.cleanup()
+    def test_roundtrip(self):
+        out = {}
+        def create():
+            out.update(self.store.screen_command_create(
+                "muse", "screen_observe", {}, wait_seconds=10))
+        t = threading.Thread(target=create); t.start()
+        time.sleep(0.3)
+        claimed = self.store.screen_command_claim("app")["command"]
+        self.assertEqual(claimed["action"], "screen_observe")
+        self.store.screen_command_result(
+            "app", claimed["command_id"], {"elements": 3})
+        t.join(5)
+        self.assertEqual(out["state"], "done")
+        self.assertEqual(out["result"], {"elements": 3})
+    def test_only_app_claims(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_claim("muse")
+    def test_bad_action(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_create("muse", "rm_rf", {})
+    def test_idempotent(self):
+        r1 = self.store.screen_command_create(
+            "muse", "screen_status", {}, idempotency_key="k1",
+            wait_seconds=0)
+        r2 = self.store.screen_command_create(
+            "muse", "screen_status", {}, idempotency_key="k1",
+            wait_seconds=0)
+        self.assertEqual(r1["command_id"], r2["command_id"])
+        self.assertTrue(r2["deduplicated"])
+if __name__ == "__main__": unittest.main()

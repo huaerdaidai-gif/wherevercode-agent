@@ -1,0 +1,72 @@
+package wherevercode.agent.core.screenleg
+
+import android.content.Context
+import org.json.JSONObject
+import wherevercode.agent.core.agent.PlatformAgent
+import wherevercode.agent.core.agent.PlatformAgentCredentialStore
+import wherevercode.agent.core.agent.PlatformChannelMcpTransport
+import wherevercode.agent.core.agent.PlatformConnectionStore
+import wherevercode.agent.core.platform.LocalPlatform
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * P0 Native Tool Bridge (Funk 2026-12-27): the brain seat queues a
+ * screen command on the platform; this poller claims it over the
+ * App's existing platform connection and executes ScreenLegHost
+ * internally, then posts the result back. No relay, no inbound
+ * Hand port. Confirmation gate and emergency stop stay in the
+ * screen leg; a PIN lock surfaces in the result, never bypassed.
+ */
+object ScreenCommandBridge {
+    private val running = AtomicBoolean(false)
+
+    fun start(context: Context) {
+        if (!running.compareAndSet(false, true)) return
+        val appContext = context.applicationContext
+        Thread {
+            while (running.get()) {
+                try {
+                    pollOnce(appContext)
+                } catch (_: Exception) {
+                    // Platform unreachable: back off, never crash the host.
+                    try { Thread.sleep(5000) } catch (_: InterruptedException) { break }
+                }
+                try { Thread.sleep(700) } catch (_: InterruptedException) { break }
+            }
+        }.apply { isDaemon = true; name = "screen-command-bridge" }.start()
+    }
+
+    fun stop() {
+        running.set(false)
+    }
+
+    private fun pollOnce(context: Context) {
+        val credentialStore = PlatformAgentCredentialStore.create(context)
+        val token = credentialStore.loadPlatformToken()?.takeIf { it.isNotBlank() }
+            ?: return
+        val host = try {
+            PlatformConnectionStore(context).platformHost(
+                firstPlatformAgentHost = null,
+                buildDefaultHost = PlatformAgent.DEFAULT_PLATFORM_HOST,
+            )
+        } catch (_: Exception) {
+            PlatformAgent.DEFAULT_PLATFORM_HOST
+        }
+        if (LocalPlatform.isLocalHost(host)) return
+        val transport = PlatformChannelMcpTransport(
+            tokenProvider = { credentialStore.loadPlatformToken() },
+            endpoint = PlatformAgent.mcpEndpoint(host),
+        )
+        val claimed = transport.callTool(
+            "agent_screen_command_claim", JSONObject())
+        val command = claimed.optJSONObject("command") ?: return
+        val commandId = command.optString("command_id")
+        val action = command.optString("action")
+        val args = command.optJSONObject("args") ?: JSONObject()
+        val result = ScreenLegHost.handle(action, args)
+        transport.callTool(
+            "agent_screen_command_result",
+            JSONObject().put("command_id", commandId).put("result", result),
+        )
+    }
+}

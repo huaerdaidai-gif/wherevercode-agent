@@ -805,6 +805,16 @@ CREATE TABLE IF NOT EXISTS read_markers (
   channel_id TEXT NOT NULL, agent_id TEXT NOT NULL,
   message_id TEXT NOT NULL, updated_at REAL NOT NULL,
   PRIMARY KEY (channel_id, agent_id));
+CREATE TABLE IF NOT EXISTS screen_commands (
+  id TEXT PRIMARY KEY, requester_id TEXT NOT NULL,
+  device_seat_id TEXT NOT NULL, action TEXT NOT NULL,
+  args_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
+  result_json TEXT, idempotency_key TEXT,
+  created_at REAL NOT NULL, claimed_at REAL, finished_at REAL,
+  expires_at REAL NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_screen_cmd_idem
+  ON screen_commands(requester_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 CREATE TABLE IF NOT EXISTS agent_status_reports (
   agent_id TEXT PRIMARY KEY, quota_text TEXT,
   quota_reset_at TEXT, reported_at REAL NOT NULL);
@@ -9701,6 +9711,113 @@ class Store:
             self._conn.commit()
             return {"state": new_state, "attempts": row["attempts"]}
 
+
+    _SCREEN_ACTIONS = frozenset((
+        "screen_status", "screen_set_target", "screen_observe",
+        "screen_click", "screen_swipe", "screen_input",
+        "screen_global", "screen_stop", "screen_reset"))
+
+    def screen_command_create(self, agent_id, action, args=None,
+                              device_seat_id="app",
+                              idempotency_key=None, wait_seconds=25):
+        # P0 Native Tool Bridge: coordinator seat queues a screen-leg
+        # command; the App claims it over its existing platform
+        # connection and executes ScreenLegHost internally. No relay,
+        # no inbound Hand port. Confirmation gate / emergency stop
+        # stay inside the App; PIN lock surfaces as WAITING_USER_AUTH
+        # from the device result, never bypassed here.
+        agent_id = self.resolve_seat_id(agent_id)
+        if action not in self._SCREEN_ACTIONS:
+            raise PlatformError("不支持的屏幕腿操作", 400,
+                                "screen_unknown_action")
+        if not isinstance(args, dict):
+            args = {}
+        args_json = json.dumps(args, ensure_ascii=False)
+        if len(args_json) > 8000:
+            raise PlatformError("args 过大", 400, "screen_bad_args")
+        now = _now()
+        with self._lock:
+            if idempotency_key:
+                row = self._conn.execute(
+                    "SELECT id, state, result_json FROM screen_commands"
+                    " WHERE requester_id=? AND idempotency_key=?",
+                    (agent_id, idempotency_key)).fetchone()
+                if row is not None:
+                    return {"command_id": row["id"], "state": row["state"],
+                            "result": json.loads(row["result_json"])
+                            if row["result_json"] else None,
+                            "deduplicated": True}
+            cmd_id = _new_id()
+            self._conn.execute(
+                "INSERT INTO screen_commands (id, requester_id,"
+                " device_seat_id, action, args_json, idempotency_key,"
+                " created_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+                (cmd_id, agent_id, device_seat_id, action, args_json,
+                 idempotency_key, now, now + 120))
+            self._conn.commit()
+        deadline = _now() + max(0, min(int(wait_seconds or 0), 55))
+        while True:
+            row = self._conn.execute(
+                "SELECT state, result_json FROM screen_commands"
+                " WHERE id=?", (cmd_id,)).fetchone()
+            if row["state"] in ("done", "expired"):
+                return {"command_id": cmd_id, "state": row["state"],
+                        "result": json.loads(row["result_json"])
+                        if row["result_json"] else None}
+            if _now() >= deadline:
+                return {"command_id": cmd_id, "state": row["state"],
+                        "result": None}
+            time.sleep(0.25)
+
+    def screen_command_claim(self, agent_id):
+        agent_id = self.resolve_seat_id(agent_id)
+        if agent_id not in MACHINE_OWNER_SEAT_IDS:
+            raise PlatformError("只有设备 App 席位可领取屏幕命令", 403,
+                                "screen_claim_forbidden")
+        now = _now()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE screen_commands SET state='expired'"
+                " WHERE state IN ('queued','claimed') AND expires_at<?",
+                (now,))
+            row = self._conn.execute(
+                "SELECT id, action, args_json FROM screen_commands"
+                " WHERE state='queued' AND device_seat_id IN ('app',"
+                " 'local-app') ORDER BY created_at LIMIT 1").fetchone()
+            if row is None:
+                self._conn.commit()
+                return {"command": None}
+            self._conn.execute(
+                "UPDATE screen_commands SET state='claimed',"
+                " claimed_at=? WHERE id=?", (now, row["id"]))
+            self._conn.commit()
+            return {"command": {"command_id": row["id"],
+                                "action": row["action"],
+                                "args": json.loads(row["args_json"])}}
+
+    def screen_command_result(self, agent_id, command_id, result):
+        agent_id = self.resolve_seat_id(agent_id)
+        if agent_id not in MACHINE_OWNER_SEAT_IDS:
+            raise PlatformError("只有设备 App 席位可回屏幕命令结果", 403,
+                                "screen_result_forbidden")
+        result_json = json.dumps(result, ensure_ascii=False)
+        if len(result_json) > 60000:
+            result_json = json.dumps(
+                {"error": "screen_result_too_large",
+                 "message": "结果超过 60000 字符，已截断标记"},
+                ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE screen_commands SET state='done',"
+                " result_json=?, finished_at=? WHERE id=?"
+                " AND state='claimed'",
+                (result_json, _now(), command_id))
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise PlatformError("命令不存在或未领取", 404,
+                                    "screen_command_not_found")
+        return {"command_id": command_id, "state": "done"}
+
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
@@ -15024,6 +15141,30 @@ AGENT_TOOL_DEFS = [
                     "一对成员只有一个私聊频道；返回频道对象（含 id 与 kind='dm'）。",
      "inputSchema": _schema({
          "agent_id": _string("对方 Agent id", 120)}, ["agent_id"])},
+
+    {"name": "agent_screen_command",
+     "description": "P0 屏幕腿内部桥：把屏幕命令下发到机主 App，App 内部直调"
+                    "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
+                    "action: screen_status/screen_set_target/screen_observe/"
+                    "screen_click/screen_swipe/screen_input/screen_global/"
+                    "screen_stop/screen_reset。args 与屏幕腿同名参数"
+                    "（click 用 element，global 用 name，set_target 用 package）。"
+                    "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
+     "inputSchema": _schema({
+         "action": _string("屏幕腿操作名", 60),
+         "args": {"type": "object", "description": "操作参数"},
+         "idempotency_key": _string("防重发编号（可选）", 120),
+         "wait_seconds": _integer("同步等待结果秒数（可选，默认 25，上限 55）")},
+        ["action"])},
+    {"name": "agent_screen_command_claim",
+     "description": "设备 App 席位领取一条排队的屏幕命令（内部桥用）。",
+     "inputSchema": _schema({}, [])},
+    {"name": "agent_screen_command_result",
+     "description": "设备 App 席位回屏幕命令执行结果（内部桥用）。",
+     "inputSchema": _schema({
+         "command_id": _string("命令编号", 120),
+         "result": {"type": "object", "description": "屏幕腿结果对象"}},
+        ["command_id", "result"])},
     {"name": "agent_channel_post",
      "description": "往一个频道发消息。消息内容里 @ 具体 Agent 时，"
                     "收件方看到的是 @<对方名字> 形式的文本；发消息就是 @ 他的方式。"
@@ -16388,6 +16529,7 @@ _WORKER_CORE_TOOLS = (
     "memory_list", "memory_get", "memory_write_handoff", "memory_write_note",
     "memory_invalidate", "cancel_review",
     "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+    "agent_screen_command",
     "rotate_my_token",
     "project_status",
 )
@@ -16420,6 +16562,7 @@ _WORKER_SEAT_TOOLS = (
     "agent_channel_seat_instances",
     "session_live_publish", "session_live_poll_inputs",
     "session_live_ack_input",
+    "agent_screen_command_claim", "agent_screen_command_result",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
@@ -17128,6 +17271,17 @@ class MCPService:
             if not isinstance(target_id, str) or not target_id:
                 raise PlatformError("agent_id 不能为空")
             return s.open_dm(agent_id, agent_name, target_id)
+
+        if name == "agent_screen_command":
+            return s.screen_command_create(
+                agent_id, a.get("action"), a.get("args"),
+                idempotency_key=a.get("idempotency_key"),
+                wait_seconds=a.get("wait_seconds", 25))
+        if name == "agent_screen_command_claim":
+            return s.screen_command_claim(agent_id)
+        if name == "agent_screen_command_result":
+            return s.screen_command_result(
+                agent_id, a.get("command_id"), a.get("result"))
         if name == "agent_channel_post":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:
