@@ -222,6 +222,37 @@ class PlatformStatusTest(unittest.TestCase):
             self.assertFalse(counts["origin_complete"])
             self.assertTrue(counts["degraded"])
 
+    def test_marker_not_deleted_before_commit(self):
+        # GPT round-3: staging the marker into meta must not delete
+        # the sidecar; only a successful commit may. A commit
+        # failure / crash in between keeps the marker for retry.
+        now = time.time()
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "v5.db")
+            self.assertTrue(
+                platform_status.configure_persistence(db_path))
+            marker_path = db_path + ".platform-status-degraded"
+            with open(marker_path, "w", encoding="utf-8") as handle:
+                handle.write(repr(now - 60))
+            with platform_status._lock:
+                conn = platform_status._connect_locked()
+                try:
+                    pending = platform_status._absorb_degraded_marker_locked(conn)
+                    # Staged in the transaction, sidecar still present.
+                    self.assertEqual(pending, marker_path)
+                    self.assertTrue(os.path.exists(marker_path))
+                    conn.rollback()  # simulated commit failure / crash
+                finally:
+                    conn.close()
+            self.assertTrue(os.path.exists(marker_path))
+            # Next successful configure commits, then deletes.
+            self.assertTrue(
+                platform_status.configure_persistence(db_path))
+            self.assertFalse(os.path.exists(marker_path))
+            counts = platform_status.http_error_counts_24h(now)
+            self.assertFalse(counts["origin_complete"])
+            self.assertTrue(counts["degraded"])
+
     def test_backup_env_and_unconfigured(self):
         self.assertIsNone(platform_status._last_backup_at({}))
         stamp = platform_status._last_backup_at(

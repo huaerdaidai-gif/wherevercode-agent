@@ -110,11 +110,14 @@ def _read_degraded_marker_locked():
 
 
 def _absorb_degraded_marker_locked(conn):
-    """Migrate sidecar marker into meta; return latest failure epoch.
+    """Stage sidecar marker into meta; return marker path to delete.
 
-    Caller holds _lock and an open connection; commits are the
-    caller's. The marker file is removed only after the meta row
-    is written in this transaction.
+    Caller holds _lock and an open connection. The marker file is
+    NOT removed here: the caller must unlink the returned path only
+    after conn.commit() succeeds, so a crash or commit failure
+    between staging and commit keeps the marker for the next start
+    instead of losing the degraded window (GPT round-3 blocker).
+    Returns None when no marker was present.
     """
     global _last_persistence_failure_at
     latest = _meta_get_locked(conn, "last_persistence_failure_at")
@@ -122,15 +125,18 @@ def _absorb_degraded_marker_locked(conn):
     if marker is not None and (latest is None or marker > latest):
         latest = marker
         _meta_set_locked(conn, "last_persistence_failure_at", latest)
-    if marker is not None:
-        try:
-            os.unlink(_degraded_marker_path())
-        except OSError:
-            pass
     if latest is not None and (_last_persistence_failure_at is None
                                or latest > _last_persistence_failure_at):
         _last_persistence_failure_at = latest
-    return latest
+    return _degraded_marker_path() if marker is not None else None
+
+
+def _unlink_marker_after_commit(marker_path):
+    if marker_path:
+        try:
+            os.unlink(marker_path)
+        except OSError:
+            pass
 
 
 def configure_persistence(db_path):
@@ -149,8 +155,9 @@ def configure_persistence(db_path):
         try:
             conn = _connect_locked()
             try:
-                _absorb_degraded_marker_locked(conn)
+                marker_path = _absorb_degraded_marker_locked(conn)
                 conn.commit()
+                _unlink_marker_after_commit(marker_path)
             finally:
                 conn.close()
         except Exception:
@@ -268,11 +275,12 @@ def http_error_counts_24h(now=None):
                         " FROM platform_http_5xx_events"
                         " WHERE ts >= ?", (cutoff,)).fetchone()
                     count_5xx, origin_530 = int(row[0]), int(row[1])
-                    _absorb_degraded_marker_locked(conn)
+                    marker_path = _absorb_degraded_marker_locked(conn)
                     dropped = int(_meta_get_locked(conn, "dropped") or 0)
                     last_dropped_at = _meta_get_locked(
                         conn, "last_dropped_at")
                     conn.commit()
+                    _unlink_marker_after_commit(marker_path)
                 finally:
                     conn.close()
                 # In-process fallback rows (recorded while the DB was
