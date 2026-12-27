@@ -764,8 +764,36 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Launch any installed App to foreground and retarget the leg to it. */
+    fun launchApp(pkg: String): String {
+        return try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "wherevercode:screenleg-launch")
+            wl.acquire(10_000)
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+                ?: return "REJECTED_NO_LAUNCH_INTENT"
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(intent)
+            setTargetPackage(pkg)
+            auditLog.add("launch_app", pkg, "started")
+            "DONE"
+        } catch (e: Exception) {
+            auditLog.add("launch_app", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
     fun globalAction(name: String): String {
         if (name.lowercase() in setOf("wake", "front", "wake_front")) return wakeToFront()
+        if (name.lowercase().startsWith("launch:")) {
+            val pkg = name.substringAfter(":").trim()
+            if (pkg.isEmpty()) return "REJECTED_BAD_ACTION"
+            return launchApp(pkg)
+        }
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
