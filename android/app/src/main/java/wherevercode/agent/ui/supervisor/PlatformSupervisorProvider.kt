@@ -170,7 +170,21 @@ class PlatformSupervisorProvider(
     ): SupervisorTaskActionResult = withContext(Dispatchers.IO) {
         val args = SupervisorTaskActionPayload.buildRequeueArgs(taskId, reason, expectedVersion)
         val result = transport.callTool(SupervisorTaskExecutionAction.REQUEUE.toolName, args)
-        parseActionResult(SupervisorTaskExecutionAction.REQUEUE, result, "任务已重新入队。")
+        if (!result.optBoolean("ok", false)) {
+            return@withContext parseActionResult(SupervisorTaskExecutionAction.REQUEUE, result, "")
+        }
+        val assigneeId = result.optJSONObject("task")?.let {
+            firstString(it, listOf("assignee_id", "agent_id", "assignee_name"))
+        }?.ifBlank { null }
+        val wakeNote = if (assigneeId == null) null else try {
+            wakeAfterAssign?.invoke(assigneeId, taskId)
+        } catch (e: Exception) {
+            "唤醒失败：${e.message ?: e.javaClass.simpleName}（任务已重新入队）。"
+        }
+        parseActionResult(
+            SupervisorTaskExecutionAction.REQUEUE, result,
+            "任务已重新入队。" + (wakeNote?.let { " $it" } ?: ""),
+        )
     }
 
     override suspend fun cancelTask(
