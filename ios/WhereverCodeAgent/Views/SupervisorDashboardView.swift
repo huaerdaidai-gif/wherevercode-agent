@@ -2355,13 +2355,15 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
         let text = "@\(seat.name) 催办：任务「\(task.title.isEmpty ? task.id : task.title)」最后进度在 \(idleText)\(leaseText)，请汇报当前进度或说明阻塞。"
         let transport = ChannelTransport(client: client)
         let seatID = seat.id.trimmingCharacters(in: .whitespacesAndNewlines)
-        var mentions: [String]? = nil
-        if !seatID.isEmpty,
-           let channels = try? await transport.listChannels(),
-           let channel = channels.first(where: { $0.id == channelID }),
-           channel.participantDetails.contains(where: { $0.id == seatID }) {
-            mentions = [seatID]
+        let channels = try? await transport.listChannels()
+        let isMember = !seatID.isEmpty && (channels?
+            .first(where: { $0.id == channelID })?
+            .participantDetails.contains(where: { $0.id == seatID }) ?? false)
+        guard isMember else {
+            throw NSError(domain: "Supervisor", code: -4,
+                          userInfo: [NSLocalizedDescriptionKey: "该席位不在频道成员中，催办不会唤醒，已取消发送"])
         }
+        let mentions: [String]? = [seatID]
         _ = try await transport.postMessage(channelID: channelID, text: text, mentions: mentions)
     }
 

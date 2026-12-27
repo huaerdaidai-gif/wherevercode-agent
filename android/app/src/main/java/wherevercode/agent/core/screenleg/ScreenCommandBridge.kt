@@ -7,7 +7,6 @@ import wherevercode.agent.core.agent.PlatformAgentCredentialStore
 import wherevercode.agent.core.agent.PlatformChannelMcpTransport
 import wherevercode.agent.core.agent.PlatformConnectionStore
 import wherevercode.agent.core.platform.LocalPlatform
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * P0 Native Tool Bridge (Funk 2026-12-27): the brain seat queues a
@@ -20,15 +19,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 object ScreenCommandBridge {
     private val instanceId: String =
         java.util.UUID.randomUUID().toString()
-    private val running = AtomicBoolean(false)
-    private val generation = java.util.concurrent.atomic.AtomicLong(0)
+    private val gate = BridgeGenerationGate()
 
     fun start(context: Context) {
-        if (!running.compareAndSet(false, true)) return
-        val gen = generation.incrementAndGet()
+        val gen = gate.start()
+        if (gen < 0) return
         val appContext = context.applicationContext
         Thread {
-            while (running.get() && generation.get() == gen) {
+            while (gate.isCurrent(gen)) {
                 try {
                     pollOnce(appContext, gen)
                 } catch (_: Exception) {
@@ -41,8 +39,7 @@ object ScreenCommandBridge {
     }
 
     fun stop() {
-        generation.incrementAndGet()
-        running.set(false)
+        gate.stop()
     }
 
     private fun pollOnce(context: Context, gen: Long) {
@@ -65,14 +62,14 @@ object ScreenCommandBridge {
         val claimed = transport.callTool(
             "agent_screen_command_claim",
             JSONObject().put("instance_id", instanceId).put("wait_seconds", 25))
-        if (!running.get() || generation.get() != gen) return
+        if (!gate.isCurrent(gen)) return
         val command = claimed.optJSONObject("command") ?: return
         val commandId = command.optString("command_id")
         val action = command.optString("action")
         val args = command.optJSONObject("args") ?: JSONObject()
-        if (!running.get() || generation.get() != gen) return
+        if (!gate.isCurrent(gen)) return
         val result = ScreenLegHost.handle(action, args)
-        if (!running.get() || generation.get() != gen) return
+        if (!gate.isCurrent(gen)) return
         transport.callTool(
             "agent_screen_command_result",
             JSONObject().put("command_id", commandId)

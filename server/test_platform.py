@@ -544,6 +544,9 @@ class TestTaskFlow(ServerMixin, unittest.TestCase):
             dev_tok, "submit_result",
             {"task_id": task_id, "summary": "改好了", "branch": "work/pack"})
         self.assertFalse(is_error, res)
+        # pack gate: no review child until pack completes
+        status, is_error, res = self.client.tool_text(rev_tok, "list_my_tasks", {})
+        self.assertEqual([t for t in res["tasks"] if t["kind"] == "review"], [])
         # pack task appears for the pack agent
         status, is_error, res = self.client.tool_text(pack_tok, "list_my_tasks", {})
         self.assertEqual(len(res["tasks"]), 1)
@@ -556,6 +559,8 @@ class TestTaskFlow(ServerMixin, unittest.TestCase):
             {"task_id": pack_task_id, "page": 1, "total_pages": 2, "text": diff1})
         self.assertFalse(is_error, res)
         self.assertFalse(res["complete"])
+        status, is_error, res = self.client.tool_text(rev_tok, "list_my_tasks", {})
+        self.assertEqual([t for t in res["tasks"] if t["kind"] == "review"], [])
         status, is_error, res = self.client.tool_text(
             pack_tok, "attach_delivery_diff",
             {"task_id": pack_task_id, "page": 2, "total_pages": 2, "text": "second page\n"})

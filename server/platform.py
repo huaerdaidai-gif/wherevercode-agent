@@ -4265,6 +4265,15 @@ class Store:
                     (work["task_id"], DONE, CANCELLED)).fetchone()
                 if child is not None:
                     continue
+                # Pack gate: an open pack child means the diff is not
+                # attached yet; do not open review early. A cancelled
+                # (stale-skipped) pack no longer blocks.
+                pack_open = self._conn.execute(
+                    "SELECT task_id FROM tasks WHERE parent_id=? AND kind='pack'"
+                    " AND state NOT IN (?,?) LIMIT 1",
+                    (work["task_id"], DONE, CANCELLED)).fetchone()
+                if pack_open is not None:
+                    continue
                 rid = self._open_review(
                     work, summary=work.get("summary"), branch=work.get("branch"),
                     commit=work.get("commit_sha"), pr_url=work.get("pr_url"))
@@ -5880,8 +5889,9 @@ class Store:
                          QUEUED, row["round"], row["max_rounds"],
                          summary, branch, commit, pr_url, now, now,
                          row.get("channel_id"), row.get("source_message_id")))
-                    self._open_review(row, summary=summary, branch=branch, commit=commit, pr_url=pr_url)
-                    self._event(task_id, "平台", "pack_opened", "已排递代码活，并已生成审查子单指派审查人")
+                    # Pack gate (Funk 2026-12-27): no review child until
+                    # attach_delivery_diff completes; attach opens it then.
+                    self._event(task_id, "平台", "pack_opened", "已排递代码活，pack 附齐后才生成审查子单")
                 elif row["reviewer_id"]:
                     self._update(task_id, expected_version=opened_version,
                                  state=REVIEWING, **fields)
