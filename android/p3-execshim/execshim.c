@@ -323,7 +323,7 @@ static void set_port(unsigned char *sa, int port) {
 int connect(int fd, const void *addr, unsigned len) {
     connect_fn real_fn = (connect_fn)dlsym(RTLD_NEXT, "connect");
     int port = dns_redirect_port();
-    if (port && is_loopback_port((const unsigned char *)addr, len, 53) &&
+    if (port && len <= 128 && is_loopback_port((const unsigned char *)addr, len, 53) &&
         is_udp_socket(fd)) {
         unsigned char copy[128];
         unsigned n = len < sizeof(copy) ? len : sizeof(copy);
@@ -340,7 +340,7 @@ ssize_t sendto(int fd, const void *buf, size_t len, int flags,
     sendto_fn real_fn = (sendto_fn)dlsym(RTLD_NEXT, "sendto");
     int port = dns_redirect_port();
     if (port && addr &&
-        is_loopback_port((const unsigned char *)addr, alen, 53) &&
+        alen <= 128 && is_loopback_port((const unsigned char *)addr, alen, 53) &&
         is_udp_socket(fd)) {
         unsigned char copy[128];
         unsigned n = alen < sizeof(copy) ? alen : sizeof(copy);
@@ -357,6 +357,7 @@ ssize_t sendmsg(int fd, const void *msg, int flags) {
     int port = dns_redirect_port();
     const struct p3_msghdr *m = (const struct p3_msghdr *)msg;
     if (port && m && m->msg_name &&
+        m->msg_namelen <= 128 &&
         is_loopback_port((const unsigned char *)m->msg_name,
                          m->msg_namelen, 53) &&
         is_udp_socket(fd)) {
