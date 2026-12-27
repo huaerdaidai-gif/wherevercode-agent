@@ -9787,37 +9787,34 @@ class Store:
                                 "screen_claim_forbidden")
         deadline = _now() + max(0, min(int(wait_seconds or 0), 55))
         while True:
-          now = _now()
-          with self._lock:
-            self._conn.execute(
-                "UPDATE screen_commands SET state='expired'"
-                " WHERE state IN ('queued','claimed') AND expires_at<?",
-                (now,))
-            row = self._conn.execute(
-                "SELECT id, action, args_json FROM screen_commands"
-                " WHERE state='queued' AND device_seat_id=?"
-                " ORDER BY created_at LIMIT 1",
-                (agent_id,)).fetchone()
-            if row is None:
-                self._conn.commit()
-                if _now() >= deadline:
+            now = _now()
+            with self._lock:
+                self._conn.execute(
+                    "UPDATE screen_commands SET state='expired'"
+                    " WHERE state IN ('queued','claimed') AND expires_at<?",
+                    (now,))
+                row = self._conn.execute(
+                    "SELECT id, action, args_json FROM screen_commands"
+                    " WHERE state='queued' AND device_seat_id=?"
+                    " ORDER BY created_at LIMIT 1",
+                    (agent_id,)).fetchone()
+                if row is not None:
+                    cur = self._conn.execute(
+                        "UPDATE screen_commands SET state='claimed',"
+                        " claimed_at=?, claimed_by=?, claimed_instance_id=?"
+                        " WHERE id=? AND state='queued'",
+                        (now, agent_id, instance_id, row["id"]))
+                    self._conn.commit()
+                    if cur.rowcount:
+                        return {"command": {"command_id": row["id"],
+                                            "action": row["action"],
+                                            "args": json.loads(row["args_json"])}}
                     return {"command": None}
-          # Sleep OUTSIDE the global lock: holding it would block
-          # command creation and result write-back for the wait.
-          time.sleep(0.25)
-          continue
-            cur = self._conn.execute(
-                "UPDATE screen_commands SET state='claimed',"
-                " claimed_at=?, claimed_by=?, claimed_instance_id=?"
-                " WHERE id=? AND state='queued'",
-                (now, agent_id, instance_id, row["id"]))
-            if cur.rowcount == 0:
                 self._conn.commit()
+            if _now() >= deadline:
                 return {"command": None}
-            self._conn.commit()
-            return {"command": {"command_id": row["id"],
-                                "action": row["action"],
-                                "args": json.loads(row["args_json"])}}
+            # Sleep outside the global lock.
+            time.sleep(0.25)
 
     def screen_command_result(self, agent_id, command_id, result,
                               instance_id=None):
