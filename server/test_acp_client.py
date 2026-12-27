@@ -19,6 +19,9 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
     elif method in ("session/set_mode","session/set_model","authenticate"):
         print(json.dumps({"jsonrpc":"2.0","id":mid,"result":{}}),flush=True)
+    elif method=="session/prompt" and m["params"]["prompt"][0]["text"]=="string-id-test":
+        print(json.dumps({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"string id done"}}}}),flush=True)
+        print(json.dumps({"jsonrpc":"2.0","id":str(mid),"result":{"stopReason":"end_turn"}}),flush=True)
     elif method=="session/prompt" and m["params"]["prompt"][0]["text"]=="thought-test":
         for upd in ({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"thinking aloud"}},
                     {"sessionUpdate":"tool_call","title":"secret tool text",
@@ -86,6 +89,14 @@ class AcpClientTest(unittest.TestCase):
         self.assertNotIn("tool text must not leak", out["output"] + out["thought"])
         self.assertNotIn("raw tool output must not leak", out["output"] + out["thought"])
         self.assertNotIn("secret tool text", out["output"] + out["thought"])
+    def test_string_echoed_id_ends_turn(self):
+        # Some ACP agents echo the JSON-RPC id as a string; that
+        # response must still end the turn instead of hanging until
+        # the client-side timeout (ddc828).
+        self.c.initialize(); self.c.session_new(cwd=self.ws)
+        out = self.c.session_prompt("s1", "string-id-test", timeout=5)
+        self.assertEqual(out["output"], "string id done")
+        self.assertEqual(out["stopReason"], "end_turn")
     def test_registry_seed_resolves(self):
         entries = load_acp_registry_entries()
         self.assertTrue(entries)
