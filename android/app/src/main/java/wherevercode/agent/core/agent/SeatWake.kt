@@ -39,6 +39,18 @@ object SeatWakeDispatcher {
         }
     }
 
+    /** 成功门禁：派单 ok=false 绝不唤醒；ok=true 只唤醒一次。 */
+    fun dispatchIfAssigned(
+        assignedOk: Boolean,
+        record: AgentRecord,
+        taskId: String,
+        title: String,
+        webhookSecret: String?,
+        apiKey: String?,
+        client: WebhookHttpClient = UrlConnectionWebhookHttpClient(),
+    ): WebhookTestResult? =
+        if (!assignedOk) null else dispatch(record, taskId, title, webhookSecret, apiKey, client)
+
     fun dispatch(
         record: AgentRecord,
         taskId: String,
