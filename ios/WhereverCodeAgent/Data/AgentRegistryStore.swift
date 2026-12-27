@@ -66,6 +66,19 @@ public enum SeatWakeDispatcher {
         ]
     }
 
+    /// 成功门禁：派单 ok=false 绝不唤醒；ok=true 只唤醒一次。
+    public static func dispatchIfAssigned(
+        assignedOk: Bool,
+        record: AgentRecord,
+        taskId: String,
+        title: String,
+        secret: String?,
+        transport: ((URL, [String: String], Data) async throws -> Int)? = nil
+    ) async -> SeatWakeResult? {
+        guard assignedOk else { return nil }
+        return await dispatch(record: record, taskId: taskId, title: title, secret: secret, transport: transport)
+    }
+
     /// 派单叫醒：API 带 Bearer key，webhook 带 HMAC 签名。
     /// 2xx 只证明端点收到叫醒，不证明席位已领单。
     public static func dispatch(
