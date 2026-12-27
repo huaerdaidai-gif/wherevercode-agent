@@ -463,7 +463,7 @@ final class SupervisorProviderTests: XCTestCase {
         let channelListPayload: [String: Any] = [
             "channels": [
                 ["id": "ch-dm", "name": "DM", "kind": "dm"],
-                ["id": "ch-team", "name": "Team", "kind": "group"],
+                ["id": "ch-team", "name": "Team", "kind": "group", "participants": ["busy-1"]],
             ] as [[String: Any]],
         ]
         let client = makeMockClient(recorder: recorder) { call in
@@ -535,6 +535,25 @@ final class SupervisorProviderTests: XCTestCase {
             XCTAssertEqual(err.code, -2)
         }
         XCTAssertTrue(emptyChannelRecorder.calls.isEmpty)
+
+        // 非频道成员催办必须报错且不发帖
+        let outsiderSeat = SupervisorSeat(
+            id: "outsider-1",
+            name: "OutsiderBot",
+            presenceState: "online",
+            lastActionAt: nil,
+            currentTask: busySeat.currentTask,
+            queuedCount: 0
+        )
+        let postsBefore = recorder.calls.filter { $0.toolName == "agent_channel_post" }.count
+        do {
+            try await provider.nudge(seat: outsiderSeat)
+            XCTFail("Non-member seat must not be allowed to nudge")
+        } catch let err as NSError {
+            XCTAssertEqual(err.domain, "Supervisor")
+            XCTAssertEqual(err.code, -4)
+        }
+        XCTAssertEqual(recorder.calls.filter { $0.toolName == "agent_channel_post" }.count, postsBefore)
     }
 
     // 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急
