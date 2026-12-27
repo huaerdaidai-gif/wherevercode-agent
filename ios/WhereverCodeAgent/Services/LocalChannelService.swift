@@ -812,7 +812,18 @@ public final class LocalChannelService {
                 throw LocalServiceError("chunk_base64 不是合法 base64")
             }
             if raw.count > 32 * 1024 { throw LocalServiceError("单片超过 32KB") }
-            buf += raw
+            let off = (args["offset"] as? NSNumber)?.intValue ?? buf.count
+            if off < buf.count {
+                if buf.subdata(in: off..<min(off + raw.count, buf.count)) != raw {
+                    throw LocalServiceError("分片 offset 内容不一致")
+                }
+            } else {
+                if off != buf.count { throw LocalServiceError("分片 offset 不连续") }
+                if buf.count + raw.count > (up["total"] as? Int ?? 0) {
+                    throw LocalServiceError("分片超出声明大小")
+                }
+                buf += raw
+            }
             up["buf"] = buf
             attachmentUploads[uploadId] = up
         }

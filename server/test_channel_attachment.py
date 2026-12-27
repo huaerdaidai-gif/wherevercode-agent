@@ -57,4 +57,14 @@ class AttachmentTest(unittest.TestCase):
         self.store.upload_channel_attachment("alice", "ch1", upload_id=r["upload_id"], chunk_base64=base64.b64encode(b"abc").decode())
         with self.assertRaises(pf.PlatformError):
             self.store.upload_channel_attachment("alice", "ch1", upload_id=r["upload_id"], finish=True)
+    def test_chunk_replay_idempotent(self):
+        import hashlib
+        data=b"hello world"; sha=hashlib.sha256(data).hexdigest()
+        r=self.store.upload_channel_attachment("alice","ch1",file_name="a",total_size=len(data),sha256=sha)
+        uid=r["upload_id"]; c=base64.b64encode(data).decode()
+        self.store.upload_channel_attachment("alice","ch1",upload_id=uid,chunk_base64=c,offset=0)
+        again=self.store.upload_channel_attachment("alice","ch1",upload_id=uid,chunk_base64=c,offset=0)
+        self.assertEqual(again["received"],len(data))
+        done=self.store.upload_channel_attachment("alice","ch1",upload_id=uid,finish=True)
+        self.assertTrue(done["complete"])
 if __name__ == "__main__": unittest.main()

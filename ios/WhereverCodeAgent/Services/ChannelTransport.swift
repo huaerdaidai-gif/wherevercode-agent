@@ -140,6 +140,7 @@ public struct ChannelTransport {
             result = try await client.callTool(
                 name: "agent_channel_attachment_upload",
                 arguments: ["channel_id": channelID, "upload_id": uploadID,
+                            "offset": offset,
                             "chunk_base64": piece.base64EncodedString()])
             offset += piece.count
         }

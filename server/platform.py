@@ -9737,7 +9737,7 @@ class Store:
 
     def upload_channel_attachment(self, agent_id, channel_id, file_name=None,
                                   total_size=None, sha256=None, upload_id=None,
-                                  chunk_base64=None, finish=False):
+                                  chunk_base64=None, finish=False, offset=None):
         """Chunked real shared upload (GPT channel-19 blocker).
 
         Begin: file_name+total_size+sha256 -> upload_id (or the
@@ -9794,6 +9794,21 @@ class Store:
                     raise PlatformError("chunk_base64 不是合法 base64")
                 if len(data) > self.ATTACHMENT_CHUNK_BYTES:
                     raise PlatformError("单片超过 32KB", 413, "chunk_too_large")
+                if offset is not None and offset < row["received"]:
+                    # Idempotent replay: same bytes already stored.
+                    with open(part_path, "rb") as handle:
+                        handle.seek(offset)
+                        if handle.read(len(data)) == data:
+                            if not finish:
+                                return {"upload_id": upload_id,
+                                        "received": row["received"],
+                                        "total_size": row["total_size"],
+                                        "complete": False,
+                                        "deduplicated": True}
+                        else:
+                            raise PlatformError("分片 offset 内容不一致")
+                elif offset is not None and offset != row["received"]:
+                    raise PlatformError("分片 offset 不连续")
                 if row["received"] + len(data) > row["total_size"]:
                     raise PlatformError("分片超出声明大小")
                 os.makedirs(os.path.dirname(part_path), mode=0o700,
@@ -17363,7 +17378,7 @@ class MCPService:
                 total_size=a.get("total_size"), sha256=a.get("sha256"),
                 upload_id=a.get("upload_id"),
                 chunk_base64=a.get("chunk_base64"),
-                finish=bool(a.get("finish")))
+                finish=bool(a.get("finish")), offset=a.get("offset"))
         if name == "agent_channel_attachment_download":
             return s.download_channel_attachment(
                 agent_id, a.get("channel_id"), a.get("attachment_ref"),

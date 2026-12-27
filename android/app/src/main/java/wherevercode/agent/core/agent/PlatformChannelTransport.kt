@@ -575,6 +575,7 @@ class PlatformChannelMcpTransport(
                 "agent_channel_attachment_upload",
                 JSONObject().apply {
                     put("channel_id", channelId); put("upload_id", uploadId)
+                    put("offset", offset)
                     put("chunk_base64", java.util.Base64.getEncoder().encodeToString(data.copyOfRange(offset, end)))
                 },
             )
