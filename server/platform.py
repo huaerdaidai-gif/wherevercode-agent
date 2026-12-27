@@ -9802,8 +9802,10 @@ class Store:
                 self._conn.commit()
                 if _now() >= deadline:
                     return {"command": None}
-                time.sleep(0.25)
-                continue
+          # Sleep OUTSIDE the global lock: holding it would block
+          # command creation and result write-back for the wait.
+          time.sleep(0.25)
+          continue
             cur = self._conn.execute(
                 "UPDATE screen_commands SET state='claimed',"
                 " claimed_at=?, claimed_by=?, claimed_instance_id=?"
