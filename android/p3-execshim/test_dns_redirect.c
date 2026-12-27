@@ -193,6 +193,21 @@ int main(void) {
     close(fd);
     setenv("P3_SANDBOX_DNS", env, 1);
 
+    /* deterministic destination via connect+getpeername */
+    setenv("P3_SANDBOX_DNS", "127.0.0.1:53", 1);
+    fd = udp_fd(1000);
+    CHECK(connect(fd, (struct sockaddr *)&dst, sizeof dst) == 0, "port53 connect");
+    struct sockaddr_in peer = {0}; socklen_t plen = sizeof peer;
+    CHECK(getpeername(fd, (struct sockaddr *)&peer, &plen) == 0 && ntohs(peer.sin_port) == 53, "port53 peer stays 53");
+    close(fd);
+    setenv("P3_SANDBOX_DNS", env, 1);
+    fd = udp_fd(1000);
+    CHECK(connect(fd, (struct sockaddr *)&dst, sizeof dst) == 0, "redirect connect");
+    plen = sizeof peer; memset(&peer,0,sizeof peer);
+    CHECK(getpeername(fd, (struct sockaddr *)&peer, &plen) == 0 && ntohs(peer.sin_port) == ntohs(ea.sin_port), "redirect peer is forwarder");
+    close(fd);
+    printf("PASS endpoint-switch unset malformed port53-deterministic\n");
+
     printf("PASS dns redirect sendto+connect+sendmsg, recvfrom+recvmsg src53, oversized passthrough, short-cap 0..7\n");
     return 0;
 }
