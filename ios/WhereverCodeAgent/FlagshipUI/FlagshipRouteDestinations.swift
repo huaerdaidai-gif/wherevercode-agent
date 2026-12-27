@@ -4802,10 +4802,18 @@ public struct ChannelsHomeView: View {
         channels = merged
         directMessages = source.filter(\.isDM).map { c in
             let peer = c.participantDetails.first(where: { !$0.isSelf })
+            // 机主默认可见所有 DM（2026-12-27，与安卓 dmDisplayTitle 同口径）：
+            // 本人不在成员里时标题显双方名「甲 ↔ 乙」，不冒充自己的私聊。
+            let observed = !c.participantDetails.isEmpty
+                && !c.participantDetails.contains(where: { $0.isSelf })
+            let title = observed
+                ? c.participantDetails.map { $0.name.isEmpty ? $0.id : $0.name }
+                    .joined(separator: " ↔ ")
+                : (peer?.name ?? c.name)
             return DirectMessageItem(
                 id: c.id,
                 targetId: peer?.id ?? c.participants.first ?? c.id,
-                targetName: peer?.name ?? c.name,
+                targetName: title.isEmpty ? c.name : title,
                 isAgent: peer?.isAgent ?? true,
                 targetRole: peer?.role ?? "私聊",
                 lastMessageText: c.lastMessageText ?? "",

@@ -294,4 +294,31 @@ class ChannelExtrasTest {
         // Empty participant list -> null (legacy text track)
         assertNull(ChannelExtras.resolveStructuredMentions("@Muse 请审查", emptyList()))
     }
+
+    @Test
+    fun dmDisplayTitleObservedShowsBothParties() {
+        // 机主旁观席位间私聊：本人不在成员里，标题显双方名。
+        val observed = ChannelSummary(
+            id = "dm1", name = "Muse", kind = "dm",
+            participantDetails = listOf(
+                ChannelParticipant("chatgpt", "ChatGPT", role = "owner"),
+                ChannelParticipant("muse", "Muse", role = "member"),
+            ),
+        )
+        assertEquals("ChatGPT ↔ Muse", ChannelExtras.dmDisplayTitle(observed))
+        assertTrue(ChannelExtras.dmIsObserved(observed))
+        // 本人是成员：只显对方名。
+        val own = ChannelSummary(
+            id = "dm2", name = "ChatGPT", kind = "dm",
+            participantDetails = listOf(
+                ChannelParticipant("app", "机主", role = "owner", isSelf = true),
+                ChannelParticipant("chatgpt", "ChatGPT", role = "member"),
+            ),
+        )
+        assertEquals("ChatGPT", ChannelExtras.dmDisplayTitle(own))
+        assertFalse(ChannelExtras.dmIsObserved(own))
+        // 无明细回落频道名。
+        assertEquals("Muse", ChannelExtras.dmDisplayTitle(
+            ChannelSummary(id = "dm3", name = "Muse", kind = "dm")))
+    }
 }
