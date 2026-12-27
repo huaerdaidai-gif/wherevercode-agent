@@ -37,4 +37,16 @@ class ScreenCommandTest(unittest.TestCase):
             wait_seconds=0)
         self.assertEqual(r1["command_id"], r2["command_id"])
         self.assertTrue(r2["deduplicated"])
+    def test_wake_front_alias_and_claimed_by(self):
+        r = self.store.screen_command_create(
+            "muse", "wake_front", {}, wait_seconds=0)
+        claimed = self.store.screen_command_claim("app")["command"]
+        self.assertEqual(claimed["action"], "screen_global")
+        self.assertEqual(claimed["args"], {"name": "wake_front"})
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_result(
+                "local-app", claimed["command_id"], {})
+        ok = self.store.screen_command_result(
+            "app", claimed["command_id"], {"outcome": "DONE"})
+        self.assertEqual(ok["state"], "done")
 if __name__ == "__main__": unittest.main()

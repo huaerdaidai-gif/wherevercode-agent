@@ -324,6 +324,7 @@ class HandHostService : Service() {
         nativeServer = null
         heartbeatGeneration.incrementAndGet()
         heartbeatRunning.set(false)
+        ScreenCommandBridge.stop()
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()

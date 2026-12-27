@@ -811,6 +811,7 @@ CREATE TABLE IF NOT EXISTS screen_commands (
   args_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
   result_json TEXT, idempotency_key TEXT,
   created_at REAL NOT NULL, claimed_at REAL, finished_at REAL,
+  claimed_by TEXT,
   expires_at REAL NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_screen_cmd_idem
   ON screen_commands(requester_id, idempotency_key)
@@ -9727,6 +9728,8 @@ class Store:
         # stay inside the App; PIN lock surfaces as WAITING_USER_AUTH
         # from the device result, never bypassed here.
         agent_id = self.resolve_seat_id(agent_id)
+        if action == "wake_front":
+            action, args = "screen_global", {"name": "wake_front"}
         if action not in self._SCREEN_ACTIONS:
             raise PlatformError("不支持的屏幕腿操作", 400,
                                 "screen_unknown_action")
@@ -9789,7 +9792,8 @@ class Store:
                 return {"command": None}
             self._conn.execute(
                 "UPDATE screen_commands SET state='claimed',"
-                " claimed_at=? WHERE id=?", (now, row["id"]))
+                " claimed_at=?, claimed_by=? WHERE id=?",
+                (now, agent_id, row["id"]))
             self._conn.commit()
             return {"command": {"command_id": row["id"],
                                 "action": row["action"],
@@ -9810,8 +9814,8 @@ class Store:
             cur = self._conn.execute(
                 "UPDATE screen_commands SET state='done',"
                 " result_json=?, finished_at=? WHERE id=?"
-                " AND state='claimed'",
-                (result_json, _now(), command_id))
+                " AND state='claimed' AND claimed_by=?",
+                (result_json, _now(), command_id, agent_id))
             self._conn.commit()
             if cur.rowcount == 0:
                 raise PlatformError("命令不存在或未领取", 404,
