@@ -54,10 +54,22 @@ data class Observation(
     val targetPackage: String,
     val foregroundPackage: String,
     val windowId: Int,
+    /**
+     * Window epoch at capture (2026-12-27, GPT C-enhanced): advances only
+     * on structural window invalidation (window state/windows changed,
+     * retarget), never on content refresh. This is the click freshness
+     * gate; content churn must not stale an observation.
+     */
     val version: Long,
     val elements: List<NumberedElement>,
     /** Traversal counters so an empty observation is diagnosable, never a bare []. */
     val diagnostics: String = "",
+    /** Content-event counter at capture; diagnostics/post-verify hint only,
+     *  never a freshness gate and never proof a click worked. */
+    val contentRevision: Long = 0,
+    /** Capture elapsedRealtime (ms) for the observation TTL gate;
+     *  monotonic, immune to wall-clock jumps. */
+    val observedAtMs: Long = 0,
 ) {
     fun byNumber(number: Int): NumberedElement? = elements.firstOrNull { it.number == number }
 }
@@ -134,6 +146,9 @@ object ScreenLegWindowPicker {
 
 enum class ClickOutcome {
     CLICKED,
+    /** performAction accepted but no credible post-state evidence within
+     *  the verify window: result unknown, must NOT auto-retry. */
+    CLICKED_UNCONFIRMED,
     REJECTED_NOT_CONNECTED,
     REJECTED_WRONG_PACKAGE,
     REJECTED_IDENTITY_CHANGED,
@@ -150,11 +165,57 @@ data class ClickRequest(
     val id: Long,
     val elementNumber: Int,
     val expectedFingerprint: String,
+    /** Window epoch of the source observation (structural gate). */
     val observationVersion: Long,
     val windowId: Int,
     val targetPackage: String,
     val label: String,
+    /** Enqueue elapsedRealtime (ms); queue-wait TTL gate, separate
+     *  from the observation-age gate on [observedAtMs]. */
+    val enqueuedAtMs: Long = 0,
+    /** Source observation capture elapsedRealtime (ms). */
+    val observedAtMs: Long = 0,
 )
+
+/**
+ * Freshness/post-verify policy (2026-12-27, GPT C-enhanced review).
+ * Content changes (WebView streaming, live feeds) fire constantly and
+ * must neither stale an observation nor prove a click worked; only
+ * structural window invalidation advances the epoch gate. Element
+ * fingerprint + windowId + package checks stay as the identity fence,
+ * which also covers SPA-internal route changes that fire no window
+ * event: the live element must still match exactly at inject time.
+ */
+object ScreenLegEpochPolicy {
+    // AccessibilityEvent type constants (stable platform values).
+    const val TYPE_WINDOW_STATE_CHANGED = 32
+    const val TYPE_WINDOWS_CHANGED = 4194304
+    const val TYPE_WINDOW_CONTENT_CHANGED = 2048
+
+    /** Structural invalidation: window appeared/switched/vanished. */
+    fun isStructural(eventType: Int): Boolean =
+        eventType == TYPE_WINDOW_STATE_CHANGED ||
+            eventType == TYPE_WINDOWS_CHANGED
+
+    /** Observation/queue TTL: older than this, re-observe instead. */
+    const val OBSERVATION_TTL_MS = 5_000L
+
+    fun isFresh(observedAtMs: Long, nowMs: Long): Boolean =
+        observedAtMs > 0 && nowMs - observedAtMs in 0..OBSERVATION_TTL_MS
+
+    /**
+     * Post-verify verdict. [credibleEvidence] means a trusted post-state
+     * signal (window epoch/windowId changed, or the clicked element's
+     * fingerprint is gone from a fresh observation) -- contentRevision
+     * movement alone is explicitly NOT evidence.
+     */
+    fun postVerify(performAccepted: Boolean, credibleEvidence: Boolean): ClickOutcome =
+        when {
+            !performAccepted -> ClickOutcome.REJECTED_PERFORM_FAILED
+            credibleEvidence -> ClickOutcome.CLICKED
+            else -> ClickOutcome.CLICKED_UNCONFIRMED
+        }
+}
 
 enum class ActionState { QUEUED, RUNNING, INJECTING, DONE, CANCELLED, UNKNOWN, REJECTED }
 
@@ -414,12 +475,16 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         windowId: Int,
         targetPackage: String,
         label: String,
+        nowElapsedMs: Long = 0,
+        observedAtMs: Long = 0,
     ): ClickRequest? = synchronized(lock) {
         if (stopped || frozen) return null
         if (queue.size >= MAX_QUEUE) return null
         val req = ClickRequest(
             nextId++, elementNumber, expectedFingerprint,
             observationVersion, windowId, targetPackage, label,
+            enqueuedAtMs = nowElapsedMs,
+            observedAtMs = observedAtMs,
         )
         queue.addLast(req)
         setState(req.id, ActionState.QUEUED)
@@ -503,6 +568,9 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
             injecting = false
             when (outcome) {
                 ClickOutcome.CLICKED -> setState(id, ActionState.DONE)
+                // Accepted-but-unconfirmed freezes like UNKNOWN: the
+                // click may have landed, auto-retry could double-submit.
+                ClickOutcome.CLICKED_UNCONFIRMED,
                 ClickOutcome.REJECTED_PERFORM_FAILED -> {
                     setState(id, ActionState.UNKNOWN)
                     frozen = true

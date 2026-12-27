@@ -897,4 +897,27 @@ class ScreenLegGateTest {
         )
         assertEquals(0, ScreenLegWindowPicker.pick(statusBar, "wherevercode.agent"))
     }
+
+    @Test
+    fun epochPolicyContentChurnDoesNotStale() {
+        // 2026-12-27: content events must not advance the click gate.
+        assertFalse(ScreenLegEpochPolicy.isStructural(
+            ScreenLegEpochPolicy.TYPE_WINDOW_CONTENT_CHANGED))
+        assertTrue(ScreenLegEpochPolicy.isStructural(
+            ScreenLegEpochPolicy.TYPE_WINDOW_STATE_CHANGED))
+        assertTrue(ScreenLegEpochPolicy.isStructural(
+            ScreenLegEpochPolicy.TYPE_WINDOWS_CHANGED))
+        // TTL gate.
+        assertTrue(ScreenLegEpochPolicy.isFresh(1_000, 1_000))
+        assertTrue(ScreenLegEpochPolicy.isFresh(1_000, 6_000))
+        assertFalse(ScreenLegEpochPolicy.isFresh(1_000, 6_001))
+        assertFalse(ScreenLegEpochPolicy.isFresh(0, 1_000))
+        // Post-verify three states; content movement is not evidence.
+        assertEquals(ClickOutcome.REJECTED_PERFORM_FAILED,
+            ScreenLegEpochPolicy.postVerify(false, true))
+        assertEquals(ClickOutcome.CLICKED,
+            ScreenLegEpochPolicy.postVerify(true, true))
+        assertEquals(ClickOutcome.CLICKED_UNCONFIRMED,
+            ScreenLegEpochPolicy.postVerify(true, false))
+    }
 }
