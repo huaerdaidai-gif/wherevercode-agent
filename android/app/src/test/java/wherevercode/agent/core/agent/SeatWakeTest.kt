@@ -9,9 +9,9 @@ import wherevercode.agent.brain.BrainKind
 // SeatWake URL host exact-match regression (round2, dual CI).
 class SeatWakeTest {
     private class FakeClient : WebhookHttpClient {
-        var url = ""; var headers: Map<String, String> = emptyMap(); var body = ""
+        var url = ""; var headers: Map<String, String> = emptyMap(); var body = ""; var calls = 0
         override fun postJson(url: String, headers: Map<String, String>, bodyJson: String): Pair<Int, String> {
-            this.url = url; this.headers = headers; this.body = bodyJson; return 200 to "ok"
+            calls++; this.url = url; this.headers = headers; this.body = bodyJson; return 200 to "ok"
         }
     }
 
@@ -60,6 +60,16 @@ class SeatWakeTest {
         assertFalse(SeatWakeDispatcher.isAllowedApiUrl("https:///wake"))
         assertFalse(SeatWakeDispatcher.isAllowedApiUrl("https://user@a.example/wake"))
         assertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://user@localhost:8080/wake"))
+    }
+
+    @Test fun assignedOkGateWakesOnceAndFailureWakesZero() {
+        val fake = FakeClient()
+        val failed = SeatWakeDispatcher.dispatchIfAssigned(false, record(SeatWakeMethod.API), "t", "x", null, "k", fake)
+        assertEquals(null, failed)
+        assertEquals(0, fake.calls)
+        val ok = SeatWakeDispatcher.dispatchIfAssigned(true, record(SeatWakeMethod.API), "t", "x", null, "k", fake)
+        assertTrue(ok is WebhookTestResult.Ok)
+        assertEquals(1, fake.calls)
     }
 
     @Test fun apiRecordValidationRequiresUrlAndKeyRef() {
