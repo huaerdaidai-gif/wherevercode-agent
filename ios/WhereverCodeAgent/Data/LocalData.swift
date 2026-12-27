@@ -1339,7 +1339,8 @@ public struct LocalChatHomeView: View {
 
     @State private var greetingDismissed = false
     @StateObject private var replySpeaker = ReplySpeaker()
-    @State private var query = ""\n    @State private var pendingDeleteConversation: Conversation?
+    @State private var query = ""
+    @State private var pendingDeleteConversation: Conversation?
     @FocusState private var inputFocused: Bool
 
     public init(
