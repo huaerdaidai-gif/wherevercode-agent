@@ -452,7 +452,8 @@ public struct FlagshipDrawerView: View {
                                     if let onDelete = onDeleteConversation {
                                         Button(role: .destructive) {
                                             onDelete(conv)
-                                             pendingDeleteConversation = conv
+                                            pendingDeleteConversation = conv
+                                        } label: {
                                             Label("删除会话", systemImage: "trash")
                                         }
                                     }
