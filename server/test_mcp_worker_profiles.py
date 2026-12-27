@@ -72,8 +72,8 @@ class WorkerProfileCatalogTests(unittest.TestCase):
         review = vp._WORKER_PROFILES["worker_review"]
         code = vp._WORKER_PROFILES["worker_code"]
         full = vp._WORKER_PROFILES["worker_full"]
-        self.assertLessEqual(len(core), 25)
-        self.assertEqual(len(core), 25)
+        self.assertLessEqual(len(core), 24)
+        self.assertEqual(len(core), 24)
         self.assertEqual(len(review), 28)
         self.assertEqual(review, self.EXPECTED_REVIEW)
         self.assertEqual(len(code), 74)
@@ -100,7 +100,7 @@ class WorkerProfileCatalogTests(unittest.TestCase):
 
     def test_core_profile_catalog(self):
         names = self.listed(["agent"], "worker_core")
-        self.assertEqual(len(names), 25)
+        self.assertEqual(len(names), 24)
         self.assertIn("claim_task", names)
         self.assertIn("submit_result", names)
         self.assertIn("get_work_context", names)

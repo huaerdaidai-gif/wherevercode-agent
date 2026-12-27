@@ -18,6 +18,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * screen leg; a PIN lock surfaces in the result, never bypassed.
  */
 object ScreenCommandBridge {
+    private val instanceId: String =
+        java.util.UUID.randomUUID().toString()
     private val running = AtomicBoolean(false)
 
     fun start(context: Context) {
@@ -58,7 +60,8 @@ object ScreenCommandBridge {
             endpoint = PlatformAgent.mcpEndpoint(host),
         )
         val claimed = transport.callTool(
-            "agent_screen_command_claim", JSONObject())
+            "agent_screen_command_claim",
+            JSONObject().put("instance_id", instanceId))
         val command = claimed.optJSONObject("command") ?: return
         val commandId = command.optString("command_id")
         val action = command.optString("action")
@@ -66,7 +69,8 @@ object ScreenCommandBridge {
         val result = ScreenLegHost.handle(action, args)
         transport.callTool(
             "agent_screen_command_result",
-            JSONObject().put("command_id", commandId).put("result", result),
+            JSONObject().put("command_id", commandId)
+                .put("result", result).put("instance_id", instanceId),
         )
     }
 }

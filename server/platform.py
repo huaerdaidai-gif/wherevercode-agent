@@ -811,7 +811,7 @@ CREATE TABLE IF NOT EXISTS screen_commands (
   args_json TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'queued',
   result_json TEXT, idempotency_key TEXT,
   created_at REAL NOT NULL, claimed_at REAL, finished_at REAL,
-  claimed_by TEXT,
+  claimed_by TEXT, claimed_instance_id TEXT,
   expires_at REAL NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_screen_cmd_idem
   ON screen_commands(requester_id, idempotency_key)
@@ -9728,6 +9728,9 @@ class Store:
         # stay inside the App; PIN lock surfaces as WAITING_USER_AUTH
         # from the device result, never bypassed here.
         agent_id = self.resolve_seat_id(agent_id)
+        if agent_id not in ("muse", "owner") and not self.active_grants(agent_id):
+            raise PlatformError("只有协调者席位可下发屏幕命令", 403,
+                                "screen_dispatch_forbidden")
         if action == "wake_front":
             action, args = "screen_global", {"name": "wake_front"}
         if action not in self._SCREEN_ACTIONS:
@@ -9772,7 +9775,7 @@ class Store:
                         "result": None}
             time.sleep(0.25)
 
-    def screen_command_claim(self, agent_id):
+    def screen_command_claim(self, agent_id, instance_id=None):
         agent_id = self.resolve_seat_id(agent_id)
         if agent_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("只有设备 App 席位可领取屏幕命令", 403,
@@ -9790,16 +9793,21 @@ class Store:
             if row is None:
                 self._conn.commit()
                 return {"command": None}
-            self._conn.execute(
+            cur = self._conn.execute(
                 "UPDATE screen_commands SET state='claimed',"
-                " claimed_at=?, claimed_by=? WHERE id=?",
-                (now, agent_id, row["id"]))
+                " claimed_at=?, claimed_by=?, claimed_instance_id=?"
+                " WHERE id=? AND state='queued'",
+                (now, agent_id, instance_id, row["id"]))
+            if cur.rowcount == 0:
+                self._conn.commit()
+                return {"command": None}
             self._conn.commit()
             return {"command": {"command_id": row["id"],
                                 "action": row["action"],
                                 "args": json.loads(row["args_json"])}}
 
-    def screen_command_result(self, agent_id, command_id, result):
+    def screen_command_result(self, agent_id, command_id, result,
+                              instance_id=None):
         agent_id = self.resolve_seat_id(agent_id)
         if agent_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("只有设备 App 席位可回屏幕命令结果", 403,
@@ -9814,8 +9822,11 @@ class Store:
             cur = self._conn.execute(
                 "UPDATE screen_commands SET state='done',"
                 " result_json=?, finished_at=? WHERE id=?"
-                " AND state='claimed' AND claimed_by=?",
-                (result_json, _now(), command_id, agent_id))
+                " AND state='claimed' AND claimed_by=?"
+                " AND (claimed_instance_id IS NULL"
+                " OR claimed_instance_id=?)",
+                (result_json, _now(), command_id, agent_id,
+                 instance_id))
             self._conn.commit()
             if cur.rowcount == 0:
                 raise PlatformError("命令不存在或未领取", 404,
@@ -16533,7 +16544,6 @@ _WORKER_CORE_TOOLS = (
     "memory_list", "memory_get", "memory_write_handoff", "memory_write_note",
     "memory_invalidate", "cancel_review",
     "agent_channel_list", "agent_channel_post", "agent_channel_messages",
-    "agent_screen_command",
     "rotate_my_token",
     "project_status",
 )
@@ -16566,7 +16576,8 @@ _WORKER_SEAT_TOOLS = (
     "agent_channel_seat_instances",
     "session_live_publish", "session_live_poll_inputs",
     "session_live_ack_input",
-    "agent_screen_command_claim", "agent_screen_command_result",
+    "agent_screen_command", "agent_screen_command_claim",
+    "agent_screen_command_result",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
@@ -17282,10 +17293,11 @@ class MCPService:
                 idempotency_key=a.get("idempotency_key"),
                 wait_seconds=a.get("wait_seconds", 25))
         if name == "agent_screen_command_claim":
-            return s.screen_command_claim(agent_id)
+            return s.screen_command_claim(agent_id, a.get('instance_id'))
         if name == "agent_screen_command_result":
             return s.screen_command_result(
-                agent_id, a.get("command_id"), a.get("result"))
+                agent_id, a.get("command_id"), a.get("result"),
+                instance_id=a.get("instance_id"))
         if name == "agent_channel_post":
             channel_id = a.get("channel_id")
             if not isinstance(channel_id, str) or not channel_id:

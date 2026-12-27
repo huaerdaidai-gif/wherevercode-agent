@@ -49,4 +49,20 @@ class ScreenCommandTest(unittest.TestCase):
         ok = self.store.screen_command_result(
             "app", claimed["command_id"], {"outcome": "DONE"})
         self.assertEqual(ok["state"], "done")
+    def test_dispatch_requires_coordinator(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_create(
+                "muse1", "screen_observe", {}, wait_seconds=0)
+    def test_instance_binding(self):
+        self.store.screen_command_create(
+            "muse", "screen_observe", {}, wait_seconds=0)
+        c = self.store.screen_command_claim(
+            "app", instance_id="inst-a")["command"]
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_result(
+                "app", c["command_id"], {}, instance_id="inst-b")
+        ok = self.store.screen_command_result(
+            "app", c["command_id"], {"outcome": "DONE"},
+            instance_id="inst-a")
+        self.assertEqual(ok["state"], "done")
 if __name__ == "__main__": unittest.main()
