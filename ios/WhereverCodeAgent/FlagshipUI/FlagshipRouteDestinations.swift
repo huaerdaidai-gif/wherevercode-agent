@@ -5101,7 +5101,14 @@ public struct ChannelDetailWorkspaceView: View {
             // shared channel storage. pendingAttachmentRef is set
             // ONLY after the server confirms (channel-19 blocker):
             // a local file:// ref is not readable by other members.
-            guard let data = try? Data(contentsOf: url) else {
+            // 读入内存前预检大小，拒绝 >8MB。
+            let declaredSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            guard declaredSize <= 8 * 1024 * 1024 else {
+                sendErrorMessage = "附件超过 8MB 上限，未发送。"
+                showSendErrorAlert = true
+                return
+            }
+            guard let data = try? Data(contentsOf: url), data.count <= 8 * 1024 * 1024 else {
                 sendErrorMessage = "附件读取失败，未发送。"
                 showSendErrorAlert = true
                 return

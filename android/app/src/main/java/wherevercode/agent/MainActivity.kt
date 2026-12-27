@@ -11749,9 +11749,22 @@ class MainActivity : AppCompatActivity() {
                     val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
                     if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
                 } ?: uri.lastPathSegment ?: "附件"
-                val data = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                    ?: throw IllegalStateException("附件读取失败")
-                require(data.size <= 8 * 1024 * 1024) { "附件超过 8MB 上限" }
+                // 读入内存前预检大小，流式限长拒绝 >8MB，避免大文件先占内存。
+                val declared = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (idx >= 0 && c.moveToFirst() && !c.isNull(idx)) c.getLong(idx) else -1L
+                } ?: -1L
+                require(declared < 0 || declared <= 8 * 1024 * 1024) { "附件超过 8MB 上限" }
+                val data = contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        require(out.size() + n <= 8 * 1024 * 1024) { "附件超过 8MB 上限" }
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: throw IllegalStateException("附件读取失败")
                 val transport = PlatformChannelMcpTransport(
                     tokenProvider = channelTokenProvider(host),
                     endpoint = PlatformAgent.mcpEndpoint(host),
