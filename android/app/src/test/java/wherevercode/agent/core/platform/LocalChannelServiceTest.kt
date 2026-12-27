@@ -53,6 +53,63 @@ class LocalChannelServiceTest {
     }
 
     @Test
+    fun `attachment upload download dedupe and member gate`() {
+        val service = newService()
+        val channelId = makeChannel(service)
+        call(service, "agent_channel_add_member", JSONObject()
+            .put("channel_id", channelId).put("agent_id", "bob")
+            .put("agent_name", "Bob"))
+        val data = ByteArray(70_000) { 7 }
+        val sha = MessageDigest.getInstance("SHA-256").digest(data)
+            .joinToString("") { "%02x".format(it) }
+        val begin = call(service, "agent_channel_attachment_upload", JSONObject()
+            .put("channel_id", channelId).put("file_name", "a.bin")
+            .put("total_size", data.size).put("sha256", sha))
+        val uploadId = begin.getString("upload_id")
+        var offset = 0
+        while (offset < data.size) {
+            val end = minOf(offset + 32768, data.size)
+            call(service, "agent_channel_attachment_upload", JSONObject()
+                .put("channel_id", channelId).put("upload_id", uploadId)
+                .put("chunk_base64", java.util.Base64.getEncoder()
+                    .encodeToString(data.copyOfRange(offset, end))))
+            offset = end
+        }
+        val done = call(service, "agent_channel_attachment_upload", JSONObject()
+            .put("channel_id", channelId).put("upload_id", uploadId)
+            .put("finish", true))
+        val ref = done.getString("attachment_ref")
+        assertTrue(ref.startsWith("att:"))
+        val got = mutableListOf<Byte>()
+        var next: Int? = 0
+        while (next != null) {
+            val part = call(service, "agent_channel_attachment_download",
+                JSONObject().put("channel_id", channelId)
+                    .put("attachment_ref", ref).put("offset", next),
+                callerId = "bob", callerName = "Bob")
+            got += java.util.Base64.getDecoder()
+                .decode(part.getString("content_base64")).toList()
+            next = if (part.isNull("next_offset")) null
+                else part.getInt("next_offset")
+        }
+        assertTrue(got.toByteArray().contentEquals(data))
+        val again = call(service, "agent_channel_attachment_upload", JSONObject()
+            .put("channel_id", channelId).put("file_name", "a.bin")
+            .put("total_size", data.size).put("sha256", sha))
+        assertEquals(ref, again.getString("attachment_ref"))
+        assertTrue(again.getBoolean("deduplicated"))
+        try {
+            call(service, "agent_channel_attachment_download",
+                JSONObject().put("channel_id", channelId)
+                    .put("attachment_ref", ref),
+                callerId = "mallory", callerName = "Mallory")
+            fail("non-member must be rejected")
+        } catch (e: LocalServiceException) {
+            assertTrue(e.message!!.contains("不是本频道成员"))
+        }
+    }
+
+    @Test
     fun `fresh service starts empty without a seeded channel`() {
         val service = newService()
         val result = call(service, "agent_channel_list")

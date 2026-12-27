@@ -6,6 +6,7 @@
 // 反应/撤回/已读）、effect_key 幂等、落盘恢复、进程内 MCP 信封
 // 与本地推送总线。断言口径与安卓一致，不放宽。
 
+import CryptoKit
 import Foundation
 import XCTest
 @testable import WhereverCodeAgent
@@ -67,6 +68,58 @@ final class LocalChannelServiceTests: XCTestCase {
                 file: file, line: line)
         } catch {
             XCTFail("应抛 LocalServiceError，实际：\(error)", file: file, line: line)
+        }
+    }
+
+    func testAttachmentUploadDownloadDedupeAndMemberGate() throws {
+        let service = newService()
+        let channelId = try makeChannel(service)
+        _ = try call(service, "agent_channel_add_member",
+                     ["channel_id": channelId, "agent_id": "bob",
+                      "agent_name": "Bob"])
+        let data = Data(repeating: 7, count: 70_000)
+        let sha = SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }.joined()
+        var begin = try call(service, "agent_channel_attachment_upload",
+            ["channel_id": channelId, "file_name": "a.bin",
+             "total_size": data.count, "sha256": sha])
+        let uploadId = str(begin, "upload_id")
+        XCTAssertFalse(uploadId.isEmpty)
+        var offset = 0
+        while offset < data.count {
+            let piece = data.subdata(in: offset..<min(offset + 32768, data.count))
+            _ = try call(service, "agent_channel_attachment_upload",
+                ["channel_id": channelId, "upload_id": uploadId,
+                 "chunk_base64": piece.base64EncodedString()])
+            offset += piece.count
+        }
+        let done = try call(service, "agent_channel_attachment_upload",
+            ["channel_id": channelId, "upload_id": uploadId, "finish": true])
+        let ref = str(done, "attachment_ref")
+        XCTAssertTrue(ref.hasPrefix("att:"))
+        // Another member reads the bytes back in chunks.
+        var got = Data()
+        var next: Int? = 0
+        while let off = next {
+            let part = try call(service, "agent_channel_attachment_download",
+                ["channel_id": channelId, "attachment_ref": ref,
+                 "offset": off],
+                callerId: "bob", callerName: "Bob")
+            got += Data(base64Encoded: str(part, "content_base64")) ?? Data()
+            next = (part["next_offset"] as? NSNumber)?.intValue
+        }
+        XCTAssertEqual(got, data)
+        // Retry of same content deduplicates to the same ref.
+        begin = try call(service, "agent_channel_attachment_upload",
+            ["channel_id": channelId, "file_name": "a.bin",
+             "total_size": data.count, "sha256": sha])
+        XCTAssertEqual(str(begin, "attachment_ref"), ref)
+        XCTAssertEqual(begin["deduplicated"] as? Bool, true)
+        // Non-member cannot read.
+        expectLocalError("不是本频道成员") {
+            try call(service, "agent_channel_attachment_download",
+                     ["channel_id": channelId, "attachment_ref": ref],
+                     callerId: "mallory", callerName: "Mallory")
         }
     }
 

@@ -729,17 +729,17 @@ class LocalChannelService(
         val chunk = args.optString("chunk_base64", "")
         if (chunk.isNotBlank()) {
             val raw = try {
-                android.util.Base64.decode(chunk, android.util.Base64.DEFAULT)
+                java.util.Base64.getDecoder().decode(chunk)
             } catch (_: Exception) { throw LocalServiceException("chunk_base64 不是合法 base64") }
             if (raw.size > 32 * 1024) throw LocalServiceException("单片超过 32KB")
             buf.append(chunk)
         }
-        val received = android.util.Base64.decode(buf.toString(), android.util.Base64.DEFAULT).size
+        val received = java.util.Base64.getDecoder().decode(buf.toString()).size
         if (!args.optBoolean("finish", false)) {
             return JSONObject().put("upload_id", uploadId).put("received", received)
                 .put("total_size", up[3] as Int).put("complete", false)
         }
-        val data = android.util.Base64.decode(buf.toString(), android.util.Base64.DEFAULT)
+        val data = java.util.Base64.getDecoder().decode(buf.toString())
         if (data.size != up[3] as Int) throw LocalServiceException("附件未传完")
         val digest = MessageDigest.getInstance("SHA-256").digest(data)
             .joinToString("") { "%02x".format(it) }
@@ -760,14 +760,14 @@ class LocalChannelService(
         if (!ref.startsWith("att:")) throw LocalServiceException("attachment_ref 格式无效")
         val row = attachments[ref.removePrefix("att:")]
         if (row == null || row[0] != channelId) throw LocalServiceException("附件不存在")
-        val data = android.util.Base64.decode(row[3], android.util.Base64.DEFAULT)
+        val data = java.util.Base64.getDecoder().decode(row[3])
         val offset = args.optInt("offset", 0).coerceAtLeast(0)
         val end = minOf(offset + 32 * 1024, data.size)
         val piece = if (offset < data.size) data.copyOfRange(offset, end) else ByteArray(0)
         return JSONObject().put("file_name", row[1]).put("size", data.size)
             .put("sha256", row[2]).put("offset", offset)
             .put("next_offset", if (end < data.size) end else JSONObject.NULL)
-            .put("content_base64", android.util.Base64.encodeToString(piece, android.util.Base64.NO_WRAP))
+            .put("content_base64", java.util.Base64.getEncoder().encodeToString(piece))
     }
 
     private fun postMessage(args: JSONObject, callerId: String, callerName: String): JSONObject {
