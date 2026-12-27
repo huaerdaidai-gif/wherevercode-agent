@@ -30,7 +30,7 @@ object ScreenCommandBridge {
         Thread {
             while (running.get() && generation.get() == gen) {
                 try {
-                    pollOnce(appContext)
+                    pollOnce(appContext, gen)
                 } catch (_: Exception) {
                     // Platform unreachable: back off, never crash the host.
                     try { Thread.sleep(5000) } catch (_: InterruptedException) { break }
@@ -45,7 +45,7 @@ object ScreenCommandBridge {
         running.set(false)
     }
 
-    private fun pollOnce(context: Context) {
+    private fun pollOnce(context: Context, gen: Long) {
         val credentialStore = PlatformAgentCredentialStore.create(context)
         val token = credentialStore.loadPlatformToken()?.takeIf { it.isNotBlank() }
             ?: return
@@ -65,11 +65,14 @@ object ScreenCommandBridge {
         val claimed = transport.callTool(
             "agent_screen_command_claim",
             JSONObject().put("instance_id", instanceId).put("wait_seconds", 25))
+        if (!running.get() || generation.get() != gen) return
         val command = claimed.optJSONObject("command") ?: return
         val commandId = command.optString("command_id")
         val action = command.optString("action")
         val args = command.optJSONObject("args") ?: JSONObject()
+        if (!running.get() || generation.get() != gen) return
         val result = ScreenLegHost.handle(action, args)
+        if (!running.get() || generation.get() != gen) return
         transport.callTool(
             "agent_screen_command_result",
             JSONObject().put("command_id", commandId)
