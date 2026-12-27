@@ -249,7 +249,8 @@ _READ_FILE_RESULT_TOOLS = frozenset(("github_read_file",))
 _DIFF_RESULT_TOOLS = frozenset(("github_compare", "get_delivery_diff"))
 _SESSION_LIVE_RESULT_TOOLS = frozenset(("session_live_snapshot",))
 _SUPERVISION_RESULT_TOOLS = frozenset(("supervision_card",))
-_CHANNEL_RESULT_TOOLS = frozenset(("agent_channel_messages", "agent_channel_post"))
+_CHANNEL_RESULT_TOOLS = frozenset(("agent_channel_messages", "agent_channel_post",
+    "agent_channel_attachment_upload", "agent_channel_attachment_download"))
 MAX_GOAL_CHARS = 20_000         # start_task goal (cloud-agent tasks)
 MAX_SUMMARY_CHARS = 8_000
 MAX_PROGRESS_CHARS = 2_000
@@ -798,6 +799,17 @@ CREATE TABLE IF NOT EXISTS messages (
   pinned INTEGER NOT NULL DEFAULT 0,
   recalled INTEGER NOT NULL DEFAULT 0,
   forward_of TEXT, thread_key TEXT);
+CREATE TABLE IF NOT EXISTS channel_attachments (
+  id TEXT PRIMARY KEY, channel_id TEXT NOT NULL,
+  uploader_id TEXT NOT NULL, file_name TEXT NOT NULL,
+  size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+  created_at REAL NOT NULL,
+  UNIQUE(channel_id, sha256));
+CREATE TABLE IF NOT EXISTS channel_attachment_uploads (
+  upload_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL,
+  uploader_id TEXT NOT NULL, file_name TEXT NOT NULL,
+  total_size INTEGER NOT NULL, sha256 TEXT NOT NULL,
+  received INTEGER NOT NULL DEFAULT 0, created_at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS message_reactions (
   message_id TEXT NOT NULL, emoji TEXT NOT NULL, agent_id TEXT NOT NULL,
   PRIMARY KEY(message_id, emoji, agent_id));
@@ -9701,6 +9713,169 @@ class Store:
             self._conn.commit()
             return {"state": new_state, "attempts": row["attempts"]}
 
+    ATTACHMENT_MAX_BYTES = 8 * 1024 * 1024
+
+    def _require_channel_access_locked(self, agent_id, channel_id):
+        ch = self._conn.execute(
+            "SELECT id FROM channels WHERE id=?", (channel_id,)).fetchone()
+        if ch is None:
+            raise PlatformError("频道不存在", 404, "channel_not_found")
+        if agent_id in MACHINE_OWNER_SEAT_IDS:
+            return
+        member = self._conn.execute(
+            "SELECT 1 FROM channel_members WHERE channel_id=? AND agent_id=?",
+            (channel_id, agent_id)).fetchone()
+        if member is None:
+            raise PlatformError("不是本频道成员", 403, "not_channel_member")
+
+    def _attachment_blob_path(self, attachment_id):
+        base = os.path.join(
+            os.path.dirname(os.path.abspath(self.db_path)), "attachments")
+        return os.path.join(base, attachment_id)
+
+    ATTACHMENT_CHUNK_BYTES = 32 * 1024  # base64 ~43k fits channel result budget
+
+    def upload_channel_attachment(self, agent_id, channel_id, file_name=None,
+                                  total_size=None, sha256=None, upload_id=None,
+                                  chunk_base64=None, finish=False):
+        """Chunked real shared upload (GPT channel-19 blocker).
+
+        Begin: file_name+total_size+sha256 -> upload_id (or the
+        existing att: ref when this channel already holds the same
+        content, so retries are idempotent). Then chunk_base64
+        pieces (<=32KB raw each, fits the 256KB body cap), finally
+        finish=true verifies size+sha256 and mints att:<id>.
+        """
+        agent_id = self.resolve_seat_id(agent_id)
+        with self._lock:
+            self._require_channel_access_locked(agent_id, channel_id)
+            if upload_id is None:
+                if not isinstance(file_name, str) or not file_name.strip():
+                    raise PlatformError("file_name 不能为空")
+                file_name = os.path.basename(file_name.strip())[:200]
+                if not isinstance(total_size, int) or total_size <= 0:
+                    raise PlatformError("total_size 必须为正整数")
+                if total_size > self.ATTACHMENT_MAX_BYTES:
+                    raise PlatformError("附件超过 8MB 上限", 413,
+                                        "attachment_too_large")
+                if not isinstance(sha256, str) or len(sha256) != 64:
+                    raise PlatformError("sha256 格式无效")
+                row = self._conn.execute(
+                    "SELECT id, file_name, size FROM channel_attachments"
+                    " WHERE channel_id=? AND sha256=?",
+                    (channel_id, sha256.lower())).fetchone()
+                if row is not None:
+                    return {"attachment_ref": "att:" + row["id"],
+                            "file_name": row["file_name"],
+                            "size": row["size"], "sha256": sha256.lower(),
+                            "deduplicated": True, "complete": True}
+                upload_id = uuid.uuid4().hex
+                self._conn.execute(
+                    "INSERT INTO channel_attachment_uploads"
+                    " (upload_id, channel_id, uploader_id, file_name,"
+                    "  total_size, sha256, received, created_at)"
+                    " VALUES (?,?,?,?,?,?,0,?)",
+                    (upload_id, channel_id, agent_id, file_name,
+                     total_size, sha256.lower(), time.time()))
+                self._conn.commit()
+                return {"upload_id": upload_id, "received": 0,
+                        "total_size": total_size, "complete": False}
+            row = self._conn.execute(
+                "SELECT * FROM channel_attachment_uploads"
+                " WHERE upload_id=? AND channel_id=? AND uploader_id=?",
+                (upload_id, channel_id, agent_id)).fetchone()
+            if row is None:
+                raise PlatformError("上传会话不存在", 404, "upload_not_found")
+            part_path = self._attachment_blob_path("up-" + upload_id)
+            if chunk_base64:
+                try:
+                    data = base64.b64decode(chunk_base64, validate=True)
+                except Exception:
+                    raise PlatformError("chunk_base64 不是合法 base64")
+                if len(data) > self.ATTACHMENT_CHUNK_BYTES:
+                    raise PlatformError("单片超过 32KB", 413, "chunk_too_large")
+                if row["received"] + len(data) > row["total_size"]:
+                    raise PlatformError("分片超出声明大小")
+                os.makedirs(os.path.dirname(part_path), mode=0o700,
+                            exist_ok=True)
+                with open(part_path, "ab") as handle:
+                    handle.write(data)
+                received = row["received"] + len(data)
+                self._conn.execute(
+                    "UPDATE channel_attachment_uploads SET received=?"
+                    " WHERE upload_id=?", (received, upload_id))
+                self._conn.commit()
+                row = dict(row); row["received"] = received
+            if not finish:
+                return {"upload_id": upload_id, "received": row["received"],
+                        "total_size": row["total_size"], "complete": False}
+            if row["received"] != row["total_size"]:
+                raise PlatformError(
+                    f"附件未传完：{row['received']}/{row['total_size']}")
+            digest = hashlib.sha256()
+            with open(part_path, "rb") as handle:
+                for block in iter(lambda: handle.read(65536), b""):
+                    digest.update(block)
+            if digest.hexdigest() != row["sha256"]:
+                raise PlatformError("附件 sha256 不一致，拒绝落库")
+            attachment_id = uuid.uuid4().hex
+            final_path = self._attachment_blob_path(attachment_id)
+            os.replace(part_path, final_path)
+            try:
+                self._conn.execute(
+                    "INSERT INTO channel_attachments"
+                    " (id, channel_id, uploader_id, file_name, size, sha256,"
+                    "  created_at) VALUES (?,?,?,?,?,?,?)",
+                    (attachment_id, channel_id, agent_id, row["file_name"],
+                     row["total_size"], row["sha256"], time.time()))
+                self._conn.execute(
+                    "DELETE FROM channel_attachment_uploads"
+                    " WHERE upload_id=?", (upload_id,))
+                self._conn.commit()
+            except Exception:
+                try:
+                    os.unlink(final_path)
+                except OSError:
+                    pass
+                raise
+            return {"attachment_ref": "att:" + attachment_id,
+                    "file_name": row["file_name"], "size": row["total_size"],
+                    "sha256": row["sha256"], "deduplicated": False,
+                    "complete": True}
+
+    def download_channel_attachment(self, agent_id, channel_id,
+                                    attachment_ref, offset=0):
+        """Chunked download: <=32KB raw per call, next_offset null
+        at EOF. Only channel members (or machine owner) may read."""
+        agent_id = self.resolve_seat_id(agent_id)
+        if not isinstance(attachment_ref, str) or \
+                not attachment_ref.startswith("att:"):
+            raise PlatformError("attachment_ref 格式无效")
+        attachment_id = attachment_ref[4:].strip()
+        if not isinstance(offset, int) or offset < 0:
+            raise PlatformError("offset 格式无效")
+        with self._lock:
+            self._require_channel_access_locked(agent_id, channel_id)
+            row = self._conn.execute(
+                "SELECT file_name, size, sha256 FROM channel_attachments"
+                " WHERE id=? AND channel_id=?",
+                (attachment_id, channel_id)).fetchone()
+            if row is None:
+                raise PlatformError("附件不存在", 404, "attachment_not_found")
+            path = self._attachment_blob_path(attachment_id)
+            try:
+                with open(path, "rb") as handle:
+                    handle.seek(offset)
+                    data = handle.read(self.ATTACHMENT_CHUNK_BYTES)
+            except OSError:
+                raise PlatformError("附件本体缺失", 404, "attachment_not_found")
+            next_offset = offset + len(data)
+            return {"file_name": row["file_name"], "size": row["size"],
+                    "sha256": row["sha256"], "offset": offset,
+                    "next_offset": next_offset if next_offset < row["size"]
+                    else None,
+                    "content_base64": base64.b64encode(data).decode()}
+
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
@@ -15049,6 +15224,28 @@ AGENT_TOOL_DEFS = [
          "idempotency_key": _string("防重发编号（可选）：同 key 同内容返原消息", 120),
          "effect_key": _string("防重发编号别名（可选，与 idempotency_key 同义，App 本地平台用此名）", 120)},
         ["channel_id", "text"])},
+    {"name": "agent_channel_attachment_upload",
+     "description": "把本地文件真上传到频道共享存储（上限 8MB），返回 att:<id> 引用；"
+                    "把引用填进 agent_channel_post 的 attachment_ref 随消息发出，"
+                    "频道成员可用 agent_channel_attachment_download 读回本体。"
+                    "同频道同内容重复上传返回同一引用（幂等重试）。",
+     "inputSchema": _schema({
+         "channel_id": _string("频道编号", 120),
+         "file_name": _string("文件名（开始上传时）", 200),
+         "total_size": _integer("总字节数（开始上传时，上限 8MB）"),
+         "sha256": _string("全文件 sha256（开始上传时）", 64),
+         "upload_id": _string("上传会话 id（传片/收尾时）", 120),
+         "chunk_base64": _string("分片 base64（单片原始 ≤32KB）", 140000),
+         "finish": {"type": "boolean",
+                    "description": "true=校验大小与 sha256 后落库并返回 att: 引用"}},
+        ["channel_id"])},
+    {"name": "agent_channel_attachment_download",
+     "description": "按 att:<id> 引用读回频道附件本体（base64）；仅本频道成员可读。",
+     "inputSchema": _schema({
+         "channel_id": _string("频道编号", 120),
+         "attachment_ref": _string("att:<id> 附件引用", 120),
+         "offset": _integer("起始偏移（可选，分片续读）")},
+        ["channel_id", "attachment_ref"])},
     {"name": "agent_channel_claim",
      "description": "多端同席位认领一条触发消息：同一时刻只许一台设备应答。"
                     "返回 state：claimed（认领成功，带 claim_version）/ held（他人持有）/"
@@ -16388,6 +16585,7 @@ _WORKER_CORE_TOOLS = (
     "memory_list", "memory_get", "memory_write_handoff", "memory_write_note",
     "memory_invalidate", "cancel_review",
     "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+    "agent_channel_attachment_upload", "agent_channel_attachment_download",
     "rotate_my_token",
     "project_status",
 )
@@ -16444,6 +16642,7 @@ _WORKER_REVIEW_TOOLS = (
     "github_branch_head", "github_get_commit", "github_list_tree",
     "github_search_code", "github_get_pr_checks",
     "agent_channel_list", "agent_channel_messages", "agent_channel_post",
+    "agent_channel_attachment_upload", "agent_channel_attachment_download",
     "agent_channel_claim", "agent_channel_claim_renew",
     "agent_channel_claim_release",
     "agent_channel_seat_register", "agent_channel_seat_heartbeat",
@@ -16459,6 +16658,7 @@ _WORKER_PROFILES = {
         + ("web_seat_site_get",)),
     "worker_chat": frozenset((
         "agent_channel_list", "agent_channel_post", "agent_channel_messages",
+        "agent_channel_attachment_upload", "agent_channel_attachment_download",
         "web_seat_site_get") + _WORKER_SEAT_TOOLS),
     "worker_full": frozenset(_DEFAULT_WORKER_TOOL_NAMES),
 }
@@ -17148,6 +17348,17 @@ class MCPService:
             if self._hub is not None:  # live push to WS subscribers (P3)
                 self._hub.publish(channel_id, msg)
             return msg
+        if name == "agent_channel_attachment_upload":
+            return s.upload_channel_attachment(
+                agent_id, a.get("channel_id"), file_name=a.get("file_name"),
+                total_size=a.get("total_size"), sha256=a.get("sha256"),
+                upload_id=a.get("upload_id"),
+                chunk_base64=a.get("chunk_base64"),
+                finish=bool(a.get("finish")))
+        if name == "agent_channel_attachment_download":
+            return s.download_channel_attachment(
+                agent_id, a.get("channel_id"), a.get("attachment_ref"),
+                offset=a.get("offset") or 0)
         if name in ("agent_channel_claim", "agent_channel_claim_renew",
                     "agent_channel_claim_release"):
             channel_id = a.get("channel_id")

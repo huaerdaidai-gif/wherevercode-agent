@@ -4912,6 +4912,8 @@ public struct ChannelDetailWorkspaceView: View {
         return "约 \(Int(delaySeconds) / 86400) 天后"
     }
     @State private var pendingAttachmentRef: String? = nil
+    @State private var localAttachmentData: Data? = nil
+    @State private var attachmentUploadFailed = false
     @State private var showAttachmentInput = false
     @State private var attachmentDraft = ""
     @State private var actionError: String? = nil
@@ -5095,9 +5097,17 @@ public struct ChannelDetailWorkspaceView: View {
             guard case .success(let urls) = result, let url = urls.first else { return }
             let accessed = url.startAccessingSecurityScopedResource()
             defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
-                .map { ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file) }
-                ?? "大小未知"
+            // Copy bytes out while security scope is held; upload to
+            // shared channel storage. pendingAttachmentRef is set
+            // ONLY after the server confirms (channel-19 blocker):
+            // a local file:// ref is not readable by other members.
+            guard let data = try? Data(contentsOf: url) else {
+                sendErrorMessage = "附件读取失败，未发送。"
+                showSendErrorAlert = true
+                return
+            }
+            let size = ByteCountFormatter.string(
+                fromByteCount: Int64(data.count), countStyle: .file)
             selectedAttachment = ChannelFile(
                 id: UUID().uuidString,
                 fileName: url.lastPathComponent,
@@ -5105,8 +5115,11 @@ public struct ChannelDetailWorkspaceView: View {
                 fileType: url.pathExtension.isEmpty ? "file" : url.pathExtension,
                 uploaderName: "我",
                 sourceKind: "local",
-                ref: url.absoluteString
+                ref: ""
             )
+            localAttachmentData = data
+            attachmentUploadFailed = false
+            uploadLocalAttachment()
         }
         .sheet(isPresented: $showLinkTaskPicker) {
             LinkTaskPickerSheet(tasks: activeTasks) { linkedTask in
@@ -6175,12 +6188,19 @@ public struct ChannelDetailWorkspaceView: View {
                     Image(systemName: "paperclip")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("\(att.fileName) (\(att.fileSize))")
+                    Text(attachmentUploadFailed
+                         ? "\(att.fileName) 上传失败，点重试"
+                         : "\(att.fileName) (\(att.fileSize))")
+                        .onTapGesture {
+                            if attachmentUploadFailed { uploadLocalAttachment() }
+                        }
                         .font(.caption2)
                         .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
                     Spacer()
                     Button {
                         selectedAttachment = nil
+                        localAttachmentData = nil
+                        attachmentUploadFailed = false
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
@@ -6593,9 +6613,37 @@ public struct ChannelDetailWorkspaceView: View {
         }
     }
 
+    private func uploadLocalAttachment() {
+        guard let att = selectedAttachment, let data = localAttachmentData,
+              let transport = appState.makeChannelTransport() else {
+            attachmentUploadFailed = true
+            return
+        }
+        let channelID = currentChannelId
+        Task {
+            do {
+                let ref = try await transport.uploadAttachment(
+                    channelID: channelID, fileName: att.fileName, data: data)
+                pendingAttachmentRef = ref
+                attachmentUploadFailed = false
+            } catch {
+                attachmentUploadFailed = true
+                sendErrorMessage = "附件上传失败：\((error as? McpError)?.message ?? "网络错误")。点附件条可重试，未上传前不会随消息发出。"
+                showSendErrorAlert = true
+            }
+        }
+    }
+
     private func sendMessage() {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || selectedAttachment != nil else { return }
+        if localAttachmentData != nil && pendingAttachmentRef == nil {
+            sendErrorMessage = attachmentUploadFailed
+                ? "附件还没上传成功，点附件条重试后再发。"
+                : "附件上传中，等上传完成再发。"
+            showSendErrorAlert = true
+            return
+        }
 
         // 「作为任务发送」：打开创建表单确认，不直接发频道消息。
         if sendAsTask && !text.isEmpty {
@@ -6645,6 +6693,7 @@ public struct ChannelDetailWorkspaceView: View {
                 composerFocused = false
                 replyingTo = nil
                 selectedAttachment = nil
+                localAttachmentData = nil
                 pendingAttachmentRef = nil
             } catch {
                 // 同一键再试一次（首发超时但实际落帖时，平台按 key 去重）。

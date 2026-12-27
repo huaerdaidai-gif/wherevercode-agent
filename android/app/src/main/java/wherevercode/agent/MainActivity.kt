@@ -690,6 +690,13 @@ class MainActivity : AppCompatActivity() {
 
 
     /** P3: import a user-downloaded opencode tarball (no adb, no typing). */
+    private val channelAttachmentLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        uploadChannelAttachment(uri)
+    }
+
     private val p3ImportLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -2255,6 +2262,7 @@ class MainActivity : AppCompatActivity() {
             },
             onOpenAttachmentRef = { ref -> openAttachmentRef(ref) },
             onRequestAttachmentRef = { showAttachmentRefInput() },
+            onRequestAttachmentUpload = { channelAttachmentLauncher.launch(arrayOf("*/*")) },
             onSelectTopicThread = { rootId ->
                 teamChannelActiveTopicRootId = rootId
                 refreshTeamChannel()
@@ -11727,6 +11735,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** 附件引用输入（引用制：只填网盘/投递/链接引用，不上传二进制）。 */
+    /** 频道「上传附件」真上传（与 iOS 同口径）：读本体→分片上传→
+     * 服务端确认后才挂 pendingAttachmentRef；失败明示、不冒充已上传。 */
+    private fun uploadChannelAttachment(uri: android.net.Uri) {
+        val (host, _) = teamChannelEndpoint() ?: run {
+            android.widget.Toast.makeText(this, "频道尚未连接，附件未上传", android.widget.Toast.LENGTH_LONG).show()
+            return
+        }
+        val channelId = activeTeamChannelId()
+        Thread {
+            try {
+                val name = contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) c.getString(idx) else null
+                } ?: uri.lastPathSegment ?: "附件"
+                val data = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("附件读取失败")
+                require(data.size <= 8 * 1024 * 1024) { "附件超过 8MB 上限" }
+                val transport = PlatformChannelMcpTransport(
+                    tokenProvider = channelTokenProvider(host),
+                    endpoint = PlatformAgent.mcpEndpoint(host),
+                )
+                val ref = transport.uploadAttachment(channelId, name, data)
+                runOnUiThread {
+                    if (::teamChannelController.isInitialized) {
+                        teamChannelController.setPendingAttachmentRef(ref)
+                    }
+                    android.widget.Toast.makeText(this, "附件已上传：$name", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    android.widget.Toast.makeText(
+                        this, "附件上传失败：${e.message ?: "网络错误"}，未随消息发出",
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }.start()
+    }
+
     private fun showAttachmentRefInput() {
         val input = android.widget.EditText(this).apply {
             hint = "粘贴网盘链接、投递编号或文件引用"

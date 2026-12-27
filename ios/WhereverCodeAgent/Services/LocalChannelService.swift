@@ -142,6 +142,9 @@ public final class LocalChannelService {
     private var channels: [String: Channel] = [:]
     private var channelOrder: [String] = []
     private var members: [String: [Member]] = [:]
+    // 频道附件真上传（与服务端同口径）：id -> [channelId,fileName,sha256,base64]
+    private var attachments: [String: [String]] = [:]
+    private var attachmentUploads: [String: [String: Any]] = [:]
     private var messages: [String: [Message]] = [:]
     /// messageId -> [(emoji, [agentId])]，两层都保插入顺序（同安卓 LinkedHashMap/LinkedHashSet）。
     private var reactions: [String: [(emoji: String, agentIds: [String])]] = [:]
@@ -457,6 +460,10 @@ public final class LocalChannelService {
             return try openDm(args, callerId: callerId, callerName: callerName)
         case "agent_channel_post":
             return try postMessage(args, callerId: callerId, callerName: callerName)
+        case "agent_channel_attachment_upload":
+            return try uploadAttachment(args, callerId: callerId)
+        case "agent_channel_attachment_download":
+            return try downloadAttachment(args, callerId: callerId)
         case "agent_channel_messages":
             return ["messages": try listMessages(args, callerId: callerId)]
         case "agent_channel_create":
@@ -759,6 +766,95 @@ public final class LocalChannelService {
             if !array.isEmpty { obj["reactions"] = array }
         }
         return obj
+    }
+
+    private func requireChannelAccess(_ channelId: String, callerId: String) throws {
+        if channels[channelId] == nil { throw LocalServiceError("频道不存在") }
+        if callerId == "app" || callerId == "local-app" { return }
+        if !(members[channelId] ?? []).contains(where: { $0.agentId == callerId }) {
+            throw LocalServiceError("不是本频道成员")
+        }
+    }
+
+    private func uploadAttachment(_ args: [String: Any], callerId: String) throws -> [String: Any] {
+        let channelId = args["channel_id"] as? String ?? ""
+        try requireChannelAccess(channelId, callerId: callerId)
+        let uploadId = args["upload_id"] as? String ?? ""
+        if uploadId.isEmpty {
+            let fileName = String(((args["file_name"] as? String ?? "")
+                .split(separator: "/").last.map(String.init) ?? "").prefix(200))
+            let total = (args["total_size"] as? NSNumber)?.intValue ?? 0
+            let sha = (args["sha256"] as? String ?? "").lowercased()
+            if fileName.isEmpty || total <= 0 || sha.count != 64 {
+                throw LocalServiceError("附件参数无效")
+            }
+            if total > 8 * 1024 * 1024 { throw LocalServiceError("附件超过 8MB 上限") }
+            for (id, row) in attachments where row[0] == channelId && row[2] == sha {
+                return ["attachment_ref": "att:\(id)", "file_name": row[1],
+                        "size": total, "sha256": sha,
+                        "deduplicated": true, "complete": true]
+            }
+            let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+            attachmentUploads[uid] = ["channel_id": channelId, "caller": callerId,
+                                      "file_name": fileName, "total": total,
+                                      "sha256": sha, "buf": ""]
+            return ["upload_id": uid, "received": 0, "total_size": total,
+                    "complete": false]
+        }
+        guard var up = attachmentUploads[uploadId],
+              up["channel_id"] as? String == channelId,
+              up["caller"] as? String == callerId else {
+            throw LocalServiceError("上传会话不存在")
+        }
+        var buf = up["buf"] as? String ?? ""
+        if let chunk = args["chunk_base64"] as? String, !chunk.isEmpty {
+            guard let raw = Data(base64Encoded: chunk) else {
+                throw LocalServiceError("chunk_base64 不是合法 base64")
+            }
+            if raw.count > 32 * 1024 { throw LocalServiceError("单片超过 32KB") }
+            buf += chunk
+            up["buf"] = buf
+            attachmentUploads[uploadId] = up
+        }
+        let data = Data(base64Encoded: buf) ?? Data()
+        let total = up["total"] as? Int ?? 0
+        if !(args["finish"] as? Bool ?? false) {
+            return ["upload_id": uploadId, "received": data.count,
+                    "total_size": total, "complete": false]
+        }
+        if data.count != total { throw LocalServiceError("附件未传完") }
+        let digest = SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }.joined()
+        if digest != (up["sha256"] as? String ?? "") {
+            throw LocalServiceError("附件 sha256 不一致，拒绝落库")
+        }
+        let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        attachments[id] = [channelId, up["file_name"] as? String ?? "", digest, buf]
+        attachmentUploads.removeValue(forKey: uploadId)
+        persist()
+        return ["attachment_ref": "att:\(id)",
+                "file_name": up["file_name"] as? String ?? "",
+                "size": data.count, "sha256": digest,
+                "deduplicated": false, "complete": true]
+    }
+
+    private func downloadAttachment(_ args: [String: Any], callerId: String) throws -> [String: Any] {
+        let channelId = args["channel_id"] as? String ?? ""
+        try requireChannelAccess(channelId, callerId: callerId)
+        let ref = args["attachment_ref"] as? String ?? ""
+        if !ref.hasPrefix("att:") { throw LocalServiceError("attachment_ref 格式无效") }
+        guard let row = attachments[String(ref.dropFirst(4))], row[0] == channelId else {
+            throw LocalServiceError("附件不存在")
+        }
+        let data = Data(base64Encoded: row[3]) ?? Data()
+        let offset = max(0, (args["offset"] as? NSNumber)?.intValue ?? 0)
+        let end = min(offset + 32 * 1024, data.count)
+        let piece = offset < data.count ? data.subdata(in: offset..<end) : Data()
+        var out: [String: Any] = ["file_name": row[1], "size": data.count,
+                                  "sha256": row[2], "offset": offset,
+                                  "content_base64": piece.base64EncodedString()]
+        out["next_offset"] = end < data.count ? end : NSNull()
+        return out
     }
 
     private func postMessage(_ args: [String: Any], callerId: String, callerName: String) throws -> [String: Any] {
@@ -1313,6 +1409,10 @@ public final class LocalChannelService {
         root["agents"] = agentOrder.compactMap { agents[$0] }.map {
             ["id": $0.id, "name": $0.name, "roles": $0.roles] as [String: Any]
         }
+        root["attachments"] = attachments.map { id, row in
+            ["id": id, "channel_id": row[0], "file_name": row[1],
+             "sha256": row[2], "content_base64": row[3]] as [String: Any]
+        }
         root["channels"] = channelOrder.compactMap { channels[$0] }.map { channel in
             [
                 "id": channel.id,
@@ -1415,6 +1515,14 @@ public final class LocalChannelService {
                 .filter { !$0.isEmpty }
             agents[id] = Agent(id: id, name: optString(row, "name", id), roles: roles)
             agentOrder.append(id)
+        }
+        for row in (root["attachments"] as? [[String: Any]]) ?? [] {
+            let id = optString(row, "id")
+            if id.isEmpty { continue }
+            attachments[id] = [optString(row, "channel_id"),
+                               optString(row, "file_name"),
+                               optString(row, "sha256"),
+                               optString(row, "content_base64")]
         }
         for row in (root["channels"] as? [[String: Any]]) ?? [] {
             let id = optString(row, "id")

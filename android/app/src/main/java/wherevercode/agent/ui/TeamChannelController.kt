@@ -219,6 +219,7 @@ class TeamChannelController(
     private val onHistoryVisibleChange: (Boolean) -> Unit = {},
     private val onOpenAttachmentRef: (String) -> Unit = {},
     private val onRequestAttachmentRef: () -> Unit = {},
+    private val onRequestAttachmentUpload: () -> Unit = {},
     private val onSelectTopicThread: (rootMessageId: String?) -> Unit = {},
     /** 218 分段二切换（消息/文件/任务）。 */
     private val onSectionTabChange: (Int) -> Unit = {},
@@ -730,7 +731,7 @@ class TeamChannelController(
                             "关联任务" -> onShowLinkTasks("")
                             "从网盘选择" -> noticeLine.text = "从网盘选择：待开发。"
                             "从项目选择" -> noticeLine.text = "从项目选择：待开发。"
-                            "上传附件" -> onRequestAttachmentRef()
+                            "上传附件" -> onRequestAttachmentUpload()
                         }
                     }
                 }

@@ -113,6 +113,9 @@ class LocalChannelService(
     private val reactions = HashMap<String, LinkedHashMap<String, LinkedHashSet<String>>>()
     private val readMarkers = HashMap<String, String>()
     private val webhooks = mutableListOf<Webhook>()
+    // 频道附件真上传（与服务端同口径）：id -> [channelId,fileName,sha256,base64]
+    private val attachments = LinkedHashMap<String, Array<String>>()
+    private val attachmentUploads = HashMap<String, Array<Any>>()
 
     /** 本机入帖监听（ServerSocket）；null = 未监听。 */
     @Volatile
@@ -390,6 +393,8 @@ class LocalChannelService(
             "agent_channel_join" -> joinChannel(args, callerId, callerName)
             "agent_channel_open_dm" -> openDm(args, callerId, callerName)
             "agent_channel_post" -> postMessage(args, callerId, callerName)
+            "agent_channel_attachment_upload" -> uploadAttachment(args, callerId)
+            "agent_channel_attachment_download" -> downloadAttachment(args, callerId)
             "agent_channel_messages" -> JSONObject().put(
                 "messages",
                 JSONArray().apply { for (m in listMessages(args, callerId)) put(m) },
@@ -682,6 +687,87 @@ class LocalChannelService(
             if (array.length() > 0) obj.put("reactions", array)
         }
         return obj
+    }
+
+    private fun requireChannelAccess(channelId: String, callerId: String) {
+        if (!channels.containsKey(channelId)) throw LocalServiceException("频道不存在")
+        if (callerId == "app" || callerId == "local-app") return
+        if (members[channelId].orEmpty().none { it.agentId == callerId }) {
+            throw LocalServiceException("不是本频道成员")
+        }
+    }
+
+    private fun uploadAttachment(args: JSONObject, callerId: String): JSONObject {
+        val channelId = args.optString("channel_id", "")
+        requireChannelAccess(channelId, callerId)
+        val uploadId = args.optString("upload_id", "")
+        if (uploadId.isBlank()) {
+            val fileName = args.optString("file_name", "").substringAfterLast('/').take(200)
+            val total = args.optInt("total_size", 0)
+            val sha = args.optString("sha256", "").lowercase()
+            if (fileName.isBlank() || total <= 0 || sha.length != 64) {
+                throw LocalServiceException("附件参数无效")
+            }
+            if (total > 8 * 1024 * 1024) throw LocalServiceException("附件超过 8MB 上限")
+            for ((id, row) in attachments) {
+                if (row[0] == channelId && row[2] == sha) {
+                    return JSONObject().put("attachment_ref", "att:$id")
+                        .put("file_name", row[1]).put("size", total)
+                        .put("sha256", sha).put("deduplicated", true)
+                        .put("complete", true)
+                }
+            }
+            val uid = UUID.randomUUID().toString().replace("-", "")
+            attachmentUploads[uid] = arrayOf(channelId, callerId, fileName, total, sha, StringBuilder())
+            return JSONObject().put("upload_id", uid).put("received", 0)
+                .put("total_size", total).put("complete", false)
+        }
+        val up = attachmentUploads[uploadId]
+            ?: throw LocalServiceException("上传会话不存在")
+        if (up[0] != channelId || up[1] != callerId) throw LocalServiceException("上传会话不存在")
+        val buf = up[5] as StringBuilder
+        val chunk = args.optString("chunk_base64", "")
+        if (chunk.isNotBlank()) {
+            val raw = try {
+                android.util.Base64.decode(chunk, android.util.Base64.DEFAULT)
+            } catch (_: Exception) { throw LocalServiceException("chunk_base64 不是合法 base64") }
+            if (raw.size > 32 * 1024) throw LocalServiceException("单片超过 32KB")
+            buf.append(chunk)
+        }
+        val received = android.util.Base64.decode(buf.toString(), android.util.Base64.DEFAULT).size
+        if (!args.optBoolean("finish", false)) {
+            return JSONObject().put("upload_id", uploadId).put("received", received)
+                .put("total_size", up[3] as Int).put("complete", false)
+        }
+        val data = android.util.Base64.decode(buf.toString(), android.util.Base64.DEFAULT)
+        if (data.size != up[3] as Int) throw LocalServiceException("附件未传完")
+        val digest = MessageDigest.getInstance("SHA-256").digest(data)
+            .joinToString("") { "%02x".format(it) }
+        if (digest != up[4]) throw LocalServiceException("附件 sha256 不一致，拒绝落库")
+        val id = UUID.randomUUID().toString().replace("-", "")
+        attachments[id] = arrayOf(channelId, up[2] as String, digest, buf.toString())
+        attachmentUploads.remove(uploadId)
+        persist()
+        return JSONObject().put("attachment_ref", "att:$id")
+            .put("file_name", up[2] as String).put("size", data.size)
+            .put("sha256", digest).put("deduplicated", false).put("complete", true)
+    }
+
+    private fun downloadAttachment(args: JSONObject, callerId: String): JSONObject {
+        val channelId = args.optString("channel_id", "")
+        requireChannelAccess(channelId, callerId)
+        val ref = args.optString("attachment_ref", "")
+        if (!ref.startsWith("att:")) throw LocalServiceException("attachment_ref 格式无效")
+        val row = attachments[ref.removePrefix("att:")]
+        if (row == null || row[0] != channelId) throw LocalServiceException("附件不存在")
+        val data = android.util.Base64.decode(row[3], android.util.Base64.DEFAULT)
+        val offset = args.optInt("offset", 0).coerceAtLeast(0)
+        val end = minOf(offset + 32 * 1024, data.size)
+        val piece = if (offset < data.size) data.copyOfRange(offset, end) else ByteArray(0)
+        return JSONObject().put("file_name", row[1]).put("size", data.size)
+            .put("sha256", row[2]).put("offset", offset)
+            .put("next_offset", if (end < data.size) end else JSONObject.NULL)
+            .put("content_base64", android.util.Base64.encodeToString(piece, android.util.Base64.NO_WRAP))
     }
 
     private fun postMessage(args: JSONObject, callerId: String, callerName: String): JSONObject {
@@ -1268,6 +1354,15 @@ class LocalChannelService(
                 })
             }
         })
+        root.put("attachments", JSONArray().apply {
+            for ((id, row) in attachments) {
+                put(JSONObject().apply {
+                    put("id", id); put("channel_id", row[0])
+                    put("file_name", row[1]); put("sha256", row[2])
+                    put("content_base64", row[3])
+                })
+            }
+        })
         root.put("channels", JSONArray().apply {
             for (channel in channels.values) {
                 put(JSONObject().apply {
@@ -1387,6 +1482,15 @@ class LocalChannelService(
                 }
             }
             agents[id] = Agent(id, row.optString("name", id), roles)
+        }
+        val attachmentRows = root.optJSONArray("attachments") ?: JSONArray()
+        for (i in 0 until attachmentRows.length()) {
+            val row = attachmentRows.optJSONObject(i) ?: continue
+            val id = row.optString("id", "")
+            if (id.isBlank()) continue
+            attachments[id] = arrayOf(
+                row.optString("channel_id", ""), row.optString("file_name", ""),
+                row.optString("sha256", ""), row.optString("content_base64", ""))
         }
         val channelRows = root.optJSONArray("channels") ?: JSONArray()
         for (i in 0 until channelRows.length()) {
