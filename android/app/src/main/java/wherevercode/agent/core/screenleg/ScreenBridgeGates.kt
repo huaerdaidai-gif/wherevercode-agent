@@ -42,7 +42,7 @@ internal object BridgeClaimDecision {
     fun afterExecute(): Action = Action.REPORT
 }
 
-/** Coordinate bounds: finite, non-negative, within screen width/height. */
+/** Coordinate bounds: finite, non-negative, last valid pixel is (width-1, height-1). */
 internal object CoordinateGate {
     fun validTap(parts: List<Float>, width: Int, height: Int): Boolean =
         parts.size == 2 && validPoint(parts[0], parts[1], width, height)
@@ -54,7 +54,7 @@ internal object CoordinateGate {
 
     private fun validPoint(x: Float, y: Float, width: Int, height: Int): Boolean =
         x.isFinite() && y.isFinite() && x >= 0f && y >= 0f &&
-            width > 0 && height > 0 && x <= width && y <= height
+            width > 0 && height > 0 && x < width && y < height
 }
 
 /**

@@ -44,14 +44,17 @@ class ScreenBridgeGatesTest {
 
     @Test
     fun coordinateUpperBoundRejectsOffScreen() {
-        assertTrue(CoordinateGate.validTap(listOf(1080f, 2400f), 1080, 2400))
+        assertTrue(CoordinateGate.validTap(listOf(1079f, 2399f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(1080f, 2400f), 1080, 2400))
         assertTrue(CoordinateGate.validTap(listOf(0f, 0f), 1080, 2400))
         assertFalse(CoordinateGate.validTap(listOf(1081f, 100f), 1080, 2400))
         assertFalse(CoordinateGate.validTap(listOf(100f, 2401f), 1080, 2400))
         assertFalse(CoordinateGate.validTap(listOf(Float.NaN, 1f), 1080, 2400))
         assertFalse(CoordinateGate.validTap(listOf(Float.POSITIVE_INFINITY, 1f), 1080, 2400))
         assertFalse(CoordinateGate.validTap(listOf(-1f, 1f), 1080, 2400))
-        assertTrue(CoordinateGate.validSwipe(listOf(0f, 0f, 1080f, 2400f), 1080, 2400))
+        assertTrue(CoordinateGate.validSwipe(listOf(0f, 0f, 1079f, 2399f), 1080, 2400))
+        assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 1080f, 2400f), 1080, 2400))
+        assertFalse(CoordinateGate.validSwipe(listOf(1080f, 2400f, 0f, 0f), 1080, 2400))
         assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 2000f, 10f), 1080, 2400))
         assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 10f, 9999f), 1080, 2400))
     }
