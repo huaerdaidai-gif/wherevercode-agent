@@ -794,6 +794,26 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             if (pkg.isEmpty()) return "REJECTED_BAD_ACTION"
             return launchApp(pkg)
         }
+        if (name.lowercase().startsWith("tap:")) {
+            val parts = name.substringAfter(":").split(",").mapNotNull { it.trim().toFloatOrNull() }
+            if (parts.size != 2) return "REJECTED_BAD_ACTION"
+            val path = Path().apply { moveTo(parts[0], parts[1]) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
+            val ok = dispatchGesture(gesture, null, null)
+            auditLog.add("tap_coord", name, ok.toString())
+            return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+        }
+        if (name.lowercase().startsWith("swipe:")) {
+            val parts = name.substringAfter(":").split(",").mapNotNull { it.trim().toFloatOrNull() }
+            if (parts.size != 4) return "REJECTED_BAD_ACTION"
+            val path = Path().apply { moveTo(parts[0], parts[1]); lineTo(parts[2], parts[3]) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
+            val ok = dispatchGesture(gesture, null, null)
+            auditLog.add("swipe_coord", name, ok.toString())
+            return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+        }
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
