@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * P0 Native Tool Bridge (Funk 2026-12-27): the brain seat queues a
- * screen command on the platform; this poller claims it over the
+ * screen command on the platform; this long-poll claims it over the
  * App's existing platform connection and executes ScreenLegHost
  * internally, then posts the result back. No relay, no inbound
  * Hand port. Confirmation gate and emergency stop stay in the
@@ -33,7 +33,7 @@ object ScreenCommandBridge {
                     // Platform unreachable: back off, never crash the host.
                     try { Thread.sleep(5000) } catch (_: InterruptedException) { break }
                 }
-                try { Thread.sleep(700) } catch (_: InterruptedException) { break }
+                try { Thread.sleep(50) } catch (_: InterruptedException) { break }
             }
         }.apply { isDaemon = true; name = "screen-command-bridge" }.start()
     }
@@ -61,7 +61,7 @@ object ScreenCommandBridge {
         )
         val claimed = transport.callTool(
             "agent_screen_command_claim",
-            JSONObject().put("instance_id", instanceId))
+            JSONObject().put("instance_id", instanceId).put("wait_seconds", 25))
         val command = claimed.optJSONObject("command") ?: return
         val commandId = command.optString("command_id")
         val action = command.optString("action")

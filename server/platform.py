@@ -9778,15 +9778,17 @@ class Store:
                         "result": None}
             time.sleep(0.25)
 
-    def screen_command_claim(self, agent_id, instance_id=None):
+    def screen_command_claim(self, agent_id, instance_id=None, wait_seconds=0):
         if not instance_id:
             raise PlatformError("instance_id 必填", 400, "instance_required")
         agent_id = self.resolve_seat_id(agent_id)
         if agent_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("只有设备 App 席位可领取屏幕命令", 403,
                                 "screen_claim_forbidden")
-        now = _now()
-        with self._lock:
+        deadline = _now() + max(0, min(int(wait_seconds or 0), 55))
+        while True:
+          now = _now()
+          with self._lock:
             self._conn.execute(
                 "UPDATE screen_commands SET state='expired'"
                 " WHERE state IN ('queued','claimed') AND expires_at<?",
@@ -9798,7 +9800,10 @@ class Store:
                 (agent_id,)).fetchone()
             if row is None:
                 self._conn.commit()
-                return {"command": None}
+                if _now() >= deadline:
+                    return {"command": None}
+                time.sleep(0.25)
+                continue
             cur = self._conn.execute(
                 "UPDATE screen_commands SET state='claimed',"
                 " claimed_at=?, claimed_by=?, claimed_instance_id=?"
@@ -15182,7 +15187,9 @@ AGENT_TOOL_DEFS = [
     {"name": "agent_screen_command_claim",
      "description": "设备 App 席位领取一条排队的屏幕命令（内部桥用）。",
      "inputSchema": _schema({
-         "instance_id": _string("App 实例编号", 120)}, ["instance_id"])},
+         "instance_id": _string("App 实例编号", 120),
+         "wait_seconds": _integer("长连接等待秒数（可选，上限 55）")},
+        ["instance_id"])},
     {"name": "agent_screen_command_result",
      "description": "设备 App 席位回屏幕命令执行结果（内部桥用）。",
      "inputSchema": _schema({
@@ -17304,7 +17311,7 @@ class MCPService:
                 idempotency_key=a.get("idempotency_key"),
                 wait_seconds=a.get("wait_seconds", 25))
         if name == "agent_screen_command_claim":
-            return s.screen_command_claim(agent_id, a.get('instance_id'))
+            return s.screen_command_claim(agent_id, a.get('instance_id'), a.get('wait_seconds', 0))
         if name == "agent_screen_command_result":
             return s.screen_command_result(
                 agent_id, a.get("command_id"), a.get("result"),
