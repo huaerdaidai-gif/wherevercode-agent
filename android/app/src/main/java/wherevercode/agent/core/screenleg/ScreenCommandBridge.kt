@@ -21,12 +21,14 @@ object ScreenCommandBridge {
     private val instanceId: String =
         java.util.UUID.randomUUID().toString()
     private val running = AtomicBoolean(false)
+    private val generation = java.util.concurrent.atomic.AtomicLong(0)
 
     fun start(context: Context) {
         if (!running.compareAndSet(false, true)) return
+        val gen = generation.incrementAndGet()
         val appContext = context.applicationContext
         Thread {
-            while (running.get()) {
+            while (running.get() && generation.get() == gen) {
                 try {
                     pollOnce(appContext)
                 } catch (_: Exception) {
@@ -39,6 +41,7 @@ object ScreenCommandBridge {
     }
 
     fun stop() {
+        generation.incrementAndGet()
         running.set(false)
     }
 
