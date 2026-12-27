@@ -9733,6 +9733,9 @@ class Store:
                                 "screen_dispatch_forbidden")
         if action == "wake_front":
             action, args = "screen_global", {"name": "wake_front"}
+        if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
+            raise PlatformError("目标设备席位无效", 400,
+                                "screen_bad_device")
         if action not in self._SCREEN_ACTIONS:
             raise PlatformError("不支持的屏幕腿操作", 400,
                                 "screen_unknown_action")
@@ -9790,8 +9793,9 @@ class Store:
                 (now,))
             row = self._conn.execute(
                 "SELECT id, action, args_json FROM screen_commands"
-                " WHERE state='queued' AND device_seat_id IN ('app',"
-                " 'local-app') ORDER BY created_at LIMIT 1").fetchone()
+                " WHERE state='queued' AND device_seat_id=?"
+                " ORDER BY created_at LIMIT 1",
+                (agent_id,)).fetchone()
             if row is None:
                 self._conn.commit()
                 return {"command": None}
@@ -15171,6 +15175,7 @@ AGENT_TOOL_DEFS = [
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),
          "args": {"type": "object", "description": "操作参数"},
+         "device_seat_id": _string("目标设备席位 app/local-app（可选，默认 app）", 60),
          "idempotency_key": _string("防重发编号（可选）", 120),
          "wait_seconds": _integer("同步等待结果秒数（可选，默认 25，上限 55）")},
         ["action"])},
@@ -17295,6 +17300,7 @@ class MCPService:
         if name == "agent_screen_command":
             return s.screen_command_create(
                 agent_id, a.get("action"), a.get("args"),
+                device_seat_id=a.get("device_seat_id") or "app",
                 idempotency_key=a.get("idempotency_key"),
                 wait_seconds=a.get("wait_seconds", 25))
         if name == "agent_screen_command_claim":
