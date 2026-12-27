@@ -67,7 +67,8 @@ data class Observation(
     /** Content-event counter at capture; diagnostics/post-verify hint only,
      *  never a freshness gate and never proof a click worked. */
     val contentRevision: Long = 0,
-    /** Capture wall time (ms) for the observation TTL gate. */
+    /** Capture elapsedRealtime (ms) for the observation TTL gate;
+     *  monotonic, immune to wall-clock jumps. */
     val observedAtMs: Long = 0,
 ) {
     fun byNumber(number: Int): NumberedElement? = elements.firstOrNull { it.number == number }
@@ -169,8 +170,11 @@ data class ClickRequest(
     val windowId: Int,
     val targetPackage: String,
     val label: String,
-    /** Enqueue wall time (ms) for the queue TTL gate. */
+    /** Enqueue elapsedRealtime (ms); queue-wait TTL gate, separate
+     *  from the observation-age gate on [observedAtMs]. */
     val enqueuedAtMs: Long = 0,
+    /** Source observation capture elapsedRealtime (ms). */
+    val observedAtMs: Long = 0,
 )
 
 /**
@@ -471,13 +475,16 @@ class ScreenLegActionQueue(private val journal: ScreenLegJournal? = null) {
         windowId: Int,
         targetPackage: String,
         label: String,
+        nowElapsedMs: Long = 0,
+        observedAtMs: Long = 0,
     ): ClickRequest? = synchronized(lock) {
         if (stopped || frozen) return null
         if (queue.size >= MAX_QUEUE) return null
         val req = ClickRequest(
             nextId++, elementNumber, expectedFingerprint,
             observationVersion, windowId, targetPackage, label,
-            enqueuedAtMs = System.currentTimeMillis(),
+            enqueuedAtMs = nowElapsedMs,
+            observedAtMs = observedAtMs,
         )
         queue.addLast(req)
         setState(req.id, ActionState.QUEUED)

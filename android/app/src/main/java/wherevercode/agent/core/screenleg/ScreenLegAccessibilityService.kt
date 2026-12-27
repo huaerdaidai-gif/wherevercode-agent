@@ -81,15 +81,29 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         instance = this
     }
 
+    @Volatile private var lastKnownWindowId: Int = -1
+
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // Only target-package events count; system noise must not churn
-        // either counter (round-1 bug). Content refresh advances only
-        // contentRevision; structural window changes advance the epoch
-        // that gates click freshness.
         val target = targetPackage ?: return
-        if (event?.packageName?.toString() == target) {
+        val type = event?.eventType ?: return
+        // WINDOWS_CHANGED is global: the covering/vanishing window is
+        // usually NOT the target package, so package-filtering it (the
+        // first epoch cut) missed occlusion and window loss. Verify the
+        // live windows snapshot instead: target window gone, covered
+        // (picker refusal) or a different windowId advances the epoch.
+        if (type == ScreenLegEpochPolicy.TYPE_WINDOWS_CHANGED) {
+            val root = rootForTarget(target)
+            if (root == null || root.windowId != lastKnownWindowId) {
+                windowEpoch.incrementAndGet()
+                lastKnownWindowId = root?.windowId ?: -1
+            }
+            return
+        }
+        // Content refresh advances only contentRevision; structural
+        // target window-state changes advance the epoch gate.
+        if (event.packageName?.toString() == target) {
             contentRevision.incrementAndGet()
-            if (ScreenLegEpochPolicy.isStructural(event.eventType)) {
+            if (ScreenLegEpochPolicy.isStructural(type)) {
                 windowEpoch.incrementAndGet()
             }
             // An approved action armed from the diagnostics page executes
@@ -159,6 +173,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun observe(): Observation? {
+        // Epoch first: root selection and traversal must belong to the
+        // same structural generation as the stamped observation.
+        val epochAtStart = windowEpoch.get()
         val target = targetPackage ?: run {
             lastObserveDiagnostics = "no target package set"; return null
         }
@@ -186,15 +203,17 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val elements = mutableListOf<NumberedElement>()
         val counters = intArrayOf(0, 0, 0) // visited, invisible-skipped, package-skipped
         val started = SystemClock.elapsedRealtime()
-        val epochAtStart = windowEpoch.get()
         collect(root, target, elements, depth = 0,
             deadline = started + COLLECT_BUDGET_MS, visited = counters)
-        if (windowEpoch.get() != epochAtStart) {
-            // Window switched mid-traversal: mixed snapshot, refuse it
-            // rather than binding numbers across two windows.
-            lastObserveDiagnostics = "window epoch changed during observe"
+        if (windowEpoch.get() != epochAtStart ||
+            rootForTarget(target)?.windowId != root.windowId) {
+            // Window switched/vanished/was covered mid-traversal: mixed
+            // snapshot, refuse it rather than binding numbers across
+            // two windows.
+            lastObserveDiagnostics = "window epoch/root changed during observe"
             return null
         }
+        lastKnownWindowId = root.windowId
         val diag = "root_package=$foreground root_visible=${root.isVisibleToUser} " +
             "root_children=${root.childCount} visited=${counters[0]} " +
             "invisible_skipped=${counters[1]} package_skipped=${counters[2]} " +
@@ -204,7 +223,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return Observation(target, foreground, root.windowId,
             epochAtStart, elements, diag,
             contentRevision = contentRevision.get(),
-            observedAtMs = System.currentTimeMillis())
+            observedAtMs = SystemClock.elapsedRealtime())
     }
 
     private fun identityOf(node: AccessibilityNodeInfo, bounds: Rect): NodeIdentity {
@@ -340,7 +359,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (observation.targetPackage != targetPackage) return null
         if (observation.version != windowEpoch.get()) return null
         if (!ScreenLegEpochPolicy.isFresh(
-                observation.observedAtMs, System.currentTimeMillis())) return null
+                observation.observedAtMs, SystemClock.elapsedRealtime())) return null
         if (observation.foregroundPackage != targetPackage) return null
         val root = rootForTarget(observation.targetPackage) ?: return null
         if (root.windowId != observation.windowId) return null
@@ -352,6 +371,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             windowId = observation.windowId,
             targetPackage = observation.targetPackage,
             label = element.label,
+            nowElapsedMs = SystemClock.elapsedRealtime(),
+            observedAtMs = observation.observedAtMs,
         ).also { if (it != null) pendingIdentities[it.id] = element.identity }
     }
 
@@ -389,30 +410,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         } else {
             performClick(request, identity)
         }
-        // Post-verify (2026-12-27): performAction true only means the
-        // system accepted the injection. Credible evidence is a window
-        // epoch/windowId change or the clicked fingerprint gone from a
-        // fresh observation; contentRevision movement alone proves
-        // nothing either way. Accepted without evidence is
-        // CLICKED_UNCONFIRMED (unknown, never auto-retry), not a
-        // perform failure.
-        val verified = if (outcome == ClickOutcome.CLICKED && identity != null) {
-            var evidence = false
-            val deadline = SystemClock.elapsedRealtime() + POST_VERIFY_MS
-            while (SystemClock.elapsedRealtime() < deadline) {
-                if (windowEpoch.get() != request.observationVersion) {
-                    evidence = true; break
-                }
-                val after = observe()
-                if (after != null && (after.windowId != request.windowId ||
-                        after.elements.none {
-                            it.identity.fingerprint() == request.expectedFingerprint
-                        })) {
-                    evidence = true; break
-                }
-                Thread.sleep(50)
-            }
-            ScreenLegEpochPolicy.postVerify(performAccepted = true, evidence)
+        // Post-verify (2026-12-27, GPT round 2): a generic click has
+        // no credible business post-state signal. Fingerprint gone,
+        // epoch moved or a truncated re-observe can all be content
+        // churn, so none of them confirms CLICKED. Accepted injection
+        // is CLICKED_UNCONFIRMED -- injected, result unknown, frozen
+        // until a human verifies and resets; never auto-retried.
+        val verified = if (outcome == ClickOutcome.CLICKED) {
+            auditLog.add("click_unconfirmed",
+                "#${request.elementNumber} ${request.label}",
+                "已注入，结果未知：待人工核验后 screen_reset 恢复，未自动重试")
+            ScreenLegEpochPolicy.postVerify(
+                performAccepted = true, credibleEvidence = false)
         } else outcome
         queue.complete(request.id, verified)
         return verified
@@ -427,8 +436,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (request.observationVersion != windowEpoch.get()) {
             return ClickOutcome.REJECTED_STALE_OBSERVATION
         }
-        if (!ScreenLegEpochPolicy.isFresh(
-                request.enqueuedAtMs, System.currentTimeMillis())) {
+        val nowElapsed = SystemClock.elapsedRealtime()
+        if (!ScreenLegEpochPolicy.isFresh(request.observedAtMs, nowElapsed) ||
+            !ScreenLegEpochPolicy.isFresh(request.enqueuedAtMs, nowElapsed)) {
             return ClickOutcome.REJECTED_STALE_OBSERVATION
         }
         if (expected.fingerprint() != request.expectedFingerprint) {
@@ -463,6 +473,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         if (!live.isClickable || !live.isEnabled) return ClickOutcome.REJECTED_NOT_CLICKABLE
         // R3 gate: stop either already won (refuse) or loses (submitted, UNKNOWN if unconfirmed).
         if (!queue.tryEnterInjecting(request.id)) return ClickOutcome.REJECTED_STOPPED
+        // Final pre-inject recheck: epoch, target window existence/
+        // occlusion (picker) and live node state may have moved since
+        // the checks above; refuse rather than inject into a changed
+        // surface. Nothing has been injected yet at this point.
+        if (windowEpoch.get() != request.observationVersion ||
+            rootForTarget(target)?.windowId != request.windowId ||
+            !live.isVisibleToUser || !live.isClickable || !live.isEnabled) {
+            return ClickOutcome.REJECTED_STALE_OBSERVATION
+        }
         val ok = live.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         return if (ok) ClickOutcome.CLICKED else ClickOutcome.REJECTED_PERFORM_FAILED
     }
@@ -478,6 +497,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return "connected=true target=${targetPackage ?: "none"} " +
             "last_observe=[$lastObserveDiagnostics] " +
             "stopped=${q?.isStopped()} frozen=${q?.isFrozen()} queued=${q?.queuedCount()} " +
+            (if (q?.isFrozen() == true)
+                "冻结原因：已注入结果未知（或注入中崩溃），人工核验后 screen_reset 恢复；" +
+                "未注入的拒绝不冻结。 " else "") +
             "pending_confirmation=${pending?.let { "${it.id}:${it.label}" } ?: "none"} " +
             "approved_armed=${armed?.let {
                 "${it.id}:${it.label}（已批准，回到原页面自动执行，" +
@@ -773,7 +795,6 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         const val MAX_ELEMENTS = 500
         const val MAX_VISITED = 2000
         const val COLLECT_BUDGET_MS = 300L
-        const val POST_VERIFY_MS = 1500L
 
         @Volatile
         var instance: ScreenLegAccessibilityService? = null
