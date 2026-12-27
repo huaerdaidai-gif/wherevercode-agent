@@ -2296,19 +2296,10 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     public func reassignTask(taskID: String, agentID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
         let args = try SupervisorTaskActionPayload.buildReassignArgs(taskID: taskID, agentID: agentID, reason: reason, expectedVersion: expectedVersion)
         let result = try await client.callTool(name: SupervisorTaskExecutionAction.reassign.toolName, arguments: args)
+        _ = try Self.parseActionResult(action: .reassign, result: result, successMessage: "")
         let taskDict = result["task"] as? [String: Any]
         let newAssignee = SupervisorJson.string(taskDict, keys: ["assignee_name"]) ?? agentID
-        var wakeNote = ""
-        if let record = (try? LocalData.shared.agents.listAgents())?.first(where: { $0.platformAgentId == agentID || $0.agentId == agentID }) {
-            let ref = record.effectiveWakeMethod == .api ? record.wakeApiKeyRef : record.webhookSecretRef
-            let secret = ref.flatMap { try? KeychainStore(account: $0).loadToken() }
-            switch await SeatWakeDispatcher.dispatch(record: record, taskId: taskID, title: "", secret: secret) {
-            case .ok(let status):
-                wakeNote = " 已按 \(record.effectiveWakeMethod.rawValue) 叫醒席位（HTTP \(status)），等它用连接器领单进监督面板。"
-            case .failed(let message):
-                wakeNote = " 叫醒未通：\(message)（派单已生效，可在监督面板催办）。"
-            }
-        }
+        let wakeNote = await wakeSeat(agentID: agentID, taskID: taskID, doneLabel: "派单已生效")
         return try Self.parseActionResult(action: .reassign, result: result, successMessage: "任务已转派给 \(newAssignee)。" + wakeNote)
     }
 
