@@ -93,7 +93,7 @@ class PlatformSupervisorProviderTest {
         }.toString()
 
     private fun defaultChannelListPayload(): JSONObject = JSONObject(
-        """{"channels":[{"id":"ch-dm","name":"DM","kind":"dm"},{"id":"ch-team","name":"Team","kind":"group"}]}""",
+        """{"channels":[{"id":"ch-dm","name":"DM","kind":"dm"},{"id":"ch-team","name":"Team","kind":"group","participants":["busy-1"]}]}""",
     )
 
     private fun makeProvider(
@@ -498,6 +498,16 @@ class PlatformSupervisorProviderTest {
         assertEquals("ch-team", postCall!!.arguments.optString("channel_id"))
         assertTrue(postCall.arguments.optString("text").contains("@BusyBot"))
         assertTrue(postCall.arguments.optString("text").contains("修复构建"))
+
+        // Nudge gate: seat outside channel members must error, never post.
+        val outsider = busySeat.copy(id = "outsider-1", name = "Outsider")
+        try {
+            provider.nudge(outsider)
+            fail("Seat outside channel members must not be nudged")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().contains("不在频道成员"))
+        }
+        assertEquals(1, http.calls.count { it.toolName == "agent_channel_post" })
     }
 
     @Test
