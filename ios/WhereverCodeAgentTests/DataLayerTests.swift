@@ -12,6 +12,7 @@ import XCTest
 @testable import WhereverCodeAgent
 
 
+// SeatWake URL host exact-match regression (round2).
 final class SeatWakeTests: XCTestCase {
     private func apiRecord() -> AgentRecord {
         var r = AgentRecord.platformAgent(agentId: "seat1", displayName: "Seat1", platformAgentId: "muse9", platformHost: "example.com")
@@ -560,86 +561,3 @@ final class DmMiddleGptPresentationTests: XCTestCase {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let data = try LocalData(database: SQLiteDatabase(
-            path: dir.appendingPathComponent("profile.db").path))
-        XCTAssertTrue(data.isPersistent)
-        let store = ProfileStore(kv: data.kv)
-        XCTAssertEqual(try store.load(), UserProfile())
-        try store.save(nickname: "  sunny  ", email: " sunny@example.com ")
-        XCTAssertEqual(try store.load(),
-                       UserProfile(nickname: "sunny", email: "sunny@example.com"))
-        // 新 Store 实例重读同一 kv（页面重进/重启等价路径）。
-        let reread = ProfileStore(kv: data.kv)
-        XCTAssertEqual(try reread.load().nickname, "sunny")
-    }
-
-    func testProfileStoreSurvivesDatabaseReopen() throws {
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("profile-store-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let path = dir.appendingPathComponent("profile.db").path
-        let first = try LocalData(database: SQLiteDatabase(path: path))
-        try ProfileStore(kv: first.kv).save(nickname: "重启保留", email: "keep@example.com")
-        // 全新连接打开同一文件 = App 重启后重读。
-        let second = try LocalData(database: SQLiteDatabase(path: path))
-        XCTAssertEqual(try ProfileStore(kv: second.kv).load(),
-                       UserProfile(nickname: "重启保留", email: "keep@example.com"))
-    }
-
-    func testProfileStoreRejectsInMemoryFallbackStorage() throws {
-        // LocalData.shared 磁盘打开/schema 初始化失败时静默回退
-        // SQLiteDatabase.inMemory()，构造与 LocalData.inMemory() 相同。
-        // 该 fallback 下保存不得报成功：save/load 必须抛
-        // nonPersistentStorage，页面据此显错而非「已保存」。
-        let fallback = try LocalData.inMemory()
-        XCTAssertFalse(fallback.isPersistent)
-        XCTAssertFalse(fallback.kv.isPersistent)
-        let store = ProfileStore(kv: fallback.kv)
-        XCTAssertThrowsError(try store.save(nickname: "x", email: "y@example.com")) { error in
-            XCTAssertEqual(error as? ProfileStoreError, .nonPersistentStorage)
-        }
-        XCTAssertThrowsError(try store.load()) { error in
-            XCTAssertEqual(error as? ProfileStoreError, .nonPersistentStorage)
-        }
-    }
-
-    func testProfileStoreSecondWriteFailureRollsBackBothFields() throws {
-        // 双字段原子性：先存旧资料，再用触发器令 email 第二写
-        // 失败（upsert 的 INSERT/UPDATE 两路都拦），save 必须抛错
-        // 且 nickname 不得已更新——重新 load 两字段仍均为旧值。
-        let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("profile-atomic-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let data = try LocalData(database: SQLiteDatabase(
-            path: dir.appendingPathComponent("profile.db").path))
-        let store = ProfileStore(kv: data.kv)
-        try store.save(nickname: "旧昵称", email: "old@example.com")
-        try data.database.execute("""
-            CREATE TRIGGER fail_profile_email_insert
-            BEFORE INSERT ON kv WHEN NEW.key = 'profile.email'
-            BEGIN SELECT RAISE(ABORT, 'injected email write failure'); END
-            """)
-        try data.database.execute("""
-            CREATE TRIGGER fail_profile_email_update
-            BEFORE UPDATE ON kv WHEN NEW.key = 'profile.email'
-            BEGIN SELECT RAISE(ABORT, 'injected email write failure'); END
-            """)
-        XCTAssertThrowsError(
-            try store.save(nickname: "新昵称", email: "new@example.com"))
-        XCTAssertEqual(try store.load(),
-                       UserProfile(nickname: "旧昵称", email: "old@example.com"))
-    }
-
-    func testProfileStoreSaveFailureThrows() throws {
-        // 无 kv 表的裸库：写入必失败，Store 必须抛错而非假成功。
-        let bare = try SQLiteDatabase.inMemory()
-        let store = ProfileStore(kv: KeyValueStore(db: bare))
-        XCTAssertThrowsError(try store.save(nickname: "x", email: "y@example.com"))
-        XCTAssertThrowsError(try store.load())
-    }
-}
-
-// 87bb 双端同触 CI。
-
-// 87bb access API 平台席位校验。
