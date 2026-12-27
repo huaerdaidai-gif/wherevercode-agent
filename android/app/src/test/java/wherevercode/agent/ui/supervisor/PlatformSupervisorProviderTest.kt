@@ -765,4 +765,32 @@ class PlatformSupervisorProviderTest {
         assertTrue(result.message.contains("任务已转派"))
         assertTrue(result.message.contains("唤醒失败"))
     }
+
+    @Test
+    fun `reassign and requeue wake once on ok and zero on failure`() = runTest {
+        var wakes = 0
+        fun providerFor(ok: Boolean): PlatformSupervisorProvider {
+            val http = FakeMcpHttpClient { call ->
+                val payload = if (ok) {
+                    JSONObject("{"ok":true,"state":"queued","task":{"assignee_id":"muse2","assignee_name":"muse2"}}")
+                } else {
+                    JSONObject("{"ok":false,"error":"nope"}")
+                }
+                toolSuccessEnvelope(payload)
+            }
+            val transport = PlatformChannelMcpTransport(
+                tokenProvider = { "tok" }, httpClient = http,
+                endpoint = "https://platform.example.test/api/open/v1/mcp",
+            )
+            return PlatformSupervisorProvider(transport, wakeAfterAssign = { _, _ -> wakes++; "woke" })
+        }
+        assertTrue(providerFor(true).reassignTask("t1", "muse2", "why", 1).ok)
+        assertEquals(1, wakes)
+        assertFalse(providerFor(false).reassignTask("t1", "muse2", "why", 1).ok)
+        assertEquals(1, wakes)
+        assertTrue(providerFor(true).requeueTask("t1", "again", 2).ok)
+        assertEquals(2, wakes)
+        assertFalse(providerFor(false).requeueTask("t1", "again", 2).ok)
+        assertEquals(2, wakes)
+    }
 }
