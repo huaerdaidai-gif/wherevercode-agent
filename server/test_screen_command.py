@@ -79,4 +79,9 @@ class ScreenCommandTest(unittest.TestCase):
         again = self.store.screen_command_claim(
             "app", instance_id="inst-c")["command"]
         self.assertEqual(again["command_id"], c["command_id"])
+    def test_max_rounds_restored_to_three(self):
+        # Review 43e05589/2a27f5c0: P0 branch must not carry the
+        # MAX_ROUNDS 3->10 governance change; default stays 3.
+        self.assertEqual(pf.MAX_ROUNDS, 3)
+
 if __name__ == "__main__": unittest.main()
