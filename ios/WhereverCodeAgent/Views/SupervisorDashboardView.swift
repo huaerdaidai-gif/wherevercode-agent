@@ -2261,7 +2261,30 @@ public final class PlatformSupervisorProvider: SupervisorDataProvider, @unchecke
     public func requeueTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
         let args = try SupervisorTaskActionPayload.buildRequeueArgs(taskID: taskID, reason: reason, expectedVersion: expectedVersion)
         let result = try await client.callTool(name: SupervisorTaskExecutionAction.requeue.toolName, arguments: args)
-        return try Self.parseActionResult(action: .requeue, result: result, successMessage: "任务已重新入队。")
+        _ = try Self.parseActionResult(action: .requeue, result: result, successMessage: "")
+        let taskDict = result["task"] as? [String: Any]
+        let assigneeID = SupervisorJson.string(taskDict, keys: ["assignee_id", "agent_id", "assignee_name"])
+        var wakeNote = ""
+        if let assigneeID, !assigneeID.isEmpty {
+            wakeNote = await wakeSeat(agentID: assigneeID, taskID: taskID, doneLabel: "派单已生效")
+        }
+        return try Self.parseActionResult(action: .requeue, result: result, successMessage: "任务已重新入队。" + wakeNote)
+    }
+
+    private func wakeSeat(agentID: String, taskID: String, doneLabel: String) async -> String {
+        guard let record = (try? LocalData.shared.agents.listAgents())?.first(where: { $0.platformAgentId == agentID || $0.agentId == agentID }) else {
+            return ""
+        }
+        let ref = record.effectiveWakeMethod == .api ? record.wakeApiKeyRef : record.webhookSecretRef
+        let secret = ref.flatMap { try? KeychainStore(account: $0).loadToken() }
+        switch await SeatWakeDispatcher.dispatchIfAssigned(assignedOk: true, record: record, taskId: taskID, title: "", secret: secret) {
+        case .ok(let status):
+            return " 已按 \(record.effectiveWakeMethod.rawValue) 叫醒席位（HTTP \(status)），等它用连接器领单进监督面板。"
+        case .failed(let message):
+            return " 叫醒未通：\(message)（\(doneLabel)，可在监督面板催办）。"
+        case nil:
+            return ""
+        }
     }
 
     public func cancelTask(taskID: String, reason: String, expectedVersion: Int?) async throws -> SupervisorTaskActionResult {
