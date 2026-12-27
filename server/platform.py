@@ -256,7 +256,7 @@ MAX_PROGRESS_CHARS = 2_000
 MAX_PAGE_CHARS = 65_536         # one delivery-diff page
 MAX_DELIVERY_BYTES = 2 * 1024 * 1024   # whole delivery, all pages
 MAX_DELIVERY_PAGES = 200
-MAX_ROUNDS = 3                  # rework rounds before owner decision
+MAX_ROUNDS = 10                  # rework rounds before owner decision
 TOKEN_PREFIX = "v5_"
 PAIRING_PREFIX = "pair_"
 _TOKEN_RE = re.compile(r"^v5_[A-Za-z0-9_-]{43}$")
@@ -743,7 +743,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   reviewer_id TEXT, reviewer_name TEXT,
   assigned_reviewer_id TEXT, assigned_reviewer_name TEXT,
   title TEXT NOT NULL, goal TEXT NOT NULL, state TEXT NOT NULL,
-  round INTEGER NOT NULL DEFAULT 1, max_rounds INTEGER NOT NULL DEFAULT 3,
+  round INTEGER NOT NULL DEFAULT 1, max_rounds INTEGER NOT NULL DEFAULT 10,
   lease_until REAL,
   summary TEXT, branch TEXT, commit_sha TEXT, pr_url TEXT,
   verdict TEXT, feedback TEXT, decision_reason TEXT, reviewed_at REAL,
@@ -3966,7 +3966,7 @@ class Store:
                          reviewer_id, reviewer_name, reviewer_id, reviewer_name,
                          title, goal, QUEUED,
                          parent["round"] if parent else 1,
-                         parent["max_rounds"] if parent else 3, now, now,
+                         parent["max_rounds"] if parent else 10, now, now,
                          created_by, channel_id, source_message_id,
                          dispatch_route, grant_id,
                          pool_binding["pool_id"] if pool_binding else None,
@@ -4030,7 +4030,7 @@ class Store:
                              "reviewer_id": reviewer_id,
                              "reviewer_name": reviewer_name,
                              "title": title, "goal": goal,
-                             "state": QUEUED, "round": 1, "max_rounds": 3,
+                             "state": QUEUED, "round": 1, "max_rounds": 10,
                              "created_by": created_by,
                              "channel_id": channel_id,
                              "source_message_id": source_message_id,
