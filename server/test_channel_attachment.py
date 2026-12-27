@@ -67,4 +67,19 @@ class AttachmentTest(unittest.TestCase):
         self.assertEqual(again["received"],len(data))
         done=self.store.upload_channel_attachment("alice","ch1",upload_id=uid,finish=True)
         self.assertTrue(done["complete"])
+    def test_offset_validation_and_replay_finish(self):
+        import hashlib
+        data=b"hello world"; sha=hashlib.sha256(data).hexdigest()
+        r=self.store.upload_channel_attachment("alice","ch1",file_name="a",total_size=len(data),sha256=sha)
+        uid=r["upload_id"]; c=base64.b64encode(data).decode()
+        for bad in (-1, 999, True, 1.5, "0"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.upload_channel_attachment("alice","ch1",upload_id=uid,chunk_base64=c,offset=bad)
+        self.store.upload_channel_attachment("alice","ch1",upload_id=uid,chunk_base64=c,offset=0)
+        with self.assertRaises(pf.PlatformError):
+            self.store.upload_channel_attachment("alice","ch1",upload_id=uid,chunk_base64=c,offset=len(data)+1)
+        # replay same chunk + finish in one request: no double append
+        done=self.store.upload_channel_attachment("alice","ch1",upload_id=uid,chunk_base64=c,offset=0,finish=True)
+        self.assertTrue(done["complete"])
+        self.assertEqual(done["size"], len(data))
 if __name__ == "__main__": unittest.main()

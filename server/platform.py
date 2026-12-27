@@ -9794,33 +9794,43 @@ class Store:
                     raise PlatformError("chunk_base64 不是合法 base64")
                 if len(data) > self.ATTACHMENT_CHUNK_BYTES:
                     raise PlatformError("单片超过 32KB", 413, "chunk_too_large")
+                if offset is not None and (
+                        isinstance(offset, bool)
+                        or not isinstance(offset, int)
+                        or offset < 0 or offset > row["received"]):
+                    raise PlatformError("分片 offset 无效")
+                replay = False
                 if offset is not None and offset < row["received"]:
                     # Idempotent replay: same bytes already stored.
+                    # Never append again, even with finish=true in the
+                    # same request; fall through to finish validation.
                     with open(part_path, "rb") as handle:
                         handle.seek(offset)
-                        if handle.read(len(data)) == data:
-                            if not finish:
-                                return {"upload_id": upload_id,
-                                        "received": row["received"],
-                                        "total_size": row["total_size"],
-                                        "complete": False,
-                                        "deduplicated": True}
+                        if handle.read(len(data)) == data and \
+                                offset + len(data) <= row["received"]:
+                            replay = True
                         else:
                             raise PlatformError("分片 offset 内容不一致")
-                elif offset is not None and offset != row["received"]:
-                    raise PlatformError("分片 offset 不连续")
-                if row["received"] + len(data) > row["total_size"]:
+                if replay:
+                    if not finish:
+                        return {"upload_id": upload_id,
+                                "received": row["received"],
+                                "total_size": row["total_size"],
+                                "complete": False,
+                                "deduplicated": True}
+                elif row["received"] + len(data) > row["total_size"]:
                     raise PlatformError("分片超出声明大小")
-                os.makedirs(os.path.dirname(part_path), mode=0o700,
-                            exist_ok=True)
-                with open(part_path, "ab") as handle:
-                    handle.write(data)
-                received = row["received"] + len(data)
-                self._conn.execute(
-                    "UPDATE channel_attachment_uploads SET received=?"
-                    " WHERE upload_id=?", (received, upload_id))
-                self._conn.commit()
-                row = dict(row); row["received"] = received
+                if not replay:
+                    os.makedirs(os.path.dirname(part_path), mode=0o700,
+                                exist_ok=True)
+                    with open(part_path, "ab") as handle:
+                        handle.write(data)
+                    received = row["received"] + len(data)
+                    self._conn.execute(
+                        "UPDATE channel_attachment_uploads SET received=?"
+                        " WHERE upload_id=?", (received, upload_id))
+                    self._conn.commit()
+                    row = dict(row); row["received"] = received
             if not finish:
                 return {"upload_id": upload_id, "received": row["received"],
                         "total_size": row["total_size"], "complete": False}

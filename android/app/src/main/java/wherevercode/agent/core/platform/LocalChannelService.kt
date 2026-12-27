@@ -732,7 +732,13 @@ class LocalChannelService(
                 java.util.Base64.getDecoder().decode(chunk)
             } catch (_: Exception) { throw LocalServiceException("chunk_base64 不是合法 base64") }
             if (raw.size > 32 * 1024) throw LocalServiceException("单片超过 32KB")
-            val off = if (args.has("offset")) args.optInt("offset", -1) else buf.size()
+            val off = if (args.has("offset") && !args.isNull("offset")) {
+                val v = args.get("offset")
+                val n = (v as? Number)?.toDouble()
+                if (n == null || n % 1.0 != 0.0 || n < 0 || n > buf.size())
+                    throw LocalServiceException("分片 offset 无效")
+                n.toInt()
+            } else buf.size()
             if (off < buf.size()) {
                 val existing = buf.toByteArray()
                 if (!existing.copyOfRange(off, minOf(off + raw.size, existing.size)).contentEquals(raw))

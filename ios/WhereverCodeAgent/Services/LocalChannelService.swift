@@ -812,7 +812,18 @@ public final class LocalChannelService {
                 throw LocalServiceError("chunk_base64 不是合法 base64")
             }
             if raw.count > 32 * 1024 { throw LocalServiceError("单片超过 32KB") }
-            let off = (args["offset"] as? NSNumber)?.intValue ?? buf.count
+            let off: Int
+            if let rawOff = args["offset"], !(rawOff is NSNull) {
+                guard let num = rawOff as? NSNumber,
+                      CFGetTypeID(num) != CFBooleanGetTypeID(),
+                      num.doubleValue == Double(num.intValue),
+                      num.intValue >= 0, num.intValue <= buf.count else {
+                    throw LocalServiceError("分片 offset 无效")
+                }
+                off = num.intValue
+            } else {
+                off = buf.count
+            }
             if off < buf.count {
                 if buf.subdata(in: off..<min(off + raw.count, buf.count)) != raw {
                     throw LocalServiceError("分片 offset 内容不一致")
