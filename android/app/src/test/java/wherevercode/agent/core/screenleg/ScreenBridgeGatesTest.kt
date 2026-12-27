@@ -2,6 +2,7 @@ package wherevercode.agent.core.screenleg
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
@@ -22,7 +23,10 @@ class ScreenBridgeGatesTest {
             claimStarted.countDown()
             // Blocking long-poll claim; returns only after stop().
             claimReturned.await(5, TimeUnit.SECONDS)
-            if (gate.isCurrent(gen)) executed = true
+            // Claim returned after stop(): decision must RELEASE
+            // the claimed-but-unstarted command, never execute it.
+            if (BridgeClaimDecision.afterClaim(gate.isCurrent(gen)) ==
+                BridgeClaimDecision.Action.EXECUTE) executed = true
         }
         worker.start()
         assertTrue(claimStarted.await(5, TimeUnit.SECONDS))
@@ -50,5 +54,31 @@ class ScreenBridgeGatesTest {
         assertTrue(CoordinateGate.validSwipe(listOf(0f, 0f, 1080f, 2400f), 1080, 2400))
         assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 2000f, 10f), 1080, 2400))
         assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 10f, 9999f), 1080, 2400))
+    }
+
+    @Test
+    fun claimDecisionReleasesStaleAndReportsExecuted() {
+        assertEquals(BridgeClaimDecision.Action.EXECUTE,
+            BridgeClaimDecision.afterClaim(true))
+        assertEquals(BridgeClaimDecision.Action.RELEASE,
+            BridgeClaimDecision.afterClaim(false))
+        assertEquals(BridgeClaimDecision.Action.REPORT,
+            BridgeClaimDecision.afterExecute())
+    }
+
+    @Test
+    fun malformedCoordinateFieldsRejected() {
+        assertEquals(listOf(10f, 20f), CoordinateParser.parse("10,20", 2))
+        assertEquals(listOf(1f, 2f, 3f, 4f), CoordinateParser.parse("1,2,3,4", 4))
+        // Bad field must not be dropped into a valid-looking tap.
+        assertNull(CoordinateParser.parse("bad,10,20", 2))
+        assertNull(CoordinateParser.parse("10,bad,20", 2))
+        assertNull(CoordinateParser.parse("10,,20", 2))
+        assertNull(CoordinateParser.parse("10,NaN", 2))
+        assertNull(CoordinateParser.parse("10,Infinity", 2))
+        assertNull(CoordinateParser.parse("10", 2))
+        assertNull(CoordinateParser.parse("1,2,3", 4))
+        assertNull(CoordinateParser.parse("1,2,3,4,5", 4))
+        assertNull(CoordinateParser.parse("", 2))
     }
 }

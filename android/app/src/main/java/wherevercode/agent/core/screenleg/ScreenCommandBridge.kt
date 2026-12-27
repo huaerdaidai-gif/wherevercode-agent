@@ -62,14 +62,26 @@ object ScreenCommandBridge {
         val claimed = transport.callTool(
             "agent_screen_command_claim",
             JSONObject().put("instance_id", instanceId).put("wait_seconds", 25))
-        if (!gate.isCurrent(gen)) return
         val command = claimed.optJSONObject("command") ?: return
         val commandId = command.optString("command_id")
         val action = command.optString("action")
         val args = command.optJSONObject("args") ?: JSONObject()
-        if (!gate.isCurrent(gen)) return
+        if (BridgeClaimDecision.afterClaim(gate.isCurrent(gen)) ==
+            BridgeClaimDecision.Action.RELEASE) {
+            // stop() landed while the long-poll was in flight: the
+            // command is claimed but never started, so release it
+            // back to the queue for the next generation instead of
+            // losing it until expiry.
+            transport.callTool(
+                "agent_screen_command_release",
+                JSONObject().put("command_id", commandId)
+                    .put("instance_id", instanceId),
+            )
+            return
+        }
         val result = ScreenLegHost.handle(action, args)
-        if (!gate.isCurrent(gen)) return
+        // Already executed: always report, even if stop() landed
+        // during execution (see BridgeClaimDecision semantics).
         transport.callTool(
             "agent_screen_command_result",
             JSONObject().put("command_id", commandId)

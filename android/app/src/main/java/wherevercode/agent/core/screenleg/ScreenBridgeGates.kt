@@ -26,6 +26,22 @@ internal class BridgeGenerationGate {
     fun isCurrent(gen: Long): Boolean = running.get() && generation.get() == gen
 }
 
+/**
+ * What pollOnce must do with a claimed command. stop() semantics:
+ * it prevents starting a not-yet-started command (RELEASE it back
+ * to the queue); it does not interrupt an action already executing
+ * in ScreenLegHost — that action completes and its result is still
+ * reported (REPORT), so no executed command is silently dropped.
+ * Emergency stop of an in-flight gesture is the screen leg's own
+ * screen_stop, not bridge stop().
+ */
+internal object BridgeClaimDecision {
+    enum class Action { EXECUTE, RELEASE, REPORT }
+    fun afterClaim(generationCurrent: Boolean): Action =
+        if (generationCurrent) Action.EXECUTE else Action.RELEASE
+    fun afterExecute(): Action = Action.REPORT
+}
+
 /** Coordinate bounds: finite, non-negative, within screen width/height. */
 internal object CoordinateGate {
     fun validTap(parts: List<Float>, width: Int, height: Int): Boolean =
@@ -39,4 +55,26 @@ internal object CoordinateGate {
     private fun validPoint(x: Float, y: Float, width: Int, height: Int): Boolean =
         x.isFinite() && y.isFinite() && x >= 0f && y >= 0f &&
             width > 0 && height > 0 && x <= width && y <= height
+}
+
+/**
+ * Strict coordinate field parsing: exact field count, every field
+ * non-empty and parseable as a finite float. A malformed field is
+ * rejected outright, never silently dropped (dropping could shrink
+ * a bad input into a valid-looking 2/4 coordinates).
+ */
+internal object CoordinateParser {
+    fun parse(raw: String, expectedFields: Int): List<Float>? {
+        val fields = raw.split(",")
+        if (fields.size != expectedFields) return null
+        val values = ArrayList<Float>(expectedFields)
+        for (field in fields) {
+            val trimmed = field.trim()
+            if (trimmed.isEmpty()) return null
+            val value = trimmed.toFloatOrNull() ?: return null
+            if (!value.isFinite()) return null
+            values.add(value)
+        }
+        return values
+    }
 }

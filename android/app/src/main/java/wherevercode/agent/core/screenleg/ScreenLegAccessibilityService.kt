@@ -795,9 +795,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             return launchApp(pkg)
         }
         if (name.lowercase().startsWith("tap:")) {
-            val parts = name.substringAfter(":").split(",").mapNotNull { it.trim().toFloatOrNull() }
+            val parts = CoordinateParser.parse(name.substringAfter(":"), 2)
             val dm = resources.displayMetrics
-            if (!CoordinateGate.validTap(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
+            if (parts == null || !CoordinateGate.validTap(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
             val path = Path().apply { moveTo(parts[0], parts[1]) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
@@ -806,9 +806,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
         }
         if (name.lowercase().startsWith("swipe:")) {
-            val parts = name.substringAfter(":").split(",").mapNotNull { it.trim().toFloatOrNull() }
+            val parts = CoordinateParser.parse(name.substringAfter(":"), 4)
             val dm = resources.displayMetrics
-            if (!CoordinateGate.validSwipe(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
+            if (parts == null || !CoordinateGate.validSwipe(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
             val path = Path().apply { moveTo(parts[0], parts[1]); lineTo(parts[2], parts[3]) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()

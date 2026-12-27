@@ -9854,6 +9854,31 @@ class Store:
                                     "screen_command_not_found")
         return {"command_id": command_id, "state": "done"}
 
+    def screen_command_release(self, agent_id, command_id,
+                               instance_id=None):
+        # Claimed but never started (bridge stopped during the
+        # long-poll): hand the command back to the queue so the next
+        # generation can claim it instead of losing it to expiry.
+        if not instance_id:
+            raise PlatformError("instance_id 必填", 400, "instance_required")
+        agent_id = self.resolve_seat_id(agent_id)
+        if agent_id not in MACHINE_OWNER_SEAT_IDS:
+            raise PlatformError("只有设备 App 席位可释放屏幕命令", 403,
+                                "screen_release_forbidden")
+        with self._lock:
+            cur = self._conn.execute(
+                "UPDATE screen_commands SET state='queued',"
+                " claimed_at=NULL, claimed_by=NULL,"
+                " claimed_instance_id=NULL WHERE id=?"
+                " AND state='claimed' AND claimed_by=?"
+                " AND claimed_instance_id=?",
+                (command_id, agent_id, instance_id))
+            self._conn.commit()
+            if cur.rowcount == 0:
+                raise PlatformError("命令不存在或未领取", 404,
+                                    "screen_command_not_found")
+        return {"command_id": command_id, "state": "queued"}
+
     def post_message(self, agent_id, agent_name, channel_id, text, reply_to=None,
                      attachment_ref=None, forward_of=None,
                      claim_message_id=None, claim_version=None, mentions=None,
@@ -15206,6 +15231,12 @@ AGENT_TOOL_DEFS = [
          "instance_id": _string("App 实例编号", 120),
          "result": {"type": "object", "description": "屏幕腿结果对象"}},
         ["command_id", "instance_id", "result"])},
+    {"name": "agent_screen_command_release",
+     "description": "设备 App 席位释放已领取但未开始执行的屏幕命令回队列（内部桥用）。",
+     "inputSchema": _schema({
+         "command_id": _string("命令编号", 120),
+         "instance_id": _string("App 实例编号", 120)},
+        ["command_id", "instance_id"])},
     {"name": "agent_channel_post",
      "description": "往一个频道发消息。消息内容里 @ 具体 Agent 时，"
                     "收件方看到的是 @<对方名字> 形式的文本；发消息就是 @ 他的方式。"
@@ -16603,7 +16634,7 @@ _WORKER_SEAT_TOOLS = (
     "session_live_publish", "session_live_poll_inputs",
     "session_live_ack_input",
     "agent_screen_command", "agent_screen_command_claim",
-    "agent_screen_command_result",
+    "agent_screen_command_result", "agent_screen_command_release",
 )
 _DEFAULT_WORKER_TOOL_NAMES = (
     _WORKER_CORE_TOOLS + _WORKER_GITHUB_READ_TOOLS
@@ -17324,6 +17355,10 @@ class MCPService:
         if name == "agent_screen_command_result":
             return s.screen_command_result(
                 agent_id, a.get("command_id"), a.get("result"),
+                instance_id=a.get("instance_id"))
+        if name == "agent_screen_command_release":
+            return s.screen_command_release(
+                agent_id, a.get("command_id"),
                 instance_id=a.get("instance_id"))
         if name == "agent_channel_post":
             channel_id = a.get("channel_id")

@@ -65,4 +65,18 @@ class ScreenCommandTest(unittest.TestCase):
             "app", c["command_id"], {"outcome": "DONE"},
             instance_id="inst-a")
         self.assertEqual(ok["state"], "done")
+    def test_release_requeues_claimed(self):
+        self.store.screen_command_create(
+            "muse", "screen_observe", {}, wait_seconds=0)
+        c = self.store.screen_command_claim(
+            "app", instance_id="inst-a")["command"]
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_release(
+                "app", c["command_id"], instance_id="inst-b")
+        ok = self.store.screen_command_release(
+            "app", c["command_id"], instance_id="inst-a")
+        self.assertEqual(ok["state"], "queued")
+        again = self.store.screen_command_claim(
+            "app", instance_id="inst-c")["command"]
+        self.assertEqual(again["command_id"], c["command_id"])
 if __name__ == "__main__": unittest.main()
