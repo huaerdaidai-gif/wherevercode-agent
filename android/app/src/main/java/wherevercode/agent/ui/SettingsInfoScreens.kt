@@ -323,18 +323,28 @@ object SettingsBackupCodec {
         var inString = false
         var escaped = false
         var prevNonSpace = ' '
-        for (ch in json) {
+        var i = 0
+        while (i < json.length) {
+            val ch = json[i]
             if (inString) {
                 if (escaped) escaped = false
                 else if (ch == '\\') escaped = true
                 else if (ch == '"') { inString = false; prevNonSpace = ch }
-            } else if (ch == '"') { inString = true; prevNonSpace = ch }
-            else if (!ch.isWhitespace()) {
+                i++
+            } else if (ch == '"') { inString = true; prevNonSpace = ch; i++ }
+            else if (ch.isLetter()) {
+                // 字符串外字母只许完整 true/false/null，残缺字面量拒。
+                val lit = listOf("true", "false", "null")
+                    .firstOrNull { json.startsWith(it, i) } ?: return null
+                val end = i + lit.length
+                if (end < json.length &&
+                    (json[end].isLetterOrDigit() || json[end] == '_')) return null
+                prevNonSpace = lit.last(); i = end
+            } else if (!ch.isWhitespace()) {
                 if ((ch == '}' || ch == ']') && prevNonSpace == ',') return null
-                // 严格 JSON：字符串外只许结构符/数字/true/false/null 字母，拒单引号与未加引号键值。
-                if (ch !in "{}[],:-+.eE0123456789truefalsn") return null
-                prevNonSpace = ch
-            }
+                if (ch !in "{}[],:-+.eE0123456789") return null
+                prevNonSpace = ch; i++
+            } else i++
         }
         return try {
             val tokener = org.json.JSONTokener(json.trim())

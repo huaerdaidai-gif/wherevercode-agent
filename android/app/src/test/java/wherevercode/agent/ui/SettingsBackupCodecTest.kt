@@ -43,6 +43,8 @@ class SettingsBackupCodecTest {
         assertNull(SettingsBackupCodec.parse("{'project_context_rules':'x'}"))
         assertNull(SettingsBackupCodec.parse("{project_context_rules:\"x\"}"))
         assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":x}"))
+        for (bad in listOf("t", "f", "n", "tru", "fals", "nul", "truex", "nullx"))
+            assertNull(SettingsBackupCodec.parse("{\"project_context_rules\":" + bad + "}"))
         assertEquals("x", SettingsBackupCodec.parse("{\"project_context_rules\":\"x\"}  \n")!!["project_context_rules"])
         assertEquals("x", SettingsBackupCodec.parse("  {\"project_context_rules\":\"x\"}")!!["project_context_rules"])
     }
