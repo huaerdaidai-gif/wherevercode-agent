@@ -119,6 +119,8 @@ class ScreenBridgeGatesTest {
         // control; a fresh state (element approval path) stays disarmed,
         // so third-party tap/swipe/launch are all refused.
         val arm = RawControlArmState()
+        // The exact call approvePending makes on element approval:
+        arm.onElementApproved()
         assertFalse(arm.isArmed(1_000))
         assertFalse(RawGlobalActionGate.gestureAllowed(
             "com.termux", "com.termux", arm.isArmed(1_000)))

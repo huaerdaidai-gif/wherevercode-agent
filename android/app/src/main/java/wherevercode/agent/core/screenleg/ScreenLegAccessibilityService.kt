@@ -608,6 +608,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             return msg
         }
         scheduleConfirmationExpiryCheck(ConfirmationGate.APPROVED_TTL_MS + 500)
+        rawControlArm.onElementApproved()
         var result = "已批准 id=${pending.id}「${pending.label}」正在执行中"
         val started = approvedCoordinator.tryRun(
             pending.id, System::currentTimeMillis, maxAttempts = 1,

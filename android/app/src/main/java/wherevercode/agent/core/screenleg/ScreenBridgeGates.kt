@@ -121,6 +121,9 @@ internal object RawGlobalActionGate {
 internal class RawControlArmState {
     @Volatile private var armedUntilMs: Long = 0
     fun armByHuman(nowMs: Long, ttlMs: Long) { armedUntilMs = nowMs + ttlMs }
+    /** Called by approvePending (element approval path): deliberately
+     *  does NOT arm raw control. Regression-tested directly. */
+    fun onElementApproved() { /* no-op by design, review 2d762558 */ }
     fun isArmed(nowMs: Long): Boolean = nowMs < armedUntilMs
     fun clear() { armedUntilMs = 0 }
 }
