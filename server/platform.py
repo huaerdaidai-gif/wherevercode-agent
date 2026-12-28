@@ -9865,7 +9865,8 @@ class Store:
         "screen_global", "screen_stop", "screen_reset",
         "screen_ocr_locate", "screen_volume", "screen_brightness",
         "screen_app_list", "screen_app_kill_background",
-        "screen_app_uninstall", "screen_wifi", "screen_bluetooth"))
+        "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
+        "screen_torch", "screen_vibrate", "screen_device_status"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -15596,7 +15597,7 @@ AGENT_TOOL_DEFS = [
                     "screen_stop/screen_reset/screen_ocr_locate。args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact）。"
-                    "screen_stop/screen_reset/screen_volume/screen_brightness。global name 可用 notifications/quick_settings/dismiss_shade；volume op=get/set/up/down/mute/unmute+stream/percent/steps；brightness op=get/set/auto_on/auto_off+percent。args 与屏幕腿同名参数"
+                    "screen_stop/screen_reset/screen_volume/screen_brightness/screen_torch/screen_vibrate/screen_device_status。torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；device_status 只读电量/网络/存储/亮度。global name 可用 notifications/quick_settings/dismiss_shade；volume op=get/set/up/down/mute/unmute+stream/percent/steps；brightness op=get/set/auto_on/auto_off+percent。args 与屏幕腿同名参数"
                     "screen_stop/screen_reset/screen_app_list/"
                      "screen_app_kill_background/"
                      "screen_app_uninstall/screen_wifi/screen_bluetooth。"

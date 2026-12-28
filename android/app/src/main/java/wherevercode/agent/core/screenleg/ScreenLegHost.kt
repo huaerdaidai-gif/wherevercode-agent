@@ -152,6 +152,10 @@ object ScreenLegHost {
                 "screen_bluetooth" -> radioJson("bluetooth",
                     args.optString("state"), svc.bluetoothEnabled()) {
                     svc.setBluetooth(it) }
+                "screen_torch" -> svc.torchControl(args.optString("state"))
+                "screen_vibrate" -> svc.vibrateControl(
+                    if (args.has("duration_ms")) args.optLong("duration_ms") else null)
+                "screen_device_status" -> svc.deviceStatus()
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
                 "screen_screenshot", "screen_capture" -> capture(action, svc) {

@@ -141,6 +141,9 @@ class ScreenCommandTest(unittest.TestCase):
         for action, args in (
                 ("screen_volume", {"op": "set", "percent": 40}),
                 ("screen_brightness", {"op": "get"}),
+                ("screen_torch", {"state": "on"}),
+                ("screen_vibrate", {"duration_ms": 300}),
+                ("screen_device_status", {}),
                 ("screen_global", {"name": "quick_settings"})):
             r = self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)

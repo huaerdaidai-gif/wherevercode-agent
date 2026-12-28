@@ -12,6 +12,18 @@ import android.os.SystemClock
 import android.content.Intent
 import android.os.PowerManager
 import android.media.AudioManager
+import android.content.Context
+import android.content.IntentFilter
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Environment
+import android.os.StatFs
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import org.json.JSONObject
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.GestureDescription
@@ -1401,6 +1413,122 @@ class ScreenLegAccessibilityService : AccessibilityService() {
                     else "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
         }
         return json
+    }
+
+
+    /** Torch via CameraManager.setTorchMode (no runtime permission;
+     *  needs a flash unit). Failure is explicit, never fake DONE. */
+    fun torchControl(state: String): JSONObject {
+        val on = ScreenDeviceTools.parseTorch(state)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return JSONObject().put("outcome", "REJECTED_UNAVAILABLE")
+        val cameraId = try {
+            cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            }
+        } catch (_: Exception) { null }
+            ?: return JSONObject().put("outcome", "REJECTED_NO_FLASH_UNIT")
+        val outcome = try {
+            cm.setTorchMode(cameraId, on); "DONE"
+        } catch (e: Exception) { "REJECTED_${e.javaClass.simpleName}" }
+        auditLog.add("torch", state, outcome)
+        return JSONObject().put("outcome", outcome)
+            .put("state", if (on) "on" else "off").put("camera_id", cameraId)
+    }
+
+    /** Vibrate once, bounded duration (VIBRATE normal permission). */
+    fun vibrateControl(ms: Long?): JSONObject {
+        val duration = ScreenDeviceTools.parseVibrateMs(ms)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val vibrator: Vibrator? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE)
+                    as? VibratorManager)?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            auditLog.add("vibrate", duration.toString(), "REJECTED_NO_VIBRATOR")
+            return JSONObject().put("outcome", "REJECTED_NO_VIBRATOR")
+        }
+        val outcome = try {
+            vibrator.vibrate(VibrationEffect.createOneShot(
+                duration, VibrationEffect.DEFAULT_AMPLITUDE)); "DONE"
+        } catch (e: Exception) { "REJECTED_${e.javaClass.simpleName}" }
+        auditLog.add("vibrate", duration.toString(), outcome)
+        return JSONObject().put("outcome", outcome).put("duration_ms", duration)
+    }
+
+    /** Read-only device status: battery / network / storage /
+     *  brightness, each read independently so one failure never
+     *  hides the rest (dispatch-21 semantics). */
+    fun deviceStatus(): JSONObject {
+        val out = JSONObject().put("outcome", "DONE")
+        out.put("battery", try {
+            val intent = registerReceiver(null,
+                IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS,
+                BatteryManager.BATTERY_STATUS_UNKNOWN)
+            val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+            JSONObject()
+                .put("percent", ScreenDeviceTools.batteryPercent(level, scale)
+                    ?: JSONObject.NULL)
+                .put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    status == BatteryManager.BATTERY_STATUS_FULL)
+                .put("plugged", when (plugged) {
+                    BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+                    BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+                    BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+                    else -> "none"
+                })
+        } catch (e: Exception) {
+            JSONObject().put("error", e.javaClass.simpleName)
+        })
+        out.put("network", try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+            JSONObject().put("type", when {
+                caps == null -> "none"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                else -> "other"
+            })
+        } catch (e: Exception) {
+            JSONObject().put("error", e.javaClass.simpleName)
+        })
+        out.put("storage", try {
+            val stat = StatFs(Environment.getDataDirectory().path)
+            val available = stat.availableBytes
+            val total = stat.totalBytes
+            JSONObject().put("available_bytes", available)
+                .put("total_bytes", total)
+                .put("available", ScreenDeviceTools.formatBytes(available))
+                .put("total", ScreenDeviceTools.formatBytes(total))
+        } catch (e: Exception) {
+            JSONObject().put("error", e.javaClass.simpleName)
+        })
+        out.put("brightness", try {
+            val value = Settings.System.getInt(contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS)
+            val auto = Settings.System.getInt(contentResolver,
+                Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            JSONObject().put("value", value)
+                .put("percent", ScreenDeviceControls.brightnessToPercent(value))
+                .put("auto", auto)
+        } catch (e: Exception) {
+            JSONObject().put("error", e.javaClass.simpleName)
+        })
+        auditLog.add("device_status", "", "DONE")
+        return out
     }
 
     fun emergencyStopNow(): Int {
