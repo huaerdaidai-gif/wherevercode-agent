@@ -49,7 +49,10 @@ class DeviceControlTest(unittest.TestCase):
         for action, args in [("screen_click", {"x": 1, "y": 2}),
                              ("screen_type", {"text": "hi"}),
                              ("screen_key", {"key": "return"}),
-                             ("app_activate", {"app": "Finder"})]:
+                             ("app_activate", {"app": "Finder"}),
+                             ("screen_rotate", {"direction": "landscape"}),
+                             ("screen_lock", {}),
+                             ("screen_wake", {})]:
             with self.assertRaises(hs.DeviceControlError) as cm:
                 self.call(action, args, confirmed=False)
             self.assertEqual(cm.exception.code, "confirm_required")
@@ -114,6 +117,57 @@ class DeviceControlTest(unittest.TestCase):
             self.call("screen_click", {"x": 10, "y": 20, "clicks": 2},
                       confirmed=True)
             self.assertEqual(calls, [["/system/bin/input", "tap", "10", "20"]] * 2)
+
+    def test_android_rotate_lock_wake_argv(self):
+        calls = []
+
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            self.call("screen_rotate", {"direction": "landscape"},
+                      confirmed=True)
+            self.assertEqual(calls, [
+                ["/system/bin/settings", "put", "system",
+                 "accelerometer_rotation", "0"],
+                ["/system/bin/settings", "put", "system",
+                 "user_rotation", "1"]])
+            calls.clear()
+            self.call("screen_lock", {}, confirmed=True)
+            self.assertEqual(calls,
+                             [["/system/bin/input", "keyevent", "26"]])
+            calls.clear()
+            self.call("screen_wake", {}, confirmed=True)
+            self.assertEqual(calls,
+                             [["/system/bin/input", "keyevent", "224"]])
+
+    def test_android_rotate_bad_direction_and_security_failure(self):
+        calls = []
+
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            with self.assertRaises(hs.DeviceControlError) as cm:
+                self.call("screen_rotate", {"direction": "diagonal"},
+                          confirmed=True)
+            self.assertEqual(cm.exception.code, "invalid")
+            self.assertEqual(calls, [])  # 非法方向绝不下发任何命令
+
+        def deny_run(argv, timeout=20.0, stdin_text=None):
+            return subprocess.CompletedProcess(
+                argv, 1, "", "java.lang.SecurityException: x")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=deny_run):
+            with self.assertRaises(hs.DeviceControlError) as cm:
+                self.call("screen_rotate", {"direction": "portrait"},
+                          confirmed=True)
+            self.assertEqual(cm.exception.code, "execution_failed")
 
     def test_android_double_click_stops_on_first_failure(self):
         calls = []
