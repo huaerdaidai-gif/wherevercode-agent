@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 
 class ScreenDeviceControlsTest {
 
@@ -72,5 +73,120 @@ class ScreenDeviceControlsTest {
         assertTrue(ScreenDeviceControls.isShadeAction(" Quick_Settings "))
         assertTrue(ScreenDeviceControls.isShadeAction("dismiss_shade"))
         assertFalse(ScreenDeviceControls.isShadeAction("back"))
+    }
+
+    // ---- execution layer (substitutable backends, no device) ----
+
+    private class FakeVolume(
+        var index: Int = 5, val max: Int = 15, var muted: Boolean = false,
+        var denyWrites: Boolean = false,
+    ) : ScreenDeviceControls.VolumeBackend {
+        override fun maxIndex(stream: String) = max
+        override fun index(stream: String) = index
+        override fun setIndex(stream: String, index: Int) {
+            if (denyWrites) throw SecurityException("MODIFY_AUDIO_SETTINGS")
+            this.index = index
+        }
+        override fun setMuted(stream: String, muted: Boolean) {
+            if (denyWrites) throw SecurityException("MODIFY_AUDIO_SETTINGS")
+            this.muted = muted
+        }
+        override fun isMuted(stream: String) = muted
+    }
+
+    @Test fun volumeExecutionSetStepMuteReadback() {
+        val fake = FakeVolume()
+        val set = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetPercent("music", 100), fake)
+        assertEquals("DONE", set.outcome); assertEquals(15, set.index)
+        assertEquals(100, set.percent)
+        val down = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.Step("music", false, 20), fake)
+        assertEquals("DONE", down.outcome); assertEquals(0, down.index)
+        val mute = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetMuted("music", true), fake)
+        assertEquals("DONE", mute.outcome); assertTrue(mute.muted)
+    }
+
+    @Test fun volumeExecutionSecurityExceptionIsExplicitRefusal() {
+        val fake = FakeVolume(denyWrites = true)
+        val out = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetPercent("music", 50), fake)
+        assertEquals("REJECTED_PERMISSION_REQUIRED", out.outcome)
+        assertEquals(5, out.index) // unchanged, not a fake success
+    }
+
+    private class FakeBrightness(
+        var canWrite: Boolean = true, var value: Int = 128,
+        var auto: Boolean = true, var putOk: Boolean = true,
+        var applyPuts: Boolean = true,
+    ) : ScreenDeviceControls.BrightnessBackend {
+        var guidanceLaunches = 0; var puts = 0
+        override fun canWriteSettings() = canWrite
+        override fun brightnessValue() = value
+        override fun autoMode() = auto
+        override fun putBrightness(value: Int): Boolean {
+            puts++; if (putOk && applyPuts) this.value = value; return putOk
+        }
+        override fun putAutoMode(auto: Boolean): Boolean {
+            puts++; if (putOk && applyPuts) this.auto = auto; return putOk
+        }
+        override fun launchWriteSettingsGuidance(): Boolean {
+            guidanceLaunches++; return true
+        }
+    }
+
+    @Test fun brightnessDeniedLaunchesGuidanceAndWritesNothing() {
+        val fake = FakeBrightness(canWrite = false)
+        val out = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.SetPercent(70), fake)
+        assertEquals("REJECTED_PERMISSION_REQUIRED", out.outcome)
+        assertTrue(out.guidanceLaunched); assertEquals(1, fake.guidanceLaunches)
+        assertEquals(0, fake.puts); assertEquals(128, out.value)
+        assertEquals("android.settings.action.MANAGE_WRITE_SETTINGS",
+            ScreenDeviceControls.WRITE_SETTINGS_ACTION)
+    }
+
+    @Test fun brightnessGrantedSetAndAutoVerifyReadback() {
+        val fake = FakeBrightness()
+        val set = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.SetPercent(100), fake)
+        assertEquals("DONE", set.outcome); assertEquals(255, set.value)
+        assertEquals(100, set.percent); assertFalse(set.auto)
+        val auto = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.SetAuto(true), fake)
+        assertEquals("DONE", auto.outcome); assertTrue(auto.auto)
+    }
+
+    @Test fun brightnessWriteFailureAndSilentNoOpAreRefusals() {
+        val refused = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.SetPercent(10),
+            FakeBrightness(putOk = false))
+        assertEquals("REJECTED_WRITE_FAILED", refused.outcome)
+        val noOp = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.SetPercent(10),
+            FakeBrightness(applyPuts = false))
+        assertEquals("REJECTED_WRITE_FAILED", noOp.outcome)
+    }
+
+    @Test fun manifestDeclaresAudioAndWriteSettingsPermissions() {
+        // Unit-test working dir is the app module (or repo root in some
+        // runners); walk up checking both layouts.
+        var dir: File? = File("").absoluteFile
+        var manifest: File? = null
+        repeat(7) {
+            if (manifest == null && dir != null) {
+                manifest = listOf(
+                    File(dir, "src/main/AndroidManifest.xml"),
+                    File(dir, "android/app/src/main/AndroidManifest.xml"),
+                ).firstOrNull { it.isFile }
+                dir = dir?.parentFile
+            }
+        }
+        val text = requireNotNull(manifest) { "AndroidManifest.xml not found" }
+            .readText()
+        assertTrue(text.contains(
+            "android.permission.MODIFY_AUDIO_SETTINGS"))
+        assertTrue(text.contains("android.permission.WRITE_SETTINGS"))
     }
 }

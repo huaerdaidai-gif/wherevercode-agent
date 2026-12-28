@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.PowerManager
 import android.media.AudioManager
 import android.provider.Settings
+import android.net.Uri
 import org.json.JSONObject
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.GestureDescription
@@ -871,91 +872,103 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
     }
 
-    /** Volume tool: get/set percent/step/mute per stream. */
+    /** Volume tool: get/set percent/step/mute per stream. Execution
+     *  semantics (incl. SecurityException -> REJECTED_PERMISSION_REQUIRED)
+     *  live in ScreenDeviceControls.executeVolume, unit-tested with a
+     *  fake backend; this only adapts AudioManager. Requires the
+     *  MODIFY_AUDIO_SETTINGS manifest declaration. */
     fun volumeControl(op: String, stream: String, percent: Int?, steps: Int?): JSONObject {
         val req = ScreenDeviceControls.parseVolume(op, stream, percent, steps)
             ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val audio = getSystemService(AUDIO_SERVICE) as AudioManager
-        val streamType = when (req.stream) {
+        fun streamType(name: String) = when (name) {
             "ring" -> AudioManager.STREAM_RING
             "notification" -> AudioManager.STREAM_NOTIFICATION
             "alarm" -> AudioManager.STREAM_ALARM
             "call" -> AudioManager.STREAM_VOICE_CALL
             else -> AudioManager.STREAM_MUSIC
         }
-        val max = audio.getStreamMaxVolume(streamType)
-        when (req) {
-            is ScreenDeviceControls.VolumeRequest.SetPercent ->
-                audio.setStreamVolume(streamType,
-                    ScreenDeviceControls.percentToIndex(req.percent, max), 0)
-            is ScreenDeviceControls.VolumeRequest.Step -> {
-                val delta = if (req.up) req.steps else -req.steps
-                val next = (audio.getStreamVolume(streamType) + delta).coerceIn(0, max)
-                audio.setStreamVolume(streamType, next, 0)
+        val backend = object : ScreenDeviceControls.VolumeBackend {
+            override fun maxIndex(stream: String) =
+                audio.getStreamMaxVolume(streamType(stream))
+            override fun index(stream: String) =
+                audio.getStreamVolume(streamType(stream))
+            override fun setIndex(stream: String, index: Int) =
+                audio.setStreamVolume(streamType(stream), index, 0)
+            override fun setMuted(stream: String, muted: Boolean) {
+                audio.adjustStreamVolume(streamType(stream),
+                    if (muted) AudioManager.ADJUST_MUTE
+                    else AudioManager.ADJUST_UNMUTE, 0)
             }
-            is ScreenDeviceControls.VolumeRequest.SetMuted ->
-                audio.adjustStreamVolume(streamType,
-                    if (req.muted) AudioManager.ADJUST_MUTE else AudioManager.ADJUST_UNMUTE, 0)
-            is ScreenDeviceControls.VolumeRequest.Get -> Unit
+            override fun isMuted(stream: String) =
+                audio.isStreamMute(streamType(stream))
         }
-        val index = audio.getStreamVolume(streamType)
-        auditLog.add("volume", "${req.stream} $op", index.toString())
+        val out = ScreenDeviceControls.executeVolume(req, backend)
+        auditLog.add("volume", "${req.stream} $op", out.outcome)
         return JSONObject()
-            .put("outcome", "DONE")
-            .put("stream", req.stream)
-            .put("index", index)
-            .put("max_index", max)
-            .put("percent", ScreenDeviceControls.indexToPercent(index, max))
-            .put("muted", audio.isStreamMute(streamType))
+            .put("outcome", out.outcome)
+            .put("stream", out.stream)
+            .put("index", out.index)
+            .put("max_index", out.maxIndex)
+            .put("percent", out.percent)
+            .put("muted", out.muted)
     }
 
     /**
      * Brightness tool via Settings.System. Writing needs the
-     * user-granted WRITE_SETTINGS special access; without it the
-     * result is an explicit refusal, never a fake success.
+     * user-granted WRITE_SETTINGS special access (declared in the
+     * manifest); without it the result is an explicit refusal and the
+     * ACTION_MANAGE_WRITE_SETTINGS guidance screen for this package is
+     * launched so the user can grant it, never a fake success.
+     * Execution semantics live in
+     * ScreenDeviceControls.executeBrightness (fake-backend tested).
      */
     fun brightnessControl(op: String, percent: Int?): JSONObject {
         val req = ScreenDeviceControls.parseBrightness(op, percent)
             ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val resolver = contentResolver
-        fun state(outcome: String): JSONObject {
-            val value = try {
+        val backend = object : ScreenDeviceControls.BrightnessBackend {
+            override fun canWriteSettings() = Settings.System.canWrite(
+                this@ScreenLegAccessibilityService)
+            override fun brightnessValue() = try {
                 Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS)
             } catch (_: Exception) { -1 }
-            val mode = try {
-                Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS_MODE)
-            } catch (_: Exception) { -1 }
-            return JSONObject()
-                .put("outcome", outcome)
-                .put("value", value)
-                .put("percent", if (value >= 0)
-                    ScreenDeviceControls.brightnessToPercent(value) else JSONObject.NULL)
-                .put("auto", mode == Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC)
-                .put("can_write_settings", Settings.System.canWrite(this))
+            override fun autoMode() = try {
+                Settings.System.getInt(
+                    resolver, Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            } catch (_: Exception) { false }
+            override fun putBrightness(value: Int) = Settings.System.putInt(
+                resolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            override fun putAutoMode(auto: Boolean) = Settings.System.putInt(
+                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                if (auto) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            override fun launchWriteSettingsGuidance(): Boolean = try {
+                startActivity(Intent(
+                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) { false }
         }
-        if (req is ScreenDeviceControls.BrightnessRequest.Get) return state("DONE")
-        if (!Settings.System.canWrite(this)) {
-            auditLog.add("brightness", op, "REJECTED_PERMISSION_REQUIRED")
-            return state("REJECTED_PERMISSION_REQUIRED")
-                .put("message", "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
+        val out = ScreenDeviceControls.executeBrightness(req, backend)
+        auditLog.add("brightness", op, out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("value", out.value)
+            .put("percent", out.percent ?: JSONObject.NULL)
+            .put("auto", out.auto)
+            .put("can_write_settings", out.canWriteSettings)
+            .put("guidance_launched", out.guidanceLaunched)
+        if (out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action", Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                .put("settings_package", packageName)
+                .put("message", if (out.guidanceLaunched)
+                    "已打开系统设置引导：请授予 WhereverCode 修改系统设置权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
         }
-        when (req) {
-            is ScreenDeviceControls.BrightnessRequest.SetPercent -> {
-                Settings.System.putInt(resolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-                Settings.System.putInt(resolver, Settings.System.SCREEN_BRIGHTNESS,
-                    ScreenDeviceControls.percentToBrightness(req.percent))
-            }
-            is ScreenDeviceControls.BrightnessRequest.SetAuto ->
-                Settings.System.putInt(resolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE,
-                    if (req.auto) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-                    else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
-            is ScreenDeviceControls.BrightnessRequest.Get -> Unit
-        }
-        auditLog.add("brightness", op, "DONE")
-        return state("DONE")
+        return json
     }
 
     fun emergencyStopNow(): Int {

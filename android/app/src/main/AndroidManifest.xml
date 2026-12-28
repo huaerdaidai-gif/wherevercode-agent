@@ -22,6 +22,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Camera permission for the "+" menu photo capture (requested at runtime). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- screen_volume: AudioManager.setStreamVolume/adjustStreamVolume
+         need MODIFY_AUDIO_SETTINGS or they throw SecurityException. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- screen_brightness: WRITE_SETTINGS is special access the user
+         grants per-app in system Settings (ACTION_MANAGE_WRITE_SETTINGS);
+         without this declaration canWrite() can never become true. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
 
     <!-- extractNativeLibs=true: the app EXECUTES libnode.so from nativeLibraryDir,
          so the .so files must be extracted as real files at install. Without it,
