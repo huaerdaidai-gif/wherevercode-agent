@@ -233,4 +233,45 @@ class ScreenBridgeGatesTest {
         assertNull(AppManageGate.parseToggle("toggle"))
         assertNull(AppManageGate.parseToggle("on:off"))
     }
+
+    @Test
+    fun radioToggleAcceptedButStateUnchangedIsPending() {
+        // API returned true (request accepted) but the radio never
+        // actually switched: must not report DONE.
+        var now = 0L
+        val outcome = RadioToggleVerifier.awaitState(
+            target = true, timeoutMs = 1000, pollMs = 200,
+            readState = { false },
+            sleep = { now += it }, nowMs = { now })
+        assertEquals(RadioToggleVerifier.PENDING, outcome)
+    }
+
+    @Test
+    fun radioToggleDelayedStateChangeIsDone() {
+        // State flips after a few polls: DONE only once read-back
+        // equals the target.
+        var now = 0L
+        var reads = 0
+        val outcome = RadioToggleVerifier.awaitState(
+            target = true, timeoutMs = 5000, pollMs = 200,
+            readState = { ++reads >= 4 },
+            sleep = { now += it }, nowMs = { now })
+        assertEquals(RadioToggleVerifier.DONE, outcome)
+        assertEquals(4, reads)
+    }
+
+    @Test
+    fun radioToggleTimeoutAndUnreadableStateIsPending() {
+        // Unreadable state (null) until the deadline: PENDING, and
+        // polling stops at the timeout instead of waiting forever.
+        var now = 0L
+        var reads = 0
+        val outcome = RadioToggleVerifier.awaitState(
+            target = false, timeoutMs = 600, pollMs = 200,
+            readState = { reads++; null },
+            sleep = { now += it }, nowMs = { now })
+        assertEquals(RadioToggleVerifier.PENDING, outcome)
+        assertEquals(600L, now)
+        assertTrue(reads in 3..5)
+    }
 }
