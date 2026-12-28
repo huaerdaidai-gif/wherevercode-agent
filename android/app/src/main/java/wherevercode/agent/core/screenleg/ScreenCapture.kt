@@ -299,7 +299,7 @@ object ScreenCaptureManager {
         // Hard cap: auto-stop so a forgotten recording cannot run on.
         mainHandler.postDelayed({
             synchronized(lock) {
-                if (recorder === rec) recordStopLocked(context, false)
+                if (recorder === rec) recordStopLocked(false)
             }
         }, duration)
         return JSONObject()
@@ -312,12 +312,9 @@ object ScreenCaptureManager {
     }
 
     fun recordStop(context: Context, includeBase64: Boolean): JSONObject =
-        synchronized(lock) { recordStopLocked(context, includeBase64) }
+        synchronized(lock) { recordStopLocked(includeBase64) }
 
-    private fun recordStopLocked(
-        context: Context,
-        includeBase64: Boolean,
-    ): JSONObject {
+    private fun recordStopLocked(includeBase64: Boolean): JSONObject {
         val rec = recorder ?: return JSONObject()
             .put("error", "screen_record_not_running")
             .put("message", "当前没有在录屏")
@@ -360,7 +357,7 @@ object ScreenCaptureManager {
 
     fun release(context: Context): JSONObject {
         synchronized(lock) {
-            if (recorder != null) recordStopLocked(context, false)
+            if (recorder != null) recordStopLocked(false)
         }
         dropProjection(context)
         return JSONObject().put("released", true)
