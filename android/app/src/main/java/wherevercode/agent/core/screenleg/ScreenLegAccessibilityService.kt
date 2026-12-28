@@ -911,6 +911,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "DONE"
         } catch (e: Exception) {
             auditLog.add("wake_screen", packageName, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
     /** Launcher apps (label to package), sorted, capped. Read-only.
      *  Android 11+ package visibility: AndroidManifest declares
      *  <queries> for exactly this MAIN/LAUNCHER intent (constants
