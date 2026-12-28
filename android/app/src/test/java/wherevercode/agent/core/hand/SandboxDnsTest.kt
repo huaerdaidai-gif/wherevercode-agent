@@ -82,14 +82,9 @@ class SandboxDnsTest {
                 assertEquals(0x34.toByte(), resp.data[1])
                 assertEquals(0x2a.toByte(), resp.data[resp.length - 1])
             }
-            // Bounded wait: count is incremented before the reply
-            // is sent, so this should already hold; polling keeps
-            // the assertion deterministic on loaded CI runners.
-            val deadline = System.currentTimeMillis() + 3000
-            while (forwarder.forwardedCount.get() == 0 &&
-                System.currentTimeMillis() < deadline) {
-                Thread.sleep(10)
-            }
+            // No waiting: the count must already be updated when
+            // the response is visible to the client. Polling here
+            // would mask a regression to increment-after-send.
             assertEquals(1, forwarder.forwardedCount.get())
         } finally {
             forwarder.stop()
