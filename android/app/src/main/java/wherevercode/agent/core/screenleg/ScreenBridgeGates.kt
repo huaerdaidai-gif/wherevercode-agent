@@ -162,6 +162,36 @@ internal class RawControlArmState {
  * stop/uninstall is refused outright (never kill the leg itself).
  */
 internal object AppManageGate {
+    // Android 11+ package visibility (review f321f6b2 round 3):
+    // AndroidManifest declares <queries> for exactly this
+    // MAIN/LAUNCHER intent (no QUERY_ALL_PACKAGES). The service
+    // must query with these same constants so the declared scope
+    // and the runtime query cannot drift apart.
+    const val LAUNCHER_QUERY_ACTION = "android.intent.action.MAIN"
+    const val LAUNCHER_QUERY_CATEGORY =
+        "android.intent.category.LAUNCHER"
+
+    // Stop semantics are split by name (review f321f6b2 round 3):
+    // the screen leg can only killBackgroundProcesses, while the
+    // Hand path runs am force-stop. Neither may borrow the
+    // other's name or outcome.
+    const val KILL_BACKGROUND_ACTION = "screen_app_kill_background"
+    const val KILL_BACKGROUND_OUTCOME = "DONE_BACKGROUND_KILLED"
+    const val KILL_BACKGROUND_SEMANTICS =
+        "kill_background_only_not_force_stop"
+
+    /**
+     * Existence check under API 30+ package-visibility filtering:
+     * getPackageInfo alone can throw for an installed package
+     * outside the declared query scope, so a package that is
+     * visible through the declared MAIN/LAUNCHER query also
+     * counts as installed. Both signals false = not installed
+     * (or not visible); never guessed true.
+     */
+    fun packageVisible(directInfoFound: Boolean,
+                       launcherQueryFound: Boolean): Boolean =
+        directInfoFound || launcherQueryFound
+
     private val PACKAGE_RE = Regex(
         "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
