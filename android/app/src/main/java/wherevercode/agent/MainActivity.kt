@@ -7413,11 +7413,9 @@ class MainActivity : AppCompatActivity() {
         Thread {
             if (platformScope) {
                 val platformResult = runCatching {
-                    val payload = supervisionPlatformTasksTransport().callTool(
-                        "list_my_tasks",
-                        org.json.JSONObject(),
-                    )
-                    parsePlatformTasks(payload)
+                    val mine = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_my_tasks", org.json.JSONObject()))
+                    val queued = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_tasks", org.json.JSONObject().put("state", "queued").put("limit", 50)))
+                    (mine + queued).distinctBy { it.id }
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread

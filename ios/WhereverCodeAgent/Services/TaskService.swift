@@ -56,8 +56,9 @@ public struct TaskService {
 
     /// Tasks assigned to this token, in claim order.
     public func listMyTasks() async throws -> [AgentTask] {
-        let result = try await client.callTool(name: "list_my_tasks")
-        return AgentTask.list(from: result)
+        let mine = AgentTask.list(from: try await client.callTool(name: "list_my_tasks"))
+        let queued = AgentTask.list(from: try await client.callTool(name: "list_tasks", arguments: ["state": "queued", "limit": 50]))
+        var seen = Set(mine.map(\.id)); return mine + queued.filter { seen.insert($0.id).inserted }
     }
 
     /// Task-center approval section: list server tasks waiting for an explicit decision.
