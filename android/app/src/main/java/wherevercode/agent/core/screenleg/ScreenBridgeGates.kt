@@ -158,3 +158,58 @@ internal object RawControlLifecycle {
     fun onDestroy(arm: RawControlArmState) = arm.clear()
     fun onEmergencyStop(arm: RawControlArmState) = arm.clear()
 }
+
+/**
+ * Display-action gate for screen rotation, screen lock and wake.
+ * Rotation and lock change device-global state (they bypass element
+ * identity just like raw gestures), so they follow the same
+ * fail-closed tiering as RawGlobalActionGate:
+ * - measured foreground unknown/blank -> deny (never guess the target);
+ * - own App measured in foreground -> direct (same tier as own clicks);
+ * - any other App -> only while a human approval is armed
+ *   (diagnostics-page approve), otherwise deny. The agent setting a
+ *   target package is NOT authorization: measured foreground must
+ *   also match the claimed target.
+ * Wake (screen on) is the read-like recovery direction: it never
+ * bypasses a PIN/password lockscreen (the system still shows the
+ * secure lock), so it only needs the service connected -- the same
+ * tier as wake_front today.
+ */
+internal object ScreenDisplayGate {
+    /** Surface.ROTATION_* values: 0=portrait, 1=landscape, 2=reverse portrait, 3=reverse landscape. */
+    const val ROTATION_PORTRAIT = 0
+    const val ROTATION_LANDSCAPE = 1
+    const val ROTATION_REVERSE_PORTRAIT = 2
+    const val ROTATION_REVERSE_LANDSCAPE = 3
+
+    /**
+     * Parse a rotate direction token. Accepted: portrait/0, landscape/1,
+     * reverse_portrait/2, reverse_landscape/3 (case-insensitive).
+     * Returns null for anything else -- never silently guessed.
+     */
+    fun parseRotation(raw: String): Int? = when (raw.trim().lowercase()) {
+        "portrait", "0" -> ROTATION_PORTRAIT
+        "landscape", "1" -> ROTATION_LANDSCAPE
+        "reverse_portrait", "reverse-portrait", "2" -> ROTATION_REVERSE_PORTRAIT
+        "reverse_landscape", "reverse-landscape", "3" -> ROTATION_REVERSE_LANDSCAPE
+        else -> null
+    }
+
+    fun rotateAllowed(
+        measuredForeground: String?,
+        claimedTarget: String?,
+        humanArmed: Boolean,
+    ): Boolean = RawGlobalActionGate.gestureAllowed(
+        measuredForeground, claimedTarget, humanArmed)
+
+    fun lockAllowed(
+        measuredForeground: String?,
+        claimedTarget: String?,
+        humanArmed: Boolean,
+    ): Boolean = RawGlobalActionGate.gestureAllowed(
+        measuredForeground, claimedTarget, humanArmed)
+
+    /** Wake only turns the screen on; a secure lockscreen still gates
+     *  interaction afterwards, so no human arm is required. */
+    fun wakeAllowed(serviceConnected: Boolean): Boolean = serviceConnected
+}
