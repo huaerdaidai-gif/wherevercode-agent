@@ -9769,7 +9769,9 @@ class Store:
     _SCREEN_ACTIONS = frozenset((
         "screen_status", "screen_set_target", "screen_observe",
         "screen_click", "screen_swipe", "screen_input",
-        "screen_global", "screen_stop", "screen_reset"))
+        "screen_global", "screen_stop", "screen_reset",
+        "screen_app_list", "screen_app_stop", "screen_app_uninstall",
+        "screen_wifi", "screen_bluetooth"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -9790,6 +9792,34 @@ class Store:
                                 "screen_dispatch_forbidden")
         if action == "wake_front":
             action, args = "screen_global", {"name": "wake_front"}
+        # App management + radio toggles: validate args here so a
+        # malformed package/state never reaches the device. The
+        # App-side AppManageGate still enforces human-arm tiering
+        # and own-package refusal; uninstall/radio fallbacks that
+        # need the user report PENDING_USER_CONFIRM from the device.
+        if action in ("screen_app_stop", "screen_app_uninstall"):
+            pkg = str((args or {}).get("package", "")).strip()
+            if not re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+                    pkg) or len(pkg) > 200:
+                raise PlatformError("package 须为合法包名", 400,
+                                    "screen_bad_args")
+            args = {"package": pkg}
+        if action in ("screen_wifi", "screen_bluetooth"):
+            state = str((args or {}).get("state", "status")).strip().lower()
+            if state not in ("on", "off", "status", "enable", "disable",
+                             "enabled", "disabled", "true", "false",
+                             "1", "0"):
+                raise PlatformError("state 须为 on/off/status", 400,
+                                    "screen_bad_args")
+            args = {"state": state}
+        if action == "screen_app_list":
+            limit = (args or {}).get("limit", 200)
+            if not isinstance(limit, int) or isinstance(limit, bool) \
+                    or not 1 <= limit <= 500:
+                raise PlatformError("limit 须为 1..500 整数", 400,
+                                    "screen_bad_args")
+            args = {"limit": limit}
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
