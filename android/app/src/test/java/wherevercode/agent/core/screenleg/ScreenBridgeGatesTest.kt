@@ -207,4 +207,30 @@ class ScreenBridgeGatesTest {
             assertFalse(gate.tryBegin(gen))
         }
     }
+
+    @Test
+    fun appManageGateFailClosed() {
+        // Own package: never stop/uninstall, armed or not.
+        assertFalse(AppManageGate.appMutateAllowed(
+            RawGlobalActionGate.OWN_PACKAGE, true))
+        // Other package: human arm required.
+        assertFalse(AppManageGate.appMutateAllowed("com.termux", false))
+        assertTrue(AppManageGate.appMutateAllowed("com.termux", true))
+        // Malformed packages never pass, armed or not.
+        for (bad in listOf("", "termux", "com..termux", "com.termux;rm",
+                "com.termux/x", "-com.termux", "com.1termux")) {
+            assertFalse(bad, AppManageGate.validPackage(bad))
+            assertFalse(bad, AppManageGate.appMutateAllowed(bad, true))
+        }
+        assertTrue(AppManageGate.validPackage("com.example.app_2"))
+        // Radios are device-global: arm required.
+        assertFalse(AppManageGate.radioAllowed(false))
+        assertTrue(AppManageGate.radioAllowed(true))
+        // Toggle parsing: known tokens only.
+        assertEquals(true, AppManageGate.parseToggle("on"))
+        assertEquals(false, AppManageGate.parseToggle(" Off "))
+        assertNull(AppManageGate.parseToggle(""))
+        assertNull(AppManageGate.parseToggle("toggle"))
+        assertNull(AppManageGate.parseToggle("on:off"))
+    }
 }
