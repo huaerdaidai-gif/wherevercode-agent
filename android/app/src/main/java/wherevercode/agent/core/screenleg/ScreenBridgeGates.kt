@@ -77,6 +77,13 @@ internal object CoordinateGate {
             validPoint(parts[0], parts[1], width, height) &&
             validPoint(parts[2], parts[3], width, height)
 
+    /** Validates 2-10 simultaneous swipe paths, flattened as x1,y1,x2,y2 per path. */
+    fun validMultiSwipe(parts: List<Float>, width: Int, height: Int): Boolean {
+        val pathCount = parts.size / 4
+        return parts.size % 4 == 0 && pathCount in 2..10 &&
+            parts.chunked(4).all { validSwipe(it, width, height) }
+    }
+
     private fun validPoint(x: Float, y: Float, width: Int, height: Int): Boolean =
         x.isFinite() && y.isFinite() && x >= 0f && y >= 0f &&
             width > 0 && height > 0 && x < width && y < height
