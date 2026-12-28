@@ -8,6 +8,7 @@ import org.json.JSONObject
  * from NativeHandServer to the accessibility service. Every failure is
  * an explicit error object, never a silent empty reply. Password node
  * text never leaves the service (collection already strips it).
+ * Clipboard/file actions live in ScreenClipboardFiles.
  */
 object ScreenLegHost {
 
