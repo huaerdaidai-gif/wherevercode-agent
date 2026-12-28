@@ -8,6 +8,8 @@ import org.json.JSONObject
  * from NativeHandServer to the accessibility service. Every failure is
  * an explicit error object, never a silent empty reply. Password node
  * text never leaves the service (collection already strips it).
+ * App-management actions: screen_app_list/stop/uninstall and
+ * screen_wifi/screen_bluetooth (state=on/off/status).
  */
 object ScreenLegHost {
 
