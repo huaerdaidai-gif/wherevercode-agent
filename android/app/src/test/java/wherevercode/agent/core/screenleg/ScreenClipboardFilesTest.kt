@@ -151,4 +151,63 @@ class ScreenClipboardFilesTest {
             ops.delete("link-in.txt", false).getString("error"))
         assertEquals("real", File(root, "real.txt").readText())
     }
+
+    @Test
+    fun `move tree with inner symlink refused inside and outside`() {
+        val (root, ops) = ops()
+        ops.write("real.txt", "real".toByteArray(), false, true)
+        val outside = Files.createTempDirectory("screen-outside").toFile()
+        File(outside, "secret.txt").writeText("secret")
+        // src-in/src-out each hold a plain file plus one symlink entry.
+        ops.write("src-in/plain.txt", "plain".toByteArray(), false, true)
+        ops.write("src-out/plain.txt", "plain".toByteArray(), false, true)
+        ops.write("dst/old.txt", "old".toByteArray(), false, true)
+        val linked = try {
+            Files.createSymbolicLink(
+                File(root, "src-in/link.txt").toPath(),
+                File(root, "real.txt").toPath())
+            Files.createSymbolicLink(
+                File(root, "src-out/link.txt").toPath(),
+                File(outside, "secret.txt").toPath())
+            true
+        } catch (e: Exception) { false }
+        assumeTrue(linked)
+        for (src in listOf("src-in", "src-out")) {
+            val r = ops.move(src, "dst", true)
+            assertEquals("file_move_failed", r.getString("error"))
+            // Source tree and old destination both untouched; linked
+            // content (inside or outside) never copied into dst.
+            assertEquals("plain", File(root, "$src/plain.txt").readText())
+            assertTrue(Files.isSymbolicLink(File(root, "$src/link.txt").toPath()))
+            assertEquals("old", File(root, "dst/old.txt").readText())
+            assertFalse(File(root, "dst/link.txt").exists())
+            assertFalse(File(root, "dst/plain.txt").exists())
+        }
+        assertEquals("secret", File(outside, "secret.txt").readText())
+        // No staging leftovers beside the destination.
+        assertEquals(setOf("real.txt", "src-in", "src-out", "dst"),
+            root.listFiles()!!.map { it.name }.toSet())
+    }
+
+    @Test
+    fun `move source delete failure rolls back old destination`() {
+        val root = Files.createTempDirectory("screen-files").toFile()
+        val failing = ScreenFileOps(root, deleteSource = { false })
+        File(root, "src.txt").writeText("new")
+        File(root, "dst.txt").writeText("old")
+        val r = failing.move("src.txt", "dst.txt", true)
+        assertEquals("file_move_failed", r.getString("error"))
+        // Old destination restored, source kept, no backup/trash leftovers.
+        assertEquals("old", File(root, "dst.txt").readText())
+        assertEquals("new", File(root, "src.txt").readText())
+        assertEquals(setOf("src.txt", "dst.txt"),
+            root.listFiles()!!.map { it.name }.toSet())
+        // Without an old destination the new copy is rolled back out.
+        val r2 = failing.move("src.txt", "fresh.txt", false)
+        assertEquals("file_move_failed", r2.getString("error"))
+        assertFalse(File(root, "fresh.txt").exists())
+        assertEquals("new", File(root, "src.txt").readText())
+        assertEquals(setOf("src.txt", "dst.txt"),
+            root.listFiles()!!.map { it.name }.toSet())
+    }
 }

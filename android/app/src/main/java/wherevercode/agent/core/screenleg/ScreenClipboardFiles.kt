@@ -13,6 +13,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import java.nio.file.Files
 import java.util.concurrent.CountDownLatch
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -183,6 +184,10 @@ object ScreenClipboardFiles {
  */
 class ScreenFileOps(
     private val root: File,
+    // Injectable so tests can force a source-delete failure after the swap
+    // and prove the old destination is rolled back, not lost. Declared
+    // before copyFile so existing trailing-lambda callers still bind it.
+    private val deleteSource: (File) -> Boolean = { deleteTree(it) },
     // Injectable so tests can force a staging-copy failure and prove the
     // old destination survives an overwrite attempt.
     private val copyFile: (File, File) -> Unit = { from, to ->
@@ -358,7 +363,20 @@ class ScreenFileOps(
             "file_not_found", "不存在：$path")
         var count = 0
         if (target.isDirectory) {
-            val all = target.walkBottomUp().toList()
+            // Manual NOFOLLOW traversal: a symlink entry inside the tree
+            // is unlinked itself, never descended into its target.
+            val all = mutableListOf<File>()
+            val stack = ArrayDeque<File>()
+            stack.addLast(target)
+            while (stack.isNotEmpty()) {
+                val entry = stack.removeLast()
+                all.add(entry)
+                if (entry.isDirectory &&
+                    !Files.isSymbolicLink(entry.toPath())) {
+                    entry.listFiles()?.forEach { stack.addLast(it) }
+                }
+            }
+            all.reverse()
             if (all.size > 1 && !recursive) {
                 return ScreenClipboardFiles.error("file_not_empty",
                     "目录非空，确认后带 recursive=true：$path")
@@ -437,29 +455,77 @@ class ScreenFileOps(
                 if (restored) "目标换位失败，旧目标已恢复：$destPath"
                 else "目标换位失败且旧目标恢复失败，旧目标暂存于 ${backup?.name}")
         }
+        // Keep the old-destination backup until the source is gone: if
+        // deleting src fails, roll the new dst back out and restore the
+        // backup so a failed move never loses the old destination.
+        val srcGone = try { deleteSource(src) } catch (_: Exception) { false }
+        if (!srcGone) {
+            val trash = File(parent, ".screen-move-new-${UUID.randomUUID()}.tmp")
+            if (!dst.renameTo(trash)) {
+                return ScreenClipboardFiles.error(
+                    "file_move_failed",
+                    "源删除失败且新目标无法移开回滚" +
+                        if (backup != null) "，旧目标备份保留于 ${backup.name}，请人工恢复"
+                        else "，目标保留新内容：$destPath")
+            }
+            val restored = backup?.renameTo(dst) ?: true
+            if (!restored) {
+                // Put the new destination back so the path is not left
+                // empty, and keep the backup for manual recovery.
+                val newBack = trash.renameTo(dst)
+                return ScreenClipboardFiles.error(
+                    "file_move_failed",
+                    "源删除失败且旧目标恢复失败，旧目标备份保留于 ${backup?.name}" +
+                        if (newBack) "，目标保留新内容：$destPath"
+                        else "，新内容暂存于 ${trash.name}")
+            }
+            deleteTreeQuietly(trash)
+            return ScreenClipboardFiles.error(
+                "file_move_failed",
+                "源删除失败，已回滚旧目标，源保留：$path")
+        }
         backup?.let { deleteTreeQuietly(it) }
-        val srcGone = if (src.isDirectory) {
-            src.walkBottomUp().all { it.delete() }
-        } else src.delete()
-        if (!srcGone) return ScreenClipboardFiles.error(
-            "file_move_failed", "已复制到 $destPath 但源删除失败，未假报成功")
         return JSONObject().put("path", rel(dst)).put("moved", true)
     }
 
     /** Copy [src] (file or directory tree) to [stage] and verify sizes. */
     private fun stageCopy(src: File, stage: File) {
+        // Symlink policy extends into the tree: any symlink entry, whether
+        // it points inside or outside the root, refuses the whole move.
+        // Traversal is manual and never follows links, so copyFile can
+        // never read through a link to content outside the fence.
+        check(!Files.isSymbolicLink(src.toPath())) {
+            "源是符号链接，拒绝移动"
+        }
         if (!src.isDirectory) {
             copyFile(src, stage)
             check(stage.length() == src.length()) { "暂存文件大小不一致" }
             return
         }
-        val entries = src.walkTopDown().toList()
-        check(entries.size <= ScreenClipboardFiles.MAX_DELETE_ENTRIES) {
-            "目录条目超过 ${ScreenClipboardFiles.MAX_DELETE_ENTRIES}，分批移动"
+        val entries = mutableListOf<File>()
+        val stack = ArrayDeque<File>()
+        stack.addLast(src)
+        while (stack.isNotEmpty()) {
+            val entry = stack.removeLast()
+            check(!Files.isSymbolicLink(entry.toPath())) {
+                "目录树内含符号链接，拒绝移动：${entry.name}"
+            }
+            entries.add(entry)
+            check(entries.size <= ScreenClipboardFiles.MAX_DELETE_ENTRIES) {
+                "目录条目超过 ${ScreenClipboardFiles.MAX_DELETE_ENTRIES}，分批移动"
+            }
+            if (entry.isDirectory) {
+                val children = entry.listFiles()
+                    ?: throw IllegalStateException("读目录失败：${entry.name}")
+                children.sortedBy { it.name }.asReversed()
+                    .forEach { stack.addLast(it) }
+            }
         }
         for (entry in entries) {
-            val relPath = entry.canonicalPath
-                .removePrefix(src.canonicalPath).removePrefix(File.separator)
+            // Lexical relative path only: canonicalPath would resolve a
+            // link component and could place the copy outside the stage.
+            val relPath = entry.path
+                .removePrefix(src.path).removePrefix(File.separator)
             val target = if (relPath.isEmpty()) stage else File(stage, relPath)
             if (entry.isDirectory) {
                 check(target.mkdirs() || target.isDirectory) { "建暂存目录失败" }
@@ -473,10 +539,28 @@ class ScreenFileOps(
 
     private fun deleteTreeQuietly(target: File) {
         try {
-            if (target.isDirectory) target.walkBottomUp().forEach { it.delete() }
-            else target.delete()
+            deleteTree(target)
         } catch (_: Exception) {
             // Best-effort cleanup of our own staging files only.
+        }
+    }
+
+    companion object {
+        /**
+         * Delete [target] without following symlinks: a link entry is
+         * unlinked itself, its target entity is never touched. Returns
+         * true only when every entry was deleted.
+         */
+        fun deleteTree(target: File): Boolean {
+            if (Files.isSymbolicLink(target.toPath()) || !target.isDirectory) {
+                return target.delete() || !target.exists()
+            }
+            val children = target.listFiles() ?: return false
+            var ok = true
+            for (child in children) {
+                if (!deleteTree(child)) ok = false
+            }
+            return target.delete() && ok
         }
     }
 }
