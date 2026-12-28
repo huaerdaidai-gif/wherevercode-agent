@@ -10090,7 +10090,10 @@ def _dc_mcp_tool_defs() -> list[dict]:
              {"app": {"type": "string"}, **confirm}, ["app"]),
         tool("app_list", "列出本设备已装应用包名（仅 Android，默认第三方）。",
              {"third_party_only": {"type": "boolean"}}),
-        tool("app_stop", "强停本设备上的 App（仅 Android，自家包拒绝）。",
+        tool("app_force_stop",
+             "强停本设备上的 App（am force-stop，含前台；仅 Android，"
+             "自家包拒绝。只杀后台走屏幕腿 "
+             "screen_app_kill_background，两者语义不同）。",
              {"package": {"type": "string"}, **confirm}, ["package"]),
         tool("app_uninstall", "卸载本设备上的 App（仅 Android，自家包拒绝）。",
              {"package": {"type": "string"}, **confirm}, ["package"]),
