@@ -510,6 +510,44 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertIsNone(idle["latest_delivery"])
         self.assertEqual(idle["blocked_count"], 0)
 
+    def test_task_timeline_shows_full_dispatch_process_after_submit(self):
+        # Funk 2026-12-28: after submit the seat vanished from the
+        # supervision surface. The timeline must keep the whole
+        # dispatch process, including pack/review child events.
+        parent = self.store.create_task(
+            "proj-x", "goal", self.dev_id, "dev", title="全流程单")
+        claimed = self.store.claim_task(
+            parent["task_id"], self.dev_id, "dev")
+        self.store.report_progress(
+            parent["task_id"], self.dev_id, "dev", "阻塞：缺分支名",
+            execution_generation=claimed["execution_generation"],
+            execution_nonce=claimed["execution_nonce"])
+        self.store._update(parent["task_id"], state="reviewing",
+                           branch="feat/timeline", commit_sha="b" * 40)
+        child = self.store.create_task(
+            "proj-x", "review", self.idle_id, "idle", title="审查：全流程单",
+            kind="review", parent_id=parent["task_id"])
+        self.store._event(child["task_id"], "idle", "claimed",
+                          "idle 接手了", actor_id=self.idle_id)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        card = self._by_id(payload)[self.dev_id]
+        timeline = {t["task_id"]: t for t in card["task_timeline"]}
+        self.assertIn(parent["task_id"], timeline)
+        entry = timeline[parent["task_id"]]
+        self.assertEqual(entry["state"], "reviewing")
+        self.assertEqual(entry["role"], "executor")
+        kinds = [e["kind"] for e in entry["events"]]
+        self.assertIn("created", kinds)
+        self.assertIn("claimed", kinds)
+        self.assertIn("progress", kinds)
+        texts = " ".join(e["text"] for e in entry["events"])
+        self.assertIn("阻塞：缺分支名", texts)
+        # Child review events merge into the parent timeline.
+        self.assertTrue(any(
+            e["task_id"] == child["task_id"] for e in entry["events"]))
+
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
 

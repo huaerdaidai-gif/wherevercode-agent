@@ -61,6 +61,28 @@ data class SupervisorTaskCounts(
         needsDecision + o.needsDecision)
 }
 
+/** 派单全流程时间线事件（服务端 task_events 原文，含 pack/review 子单）。 */
+data class SupervisorTimelineEvent(
+    val seq: Long,
+    val taskId: String,
+    val at: Double?,
+    val who: String,
+    val kind: String,
+    val text: String,
+)
+
+/** 一张单的全流程：派单到审查结论，交单后不消失。 */
+data class SupervisorTimelineTask(
+    val id: String,
+    val title: String,
+    val state: String,
+    val role: String,
+    val updatedAt: Double?,
+    val verdict: String? = null,
+    val events: List<SupervisorTimelineEvent> = emptyList(),
+    val eventsTruncated: Boolean = false,
+)
+
 data class SupervisorSeat(
     val id: String,
     val name: String,
@@ -100,6 +122,7 @@ data class SupervisorSeat(
     val anomalyCount: Int = 0,
     val anomalyText: String? = null,
     val reviewerText: String? = null,
+    val taskTimeline: List<SupervisorTimelineTask> = emptyList(),
 ) {
     /** 实时展示该席位当前在干什么；无任何汇报时返回 null（绝不编造）。 */
     fun liveDoingText(liveItem: SupervisionLiveFeedItem? = null): String? {
@@ -233,9 +256,43 @@ object SupervisorSeatJson {
                     .firstNotNullOfOrNull { t ->
                         firstString(t, listOf("reviewer_id")).ifBlank { null }?.let { r ->
                             if (t.optBoolean("review_consistent", true)) r else "$r（不一致）" } } },
+            taskTimeline = parseTaskTimeline(obj),
         )
     }
 
+
+    /** task_timeline 解析：旧服务端缺字段时空表，不伪造流程。 */
+    internal fun parseTaskTimeline(obj: JSONObject): List<SupervisorTimelineTask> {
+        val arr = obj.optJSONArray("task_timeline") ?: return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val t = arr.optJSONObject(i) ?: return@mapNotNull null
+            val id = firstString(t, listOf("task_id", "id"))
+            if (id.isBlank()) return@mapNotNull null
+            val eventsArr = t.optJSONArray("events")
+            val events = if (eventsArr == null) emptyList() else
+                (0 until eventsArr.length()).mapNotNull { j ->
+                    val e = eventsArr.optJSONObject(j) ?: return@mapNotNull null
+                    SupervisorTimelineEvent(
+                        seq = e.optLong("seq"),
+                        taskId = firstString(e, listOf("task_id")),
+                        at = firstDouble(e, listOf("at")),
+                        who = firstString(e, listOf("who")),
+                        kind = firstString(e, listOf("kind")),
+                        text = firstString(e, listOf("text")),
+                    )
+                }
+            SupervisorTimelineTask(
+                id = id,
+                title = firstString(t, listOf("title")),
+                state = firstString(t, listOf("state", "status")),
+                role = firstString(t, listOf("role")),
+                updatedAt = firstDouble(t, listOf("updated_at")),
+                verdict = firstString(t, listOf("verdict")).ifBlank { null },
+                events = events,
+                eventsTruncated = t.optBoolean("events_truncated", false),
+            )
+        }
+    }
 
     /** task_counts 优先，平铺 *_count 次之，旧字段最后；异常/负数 fail-safe。 */
     internal fun parseTaskCounts(obj: JSONObject, task: SupervisorCurrentTask? = null): SupervisorTaskCounts {

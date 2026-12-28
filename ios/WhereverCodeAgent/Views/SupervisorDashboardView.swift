@@ -1240,6 +1240,35 @@ public struct SupervisorSeatDetailView: View {
 
             SessionLiveSectionView(seat: seat, viewModel: viewModel)
 
+            if !seat.taskTimeline.isEmpty {
+                Section("派单全流程") {
+                    ForEach(seat.taskTimeline) { timelineTask in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("\(timelineTask.title.isEmpty ? timelineTask.id : timelineTask.title) · \(timelineTask.state)\(timelineTask.verdict.map { " · \($0)" } ?? "")")
+                                .font(.system(size: 13, weight: .semibold))
+                            if timelineTask.eventsTruncated {
+                                Text("事件过多，仅显示首尾。")
+                                    .font(.caption2).foregroundStyle(.secondary)
+                            }
+                            ForEach(timelineTask.events) { event in
+                                HStack(alignment: .top, spacing: 8) {
+                                    Circle().fill(Color.green)
+                                        .frame(width: 8, height: 8).padding(.top, 4)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("\(SupervisorTime.dateTime(event.at)) · \(event.who) · \(event.kind)")
+                                            .font(.caption2).foregroundStyle(.secondary)
+                                        if !event.text.isEmpty {
+                                            Text(event.text).font(.system(size: 12)).lineLimit(4)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+
             if let task = seat.currentTask {
                 if task.isNeedsDecision && decidedState == nil {
                     SupervisorDecisionSectionView(

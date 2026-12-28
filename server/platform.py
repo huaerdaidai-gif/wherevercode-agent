@@ -8820,6 +8820,91 @@ class Store:
             prev = chosen.get(seat)
             if prev is None or rank > prev[0]:
                 chosen[seat] = (rank, r, claimed_at)
+        # Full dispatch timeline per seat (Funk 2026-12-28: 派单为什么
+        # 不能看到全流程). The card snapshot alone loses a seat the
+        # moment it submits: current_task clears and reviewing counts
+        # belong to the reviewer. Carry each seat's most recent work
+        # tasks in ANY state, with the parent + pack/review child
+        # events merged in seq order, so dispatch -> claim -> progress
+        # -> blocked -> submit -> pack -> review -> verdict is visible
+        # on the supervision surface without opening the database.
+        timeline_by_seat = {aid: [] for aid in ids}
+        with self._lock:
+            recent_rows = [dict(r) for r in self._conn.execute(
+                "SELECT task_id, title, state, kind, assignee_id,"
+                " claimed_by_id, reviewer_id, updated_at, project_id,"
+                " channel_id, parent_id, verdict, branch, commit_sha"
+                " FROM tasks WHERE kind='work'"
+                " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
+                " OR reviewer_id IN (%s))"
+                " ORDER BY updated_at DESC, task_id DESC LIMIT 300"
+                % (marks, marks, marks), (*ids, *ids, *ids))]
+        selected = {}
+        for r in recent_rows:
+            if task_visible is not None and not task_visible(r):
+                continue
+            for seat, role in ((r.get("claimed_by_id"), "executor"),
+                               (r.get("assignee_id"), "executor"),
+                               (r.get("reviewer_id"), "reviewer")):
+                if seat not in timeline_by_seat:
+                    continue
+                if any(t["task_id"] == r["task_id"]
+                       for t in timeline_by_seat[seat]):
+                    continue
+                if len(timeline_by_seat[seat]) >= 5:
+                    continue
+                entry = {
+                    "task_id": r["task_id"], "title": r["title"],
+                    "state": r["state"], "role": role,
+                    "updated_at": r["updated_at"],
+                    "assignee_id": r.get("assignee_id"),
+                    "reviewer_id": r.get("reviewer_id"),
+                    "verdict": r.get("verdict"),
+                    "branch": r.get("branch"),
+                    "commit_sha": r.get("commit_sha"),
+                    "events": [], "events_truncated": False}
+                timeline_by_seat[seat].append(entry)
+                selected.setdefault(r["task_id"], []).append(entry)
+        if selected:
+            root_ids = sorted(selected)
+            rmarks = ",".join("?" for _ in root_ids)
+            with self._lock:
+                child_rows = [dict(r) for r in self._conn.execute(
+                    "SELECT task_id, parent_id, kind, state, assignee_id"
+                    " FROM tasks WHERE parent_id IN (%s)" % rmarks,
+                    tuple(root_ids))]
+                child_root = {}
+                for c in child_rows:
+                    if task_visible is not None and not task_visible(c):
+                        continue
+                    child_root[c["task_id"]] = c["parent_id"]
+                all_ids = sorted(set(root_ids) | set(child_root))
+                amarks = ",".join("?" for _ in all_ids)
+                event_rows = self._conn.execute(
+                    "SELECT seq, task_id, at, who, kind, text, actor_id"
+                    " FROM task_events WHERE task_id IN (%s)"
+                    " ORDER BY seq" % amarks, tuple(all_ids)).fetchall()
+            events_by_root = {rid: [] for rid in root_ids}
+            for ev in event_rows:
+                root = child_root.get(ev["task_id"], ev["task_id"])
+                if root not in events_by_root:
+                    continue
+                text = " ".join(
+                    (ev["text"] or "").replace("\r", " ")
+                    .replace("\n", " ").split())
+                events_by_root[root].append({
+                    "seq": ev["seq"], "task_id": ev["task_id"],
+                    "at": ev["at"], "who": ev["who"],
+                    "kind": ev["kind"],
+                    "text": text[:499] + "…" if len(text) > 500 else text})
+            for rid, entries in selected.items():
+                evs = events_by_root.get(rid, [])
+                truncated = len(evs) > 100
+                if truncated:
+                    evs = evs[:20] + evs[-80:]
+                for entry in entries:
+                    entry["events"] = evs
+                    entry["events_truncated"] = truncated
         with self._lock:
             turns, device_groups = device_turn_report.card_overlay(
                 self._conn, ids, now, PRESENCE_ONLINE_SECONDS)
@@ -8966,6 +9051,7 @@ class Store:
                 "reviewing_tasks": sorted(
                     reviewing_by_seat.get(aid, {}).values(),
                     key=lambda t: t["updated_at"] or 0, reverse=True),
+                "task_timeline": timeline_by_seat.get(aid, []),
                 "executing": executing,
                 "stalled": flags["stalled"],
                 "seconds_since_progress": flags["seconds_since_progress"],
@@ -9002,6 +9088,13 @@ class Store:
                 reviewing.values(),
                 key=lambda t: t["updated_at"] or 0, reverse=True)
             base["reviewing_count"] = len(base["reviewing_tasks"])
+            timeline = {}
+            for c in owner_cards:
+                for t in c.get("task_timeline", []):
+                    timeline.setdefault(t["task_id"], t)
+            base["task_timeline"] = sorted(
+                timeline.values(),
+                key=lambda t: t["updated_at"] or 0, reverse=True)[:5]
             base["blocked_tasks"] = [t for c in owner_cards
                                      for t in c.get("blocked_tasks", [])]
             base["blocked_count"] = len(base["blocked_tasks"])

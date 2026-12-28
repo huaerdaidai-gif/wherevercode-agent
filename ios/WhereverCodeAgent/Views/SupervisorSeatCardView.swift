@@ -55,7 +55,9 @@ public struct SupervisorSeatCardView: View {
                 if let task = seat.currentTask {
                     taskBlock(task)
                 } else {
-                    Text("当前无任务")
+                    Text(seat.taskTimeline.first.map {
+                        "最近单 · \($0.title.isEmpty ? $0.id : $0.title) · \($0.state)"
+                    } ?? "当前无任务")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
