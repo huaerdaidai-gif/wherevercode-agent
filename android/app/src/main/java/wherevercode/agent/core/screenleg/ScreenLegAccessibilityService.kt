@@ -64,6 +64,24 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
     @Volatile private var confirmedFingerprint: String? = null
     @Volatile private var confirmedUntilMs: Long = 0
+    // Human-armed window for raw coordinate gestures / launch of other
+    // Apps (review 43e05589). Armed only from the diagnostics page
+    // approve path; the agent cannot arm it through the host channel.
+    private val rawControlArm = RawControlArmState()
+
+    /** Dedicated diagnostics-page human entry ONLY. Element approval
+     *  (approvePending) must never call this (review 2d762558). */
+    fun armRawControlByHuman() {
+        rawControlArm.armByHuman(
+            System.currentTimeMillis(), ConfirmationGate.APPROVED_TTL_MS)
+        auditLog.add("raw_control_arm", "human", "armed")
+    }
+
+    private fun rawControlArmed(): Boolean =
+        rawControlArm.isArmed(System.currentTimeMillis())
+
+    private fun measuredForegroundPackage(): String? =
+        try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
     lateinit var queue: ScreenLegActionQueue
         private set
 
@@ -590,6 +608,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             return msg
         }
         scheduleConfirmationExpiryCheck(ConfirmationGate.APPROVED_TTL_MS + 500)
+        rawControlArm.onElementApproved()
         var result = "已批准 id=${pending.id}「${pending.label}」正在执行中"
         val started = approvedCoordinator.tryRun(
             pending.id, System::currentTimeMillis, maxAttempts = 1,
@@ -764,8 +783,72 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
+    /** Launch any installed App to foreground and retarget the leg to it. */
+    fun launchApp(pkg: String): String {
+        return try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "wherevercode:screenleg-launch")
+            wl.acquire(10_000)
+            val intent = packageManager.getLaunchIntentForPackage(pkg)
+                ?: return "REJECTED_NO_LAUNCH_INTENT"
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(intent)
+            setTargetPackage(pkg)
+            auditLog.add("launch_app", pkg, "started")
+            "DONE"
+        } catch (e: Exception) {
+            auditLog.add("launch_app", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
     fun globalAction(name: String): String {
         if (name.lowercase() in setOf("wake", "front", "wake_front")) return wakeToFront()
+        if (name.lowercase().startsWith("launch:")) {
+            val pkg = name.substringAfter(":").trim()
+            if (pkg.isEmpty()) return "REJECTED_BAD_ACTION"
+            if (!RawGlobalActionGate.launchAllowed(pkg, rawControlArmed())) {
+                auditLog.add("launch_app", pkg, "REJECTED_CONFIRMATION_REQUIRED")
+                return "REJECTED_CONFIRMATION_REQUIRED"
+            }
+            return launchApp(pkg)
+        }
+        if (name.lowercase().startsWith("tap:")) {
+            val parts = CoordinateParser.parse(name.substringAfter(":"), 2)
+            val dm = resources.displayMetrics
+            if (parts == null || !CoordinateGate.validTap(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
+            if (!RawGlobalActionGate.gestureAllowed(
+                    measuredForegroundPackage(), targetPackage, rawControlArmed())) {
+                auditLog.add("tap_coord", name, "REJECTED_CONFIRMATION_REQUIRED")
+                return "REJECTED_CONFIRMATION_REQUIRED"
+            }
+            val path = Path().apply { moveTo(parts[0], parts[1]) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
+            val ok = dispatchGesture(gesture, null, null)
+            auditLog.add("tap_coord", name, ok.toString())
+            return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+        }
+        if (name.lowercase().startsWith("swipe:")) {
+            val parts = CoordinateParser.parse(name.substringAfter(":"), 4)
+            val dm = resources.displayMetrics
+            if (parts == null || !CoordinateGate.validSwipe(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
+            if (!RawGlobalActionGate.gestureAllowed(
+                    measuredForegroundPackage(), targetPackage, rawControlArmed())) {
+                auditLog.add("swipe_coord", name, "REJECTED_CONFIRMATION_REQUIRED")
+                return "REJECTED_CONFIRMATION_REQUIRED"
+            }
+            val path = Path().apply { moveTo(parts[0], parts[1]); lineTo(parts[2], parts[3]) }
+            val gesture = GestureDescription.Builder()
+                .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
+            val ok = dispatchGesture(gesture, null, null)
+            auditLog.add("swipe_coord", name, ok.toString())
+            return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+        }
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
@@ -778,6 +861,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
+        rawControlArm.clear()
         confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
         auditLog.add("emergency_stop", "", cancelled.toString())

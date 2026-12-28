@@ -14755,6 +14755,18 @@ class MainActivity : AppCompatActivity() {
             }
         })
         box.addView(Button(this).apply {
+            text = "人工授权原始坐标控制（60秒）"
+            setOnClickListener {
+                val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+                if (svc == null) {
+                    toast("屏幕腿未连接")
+                } else {
+                    svc.armRawControlByHuman()
+                    toast("已人工授权原始坐标控制 60 秒")
+                }
+            }
+        })
+        box.addView(Button(this).apply {
             text = "屏幕腿急停"
             setOnClickListener {
                 val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance

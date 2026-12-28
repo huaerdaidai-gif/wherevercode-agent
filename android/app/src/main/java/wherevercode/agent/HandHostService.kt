@@ -22,6 +22,7 @@ import wherevercode.agent.core.hand.HandRuntime
 import wherevercode.agent.core.hand.NativeHandServer
 import wherevercode.agent.core.hand.P3Native
 import wherevercode.agent.core.hand.SandboxDns
+import wherevercode.agent.core.screenleg.ScreenCommandBridge
 import wherevercode.agent.core.screenleg.ScreenLegHost
 import wherevercode.agent.brain.BrainConfigValidator
 import wherevercode.agent.brain.BrainKeyStore
@@ -90,6 +91,7 @@ class HandHostService : Service() {
         marker("onCreate dir=" + logDir().absolutePath)
         startHand()
         startHeartbeat()
+        ScreenCommandBridge.start(this)
     }
 
     private fun startHeartbeat() {
@@ -322,6 +324,7 @@ class HandHostService : Service() {
         nativeServer = null
         heartbeatGeneration.incrementAndGet()
         heartbeatRunning.set(false)
+        ScreenCommandBridge.stop()
         wakeLock?.let { if (it.isHeld) it.release() }
         wifiLock?.let { if (it.isHeld) it.release() }
         super.onDestroy()

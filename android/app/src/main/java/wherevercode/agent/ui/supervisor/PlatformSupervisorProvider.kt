@@ -318,11 +318,10 @@ class PlatformSupervisorProvider(
         val title = task.title.ifBlank { task.id }
         val text = "@${seat.name} 催办：任务「$title」最后进度在 $idleText$leaseText，请汇报当前进度或说明阻塞。"
         val seatId = seat.id.trim()
-        val mentions = if (seatId.isNotEmpty() && seatId in chosenChannelMemberIds) {
-            listOf(seatId)
-        } else {
-            null
+        check(seatId.isNotEmpty() && seatId in chosenChannelMemberIds) {
+            "该席位不在频道成员中，催办不会唤醒，已取消发送"
         }
+        val mentions = listOf(seatId)
         withContext(Dispatchers.IO) {
             transport.postMessage(channelId, text, mentions)
         }

@@ -1,0 +1,105 @@
+"""P0 Native Tool Bridge command queue."""
+import os, sys, tempfile, threading, time, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import platform as pf
+
+class ScreenCommandTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = pf.Store(os.path.join(self.tmp.name, "v5.db"))
+    def tearDown(self): self.tmp.cleanup()
+    def test_roundtrip(self):
+        out = {}
+        def create():
+            out.update(self.store.screen_command_create(
+                "muse", "screen_observe", {}, wait_seconds=10))
+        t = threading.Thread(target=create); t.start()
+        time.sleep(0.3)
+        claimed = self.store.screen_command_claim("app", "inst-1")["command"]
+        self.assertEqual(claimed["action"], "screen_observe")
+        self.store.screen_command_result(
+            "app", claimed["command_id"], {"elements": 3}, instance_id="inst-1")
+        t.join(5)
+        self.assertEqual(out["state"], "done")
+        self.assertEqual(out["result"], {"elements": 3})
+    def test_only_app_claims(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_claim("muse", "inst-1")
+    def test_bad_action(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_create("muse", "rm_rf", {})
+    def test_idempotent(self):
+        r1 = self.store.screen_command_create(
+            "muse", "screen_status", {}, idempotency_key="k1",
+            wait_seconds=0)
+        r2 = self.store.screen_command_create(
+            "muse", "screen_status", {}, idempotency_key="k1",
+            wait_seconds=0)
+        self.assertEqual(r1["command_id"], r2["command_id"])
+        self.assertTrue(r2["deduplicated"])
+    def test_wake_front_alias_and_claimed_by(self):
+        r = self.store.screen_command_create(
+            "muse", "wake_front", {}, wait_seconds=0)
+        claimed = self.store.screen_command_claim("app", "inst-1")["command"]
+        self.assertEqual(claimed["action"], "screen_global")
+        self.assertEqual(claimed["args"], {"name": "wake_front"})
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_result(
+                "local-app", claimed["command_id"], {}, instance_id="inst-1")
+        ok = self.store.screen_command_result(
+            "app", claimed["command_id"], {"outcome": "DONE"}, instance_id="inst-1")
+        self.assertEqual(ok["state"], "done")
+    def test_dispatch_requires_coordinator(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_create(
+                "muse1", "screen_observe", {}, wait_seconds=0)
+    def test_project_grant_is_not_screen_authorization(self):
+        # An active project/channel coordinator grant must not be
+        # promoted to global screen control.
+        self.store._conn.execute(
+            "INSERT INTO coordinator_grants (grant_id, agent_id,"
+            " project_id, cloud_channel_id, granted_by, created_at,"
+            " revoked_at) VALUES ('g1','muse1','proj-1',NULL,'owner',0,NULL)")
+        self.store._conn.commit()
+        self.assertTrue(self.store.active_grants("muse1"))
+        for action in ("screen_observe", "screen_click", "screen_input",
+                       "screen_global", "screen_stop"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+        # Explicit coordinator identities still work.
+        r = self.store.screen_command_create(
+            "owner", "screen_status", {}, wait_seconds=0)
+        self.assertEqual(r["state"], "queued")
+    def test_instance_binding(self):
+        self.store.screen_command_create(
+            "muse", "screen_observe", {}, wait_seconds=0)
+        c = self.store.screen_command_claim(
+            "app", instance_id="inst-a")["command"]
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_result(
+                "app", c["command_id"], {}, instance_id="inst-b")
+        ok = self.store.screen_command_result(
+            "app", c["command_id"], {"outcome": "DONE"},
+            instance_id="inst-a")
+        self.assertEqual(ok["state"], "done")
+    def test_release_requeues_claimed(self):
+        self.store.screen_command_create(
+            "muse", "screen_observe", {}, wait_seconds=0)
+        c = self.store.screen_command_claim(
+            "app", instance_id="inst-a")["command"]
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_release(
+                "app", c["command_id"], instance_id="inst-b")
+        ok = self.store.screen_command_release(
+            "app", c["command_id"], instance_id="inst-a")
+        self.assertEqual(ok["state"], "queued")
+        again = self.store.screen_command_claim(
+            "app", instance_id="inst-c")["command"]
+        self.assertEqual(again["command_id"], c["command_id"])
+    def test_max_rounds_restored_to_three(self):
+        # Review 43e05589/2a27f5c0: P0 branch must not carry the
+        # MAX_ROUNDS 3->10 governance change; default stays 3.
+        self.assertEqual(pf.MAX_ROUNDS, 3)
+
+if __name__ == "__main__": unittest.main()

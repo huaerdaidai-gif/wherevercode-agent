@@ -1,0 +1,192 @@
+package wherevercode.agent.core.screenleg
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class ScreenBridgeGatesTest {
+
+    @Test
+    fun stopDuringLongPollInvalidatesInFlightGeneration() {
+        val gate = BridgeGenerationGate()
+        val gen = gate.start()
+        assertTrue(gen > 0)
+        assertEquals(-1L, gate.start())
+        val claimStarted = CountDownLatch(1)
+        val claimReturned = CountDownLatch(1)
+        var executed = false
+        val worker = Thread {
+            claimStarted.countDown()
+            // Blocking long-poll claim; returns only after stop().
+            claimReturned.await(5, TimeUnit.SECONDS)
+            // Claim returned after stop(): decision must RELEASE
+            // the claimed-but-unstarted command, never execute it.
+            if (BridgeClaimDecision.afterClaim(gate.isCurrent(gen)) ==
+                BridgeClaimDecision.Action.EXECUTE) executed = true
+        }
+        worker.start()
+        assertTrue(claimStarted.await(5, TimeUnit.SECONDS))
+        gate.stop()
+        val gen2 = gate.start()
+        assertTrue(gen2 > gen)
+        claimReturned.countDown()
+        worker.join(5000)
+        assertFalse("stale generation must not execute", executed)
+        assertFalse(gate.isCurrent(gen))
+        assertTrue(gate.isCurrent(gen2))
+        gate.stop()
+        assertFalse(gate.isCurrent(gen2))
+    }
+
+    @Test
+    fun coordinateUpperBoundRejectsOffScreen() {
+        assertTrue(CoordinateGate.validTap(listOf(1079f, 2399f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(1080f, 2400f), 1080, 2400))
+        assertTrue(CoordinateGate.validTap(listOf(0f, 0f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(1081f, 100f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(100f, 2401f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(Float.NaN, 1f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(Float.POSITIVE_INFINITY, 1f), 1080, 2400))
+        assertFalse(CoordinateGate.validTap(listOf(-1f, 1f), 1080, 2400))
+        assertTrue(CoordinateGate.validSwipe(listOf(0f, 0f, 1079f, 2399f), 1080, 2400))
+        assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 1080f, 2400f), 1080, 2400))
+        assertFalse(CoordinateGate.validSwipe(listOf(1080f, 2400f, 0f, 0f), 1080, 2400))
+        assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 2000f, 10f), 1080, 2400))
+        assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 10f, 9999f), 1080, 2400))
+    }
+
+    @Test
+    fun claimDecisionReleasesStaleAndReportsExecuted() {
+        assertEquals(BridgeClaimDecision.Action.EXECUTE,
+            BridgeClaimDecision.afterClaim(true))
+        assertEquals(BridgeClaimDecision.Action.RELEASE,
+            BridgeClaimDecision.afterClaim(false))
+        assertEquals(BridgeClaimDecision.Action.REPORT,
+            BridgeClaimDecision.afterExecute())
+    }
+
+    @Test
+    fun malformedCoordinateFieldsRejected() {
+        assertEquals(listOf(10f, 20f), CoordinateParser.parse("10,20", 2))
+        assertEquals(listOf(1f, 2f, 3f, 4f), CoordinateParser.parse("1,2,3,4", 4))
+        // Bad field must not be dropped into a valid-looking tap.
+        assertNull(CoordinateParser.parse("bad,10,20", 2))
+        assertNull(CoordinateParser.parse("10,bad,20", 2))
+        assertNull(CoordinateParser.parse("10,,20", 2))
+        assertNull(CoordinateParser.parse("10,NaN", 2))
+        assertNull(CoordinateParser.parse("10,Infinity", 2))
+        assertNull(CoordinateParser.parse("10", 2))
+        assertNull(CoordinateParser.parse("1,2,3", 4))
+        assertNull(CoordinateParser.parse("1,2,3,4,5", 4))
+        assertNull(CoordinateParser.parse("", 2))
+    }
+
+    @Test
+    fun rawGestureGateFailsClosedForOtherApps() {
+        val own = RawGlobalActionGate.OWN_PACKAGE
+        // Own App measured in foreground: direct, same tier as own clicks.
+        assertTrue(RawGlobalActionGate.gestureAllowed(own, own, false))
+        // Other App without human approval: never injected.
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", "com.termux", false))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme", false))
+        // Other App with human approval armed: allowed.
+        assertTrue(RawGlobalActionGate.gestureAllowed("com.termux", "com.termux", true))
+        // Unknown foreground or mismatched target: fail-closed even armed.
+        assertFalse(RawGlobalActionGate.gestureAllowed(null, "com.termux", true))
+        assertFalse(RawGlobalActionGate.gestureAllowed("", "com.termux", true))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", null, true))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", own, true))
+        assertFalse(RawGlobalActionGate.gestureAllowed(own, "com.termux", true))
+    }
+
+    @Test
+    fun launchGateRequiresHumanApprovalForOtherApps() {
+        val own = RawGlobalActionGate.OWN_PACKAGE
+        assertTrue(RawGlobalActionGate.launchAllowed(own, false))
+        assertFalse(RawGlobalActionGate.launchAllowed("com.termux", false))
+        assertTrue(RawGlobalActionGate.launchAllowed("com.termux", true))
+        assertFalse(RawGlobalActionGate.launchAllowed("", true))
+        assertFalse(RawGlobalActionGate.launchAllowed("  ", true))
+    }
+
+    @Test
+    fun elementApprovalDoesNotArmRawControl() {
+        // Review 2d762558: only the dedicated human entry arms raw
+        // control; a fresh state (element approval path) stays disarmed,
+        // so third-party tap/swipe/launch are all refused.
+        val arm = RawControlArmState()
+        // The exact call approvePending makes on element approval:
+        arm.onElementApproved()
+        assertFalse(arm.isArmed(1_000))
+        assertFalse(RawGlobalActionGate.gestureAllowed(
+            "com.termux", "com.termux", arm.isArmed(1_000)))
+        assertFalse(RawGlobalActionGate.launchAllowed(
+            "com.termux", arm.isArmed(1_000)))
+        arm.armByHuman(1_000, 60_000)
+        assertTrue(arm.isArmed(2_000))
+        assertTrue(RawGlobalActionGate.gestureAllowed(
+            "com.termux", "com.termux", arm.isArmed(2_000)))
+        // Armed still requires measured foreground == claimed target.
+        assertFalse(RawGlobalActionGate.gestureAllowed(
+            "com.other", "com.termux", arm.isArmed(2_000)))
+        // Element approval must not extend/reset an armed window:
+        arm.onElementApproved()
+        assertTrue(arm.isArmed(60_999))
+        assertFalse(arm.isArmed(61_000))
+        arm.clear()
+        assertFalse(arm.isArmed(2_000))
+    }
+
+    @Test
+    fun stopVersusBeginRaceBothOrders() {
+        // Order 1: stop wins before begin -> RELEASE, never execute.
+        run {
+            val gate = BridgeGenerationGate()
+            val gen = gate.start()
+            val claimReturned = CountDownLatch(1)
+            var began: Boolean? = null
+            val worker = Thread {
+                claimReturned.await(5, TimeUnit.SECONDS)
+                began = gate.tryBegin(gen)
+            }
+            worker.start()
+            gate.stop()
+            claimReturned.countDown()
+            worker.join(5000)
+            assertEquals(false, began)
+            assertEquals(BridgeClaimDecision.Action.RELEASE,
+                BridgeClaimDecision.afterClaim(began == true))
+        }
+        // Order 2: begin wins before stop -> started, execute+REPORT
+        // even though stop lands while the action is in flight.
+        run {
+            val gate = BridgeGenerationGate()
+            val gen = gate.start()
+            val begun = CountDownLatch(1)
+            val finish = CountDownLatch(1)
+            var began: Boolean? = null
+            var executed = false
+            val worker = Thread {
+                began = gate.tryBegin(gen)
+                begun.countDown()
+                finish.await(5, TimeUnit.SECONDS)
+                if (began == true) executed = true
+            }
+            worker.start()
+            assertTrue(begun.await(5, TimeUnit.SECONDS))
+            gate.stop()
+            finish.countDown()
+            worker.join(5000)
+            assertEquals(true, began)
+            assertTrue("started command completes and reports", executed)
+            assertEquals(BridgeClaimDecision.Action.REPORT,
+                BridgeClaimDecision.afterExecute())
+            // A second begin for the stopped generation is refused.
+            assertFalse(gate.tryBegin(gen))
+        }
+    }
+}
