@@ -79,19 +79,27 @@ class ScreenDeviceControlsTest {
 
     private class FakeVolume(
         var index: Int = 5, val max: Int = 15, var muted: Boolean = false,
-        var denyWrites: Boolean = false,
+        var denyWrites: Boolean = false, var applyWrites: Boolean = true,
+        var failReadback: Boolean = false,
     ) : ScreenDeviceControls.VolumeBackend {
+        var writes = 0
         override fun maxIndex(stream: String) = max
-        override fun index(stream: String) = index
+        override fun index(stream: String): Int {
+            if (failReadback && writes > 0) throw IllegalStateException("readback")
+            return index
+        }
         override fun setIndex(stream: String, index: Int) {
             if (denyWrites) throw SecurityException("MODIFY_AUDIO_SETTINGS")
-            this.index = index
+            writes++; if (applyWrites) this.index = index
         }
         override fun setMuted(stream: String, muted: Boolean) {
             if (denyWrites) throw SecurityException("MODIFY_AUDIO_SETTINGS")
-            this.muted = muted
+            writes++; if (applyWrites) this.muted = muted
         }
-        override fun isMuted(stream: String) = muted
+        override fun isMuted(stream: String): Boolean {
+            if (failReadback && writes > 0) throw IllegalStateException("readback")
+            return muted
+        }
     }
 
     @Test fun volumeExecutionSetStepMuteReadback() {
@@ -106,6 +114,38 @@ class ScreenDeviceControlsTest {
         val mute = ScreenDeviceControls.executeVolume(
             ScreenDeviceControls.VolumeRequest.SetMuted("music", true), fake)
         assertEquals("DONE", mute.outcome); assertTrue(mute.muted)
+    }
+
+    @Test fun volumeSilentNoOpIsWriteFailureNotDone() {
+        // Setter returns normally but state never moves (system
+        // refusal): set/step/mute must all read back and refuse.
+        val set = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetPercent("music", 100),
+            FakeVolume(applyWrites = false))
+        assertEquals("REJECTED_WRITE_FAILED", set.outcome)
+        assertEquals(5, set.index)
+        val step = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.Step("music", true, 3),
+            FakeVolume(applyWrites = false))
+        assertEquals("REJECTED_WRITE_FAILED", step.outcome)
+        assertEquals(5, step.index)
+        val mute = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetMuted("music", true),
+            FakeVolume(applyWrites = false))
+        assertEquals("REJECTED_WRITE_FAILED", mute.outcome)
+        assertFalse(mute.muted)
+    }
+
+    @Test fun volumeReadbackExceptionIsWriteFailureNotDone() {
+        val set = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetPercent("music", 100),
+            FakeVolume(failReadback = true))
+        assertEquals("REJECTED_WRITE_FAILED", set.outcome)
+        assertEquals(-1, set.index) // unreadable, not a default
+        val mute = ScreenDeviceControls.executeVolume(
+            ScreenDeviceControls.VolumeRequest.SetMuted("music", true),
+            FakeVolume(failReadback = true))
+        assertEquals("REJECTED_WRITE_FAILED", mute.outcome)
     }
 
     @Test fun volumeExecutionSecurityExceptionIsExplicitRefusal() {

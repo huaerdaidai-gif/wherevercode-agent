@@ -113,19 +113,38 @@ object ScreenDeviceControls { // shade/volume/brightness (round-2 rework)
                 if (index >= 0 && max > 0) indexToPercent(index, max) else -1, muted)
         }
         return try {
-            when (req) {
-                is VolumeRequest.SetPercent -> backend.setIndex(
-                    req.stream, percentToIndex(req.percent, backend.maxIndex(req.stream)))
-                is VolumeRequest.Step -> {
-                    val max = backend.maxIndex(req.stream)
-                    val delta = if (req.up) req.steps else -req.steps
-                    backend.setIndex(req.stream,
-                        (backend.index(req.stream) + delta).coerceIn(0, max))
+            // Write, then read back and compare with the target: a
+            // silent no-op / system refusal must not report DONE.
+            // A readback exception is a failed write, never folded
+            // into a plausible-looking default state.
+            val verified = try {
+                when (req) {
+                    is VolumeRequest.SetPercent -> {
+                        val target = percentToIndex(
+                            req.percent, backend.maxIndex(req.stream))
+                        backend.setIndex(req.stream, target)
+                        backend.index(req.stream) == target
+                    }
+                    is VolumeRequest.Step -> {
+                        val max = backend.maxIndex(req.stream)
+                        val delta = if (req.up) req.steps else -req.steps
+                        val target = (backend.index(req.stream) + delta)
+                            .coerceIn(0, max)
+                        backend.setIndex(req.stream, target)
+                        backend.index(req.stream) == target
+                    }
+                    is VolumeRequest.SetMuted -> {
+                        backend.setMuted(req.stream, req.muted)
+                        backend.isMuted(req.stream) == req.muted
+                    }
+                    is VolumeRequest.Get -> true
                 }
-                is VolumeRequest.SetMuted -> backend.setMuted(req.stream, req.muted)
-                is VolumeRequest.Get -> Unit
+            } catch (_: SecurityException) {
+                throw SecurityException("volume write denied")
+            } catch (_: Exception) {
+                false
             }
-            snapshot("DONE")
+            snapshot(if (verified) "DONE" else "REJECTED_WRITE_FAILED")
         } catch (_: SecurityException) {
             // Missing MODIFY_AUDIO_SETTINGS etc.: explicit refusal with
             // whatever state is still readable, never a fake DONE.
