@@ -153,6 +153,39 @@ internal class RawControlArmState {
     fun clear() { armedUntilMs = 0 }
 }
 
+/**
+ * App-management + radio-toggle gate. Listing launcher apps and
+ * reading WiFi/Bluetooth state are read-only. Mutating another app
+ * (stop/uninstall) or flipping a radio is device-global, so it
+ * follows the raw-control tiering: own package direct, any other
+ * package / radio only while a human approval is armed. Own-package
+ * stop/uninstall is refused outright (never kill the leg itself).
+ */
+internal object AppManageGate {
+    private val PACKAGE_RE = Regex(
+        "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
+    fun validPackage(pkg: String): Boolean =
+        pkg.length in 3..200 && PACKAGE_RE.matches(pkg)
+
+    /** stop/uninstall: own package never, others need human arm. */
+    fun appMutateAllowed(pkg: String, humanArmed: Boolean): Boolean {
+        if (!validPackage(pkg)) return false
+        if (pkg == RawGlobalActionGate.OWN_PACKAGE) return false
+        return humanArmed
+    }
+
+    /** Radio toggles affect the whole device: human arm required. */
+    fun radioAllowed(humanArmed: Boolean): Boolean = humanArmed
+
+    /** Parse on/off tokens; null for anything else, never guessed. */
+    fun parseToggle(raw: String): Boolean? = when (raw.trim().lowercase()) {
+        "on", "enable", "enabled", "true", "1" -> true
+        "off", "disable", "disabled", "false", "0" -> false
+        else -> null
+    }
+}
+
 internal object RawControlLifecycle {
     fun onInterrupt(arm: RawControlArmState) = arm.clear()
     fun onDestroy(arm: RawControlArmState) = arm.clear()
