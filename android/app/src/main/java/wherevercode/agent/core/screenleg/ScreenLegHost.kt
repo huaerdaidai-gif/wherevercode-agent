@@ -23,6 +23,8 @@ object ScreenLegHost {
                 .put("pending_confirmation", svc?.pendingConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("approved_confirmation", svc?.approvedConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("last_approve_result", svc?.lastApproveResult ?: JSONObject.NULL)
+                .put("clipboard_file_actions",
+                    JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (svc == null) {
