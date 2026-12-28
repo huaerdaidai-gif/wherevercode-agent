@@ -1,4 +1,4 @@
-"""P0 Native Tool Bridge command queue."""
+"""P0 Native Tool Bridge command queue (incl. device controls)."""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
