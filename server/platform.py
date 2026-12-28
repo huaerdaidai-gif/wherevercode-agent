@@ -9865,7 +9865,11 @@ class Store:
         "screen_global", "screen_stop", "screen_reset",
         "screen_ocr_locate", "screen_volume", "screen_brightness",
         "screen_app_list", "screen_app_kill_background",
-        "screen_app_uninstall", "screen_wifi", "screen_bluetooth"))
+        "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
+        "screen_clipboard_get", "screen_clipboard_set",
+        "screen_file_list", "screen_file_read",
+        "screen_file_write", "screen_file_mkdir",
+        "screen_file_delete", "screen_file_move"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -15593,19 +15597,26 @@ AGENT_TOOL_DEFS = [
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
                     "action: screen_status/screen_set_target/screen_observe/"
                     "screen_click/screen_swipe/screen_input/screen_global/"
-                    "screen_stop/screen_reset/screen_ocr_locate。args 与屏幕腿同名参数"
+                    "screen_stop/screen_reset/screen_ocr_locate/screen_volume/"
+                    "screen_brightness/screen_app_list/screen_app_kill_background/"
+                    "screen_app_uninstall/screen_wifi/screen_bluetooth/"
+                    "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
+                    "screen_file_read/screen_file_write/screen_file_mkdir/"
+                    "screen_file_delete/screen_file_move。args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
-                    "ocr_locate 用 text 查询、可选 exact）。"
-                    "screen_stop/screen_reset/screen_volume/screen_brightness。global name 可用 notifications/quick_settings/dismiss_shade；volume op=get/set/up/down/mute/unmute+stream/percent/steps；brightness op=get/set/auto_on/auto_off+percent。args 与屏幕腿同名参数"
-                    "screen_stop/screen_reset/screen_app_list/"
-                     "screen_app_kill_background/"
-                     "screen_app_uninstall/screen_wifi/screen_bluetooth。"
-                     "args 与屏幕腿同名参数（app_kill_background/app_uninstall "
-                     "用 package；kill_background 只杀后台进程、"
-                     "不能停前台 App，真强停走 Hand app_force_stop，"
-                     "wifi/bluetooth 用 state=on/off/status，app_list 用 limit；"
-                     "变更需 App 内人工武装，自家包拒绝 stop/uninstall）。"
-                    "（click 用 element，global 用 name，set_target 用 package）。"
+                    "ocr_locate 用 text 查询、可选 exact；global name 可用 "
+                    "notifications/quick_settings/dismiss_shade；volume "
+                    "op=get/set/up/down/mute/unmute+stream/percent/steps；"
+                    "brightness op=get/set/auto_on/auto_off+percent；"
+                    "app_kill_background/app_uninstall 用 package，"
+                    "kill_background 只杀后台进程、不能停前台 App，"
+                    "真强停走 Hand app_force_stop，wifi/bluetooth 用 "
+                    "state=on/off/status，app_list 用 limit，变更需 App 内"
+                    "人工武装、自家包拒绝 stop/uninstall；clipboard_set 用 "
+                    "text；file_* 用 root=app|shared + 相对 path，read 用 "
+                    "offset/limit 分片回 content_base64，write 用 "
+                    "content_base64 单片≤3800字节、append 分片续写，"
+                    "delete 非空目录须 recursive，move 用 dest_path/overwrite）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),

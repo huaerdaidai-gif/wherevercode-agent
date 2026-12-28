@@ -1,7 +1,4 @@
-"""P0 Native Tool Bridge command queue (shade/volume/brightness included).
-
-Round-3 rework retrigger: CodeCache VM flake, same-head Android+Hand CI.
-"""
+"""P0 Native Tool Bridge command queue (shade/volume/brightness and clipboard/file actions included)."""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
@@ -165,6 +162,17 @@ class ScreenCommandTest(unittest.TestCase):
             with self.assertRaises(pf.PlatformError, msg=f"{action} {args}"):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)
+    def test_clipboard_file_actions_whitelisted_coordinator_only(self):
+        for action in ("screen_clipboard_get", "screen_clipboard_set",
+                       "screen_file_list", "screen_file_read",
+                       "screen_file_write", "screen_file_mkdir",
+                       "screen_file_delete", "screen_file_move"):
+            r = self.store.screen_command_create(
+                "muse", action, {"path": "a.txt"}, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", action)
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
