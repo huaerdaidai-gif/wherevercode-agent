@@ -81,13 +81,7 @@ class SettingsHomeController(
                 Row("仓库授权", Dest.Section(SettingsSections.Section.REPOS)),
                 Row("隐私与安全", Dest.Screen("settings_privacy")),
                 Row("跨端同步", Dest.Section(SettingsSections.Section.HAND)),
-                Row(
-                    "备份与恢复",
-                    Dest.Todo(
-                        "备份与恢复",
-                        "【待开发】备份与恢复尚未开发：当前不会备份或恢复任何数据，请勿依赖此入口保存资料。",
-                    ),
-                ),
+                Row("备份与恢复", Dest.Screen("settings_backup")),
                 Row("用量与预算", Dest.Screen("settings_usage")),
             ),
         ),
@@ -100,34 +94,18 @@ class SettingsHomeController(
                 Row("Webhook 唤醒与自动触发", Dest.Screen("settings_webhook")),
                 Row("语音与多模态", Dest.Screen("settings_voice")),
                 Row("消息与通知", Dest.Screen("notifications")),
-                Row(
-                    "长期记忆",
-                    Dest.Todo(
-                        "长期记忆",
-                        "【待开发】长期记忆尚未开发：当前不会在此保存或读取长期记忆。",
-                    ),
-                ),
-                Row(
-                    "项目上下文规则",
-                    Dest.Todo(
-                        "项目上下文规则",
-                        "【待开发】项目上下文规则尚未开发：当前不会在此设置任何规则，也不会对项目生效。",
-                    ),
-                ),
+                Row("长期记忆", Dest.Screen("settings_memory")),
+                Row("项目上下文规则", Dest.Screen("settings_context")),
                 Row("工作区", Dest.Section(SettingsSections.Section.WORKSPACE)),
-                Row(
-                    "Agent 偏好与技能",
-                    Dest.Todo(
-                        "Agent 偏好与技能",
-                        "【待开发】Agent 偏好与技能尚未开发：当前不会在此保存偏好，也不会启用任何技能。",
-                    ),
-                ),
+                Row("Agent 偏好与技能", Dest.Screen("settings_personas")),
                 Row("切换深色模式", Dest.Theme),
                 Row("首次使用指南", Dest.Screen(DrawerController.ID_HELP)),
                 Row("自主度", Dest.Section(SettingsSections.Section.AUTONOMY)),
                 // 大脑是已砍下放一边的分节：入口留在应用节最末（角落），
                 // 分节内容与文案一字不动。
                 Row("大脑", Dest.Section(SettingsSections.Section.BRAIN)),
+                // 与 iOS 同行同序：网关（App 内）在应用节末；Android 打开网关设置页（TUN 全局在页内，iOS 无全局 TUN）。
+                Row("网关（App 内）", Dest.Screen("settings_gateway")),
             ),
         ),
         SectionGroup(

@@ -1,3 +1,4 @@
+// 09165bfa round3: 项目上下文/Agent偏好仅保存明标，长期记忆为本机手动备忘录。
 // WhereverCode Agent — iOS
 //
 // Settings section pages for the unified settings home
@@ -353,7 +354,7 @@ struct AutonomySettingsView: View {
     }
 }
 
-// MARK: - 开发者选项
+// MARK: - 开发者选项（09165bfa 与 Android 诊断同口径）
 
 /// Android's DEV block opens with a 本机信息 card; the values
 /// here are read live from the device and the bundle.

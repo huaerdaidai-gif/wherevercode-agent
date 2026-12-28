@@ -352,6 +352,10 @@ import wherevercode.agent.ui.WebhookRegistration
 import wherevercode.agent.ui.PrivacyScreenController
 import wherevercode.agent.ui.ProfileScreenController
 import wherevercode.agent.ui.UsageScreenController
+import wherevercode.agent.ui.SettingsBackupCodec
+import wherevercode.agent.ui.SettingsBackupScreenController
+import wherevercode.agent.ui.SettingsMemoryScreenController
+import wherevercode.agent.ui.SettingsTextScreenController
 import wherevercode.agent.ui.ChatComposerView
 import wherevercode.agent.ui.MessageListView
 import wherevercode.agent.ui.AgentPickerLabels
@@ -945,6 +949,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var profileScreenController: ProfileScreenController
     private lateinit var privacyScreenController: PrivacyScreenController
     private lateinit var usageScreenController: UsageScreenController
+    private lateinit var backupScreenController: SettingsBackupScreenController
+    private lateinit var memoryScreenController: SettingsMemoryScreenController
+    private lateinit var contextScreenController: SettingsTextScreenController
+    private lateinit var personasScreenController: SettingsTextScreenController
 
     /** 当前盖在最上面的信息屏（个人资料/隐私与安全/用量）根布局；null = 没开。 */
     private var infoScreenRoot: View? = null
@@ -1968,6 +1976,11 @@ class MainActivity : AppCompatActivity() {
                     "settings_profile" -> showProfileScreen()
                     "settings_privacy" -> showPrivacyScreen()
                     "settings_usage" -> showUsageScreen()
+                    "settings_backup" -> { backupScreenController.refresh(); showInfoScreen(backupScreenController.root) }
+                    "settings_memory" -> { memoryScreenController.refresh(); showInfoScreen(memoryScreenController.root) }
+                    "settings_context" -> { contextScreenController.refresh(); showInfoScreen(contextScreenController.root) }
+                    "settings_personas" -> { personasScreenController.refresh(); showInfoScreen(personasScreenController.root) }
+                    "settings_gateway" -> startActivity(Intent(this@MainActivity, wherevercode.agent.ui.GatewayB2Activity::class.java))
                     "seat_pool" -> seatPoolManager.show()
                     // A14：设置行直达真实落点——Webhook 控制台一页、语音听写。
                     "settings_webhook" -> {
@@ -2025,6 +2038,39 @@ class MainActivity : AppCompatActivity() {
             onBack = { hideInfoScreens() },
         )
         container.addView(usageScreenController.root)
+        // 设置对齐（09165bfa）：备份/长期记忆/项目上下文/Agent偏好四屏与 iOS 同名同保存口径，本机持久。
+        val alignPrefs = { getSharedPreferences("settings_align_prefs", MODE_PRIVATE) }
+        backupScreenController = SettingsBackupScreenController(this,
+            onBack = { hideInfoScreens() },
+            exportJson = { SettingsBackupCodec.export(SettingsBackupCodec.WHITELIST.associateWith { alignPrefs().getString(it, "") ?: "" }) },
+            onRestore = { json ->
+                val parsed = SettingsBackupCodec.parse(json)
+                if (parsed == null) "恢复失败：非法备份内容，未写入。"
+                else {
+                    val e = alignPrefs().edit()
+                    parsed.forEach { (k, v) -> e.putString(k, v) }
+                    e.apply(); "已恢复 ${parsed.size} 项白名单设置。"
+                }
+            })
+        container.addView(backupScreenController.root)
+        memoryScreenController = SettingsMemoryScreenController(this,
+            onBack = { hideInfoScreens() },
+            entries = { (alignPrefs().getString("long_term_memory", "") ?: "").split("\n").filter { it.isNotBlank() } },
+            onAdd = { v ->
+                val cur = alignPrefs().getString("long_term_memory", "") ?: ""
+                alignPrefs().edit().putString("long_term_memory", if (cur.isBlank()) v else cur + "\n" + v).apply()
+            })
+        container.addView(memoryScreenController.root)
+        contextScreenController = SettingsTextScreenController(this, "项目上下文规则", "项目上下文规则",
+            onBack = { hideInfoScreens() },
+            initial = { alignPrefs().getString("project_context_rules", "") ?: "" },
+            onSave = { alignPrefs().edit().putString("project_context_rules", it).apply(); toast("项目上下文规则已保存") })
+        container.addView(contextScreenController.root)
+        personasScreenController = SettingsTextScreenController(this, "Agent 偏好与技能", "Agent 偏好",
+            onBack = { hideInfoScreens() },
+            initial = { alignPrefs().getString("agent_preferences", "") ?: "" },
+            onSave = { alignPrefs().edit().putString("agent_preferences", it).apply(); toast("Agent 偏好已保存") })
+        container.addView(personasScreenController.root)
         taskDetailController = TaskDetailController(
             this,
             onBack = { hideTaskDetail() },

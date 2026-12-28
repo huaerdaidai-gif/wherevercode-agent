@@ -8926,6 +8926,15 @@ public struct DeveloperDiagnosticsScreen: View {
 
     public var body: some View {
         List {
+            // 与 Android 开发者诊断同口径（09165bfa）：本机信息置顶；网关入口在设置「网关（App 内）」（iOS 无全局 TUN）。
+            Section {
+                LabeledContent("设备型号", value: UIDevice.current.model)
+                LabeledContent("系统版本", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
+                LabeledContent("App 版本", value: SettingsVersionInfo.versionString)
+                LabeledContent("Bundle ID", value: "wherevercode.agent")
+                Text("网关设置在设置页「网关（App 内）」；iOS 无全局 TUN（需付费 Network Extension），与 Android 页内 TUN 口径不同，明标不假装一致。")
+                    .font(.caption).foregroundStyle(.secondary)
+            } header: { Text("本机信息").textCase(nil) }
             Section {
                 LabeledContent("Keychain 安全级别", value: "WhenUnlockedThisDeviceOnly")
                 LabeledContent("ATS 网络边界", value: "强制 HTTPS (无明文)")
@@ -9444,6 +9453,8 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                             newMemKey = ""
                             newMemVal = ""
                         }
+                        Text("本机手动备忘录：仅存本机供手动查看，Agent 不会读取或使用，不称 Agent 可用长期记忆。")
+                            .font(.caption).foregroundStyle(.secondary)
                     } header: { Text("新增长期记忆").textCase(nil) }
                     Section {
                         let entries = LocalData.shared.memoryStore.listEntries()
@@ -9461,7 +9472,7 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                 case "context":
                     Section {
                         LabeledContent("估算容量上限", value: "\(LocalData.shared.contextManager.budgetEstimatedTokens) tokens")
-                        Text("项目上下文规则（本机持久保存，纳入设置备份）：")
+                        Text("项目上下文规则（本机持久保存，纳入设置备份；仅保存，不影响 Agent/项目执行）：")
                             .font(.caption).foregroundStyle(.secondary)
                         TextEditor(text: $projectContextRules).frame(minHeight: 100)
                         Text(projectContextRules.isEmpty ? "尚未填写规则。" : "已保存 \(projectContextRules.count) 字，重启保留。")
@@ -9469,7 +9480,7 @@ private struct SettingsIntelligenceAndExtensionsScreen: View {
                     } header: { Text("项目上下文规则").textCase(nil) }
                 case "personas":
                     Section {
-                        Text("Agent 偏好（本机持久保存，纳入设置备份）：")
+                        Text("Agent 偏好（本机持久保存，纳入设置备份；仅保存，不影响 Agent/项目执行）：")
                             .font(.caption).foregroundStyle(.secondary)
                         TextEditor(text: $agentPreferences).frame(minHeight: 100)
                         Text(agentPreferences.isEmpty ? "尚未填写偏好。" : "已保存 \(agentPreferences.count) 字，重启保留。")
