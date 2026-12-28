@@ -180,7 +180,8 @@ class ScreenCommandTest(unittest.TestCase):
         for action in ("screen_clipboard_get", "screen_clipboard_set",
                        "screen_file_list", "screen_file_read",
                        "screen_file_write", "screen_file_mkdir",
-                       "screen_file_delete", "screen_file_move"):
+                       "screen_file_delete", "screen_file_move",
+                       "screen_file_share"):
             r = self.store.screen_command_create(
                 "muse", action, {"path": "a.txt"}, wait_seconds=0)
             self.assertEqual(r["state"], "queued", action)
