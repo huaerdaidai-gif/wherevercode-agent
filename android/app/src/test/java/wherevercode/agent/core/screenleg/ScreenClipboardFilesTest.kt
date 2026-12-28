@@ -1,0 +1,86 @@
+package wherevercode.agent.core.screenleg
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Base64
+
+class ScreenClipboardFilesTest {
+
+    private fun ops(): Pair<File, ScreenFileOps> {
+        val root = Files.createTempDirectory("screen-files").toFile()
+        return root to ScreenFileOps(root)
+    }
+
+    @Test
+    fun `path fence refuses absolute and escape`() {
+        val (_, ops) = ops()
+        assertNull(ops.resolve("/etc/passwd"))
+        assertNull(ops.resolve("../outside"))
+        assertNull(ops.resolve("a/../../outside"))
+        assertTrue(ops.resolve("a/b.txt") != null)
+        assertTrue(ops.resolve("") != null)
+    }
+
+    @Test
+    fun `write append read chunked roundtrip`() {
+        val (_, ops) = ops()
+        val w1 = ops.write("dir/a.bin", byteArrayOf(1, 2, 3), false, true)
+        assertFalse(w1.has("error"))
+        val w2 = ops.write("dir/a.bin", byteArrayOf(4, 5), true, true)
+        assertEquals(5L, w2.getLong("size"))
+        val r1 = ops.read("dir/a.bin", 0, 3)
+        assertEquals(3, r1.getInt("bytes"))
+        assertFalse(r1.getBoolean("eof"))
+        assertEquals("AQID", r1.getString("content_base64"))
+        val r2 = ops.read("dir/a.bin", 3, 100)
+        assertTrue(r2.getBoolean("eof"))
+        assertEquals(
+            listOf<Byte>(4, 5),
+            Base64.getDecoder().decode(r2.getString("content_base64")).toList())
+        val r3 = ops.read("dir/a.bin", 99, 100)
+        assertEquals(0, r3.getInt("bytes"))
+        assertTrue(r3.getBoolean("eof"))
+    }
+
+    @Test
+    fun `oversize chunk and missing parent are explicit errors`() {
+        val (_, ops) = ops()
+        val big = ops.write("a.bin",
+            ByteArray(ScreenClipboardFiles.MAX_WRITE_BYTES + 1), false, true)
+        assertEquals("file_chunk_too_large", big.getString("error"))
+        val noParent = ops.write("no/dir/a.bin", byteArrayOf(1), false, false)
+        assertEquals("file_not_found", noParent.getString("error"))
+    }
+
+    @Test
+    fun `list mkdir move delete with guards`() {
+        val (_, ops) = ops()
+        assertTrue(ops.mkdir("d").getBoolean("created"))
+        assertFalse(ops.mkdir("d").getBoolean("created"))
+        ops.write("d/x.txt", "hi".toByteArray(), false, true)
+        val listed = ops.list("", 10)
+        assertEquals(1, listed.getInt("total"))
+        assertEquals("d", listed.getJSONArray("entries")
+            .getJSONObject(0).getString("name"))
+        // Non-empty dir needs recursive; root itself is undeletable.
+        assertEquals("file_not_empty",
+            ops.delete("d", false).getString("error"))
+        assertEquals("file_bad_path", ops.delete("", true).getString("error"))
+        // Move refuses silent overwrite.
+        ops.write("y.txt", "yo".toByteArray(), false, true)
+        assertEquals("file_exists",
+            ops.move("d/x.txt", "y.txt", false).getString("error"))
+        val moved = ops.move("d/x.txt", "y.txt", true)
+        assertFalse(moved.has("error"))
+        assertEquals("hi", String(Base64.getDecoder().decode(
+            ops.read("y.txt", 0, 10).getString("content_base64"))))
+        assertEquals(1, ops.delete("d", true).getInt("deleted"))
+        assertEquals("file_not_found",
+            ops.read("d/x.txt", 0, 10).getString("error"))
+    }
+}
