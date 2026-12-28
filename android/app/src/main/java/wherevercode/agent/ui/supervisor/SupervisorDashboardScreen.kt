@@ -866,8 +866,11 @@ private fun SupervisorSeatCard(
 
                 val task = seat.currentTask
                 if (task == null) {
+                    val latest = seat.taskTimeline.firstOrNull()
                     Text(
-                        "当前无任务",
+                        if (latest != null)
+                            "最近单 · ${latest.title.ifBlank { latest.id }} · ${latest.state}"
+                        else "当前无任务",
                         fontSize = 12.sp,
                         color = TextSecondary,
                         modifier = Modifier
@@ -1293,6 +1296,45 @@ fun SupervisorSeatDetailScreen(
                 DataRow("在办数", "${seat.taskCounts.inProgress}")
                 DataRow("待决数", "${seat.taskCounts.needsDecision}")
                 seat.reviewingTasks.forEach { DataRow("待审", it.title.ifBlank { it.id }) }
+            }
+        }
+
+        if (seat.taskTimeline.isNotEmpty()) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("派单全流程", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = TextSecondary)
+                    seat.taskTimeline.forEach { timelineTask ->
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "${timelineTask.title.ifBlank { timelineTask.id }} · ${timelineTask.state}" +
+                                    (timelineTask.verdict?.let { " · $it" } ?: ""),
+                                fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                            )
+                            if (timelineTask.eventsTruncated) {
+                                Text("事件过多，仅显示首尾。", fontSize = 11.sp, color = TextSecondary)
+                            }
+                            timelineTask.events.forEach { event ->
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Box(
+                                        Modifier.padding(top = 4.dp).size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0xFF1E8E3E)),
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            "${supervisorDateTime(event.at)} · ${event.who} · ${event.kind}",
+                                            fontSize = 11.sp, color = TextSecondary,
+                                        )
+                                        if (event.text.isNotBlank()) {
+                                            Text(event.text, fontSize = 12.sp, maxLines = 4)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

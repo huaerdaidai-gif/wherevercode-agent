@@ -159,6 +159,29 @@ public struct SupervisorTaskCounts: Equatable, Sendable {
     }
 }
 
+/// 派单全流程时间线事件（服务端 task_events 原文，含 pack/review 子单）。
+public struct SupervisorTimelineEvent: Identifiable, Equatable, Sendable {
+    public let seq: Int
+    public let taskId: String
+    public let at: Date?
+    public let who: String
+    public let kind: String
+    public let text: String
+    public var id: Int { seq }
+}
+
+/// 一张单的全流程：派单到审查结论，交单后不消失。
+public struct SupervisorTimelineTask: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let title: String
+    public let state: String
+    public let role: String
+    public let updatedAt: Date?
+    public let verdict: String?
+    public let events: [SupervisorTimelineEvent]
+    public let eventsTruncated: Bool
+}
+
 public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -197,6 +220,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let anomalyCount: Int
     public let anomalyText: String?
     public let reviewerText: String?
+    public let taskTimeline: [SupervisorTimelineTask]
 
     /// 实时展示该席位当前在干什么；无任何汇报时返回 nil（绝不编造）。
     public func liveDoingText(liveItem: SupervisionLiveFeedItem? = nil) -> String? {
@@ -272,7 +296,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         latestDeliveryText: String? = nil,
         anomalyCount: Int = 0,
         anomalyText: String? = nil,
-        reviewerText: String? = nil
+        reviewerText: String? = nil,
+        taskTimeline: [SupervisorTimelineTask] = []
     ) {
         self.id = id
         self.name = name
@@ -312,6 +337,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.anomalyCount = anomalyCount
         self.anomalyText = anomalyText
         self.reviewerText = reviewerText
+        self.taskTimeline = taskTimeline
     }
 
     /// 有当前任务，且最后进度时间距当前超过 900 秒。
@@ -397,6 +423,33 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
             guard let r = SupervisorJson.string(t, keys: ["reviewer_id"]) else { return nil }
             return SupervisorJson.bool(t, key: "review_consistent") == false ? "\(r)（不一致）" : r
         }.first
+        self.taskTimeline = Self.parseTaskTimeline(dict)
+    }
+
+    /// task_timeline 解析：旧服务端缺字段时空表，不伪造流程。
+    static func parseTaskTimeline(_ dict: [String: Any]) -> [SupervisorTimelineTask] {
+        guard let raw = SupervisorJson.array(dict, keys: ["task_timeline"]) else { return [] }
+        return raw.compactMap { t in
+            guard let id = SupervisorJson.string(t, keys: ["task_id", "id"]), !id.isEmpty else { return nil }
+            let events = (SupervisorJson.array(t, keys: ["events"]) ?? []).map { e in
+                SupervisorTimelineEvent(
+                    seq: SupervisorJson.optionalInt(e, keys: ["seq"]) ?? 0,
+                    taskId: SupervisorJson.string(e, keys: ["task_id"]) ?? "",
+                    at: SupervisorJson.date(e, keys: ["at"]),
+                    who: SupervisorJson.string(e, keys: ["who"]) ?? "",
+                    kind: SupervisorJson.string(e, keys: ["kind"]) ?? "",
+                    text: SupervisorJson.string(e, keys: ["text"]) ?? "")
+            }
+            return SupervisorTimelineTask(
+                id: id,
+                title: SupervisorJson.string(t, keys: ["title"]) ?? "",
+                state: SupervisorJson.string(t, keys: ["state", "status"]) ?? "",
+                role: SupervisorJson.string(t, keys: ["role"]) ?? "",
+                updatedAt: SupervisorJson.date(t, keys: ["updated_at"]),
+                verdict: SupervisorJson.string(t, keys: ["verdict"]),
+                events: events,
+                eventsTruncated: SupervisorJson.bool(t, key: "events_truncated") ?? false)
+        }
     }
 
     public static func list(from dict: [String: Any]) -> [SupervisorSeat] {
