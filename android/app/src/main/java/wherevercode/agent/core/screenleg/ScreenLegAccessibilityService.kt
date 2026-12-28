@@ -133,12 +133,14 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         if (::queue.isInitialized) queue.emergencyStop()
         confirmationGate.clear("interrupt")
+        rawControlArm.clear()
         pendingIdentities.clear()
     }
 
     override fun onDestroy() {
         if (::queue.isInitialized) queue.emergencyStop()
         confirmationGate.clear("destroy")
+        rawControlArm.clear()
         pendingIdentities.clear()
         targetPackage = null
         if (instance === this) instance = null
