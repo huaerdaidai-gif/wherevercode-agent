@@ -12,8 +12,6 @@ import android.os.SystemClock
 import android.content.Intent
 import android.os.PowerManager
 import android.media.AudioManager
-import android.provider.Settings
-import android.net.Uri
 import org.json.JSONObject
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.GestureDescription
@@ -21,7 +19,6 @@ import android.graphics.Path
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
