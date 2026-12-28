@@ -49,7 +49,11 @@ class DeviceControlTest(unittest.TestCase):
         for action, args in [("screen_click", {"x": 1, "y": 2}),
                              ("screen_type", {"text": "hi"}),
                              ("screen_key", {"key": "return"}),
-                             ("app_activate", {"app": "Finder"})]:
+                             ("app_activate", {"app": "Finder"}),
+                             ("app_stop", {"package": "com.termux"}),
+                             ("app_uninstall", {"package": "com.termux"}),
+                             ("wifi_toggle", {"enabled": False}),
+                             ("bluetooth_toggle", {"enabled": True})]:
             with self.assertRaises(hs.DeviceControlError) as cm:
                 self.call(action, args, confirmed=False)
             self.assertEqual(cm.exception.code, "confirm_required")
@@ -114,6 +118,73 @@ class DeviceControlTest(unittest.TestCase):
             self.call("screen_click", {"x": 10, "y": 20, "clicks": 2},
                       confirmed=True)
             self.assertEqual(calls, [["/system/bin/input", "tap", "10", "20"]] * 2)
+
+    def test_android_app_manage_and_radio_argv(self):
+        calls = []
+        state = {"wifi_on": "1", "bluetooth_on": "0"}
+
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            calls.append(list(argv))
+            out = ""
+            if argv[1:4] == ["/system/bin/pm", "list", "packages"]:
+                out = "package:com.termux\npackage:com.example.app\nbad\n"
+            elif argv[1:3] == ["/system/bin/pm", "uninstall"]:
+                out = "Success\n"
+            elif argv[1:4] == ["/system/bin/settings", "get", "global"]:
+                out = state[argv[4]] + "\n"
+            elif argv[1] == "/system/bin/svc":
+                state[argv[2] + "_on"] = "1" if argv[3] == "enable" else "0"
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            listed = self.call("app_list")
+            self.assertEqual(listed["packages"],
+                             ["com.example.app", "com.termux"])
+            self.assertEqual(calls[-1], ["/system/bin/pm", "list",
+                                         "packages", "-3"])
+            stopped = self.call("app_stop", {"package": "com.termux"},
+                                confirmed=True)
+            self.assertEqual(stopped["outcome"], "FORCE_STOPPED")
+            self.assertEqual(calls[-1], ["/system/bin/am", "force-stop",
+                                         "com.termux"])
+            gone = self.call("app_uninstall", {"package": "com.termux"},
+                             confirmed=True)
+            self.assertEqual(gone["outcome"], "UNINSTALLED")
+            self.assertTrue(self.call("wifi_status")["enabled"])
+            off = self.call("wifi_toggle", {"enabled": False},
+                            confirmed=True)
+            self.assertEqual((off["outcome"], off["enabled"]),
+                             ("DONE", False))
+            on = self.call("bluetooth_toggle", {"enabled": True},
+                           confirmed=True)
+            self.assertEqual((on["outcome"], on["enabled"]), ("DONE", True))
+            again = self.call("bluetooth_toggle", {"enabled": True},
+                              confirmed=True)
+            self.assertEqual(again["outcome"], "DONE_ALREADY")
+
+    def test_android_app_manage_rejections(self):
+        calls = []
+
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "Failure\n", "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            for action, args in [
+                    ("app_stop", {"package": "wherevercode.agent"}),
+                    ("app_uninstall", {"package": "wherevercode.agent"}),
+                    ("app_stop", {"package": "com.termux;rm"}),
+                    ("wifi_toggle", {"enabled": "toggle"})]:
+                with self.assertRaises(hs.DeviceControlError) as cm:
+                    self.call(action, args, confirmed=True)
+                self.assertEqual(cm.exception.code, "invalid", action)
+            self.assertEqual(calls, [])  # 非法入参绝不下发命令
+            with self.assertRaises(hs.DeviceControlError) as cm:
+                self.call("app_uninstall", {"package": "com.termux"},
+                          confirmed=True)
+            self.assertEqual(cm.exception.code, "execution_failed")
 
     def test_android_double_click_stops_on_first_failure(self):
         calls = []
