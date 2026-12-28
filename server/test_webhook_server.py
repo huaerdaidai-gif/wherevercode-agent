@@ -493,7 +493,11 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
         self.assertTrue(deleted["deleted"])
         self.assertIsNone(self.store.get_agent(target_id))
 
-    def test_delete_rejects_non_owner_and_active_task_seat(self):
+    def test_delete_rejects_non_owner_and_detaches_queued_task_seat(self):
+        # True deletion: a queued (unclaimed) assignment must not make
+        # a seat undeletable in settings; it detaches to unassigned.
+        # Claimed in-flight work still refuses (covered below), and
+        # machine-owner seats stay protected (covered above).
         target_id = "seat-" + uuid.uuid4().hex[:12]
         self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
                                 ["agent"], ["dev"])
@@ -502,15 +506,48 @@ class TestOwnerWebhookSeatManagement(unittest.TestCase):
             self.service._dispatch(worker, "delete_agent", {"agent_id": target_id})
 
         task = self.store.create_task(
-            project_id="project-test", goal="active task", title="active task",
+            project_id="project-test", goal="queued task", title="queued task",
             assignee_id=target_id, assignee_name="Worker",
             created_by=self.owner_id)
         task_id = task["task_id"]
-        with self.assertRaises(vp.PlatformError) as caught:
-            self.service._dispatch(self.owner, "delete_agent", {"agent_id": target_id})
-        self.assertEqual(caught.exception.code, "seat_has_active_tasks")
-        self.assertIsNotNone(self.store.get_agent(target_id))
-        self.assertIsNotNone(self.store.get_task(task_id))
+        deleted = self.service._dispatch(self.owner, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(deleted["deleted"])
+        self.assertEqual(deleted["cleaned"]["tasks_unassigned"], 1)
+        self.assertIsNone(self.store.get_agent(target_id))
+        row = self.store.get_task(task_id)
+        self.assertIsNotNone(row)
+        self.assertFalse(row.get("assignee_id"))
+
+    def test_delete_seat_detaches_reviewer_on_non_claimed_tasks(self):
+        # Reviewing/approved/needs_decision references do not block
+        # deletion; reviewer slots clear, assignee attribution stays.
+        target_id = "seat-" + uuid.uuid4().hex[:12]
+        self.store.create_agent(target_id, "Worker", "v5_" + uuid.uuid4().hex,
+                                ["agent"], ["dev"])
+        task_ids = []
+        for state in ("reviewing", "approved", "needs_decision"):
+            task = self.store.create_task(
+                project_id="project-test", goal=state, title=state,
+                assignee_id="someone-else", assignee_name="Other",
+                created_by=self.owner_id)
+            task_ids.append(task["task_id"])
+            with self.store._lock:
+                self.store._conn.execute(
+                    "UPDATE tasks SET state=?, reviewer_id=?,"
+                    " reviewer_name='Worker' WHERE task_id=?",
+                    (state, target_id, task["task_id"]))
+                self.store._conn.commit()
+        deleted = self.service._dispatch(self.owner, "delete_seat", {
+            "agent_id": target_id, "confirm_agent_id": target_id})
+        self.assertTrue(deleted["deleted"])
+        self.assertEqual(deleted["cleaned"]["tasks_reviewer_cleared"], 3)
+        self.assertIsNone(self.store.get_agent(target_id))
+        for task_id in task_ids:
+            row = self.store.get_task(task_id)
+            self.assertIsNotNone(row)
+            self.assertFalse(row.get("reviewer_id"))
+            self.assertEqual(row.get("assignee_id"), "someone-else")
 
     def test_delete_seat_cleanup_idempotent_and_coordinator(self):
         # 5fb9a596: alias/channel/pool cleanup, idempotency,
