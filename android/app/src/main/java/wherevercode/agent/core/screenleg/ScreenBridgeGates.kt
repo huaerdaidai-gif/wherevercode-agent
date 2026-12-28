@@ -1,7 +1,5 @@
 package wherevercode.agent.core.screenleg
 
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Generation gate for ScreenCommandBridge: stop() during a blocking
@@ -9,21 +7,48 @@ import java.util.concurrent.atomic.AtomicLong
  * result is never executed after stop/restart (review 86b2952c).
  */
 internal class BridgeGenerationGate {
-    private val running = AtomicBoolean(false)
-    private val generation = AtomicLong(0)
+    // One lock serializes start/stop with tryBegin: the
+    // check-generation-and-mark-started transition and stop's
+    // invalidation cannot interleave, so a command either begins
+    // strictly before stop (started: execute + REPORT) or sees the
+    // stopped generation (not started: RELEASE). There is no window
+    // where stop has returned yet a not-yet-started command starts.
+    private val lock = Any()
+    private var running = false
+    private var generation = 0L
+    private var startedGeneration = -1L
 
     /** Returns the new generation, or -1 if already running. */
-    fun start(): Long {
-        if (!running.compareAndSet(false, true)) return -1L
-        return generation.incrementAndGet()
+    fun start(): Long = synchronized(lock) {
+        if (running) return -1L
+        running = true
+        ++generation
     }
 
     fun stop() {
-        generation.incrementAndGet()
-        running.set(false)
+        synchronized(lock) {
+            generation++
+            running = false
+        }
     }
 
-    fun isCurrent(gen: Long): Boolean = running.get() && generation.get() == gen
+    fun isCurrent(gen: Long): Boolean = synchronized(lock) {
+        running && generation == gen
+    }
+
+    /**
+     * Atomically check [gen] is still current and mark its command
+     * as started. Returns true iff the caller won against stop():
+     * the command is then considered started and must execute and
+     * REPORT even if stop() lands during execution. False means
+     * stop() won first: the command never started and must be
+     * RELEASEd back to the queue.
+     */
+    fun tryBegin(gen: Long): Boolean = synchronized(lock) {
+        if (!running || generation != gen) return false
+        startedGeneration = gen
+        true
+    }
 }
 
 /**

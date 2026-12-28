@@ -66,7 +66,10 @@ object ScreenCommandBridge {
         val commandId = command.optString("command_id")
         val action = command.optString("action")
         val args = command.optJSONObject("args") ?: JSONObject()
-        if (BridgeClaimDecision.afterClaim(gate.isCurrent(gen)) ==
+        // tryBegin atomically checks the generation and marks the
+        // command started under the same lock stop() invalidates
+        // with: no stop can slip between check and handle start.
+        if (BridgeClaimDecision.afterClaim(gate.tryBegin(gen)) ==
             BridgeClaimDecision.Action.RELEASE) {
             // stop() landed while the long-poll was in flight: the
             // command is claimed but never started, so release it

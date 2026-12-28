@@ -140,4 +140,53 @@ class ScreenBridgeGatesTest {
         arm.clear()
         assertFalse(arm.isArmed(2_000))
     }
+
+    @Test
+    fun stopVersusBeginRaceBothOrders() {
+        // Order 1: stop wins before begin -> RELEASE, never execute.
+        run {
+            val gate = BridgeGenerationGate()
+            val gen = gate.start()
+            val claimReturned = CountDownLatch(1)
+            var began: Boolean? = null
+            val worker = Thread {
+                claimReturned.await(5, TimeUnit.SECONDS)
+                began = gate.tryBegin(gen)
+            }
+            worker.start()
+            gate.stop()
+            claimReturned.countDown()
+            worker.join(5000)
+            assertEquals(false, began)
+            assertEquals(BridgeClaimDecision.Action.RELEASE,
+                BridgeClaimDecision.afterClaim(began == true))
+        }
+        // Order 2: begin wins before stop -> started, execute+REPORT
+        // even though stop lands while the action is in flight.
+        run {
+            val gate = BridgeGenerationGate()
+            val gen = gate.start()
+            val begun = CountDownLatch(1)
+            val finish = CountDownLatch(1)
+            var began: Boolean? = null
+            var executed = false
+            val worker = Thread {
+                began = gate.tryBegin(gen)
+                begun.countDown()
+                finish.await(5, TimeUnit.SECONDS)
+                if (began == true) executed = true
+            }
+            worker.start()
+            assertTrue(begun.await(5, TimeUnit.SECONDS))
+            gate.stop()
+            finish.countDown()
+            worker.join(5000)
+            assertEquals(true, began)
+            assertTrue("started command completes and reports", executed)
+            assertEquals(BridgeClaimDecision.Action.REPORT,
+                BridgeClaimDecision.afterExecute())
+            // A second begin for the stopped generation is refused.
+            assertFalse(gate.tryBegin(gen))
+        }
+    }
 }
