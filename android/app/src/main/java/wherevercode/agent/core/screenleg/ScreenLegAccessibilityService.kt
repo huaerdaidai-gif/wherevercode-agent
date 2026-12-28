@@ -12,6 +12,7 @@ import android.graphics.Path
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -818,8 +819,90 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Force the display rotation. Requires WRITE_SECURE_SETTINGS
+     * (granted via adb pm grant on sideload installs): auto-rotate is
+     * disabled first, then the fixed user rotation is written. Any
+     * SecurityException is reported as an explicit rejection --
+     * never faked as success. Gate (fail-closed, same tiering as raw
+     * gestures) is enforced by the caller in globalAction.
+     */
+    fun rotateScreen(rotation: Int): String {
+        return try {
+            val okAuto = Settings.System.putInt(
+                contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0)
+            val okUser = Settings.System.putInt(
+                contentResolver, Settings.System.USER_ROTATION, rotation)
+            if (!okAuto || !okUser) return "REJECTED_PERFORM_FAILED"
+            auditLog.add("rotate", rotation.toString(), "DONE")
+            "DONE"
+        } catch (e: SecurityException) {
+            auditLog.add("rotate", rotation.toString(),
+                "REJECTED_NO_PERMISSION")
+            "REJECTED_NO_PERMISSION"
+        } catch (e: Exception) {
+            auditLog.add("rotate", rotation.toString(),
+                e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    /** Lock the screen via the accessibility global lock action. */
+    fun lockScreen(): String {
+        val ok = performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN)
+        auditLog.add("lock_screen", "", ok.toString())
+        return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
+    }
+
+    /**
+     * Wake the screen WITHOUT bringing the App forward and WITHOUT
+     * bypassing a secure lockscreen: a short wake lock turns the
+     * display on; if a PIN/password lock is present the system still
+     * shows it and interaction stays gated (WAITING_USER_AUTH
+     * upstream). Wake is the recovery direction, so no human arm.
+     */
+    fun wakeScreen(): String {
+        if (!ScreenDisplayGate.wakeAllowed(instance != null)) {
+            return "REJECTED_NOT_CONNECTED"
+        }
+        return try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            @Suppress("DEPRECATION")
+            val wl = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                    PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "wherevercode:screenleg-wake-screen")
+            wl.acquire(10_000)
+            auditLog.add("wake_screen", packageName, "DONE")
+            "DONE"
+        } catch (e: Exception) {
+            auditLog.add("wake_screen", packageName, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
     fun globalAction(name: String): String {
         if (name.lowercase() in setOf("wake", "front", "wake_front")) return wakeToFront()
+        if (name.lowercase() == "wake_screen") return wakeScreen()
+        if (name.lowercase() == "lock" || name.lowercase() == "lock_screen") {
+            if (!ScreenDisplayGate.lockAllowed(
+                    measuredForegroundPackage(), targetPackage, rawControlArmed())) {
+                auditLog.add("lock_screen", name, "REJECTED_CONFIRMATION_REQUIRED")
+                return "REJECTED_CONFIRMATION_REQUIRED"
+            }
+            return lockScreen()
+        }
+        if (name.lowercase().startsWith("rotate:")) {
+            val rotation = ScreenDisplayGate.parseRotation(name.substringAfter(":"))
+                ?: return "REJECTED_BAD_ACTION"
+            if (!ScreenDisplayGate.rotateAllowed(
+                    measuredForegroundPackage(), targetPackage, rawControlArmed())) {
+                auditLog.add("rotate", rotation.toString(),
+                    "REJECTED_CONFIRMATION_REQUIRED")
+                return "REJECTED_CONFIRMATION_REQUIRED"
+            }
+            return rotateScreen(rotation)
+        }
         if (name.lowercase().startsWith("launch:")) {
             val pkg = name.substringAfter(":").trim()
             if (pkg.isEmpty()) return "REJECTED_BAD_ACTION"

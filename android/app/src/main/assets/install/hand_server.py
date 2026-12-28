@@ -8797,13 +8797,18 @@ DEVICE_CONTROL_ACTIONS = (
     "device_status", "device_capabilities", "adb_pair",
     "screen_capture", "screen_click", "screen_type", "screen_key",
     "screen_scroll", "screen_drag",
+    "screen_rotate", "screen_lock", "screen_wake",
     "window_list", "app_activate",
     "events_list", "events_ack", "events_test", "agent_heartbeat",
 )
 DEVICE_CONTROL_GUI_MUTATING = frozenset({
     "screen_click", "screen_type", "screen_key", "screen_scroll",
     "screen_drag", "app_activate", "adb_pair",
+    "screen_rotate", "screen_lock", "screen_wake",
 })
+_DC_ROTATIONS = {"portrait": "0", "0": "0", "landscape": "1", "1": "1",
+                "reverse_portrait": "2", "reverse-portrait": "2", "2": "2",
+                "reverse_landscape": "3", "reverse-landscape": "3", "3": "3"}
 _DC_EVENTS_FILE = "device_events.json"
 _DC_HEARTBEATS_FILE = "device_heartbeats.json"
 _DC_MAX_EVENTS = 500
@@ -9289,6 +9294,12 @@ def device_capabilities(hand: "HandServer", *,
             "screen_key": cap(gui_ok, backend["gui"], android_note),
             "screen_scroll": cap(gui_ok, backend["gui"], android_note),
             "screen_drag": cap(gui_ok, backend["gui"], android_note),
+            "screen_rotate": cap(plat == "android" and gui_ok,
+                                  "settings" if plat == "android" else None,
+                                  "旋转仅 Android（settings put system user_rotation）"
+                                  if plat != "android" else android_note),
+            "screen_lock": cap(gui_ok, backend["gui"], android_note),
+            "screen_wake": cap(gui_ok, backend["gui"], android_note),
             "adb_pair": cap(plat == "android" and bool(_dc_adb_binary()),
                             "adb" if plat == "android" else None,
                             "" if plat == "android" and _dc_adb_binary()
@@ -9640,6 +9651,51 @@ def _dc_gui(hand: "HandServer", action: str, args: dict) -> dict:
             argv = android_input + ["keyevent", codes[key]]
         else:
             raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    elif action == "screen_rotate":
+        direction = str(args.get("direction", "")).strip().lower()
+        rotation = _DC_ROTATIONS.get(direction)
+        if rotation is None:
+            raise DeviceControlError(
+                "invalid",
+                "direction 须为 portrait/landscape/reverse_portrait/"
+                "reverse_landscape（或 0/1/2/3）")
+        if plat != "android":
+            raise DeviceControlError(
+                "unavailable", f"{plat} 不支持 {action}（仅 Android）")
+        argv = _dc_android_prefix(backend) + [
+            "/system/bin/settings", "put", "system",
+            "accelerometer_rotation", "0"]
+        proc = _dc_run(argv)
+        out = (proc.stderr or "") + (proc.stdout or "")
+        if proc.returncode != 0 or "SecurityException" in out \
+                or "INJECT_EVENTS" in out:
+            _dc_clear_probe_cache()
+            raise DeviceControlError(
+                "execution_failed",
+                f"{action} 关闭自动旋转失败（退出码 {proc.returncode}）："
+                + out[-300:])
+        argv = _dc_android_prefix(backend) + [
+            "/system/bin/settings", "put", "system",
+            "user_rotation", rotation]
+    elif action == "screen_lock":
+        if plat == "android":
+            argv = android_input + ["keyevent", "26"]
+        elif plat == "linux":
+            argv = ["xdotool", "key", "XF86PowerOff"]
+        elif plat == "macos":
+            argv = ["pmset", "displaysleepnow"]
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
+    elif action == "screen_wake":
+        # 仅点亮屏幕：有 PIN 锁屏时系统仍显示安全锁，不绕过认证。
+        if plat == "android":
+            argv = android_input + ["keyevent", "224"]
+        elif plat == "linux":
+            argv = ["xdotool", "key", "XF86WakeUp"]
+        elif plat == "macos":
+            argv = ["caffeinate", "-u", "-t", "2"]
+        else:
+            raise DeviceControlError("unavailable", f"{plat} 不支持 {action}")
     else:
         raise DeviceControlError("invalid", f"未知 GUI 动作 {action}")
     for _ in range(runs):
@@ -9976,6 +10032,10 @@ def _dc_mcp_tool_defs() -> list[dict]:
         tool("screen_drag", "在本设备从 (x1,y1) 拖到 (x2,y2)。",
              {"x1": num, "y1": num, "x2": num, "y2": num, **confirm},
              ["x1", "y1", "x2", "y2"]),
+        tool("screen_rotate", "旋转本设备屏幕（仅 Android）。",
+             {"direction": {"type": "string"}, **confirm}, ["direction"]),
+        tool("screen_lock", "锁屏本设备。", {**confirm}),
+        tool("screen_wake", "唤醒本设备屏幕（不绕过 PIN 锁屏）。", {**confirm}),
         tool("window_list", "列出本设备可见 App/窗口与前台 App。"),
         tool("app_activate", "把本设备上的 App 切到前台（Android 传包名）。",
              {"app": {"type": "string"}, **confirm}, ["app"]),

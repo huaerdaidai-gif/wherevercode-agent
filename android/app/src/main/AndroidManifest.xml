@@ -6,6 +6,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Screen rotation (screen_global rotate:<direction>): writes
+         accelerometer_rotation/user_rotation. signature|privileged
+         permission, granted on sideload installs via
+         `adb shell pm grant wherevercode.agent android.permission.WRITE_SECURE_SETTINGS`;
+         without it rotation is refused explicitly, never faked. -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Lets the app ask the user to exempt it from battery optimization. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />

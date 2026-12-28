@@ -142,6 +142,54 @@ class ScreenBridgeGatesTest {
     }
 
     @Test
+    fun displayGateRotateLockFailClosedForOtherApps() {
+        val own = RawGlobalActionGate.OWN_PACKAGE
+        assertTrue(ScreenDisplayGate.rotateAllowed(own, own, false))
+        assertTrue(ScreenDisplayGate.lockAllowed(own, own, false))
+        assertFalse(ScreenDisplayGate.rotateAllowed("com.termux", "com.termux", false))
+        assertFalse(ScreenDisplayGate.lockAllowed("com.termux", "com.termux", false))
+        assertTrue(ScreenDisplayGate.rotateAllowed("com.termux", "com.termux", true))
+        assertTrue(ScreenDisplayGate.lockAllowed("com.termux", "com.termux", true))
+        assertFalse(ScreenDisplayGate.rotateAllowed(null, "com.termux", true))
+        assertFalse(ScreenDisplayGate.rotateAllowed("", "com.termux", true))
+        assertFalse(ScreenDisplayGate.lockAllowed("com.termux", null, true))
+        assertFalse(ScreenDisplayGate.lockAllowed("com.termux", own, true))
+        assertFalse(ScreenDisplayGate.rotateAllowed(own, "com.termux", true))
+    }
+
+    @Test
+    fun displayGateWakeNeedsOnlyConnectedService() {
+        assertTrue(ScreenDisplayGate.wakeAllowed(true))
+        assertFalse(ScreenDisplayGate.wakeAllowed(false))
+    }
+
+    @Test
+    fun rotationParsingAcceptsKnownTokensOnly() {
+        assertEquals(0, ScreenDisplayGate.parseRotation("portrait"))
+        assertEquals(1, ScreenDisplayGate.parseRotation("landscape"))
+        assertEquals(2, ScreenDisplayGate.parseRotation("reverse_portrait"))
+        assertEquals(3, ScreenDisplayGate.parseRotation("reverse_landscape"))
+        assertEquals(1, ScreenDisplayGate.parseRotation(" Landscape "))
+        assertEquals(0, ScreenDisplayGate.parseRotation("0"))
+        assertEquals(3, ScreenDisplayGate.parseRotation("reverse-landscape"))
+        assertNull(ScreenDisplayGate.parseRotation(""))
+        assertNull(ScreenDisplayGate.parseRotation("diagonal"))
+        assertNull(ScreenDisplayGate.parseRotation("4"))
+        assertNull(ScreenDisplayGate.parseRotation("landscape:extra"))
+    }
+
+    @Test
+    fun elementApprovalDoesNotArmDisplayActions() {
+        val arm = RawControlArmState()
+        arm.onElementApproved()
+        assertFalse(ScreenDisplayGate.rotateAllowed("com.termux", "com.termux", arm.isArmed(1_000)))
+        assertFalse(ScreenDisplayGate.lockAllowed("com.termux", "com.termux", arm.isArmed(1_000)))
+        arm.armByHuman(1_000, 60_000)
+        assertTrue(ScreenDisplayGate.rotateAllowed("com.termux", "com.termux", arm.isArmed(2_000)))
+        assertTrue(ScreenDisplayGate.lockAllowed("com.termux", "com.termux", arm.isArmed(2_000)))
+    }
+
+    @Test
     fun lifecycleClearDisarmsAlwaysArm() {
         val arm = RawControlArmState()
         arm.armByHuman(1_000, Long.MAX_VALUE / 2)
