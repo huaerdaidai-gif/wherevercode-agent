@@ -1,0 +1,8 @@
+[package]
+name = "wc-protocol"
+version = "0.1.0"
+edition = "2021"
+description = "WhereverCode agent wire protocol: framed messages with CRC32 integrity"
+license = "MIT"
+
+[dependencies]
