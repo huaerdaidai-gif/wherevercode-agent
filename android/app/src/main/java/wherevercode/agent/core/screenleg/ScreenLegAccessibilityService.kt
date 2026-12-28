@@ -1,6 +1,11 @@
 package wherevercode.agent.core.screenleg
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.bluetooth.BluetoothAdapter
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.provider.Settings
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
 import android.os.SystemClock
@@ -804,6 +809,162 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "DONE"
         } catch (e: Exception) {
             auditLog.add("launch_app", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    /** Launcher apps (label to package), sorted, capped. Read-only;
+     *  uses the MAIN/LAUNCHER query, no QUERY_ALL_PACKAGES needed. */
+    fun launcherApps(limit: Int = 200): List<Pair<String, String>> {
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        val resolved = packageManager.queryIntentActivities(intent, 0)
+        return resolved.mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            val label = ri.loadLabel(packageManager)?.toString()?.take(80) ?: pkg
+            label to pkg
+        }.distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+            .take(limit.coerceIn(1, 500))
+    }
+
+    private fun isInstalled(pkg: String): Boolean = try {
+        @Suppress("DEPRECATION")
+        packageManager.getPackageInfo(pkg, 0); true
+    } catch (e: Exception) { false }
+
+    /**
+     * Stop another app's background processes. Android gives a
+     * non-system app no force-stop API, so this is explicitly
+     * killBackgroundProcesses only -- outcome says so, never
+     * reported as a force-stop. Own package refused; other
+     * packages need a human arm (AppManageGate).
+     */
+    fun stopApp(pkg: String): String {
+        if (!AppManageGate.validPackage(pkg)) return "REJECTED_BAD_ACTION"
+        if (pkg == packageName) return "REJECTED_OWN_PACKAGE"
+        if (!AppManageGate.appMutateAllowed(pkg, rawControlArmed())) {
+            auditLog.add("app_stop", pkg, "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        if (!isInstalled(pkg)) return "REJECTED_NOT_INSTALLED"
+        return try {
+            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            am.killBackgroundProcesses(pkg)
+            auditLog.add("app_stop", pkg, "DONE_BACKGROUND_KILLED")
+            "DONE_BACKGROUND_KILLED"
+        } catch (e: Exception) {
+            auditLog.add("app_stop", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    /**
+     * Uninstall another app via the system uninstaller UI. The
+     * user must confirm on screen; outcome is PENDING_USER_CONFIRM,
+     * never DONE. Own package refused; human arm required.
+     */
+    fun uninstallApp(pkg: String): String {
+        if (!AppManageGate.validPackage(pkg)) return "REJECTED_BAD_ACTION"
+        if (pkg == packageName) return "REJECTED_OWN_PACKAGE"
+        if (!AppManageGate.appMutateAllowed(pkg, rawControlArmed())) {
+            auditLog.add("app_uninstall", pkg, "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        if (!isInstalled(pkg)) return "REJECTED_NOT_INSTALLED"
+        return try {
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            auditLog.add("app_uninstall", pkg, "PENDING_USER_CONFIRM")
+            "PENDING_USER_CONFIRM"
+        } catch (e: Exception) {
+            auditLog.add("app_uninstall", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    fun wifiEnabled(): Boolean? = try {
+        (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+            .isWifiEnabled
+    } catch (e: Exception) { null }
+
+    fun bluetoothEnabled(): Boolean? = try {
+        @Suppress("DEPRECATION")
+        BluetoothAdapter.getDefaultAdapter()?.isEnabled
+    } catch (e: Exception) { null }
+
+    /**
+     * WiFi toggle. setWifiEnabled is a no-op returning false for
+     * non-system apps on Android 10+, so on refusal the system
+     * WiFi panel is opened and the outcome is PENDING_USER_CONFIRM
+     * -- never faked as DONE. Human arm required (device-global;
+     * turning WiFi off can drop the control channel itself).
+     */
+    fun setWifi(on: Boolean): String {
+        if (!AppManageGate.radioAllowed(rawControlArmed())) {
+            auditLog.add("wifi", on.toString(), "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        if (wifiEnabled() == on) return "DONE_ALREADY"
+        return try {
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            if (wm.setWifiEnabled(on)) {
+                auditLog.add("wifi", on.toString(), "DONE")
+                "DONE"
+            } else {
+                startActivity(Intent(Settings.Panel.ACTION_WIFI)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                auditLog.add("wifi", on.toString(), "PENDING_USER_CONFIRM")
+                "PENDING_USER_CONFIRM"
+            }
+        } catch (e: Exception) {
+            auditLog.add("wifi", on.toString(), e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    /**
+     * Bluetooth toggle. enable()/disable() are deprecated and
+     * restricted on Android 13+; on refusal the system Bluetooth
+     * settings are opened with PENDING_USER_CONFIRM. Human arm
+     * required.
+     */
+    fun setBluetooth(on: Boolean): String {
+        if (!AppManageGate.radioAllowed(rawControlArmed())) {
+            auditLog.add("bluetooth", on.toString(),
+                "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        @Suppress("DEPRECATION")
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+            ?: return "REJECTED_NO_ADAPTER"
+        if (adapter.isEnabled == on) return "DONE_ALREADY"
+        return try {
+            @Suppress("DEPRECATION")
+            val ok = if (on) adapter.enable() else adapter.disable()
+            if (ok) {
+                auditLog.add("bluetooth", on.toString(), "DONE")
+                "DONE"
+            } else {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                auditLog.add("bluetooth", on.toString(), "PENDING_USER_CONFIRM")
+                "PENDING_USER_CONFIRM"
+            }
+        } catch (e: SecurityException) {
+            try {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                auditLog.add("bluetooth", on.toString(), "PENDING_USER_CONFIRM")
+                "PENDING_USER_CONFIRM"
+            } catch (e2: Exception) {
+                auditLog.add("bluetooth", on.toString(), e2.message ?: "error")
+                "REJECTED_PERFORM_FAILED"
+            }
+        } catch (e: Exception) {
+            auditLog.add("bluetooth", on.toString(), e.message ?: "error")
             "REJECTED_PERFORM_FAILED"
         }
     }
