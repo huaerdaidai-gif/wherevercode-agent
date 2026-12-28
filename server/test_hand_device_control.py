@@ -52,7 +52,7 @@ class DeviceControlTest(unittest.TestCase):
                              ("app_activate", {"app": "Finder"}),
                              ("screen_rotate", {"direction": "landscape"}),
                              ("screen_lock", {}),
-                             ("screen_wake", {})]:
+                             ("screen_wake", {}),
                              ("app_force_stop", {"package": "com.termux"}),
                              ("app_uninstall", {"package": "com.termux"}),
                              ("wifi_toggle", {"enabled": False}),
@@ -122,7 +122,6 @@ class DeviceControlTest(unittest.TestCase):
                       confirmed=True)
             self.assertEqual(calls, [["/system/bin/input", "tap", "10", "20"]] * 2)
 
-    def test_android_rotate_lock_wake_argv(self):
     def test_android_app_manage_and_radio_argv(self):
         calls = []
         state = {"wifi_on": "1", "bluetooth_on": "0"}
@@ -239,7 +238,7 @@ class DeviceControlTest(unittest.TestCase):
                 patch.object(hs, "_dc_run", side_effect=deny_run):
             with self.assertRaises(hs.DeviceControlError) as cm:
                 self.call("screen_rotate", {"direction": "portrait"},
-            return subprocess.CompletedProcess(argv, 0, "Failure\n", "")
+                          confirmed=True)
 
         with self._android_backend(), \
                 patch.object(hs, "_dc_run", side_effect=fake_run):

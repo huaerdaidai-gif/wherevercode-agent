@@ -105,16 +105,14 @@ class ScreenCommandTest(unittest.TestCase):
                   {"name": "rotate:landscape"}),
                  ("screen_lock", {}, {"name": "lock"}),
                  ("screen_wake", {}, {"name": "wake_screen"})]
-        for action, args, want_args in cases:
-    def test_app_manage_and_radio_actions(self):
-        cases = [("screen_app_list", {"limit": 50}, {"limit": 50}),
+        cases += [("screen_app_list", {"limit": 50}, {"limit": 50}),
                  ("screen_app_kill_background", {"package": "com.termux"},
                   {"package": "com.termux"}),
                  ("screen_app_uninstall", {"package": "com.termux"},
                   {"package": "com.termux"}),
                  ("screen_wifi", {"state": "off"}, {"state": "off"}),
                  ("screen_bluetooth", {}, {"state": "status"})]
-        for action, args, want in cases:
+        for action, args, want_args in cases:
             self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)
             claimed = self.store.screen_command_claim(
