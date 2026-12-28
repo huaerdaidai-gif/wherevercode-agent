@@ -265,6 +265,30 @@ class PlatformStatusTest(unittest.TestCase):
             found = platform_status._last_backup_at({"V5_BACKUP_DIR": tmp})
             self.assertAlmostEqual(found, os.path.getmtime(path), places=3)
 
+    def test_cpu_fields_without_getloadavg(self):
+        # Termux/Android has no os.getloadavg: module must import and
+        # _cpu_fields must degrade to null load fields, not raise.
+        saved = getattr(os, "getloadavg", None)
+        if saved is not None:
+            del os.getloadavg
+        try:
+            fields = platform_status._cpu_fields()
+        finally:
+            if saved is not None:
+                os.getloadavg = saved
+        self.assertIsNone(fields["load_1m"])
+        self.assertIsNone(fields["load_5m"])
+        self.assertIsNone(fields["load_15m"])
+        self.assertIsNone(fields["load_ratio_1m"])
+        self.assertIn("cpu_count", fields)
+
+    def test_cpu_fields_with_getloadavg_unchanged(self):
+        fields = platform_status._cpu_fields(
+            getloadavg=lambda: (2.0, 1.0, 0.5), cpu_count=lambda: 4)
+        self.assertEqual(fields["cpu_count"], 4)
+        self.assertEqual(fields["load_1m"], 2.0)
+        self.assertEqual(fields["load_ratio_1m"], 0.5)
+
 
 if __name__ == "__main__":
     unittest.main()
