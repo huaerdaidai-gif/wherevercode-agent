@@ -188,6 +188,10 @@ class ScreenFileOps(
     // and prove the old destination is rolled back, not lost. Declared
     // before copyFile so existing trailing-lambda callers still bind it.
     private val deleteSource: (File) -> Boolean = { deleteTree(it) },
+    // Injectable so tests can force a rollback rename failure and prove
+    // the recoverable backup location is reported, never silently lost.
+    private val renameFile: (File, File) -> Boolean =
+        { from, to -> from.renameTo(to) },
     // Injectable so tests can force a staging-copy failure and prove the
     // old destination survives an overwrite attempt.
     private val copyFile: (File, File) -> Unit = { from, to ->
@@ -425,9 +429,10 @@ class ScreenFileOps(
             return ScreenClipboardFiles.error(
                 "file_permission_denied", "建目标父目录失败：$destPath")
         }
-        // Safe replace: stage a verified copy beside the destination first.
-        // Until the swap below, neither src nor an existing dst is touched,
-        // so a copy failure leaves both intact.
+        // Safe replace, commit order chosen so no recursive delete ever
+        // runs on the only copy of the source:
+        // 1. Stage a verified copy beside the destination; src and any
+        //    existing dst are untouched, so a copy failure keeps both.
         val stage = File(parent, ".screen-move-${UUID.randomUUID()}.tmp")
         try {
             stageCopy(src, stage)
@@ -437,55 +442,100 @@ class ScreenFileOps(
                 "file_move_failed",
                 "移动暂存复制失败，源与旧目标均保留：${e.message}")
         }
+        // 2. Atomically rename the source itself to a same-parent backup.
+        //    From here the source data lives at srcBackup (plus the
+        //    verified stage copy); nothing is recursively deleted yet,
+        //    so any later failure can restore the source name intact.
+        val srcParent = src.parentFile ?: return badPath()
+        val srcBackup = File(srcParent,
+            ".screen-move-src-${UUID.randomUUID()}.tmp")
+        if (!renameFile(src, srcBackup)) {
+            deleteTreeQuietly(stage)
+            return ScreenClipboardFiles.error(
+                "file_move_failed", "源暂存改名失败，未移动：$path")
+        }
+        // Restores the source name from its backup; on failure the
+        // backup stays put and its name is the recoverable location.
+        fun restoreSource(): String? =
+            if (renameFile(srcBackup, src)) null
+            else "源备份保留于 ${srcBackup.name}，请人工恢复"
         var backup: File? = null
         if (dst.exists()) {
             backup = File(parent, ".screen-move-old-${UUID.randomUUID()}.tmp")
-            if (!dst.renameTo(backup)) {
+            if (!renameFile(dst, backup)) {
                 deleteTreeQuietly(stage)
+                val note = restoreSource()
                 return ScreenClipboardFiles.error(
-                    "file_move_failed", "旧目标暂存失败，未覆盖：$destPath")
+                    "file_move_failed",
+                    "旧目标暂存失败，未覆盖：$destPath" +
+                        if (note == null) "，源已恢复" else "，$note")
             }
         }
-        if (!stage.renameTo(dst)) {
-            // Roll the old destination back before reporting failure.
-            val restored = backup?.renameTo(dst) ?: true
+        if (!renameFile(stage, dst)) {
+            // Roll the old destination and the source name back before
+            // reporting failure; keep any backup that could not return.
+            val restored = backup?.let { renameFile(it, dst) } ?: true
             deleteTreeQuietly(stage)
-            return ScreenClipboardFiles.error(
-                "file_move_failed",
+            val note = restoreSource()
+            val parts = mutableListOf(
                 if (restored) "目标换位失败，旧目标已恢复：$destPath"
                 else "目标换位失败且旧目标恢复失败，旧目标暂存于 ${backup?.name}")
+            parts += note ?: "源已恢复"
+            return ScreenClipboardFiles.error(
+                "file_move_failed", parts.joinToString("，"))
         }
-        // Keep the old-destination backup until the source is gone; if
-        // deleting src fails, roll the new dst back out and restore the
-        // backup so a failed move never loses the old destination.
-        val srcGone = try { deleteSource(src) } catch (_: Exception) { false }
+        // 3. Destination now holds the verified copy. Only now clean up
+        //    the source backup: a partial recursive delete here can
+        //    only damage that duplicate, never the sole source copy.
+        val srcGone = try { deleteSource(srcBackup) } catch (_: Exception) { false }
         if (!srcGone) {
+            // Roll back with the verified copy: move the new dst aside,
+            // restore the old destination, then rename the verified
+            // copy onto the source name so the source tree is whole
+            // again even though its backup was partially deleted.
             val trash = File(parent, ".screen-move-new-${UUID.randomUUID()}.tmp")
-            if (!dst.renameTo(trash)) {
+            if (!renameFile(dst, trash)) {
                 return ScreenClipboardFiles.error(
                     "file_move_failed",
-                    "源删除失败且新目标无法移开回滚" +
-                        if (backup != null) "，旧目标备份保留于 ${backup.name}，请人工恢复"
-                        else "，目标保留新内容：$destPath")
+                    "源备份清理失败且新目标无法移开回滚，目标保留新内容：$destPath" +
+                        (if (backup != null)
+                            "，旧目标备份保留于 ${backup.name}，请人工恢复" else "") +
+                        "，源备份残留于 ${srcBackup.name}")
             }
-            val restored = backup?.renameTo(dst) ?: true
+            val restored = backup?.let { renameFile(it, dst) } ?: true
             if (!restored) {
                 // Put the new destination back so the path is not left
-                // empty, and keep the backup for manual recovery.
-                val newBack = trash.renameTo(dst)
+                // empty, and keep both backups for manual recovery.
+                val newBack = renameFile(trash, dst)
                 return ScreenClipboardFiles.error(
                     "file_move_failed",
-                    "源删除失败且旧目标恢复失败，旧目标备份保留于 ${backup?.name}" +
-                        if (newBack) "，目标保留新内容：$destPath"
-                        else "，新内容暂存于 ${trash.name}")
+                    "源备份清理失败且旧目标恢复失败，旧目标备份保留于 ${backup?.name}" +
+                        (if (newBack) "，目标保留新内容：$destPath"
+                         else "，新内容暂存于 ${trash.name}") +
+                        "，源备份残留于 ${srcBackup.name}")
             }
-            deleteTreeQuietly(trash)
+            if (!renameFile(trash, src)) {
+                // Old destination is back; the whole source copy is the
+                // verified trash tree, named here for manual recovery.
+                return ScreenClipboardFiles.error(
+                    "file_move_failed",
+                    "源备份清理失败，已回滚旧目标，源完整副本暂存于 ${trash.name}" +
+                        "，请人工恢复为 $path，源备份残留于 ${srcBackup.name}")
+            }
+            // Source name restored whole from the verified copy; the
+            // partially deleted duplicate backup is now redundant.
+            val leftover = if (deleteTree(srcBackup) || !srcBackup.exists())
+                "" else "，源备份残留于 ${srcBackup.name}"
             return ScreenClipboardFiles.error(
                 "file_move_failed",
-                "源删除失败，已回滚旧目标，源保留：$path")
+                "源备份清理失败，已回滚旧目标并完整恢复源：$path$leftover")
         }
-        backup?.let { deleteTreeQuietly(it) }
-        return JSONObject().put("path", rel(dst)).put("moved", true)
+        val result = JSONObject().put("path", rel(dst)).put("moved", true)
+        if (backup != null && !deleteTree(backup) && backup.exists()) {
+            result.put("warning",
+                "旧目标备份清理失败，保留于 ${backup.name}，可人工删除")
+        }
+        return result
     }
 
     /** Copy [src] (file or directory tree) to [stage] and verify sizes. */

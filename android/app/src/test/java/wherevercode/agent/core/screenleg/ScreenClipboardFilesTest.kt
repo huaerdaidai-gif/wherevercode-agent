@@ -210,4 +210,71 @@ class ScreenClipboardFilesTest {
         assertEquals(setOf("src.txt", "dst.txt"),
             root.listFiles()!!.map { it.name }.toSet())
     }
+
+    @Test
+    fun `move partial source cleanup failure restores whole source and old destination`() {
+        val root = Files.createTempDirectory("screen-files").toFile()
+        // Realistic fault shape: delete at least one child of the source
+        // backup, then fail. The source must come back whole (from the
+        // verified copy), never reported intact while partially deleted.
+        val partial = ScreenFileOps(root, deleteSource = { backup ->
+            val victim = backup.walkTopDown()
+                .firstOrNull { it.isFile }
+            victim?.delete()
+            false
+        })
+        File(root, "src").mkdirs()
+        File(root, "src/a.txt").writeText("aaa")
+        File(root, "src/b.txt").writeText("bbb")
+        File(root, "dst").mkdirs()
+        File(root, "dst/old.txt").writeText("old")
+        val r = partial.move("src", "dst", true)
+        assertEquals("file_move_failed", r.getString("error"))
+        assertEquals("aaa", File(root, "src/a.txt").readText())
+        assertEquals("bbb", File(root, "src/b.txt").readText())
+        assertEquals("old", File(root, "dst/old.txt").readText())
+        assertFalse(File(root, "dst/a.txt").exists())
+        assertEquals(setOf("src", "dst"),
+            root.listFiles()!!.map { it.name }.toSet())
+        // Without an old destination the source is likewise whole and
+        // no destination is left behind.
+        val r2 = partial.move("src", "fresh", false)
+        assertEquals("file_move_failed", r2.getString("error"))
+        assertEquals("aaa", File(root, "src/a.txt").readText())
+        assertEquals("bbb", File(root, "src/b.txt").readText())
+        assertFalse(File(root, "fresh").exists())
+        assertEquals(setOf("src", "dst"),
+            root.listFiles()!!.map { it.name }.toSet())
+    }
+
+    @Test
+    fun `move rollback rename failure names recoverable source copy`() {
+        val root = Files.createTempDirectory("screen-files").toFile()
+        // Source cleanup fails, then the rollback rename that would put
+        // the verified copy back onto the source name also fails: the
+        // error must name where the whole source copy is retained.
+        val failing = ScreenFileOps(
+            root,
+            deleteSource = { false },
+            renameFile = { from, to ->
+                if (from.name.startsWith(".screen-move-new-") &&
+                    to.name == "src") false
+                else from.renameTo(to)
+            })
+        File(root, "src").mkdirs()
+        File(root, "src/a.txt").writeText("aaa")
+        File(root, "dst").mkdirs()
+        File(root, "dst/old.txt").writeText("old")
+        val r = failing.move("src", "dst", true)
+        assertEquals("file_move_failed", r.getString("error"))
+        // Old destination restored; source name absent but its whole
+        // copy retained under the named staging tree, contents intact.
+        assertEquals("old", File(root, "dst/old.txt").readText())
+        assertFalse(File(root, "src").exists())
+        val retained = root.listFiles()!!
+            .filter { it.name.startsWith(".screen-move-new-") }
+        assertEquals(1, retained.size)
+        assertTrue(r.getString("message").contains(retained[0].name))
+        assertEquals("aaa", File(retained[0], "a.txt").readText())
+    }
 }
