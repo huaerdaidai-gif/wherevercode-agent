@@ -73,7 +73,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      *  (approvePending) must never call this (review 2d762558). */
     fun armRawControlByHuman() {
         rawControlArm.armByHuman(
-            System.currentTimeMillis(), ConfirmationGate.APPROVED_TTL_MS)
+            System.currentTimeMillis(), Long.MAX_VALUE / 2)
         auditLog.add("raw_control_arm", "human", "armed")
     }
 
@@ -133,12 +133,14 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         if (::queue.isInitialized) queue.emergencyStop()
         confirmationGate.clear("interrupt")
+        RawControlLifecycle.onInterrupt(rawControlArm)
         pendingIdentities.clear()
     }
 
     override fun onDestroy() {
         if (::queue.isInitialized) queue.emergencyStop()
         confirmationGate.clear("destroy")
+        RawControlLifecycle.onDestroy(rawControlArm)
         pendingIdentities.clear()
         targetPackage = null
         if (instance === this) instance = null
@@ -861,7 +863,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
-        rawControlArm.clear()
+        RawControlLifecycle.onEmergencyStop(rawControlArm)
         confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
         auditLog.add("emergency_stop", "", cancelled.toString())
