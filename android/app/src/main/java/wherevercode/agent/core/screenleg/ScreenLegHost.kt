@@ -60,6 +60,9 @@ object ScreenLegHost {
                     svc.swipeElement(args.optInt("element", -1), args.optString("direction", "up")))
                 "screen_input" -> JSONObject().put("outcome",
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
+                // name: back/home/recents, launch:<pkg>, tap:x,y,
+                // swipe:x1,y1,x2,y2, rotate:<direction>, lock,
+                // wake_screen (see ScreenLegAccessibilityService.globalAction)
                 "screen_global" -> JSONObject().put("outcome",
                     svc.globalAction(args.optString("name", args.optString("action", "back"))))
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
