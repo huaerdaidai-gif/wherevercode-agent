@@ -187,6 +187,86 @@ class ScreenCommandTest(unittest.TestCase):
             with self.assertRaises(pf.PlatformError):
                 self.store.screen_command_create(
                     "muse1", action, {}, wait_seconds=0)
+    def test_recording_actions_allowed_and_sanitized(self):
+        cases = [
+            ("screen_record_start", {},
+             {"max_dimension": 1280, "fps": 15,
+              "max_duration_ms": 30000}),
+            ("screen_record_start",
+             {"max_dimension": 720, "fps": 30,
+              "max_duration_ms": 120000, "evil": "x"},
+             {"max_dimension": 720, "fps": 30,
+              "max_duration_ms": 120000}),
+            ("screen_screenshot", {"max_dimension": 320},
+             {"max_dimension": 320}),
+            ("screen_record_stop", {"include_base64": True},
+             {"include_base64": True}),
+            ("screen_record_stop", {}, {"include_base64": False}),
+            ("screen_capture_status", {"junk": 1}, {}),
+            ("screen_capture_release", {}, {}),
+        ]
+        for action, args, want in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want, action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_create(
+                "muse1", "screen_record_start", {}, wait_seconds=0)
+    def test_recording_bad_args_rejected(self):
+        for action, args in [
+                ("screen_record_start", {"fps": 4}),
+                ("screen_record_start", {"fps": 31}),
+                ("screen_record_start", {"fps": True}),
+                ("screen_record_start", {"fps": "15"}),
+                ("screen_record_start", {"max_duration_ms": 999}),
+                ("screen_record_start", {"max_duration_ms": 120001}),
+                ("screen_record_start", {"max_dimension": 319}),
+                ("screen_screenshot", {"max_dimension": 2561}),
+                ("screen_record_stop", {"include_base64": "yes"}),
+                ("screen_record_stop", {"include_base64": 1})]:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+    def test_oversized_capture_result_keeps_metadata(self):
+        # mp4/png Base64 over the 60000-char cap: payload dropped,
+        # file/bytes/duration/valid stay visible (not a bare error).
+        import json as _json
+        self.store.screen_command_create(
+            "muse", "screen_record_stop",
+            {"include_base64": True}, wait_seconds=0)
+        claimed = self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"]
+        self.store.screen_command_result(
+            "app", claimed["command_id"],
+            {"recording": False, "file": "/x/screen-recordings/a.mp4",
+             "bytes": 123456, "duration_ms": 30000, "format": "mp4",
+             "valid": True, "mp4_base64": "A" * 70000},
+            instance_id="inst-1")
+        row = self.store._conn.execute(
+            "SELECT result_json FROM screen_commands WHERE id=?",
+            (claimed["command_id"],)).fetchone()
+        result = _json.loads(row["result_json"])
+        self.assertNotIn("mp4_base64", result)
+        self.assertIn("base64_omitted", result)
+        self.assertEqual(result["file"],
+                         "/x/screen-recordings/a.mp4")
+        self.assertEqual(result["duration_ms"], 30000)
+        self.assertTrue(result["valid"])
+    def test_screenshot_alias_allowed(self):
+        self.store.screen_command_create(
+            "muse", "screen_capture", {}, wait_seconds=0)
+        claimed = self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"]
+        self.assertEqual(claimed["action"], "screen_capture")
+        self.assertEqual(claimed["args"], {"max_dimension": 1280})
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.

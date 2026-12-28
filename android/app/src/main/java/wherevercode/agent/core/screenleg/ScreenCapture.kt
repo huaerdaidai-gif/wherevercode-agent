@@ -96,6 +96,19 @@ object ScreenCaptureLogic {
     fun shouldIncludeBase64(requested: Boolean, sizeBytes: Long): Boolean =
         requested && sizeBytes >= 1L &&
             base64EncodedBytes(sizeBytes) <= MAX_BASE64_BYTES.toLong()
+
+    /** Elapsed recording time; never negative on clock skew. */
+    fun recordingElapsedMs(startedAtMs: Long, nowMs: Long): Long =
+        if (startedAtMs <= 0L) 0L else (nowMs - startedAtMs).coerceAtLeast(0L)
+
+    /** Time left before the auto-stop cap; 0 once the cap is hit. */
+    fun recordingRemainingMs(
+        startedAtMs: Long,
+        maxDurationMs: Long,
+        nowMs: Long,
+    ): Long = if (maxDurationMs <= 0L) 0L else
+        (maxDurationMs - recordingElapsedMs(startedAtMs, nowMs))
+            .coerceAtLeast(0L)
 }
 
 /**
@@ -182,10 +195,14 @@ object ScreenCaptureManager {
     private var recordMaxDurationMs: Long = 0L
     private var lastRecordingFile: String? = null
     private var lastRecordingError: String? = null
+    private var lastRecordingBytes: Long = 0L
+    private var lastRecordingDurationMs: Long = 0L
+    private var lastRecordingValid: Boolean = false
     private val fileCounter = AtomicLong(0L)
     private val mainHandler = Handler(Looper.getMainLooper())
 
     fun statusJson(): JSONObject = synchronized(lock) {
+        val now = System.currentTimeMillis()
         JSONObject()
             .put("consent_granted", projection != null)
             .put("display_created", displaySlot.isCreated())
@@ -193,7 +210,27 @@ object ScreenCaptureManager {
             .put("recording_file", recordFile?.absolutePath ?: JSONObject.NULL)
             .put("recording_started_at_ms",
                 if (recorder != null) recordStartedAtMs else JSONObject.NULL)
+            .put("recording_elapsed_ms",
+                if (recorder != null) ScreenCaptureLogic
+                    .recordingElapsedMs(recordStartedAtMs, now)
+                else JSONObject.NULL)
+            .put("recording_max_duration_ms",
+                if (recorder != null) recordMaxDurationMs else JSONObject.NULL)
+            .put("recording_remaining_ms",
+                if (recorder != null) ScreenCaptureLogic
+                    .recordingRemainingMs(
+                        recordStartedAtMs, recordMaxDurationMs, now)
+                else JSONObject.NULL)
             .put("last_recording_file", lastRecordingFile ?: JSONObject.NULL)
+            .put("last_recording_bytes",
+                if (lastRecordingFile != null) lastRecordingBytes
+                else JSONObject.NULL)
+            .put("last_recording_duration_ms",
+                if (lastRecordingFile != null) lastRecordingDurationMs
+                else JSONObject.NULL)
+            .put("last_recording_valid",
+                if (lastRecordingFile != null) lastRecordingValid
+                else JSONObject.NULL)
             .put("last_recording_error", lastRecordingError ?: JSONObject.NULL)
     }
 
@@ -643,7 +680,12 @@ object ScreenCaptureManager {
         recordMaxDurationMs = 0L
         val size = file?.length() ?: 0L
         val invalid = stopError != null || size <= 0L
+        val durationMs = ScreenCaptureLogic
+            .recordingElapsedMs(startedAt, System.currentTimeMillis())
         lastRecordingFile = file?.absolutePath
+        lastRecordingBytes = size
+        lastRecordingDurationMs = durationMs
+        lastRecordingValid = !invalid
         lastRecordingError = when {
             stopError != null -> "screen_record_invalid: $stopError"
             size <= 0L -> "screen_record_invalid: empty file"
@@ -653,8 +695,7 @@ object ScreenCaptureManager {
             .put("recording", false)
             .put("file", file?.absolutePath ?: JSONObject.NULL)
             .put("bytes", size)
-            .put("duration_ms",
-                (System.currentTimeMillis() - startedAt).coerceAtLeast(0L))
+            .put("duration_ms", durationMs)
             .put("format", "mp4")
             .put("valid", !invalid)
         if (invalid) {
