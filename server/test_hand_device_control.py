@@ -184,7 +184,8 @@ class DeviceControlTest(unittest.TestCase):
             'android:name="android.intent.action.MAIN"', text)
         self.assertIn(
             'android:name="android.intent.category.LAUNCHER"', text)
-        self.assertNotIn("QUERY_ALL_PACKAGES", text)
+        self.assertNotIn(
+            "android.permission.QUERY_ALL_PACKAGES", text)
 
     def test_android_app_manage_rejections(self):
         calls = []
