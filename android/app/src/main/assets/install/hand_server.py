@@ -8811,9 +8811,6 @@ DEVICE_CONTROL_GUI_MUTATING = frozenset({
 _DC_ROTATIONS = {"portrait": "0", "0": "0", "landscape": "1", "1": "1",
                 "reverse_portrait": "2", "reverse-portrait": "2", "2": "2",
                 "reverse_landscape": "3", "reverse-landscape": "3", "3": "3"}
-    "app_force_stop", "app_uninstall", "wifi_toggle",
-    "bluetooth_toggle",
-})
 _DC_PACKAGE_RE = r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"
 _DC_OWN_PACKAGE = "wherevercode.agent"
 _DC_EVENTS_FILE = "device_events.json"

@@ -1301,6 +1301,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             executor.shutdown()
             recognizer.close()
         }
+    }
+
     /** Volume tool: get/set percent/step/mute per stream. Execution
      *  semantics (incl. SecurityException -> REJECTED_PERMISSION_REQUIRED)
      *  live in ScreenDeviceControls.executeVolume, unit-tested with a
