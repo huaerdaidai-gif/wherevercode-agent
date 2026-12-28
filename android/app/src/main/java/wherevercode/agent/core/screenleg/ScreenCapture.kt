@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Pure, unit-testable clamping/sizing rules for the capture tools. */
 object ScreenCaptureLogic {
+    /** Hard cap on the Base64-encoded payload (NO_WRAP), in bytes. */
     const val MAX_BASE64_BYTES = 8 * 1024 * 1024
     /** Hard cap for a screenshot PNG before Base64 (~5.6 MiB encoded). */
     const val MAX_SCREENSHOT_PNG_BYTES = 4 * 1024 * 1024
@@ -81,8 +82,13 @@ object ScreenCaptureLogic {
         even((width * 7 / 10).coerceAtLeast(2)) to
             even((height * 7 / 10).coerceAtLeast(2))
 
+    /** NO_WRAP Base64 length for [sizeBytes] raw bytes: 4 per 3-byte group. */
+    fun base64EncodedBytes(sizeBytes: Long): Long =
+        if (sizeBytes <= 0L) 0L else ((sizeBytes + 2L) / 3L) * 4L
+
     fun shouldIncludeBase64(requested: Boolean, sizeBytes: Long): Boolean =
-        requested && sizeBytes in 1..MAX_BASE64_BYTES.toLong()
+        requested && sizeBytes >= 1L &&
+            base64EncodedBytes(sizeBytes) <= MAX_BASE64_BYTES.toLong()
 }
 
 /**
@@ -654,7 +660,7 @@ object ScreenCaptureManager {
                 file.readBytes(), Base64.NO_WRAP))
         } else if (includeBase64) {
             result.put("base64_omitted",
-                "文件无效、为空或超过 ${ScreenCaptureLogic.MAX_BASE64_BYTES} 字节，只回路径")
+                "文件无效、为空或 Base64 编码后超过 ${ScreenCaptureLogic.MAX_BASE64_BYTES} 字节，只回路径")
         }
         return result
     }
