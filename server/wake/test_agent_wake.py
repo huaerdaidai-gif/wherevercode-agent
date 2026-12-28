@@ -1056,3 +1056,37 @@ class WakeEngineTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class UrllibPostProxyTests(unittest.TestCase):
+    def _run(self, opener_side, direct_side=None):
+        from unittest import mock
+        import urllib.error
+        calls = {"direct": 0}
+        class Resp:
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        def direct(req, timeout=None):
+            calls["direct"] += 1
+            if isinstance(direct_side, Exception): raise direct_side
+            return Resp()
+        opener = mock.Mock()
+        opener.open.side_effect = opener_side
+        with mock.patch("urllib.request.build_opener", return_value=opener), \
+             mock.patch("urllib.request.urlopen", side_effect=direct):
+            try:
+                return agent_wake._urllib_post("https://example.invalid/x", b"{}", {}, 5), calls
+            except Exception as e:
+                return e, calls
+    def test_proxy_success_no_direct(self):
+        from unittest import mock
+        r, c = self._run([mock.Mock(status=200, __enter__=lambda s: s, __exit__=lambda s, *a: False)])
+        self.assertEqual(c["direct"], 0)
+    def test_proxy_refused_falls_back_direct(self):
+        import urllib.error
+        r, c = self._run([urllib.error.URLError(ConnectionRefusedError())])
+        self.assertEqual(r, 200); self.assertEqual(c["direct"], 1)
+    def test_proxy_timeout_no_repost(self):
+        import urllib.error
+        r, c = self._run([urllib.error.URLError(TimeoutError())])
+        self.assertIsInstance(r, urllib.error.URLError); self.assertEqual(c["direct"], 0)
