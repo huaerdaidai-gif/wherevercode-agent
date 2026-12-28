@@ -126,14 +126,14 @@ class DeviceControlTest(unittest.TestCase):
         def fake_run(argv, timeout=20.0, stdin_text=None):
             calls.append(list(argv))
             out = ""
-            if argv[1:4] == ["/system/bin/pm", "list", "packages"]:
+            if argv[0:3] == ["/system/bin/pm", "list", "packages"]:
                 out = "package:com.termux\npackage:com.example.app\nbad\n"
-            elif argv[1:3] == ["/system/bin/pm", "uninstall"]:
+            elif argv[0:2] == ["/system/bin/pm", "uninstall"]:
                 out = "Success\n"
-            elif argv[1:4] == ["/system/bin/settings", "get", "global"]:
-                out = state[argv[4]] + "\n"
-            elif argv[1] == "/system/bin/svc":
-                state[argv[2] + "_on"] = "1" if argv[3] == "enable" else "0"
+            elif argv[0:3] == ["/system/bin/settings", "get", "global"]:
+                out = state[argv[3]] + "\n"
+            elif argv[0] == "/system/bin/svc":
+                state[argv[1] + "_on"] = "1" if argv[2] == "enable" else "0"
             return subprocess.CompletedProcess(argv, 0, out, "")
 
         with self._android_backend(), \
