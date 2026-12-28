@@ -82,9 +82,16 @@ object ScreenCaptureLogic {
         even((width * 7 / 10).coerceAtLeast(2)) to
             even((height * 7 / 10).coerceAtLeast(2))
 
-    /** NO_WRAP Base64 length for [sizeBytes] raw bytes: 4 per 3-byte group. */
-    fun base64EncodedBytes(sizeBytes: Long): Long =
-        if (sizeBytes <= 0L) 0L else ((sizeBytes + 2L) / 3L) * 4L
+    /**
+     * NO_WRAP Base64 length for [sizeBytes] raw bytes: 4 per 3-byte group.
+     * Overflow-safe: saturates at [Long.MAX_VALUE] instead of wrapping,
+     * so huge sizes can never be misjudged as fitting the cap.
+     */
+    fun base64EncodedBytes(sizeBytes: Long): Long {
+        if (sizeBytes <= 0L) return 0L
+        val groups = sizeBytes / 3L + if (sizeBytes % 3L == 0L) 0L else 1L
+        return if (groups > Long.MAX_VALUE / 4L) Long.MAX_VALUE else groups * 4L
+    }
 
     fun shouldIncludeBase64(requested: Boolean, sizeBytes: Long): Boolean =
         requested && sizeBytes >= 1L &&
