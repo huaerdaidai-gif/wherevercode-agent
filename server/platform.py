@@ -6546,6 +6546,23 @@ class Store:
                 (task_id,))
             self._event(task_id, agent_id, "cancelled",
                         f"关闭任务（重复/误派清理）：{reason}")
+            if row.get("kind") == "review" and row.get("parent_id"):
+                parent = self._row(row["parent_id"])
+                if parent is not None and parent["state"] == REVIEWING:
+                    live = self._conn.execute(
+                        "SELECT COUNT(*) FROM tasks WHERE parent_id=?"
+                        " AND kind='review' AND state NOT IN"
+                        " ('cancelled','done','approved')",
+                        (parent["task_id"],)).fetchone()[0]
+                    if live == 0:
+                        self._update(parent["task_id"],
+                                     state=NEEDS_DECISION,
+                                     decision_reason="审查子单已取消，待决定",
+                                     lease_until=None, claimed_by_id=None,
+                                     claimed_by_name=None, rework_pending=0)
+                        self._event(parent["task_id"], agent_id,
+                                    "review_cancelled_needs_decision",
+                                    f"审查子单已取消，父单转待决定：{reason}")
             self._conn.commit()
         return {"ok": True, "task": owner_view(self._row(task_id), self),
                 "state": CANCELLED}
