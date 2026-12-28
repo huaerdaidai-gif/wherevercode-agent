@@ -66,6 +66,15 @@ private func message(
 final class MessageCenterTests: XCTestCase {
     let selfNames = ["本机 App", "协调者", "Codex"]
 
+    func testPendingTaskFilterUsesCanonicalTerminalStates() {
+        for state in ["completed", "failed", "cancelled", "done", "approved"] {
+            XCTAssertTrue(MessageCenterRules.isTerminalTaskState(state))
+        }
+        for state in ["queued", "assigned", "working", "review"] {
+            XCTAssertFalse(MessageCenterRules.isTerminalTaskState(state))
+        }
+    }
+
     // MARK: - @我 判定
 
     func testMentionMatchesSelfAliasPrefixAndEmbedded() {

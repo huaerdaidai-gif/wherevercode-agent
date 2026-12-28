@@ -639,7 +639,8 @@ public final class LocalChatModel: ObservableObject {
 
     public func send() async {
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, !isSending else { return }
+        // 纯附件消息也是有效轮次；与 Android 保持空文本+附件一致。
+        guard (!text.isEmpty || !attachedFiles.isEmpty), !isSending else { return }
 
         // 自然语言任务控制：暂停、停止、继续
         if text == "暂停" || text == "暂停任务" {
@@ -1339,6 +1340,7 @@ public struct LocalChatHomeView: View {
     @State private var greetingDismissed = false
     @StateObject private var replySpeaker = ReplySpeaker()
     @State private var query = ""
+    @State private var pendingDeleteConversations: [Conversation] = []
     @FocusState private var inputFocused: Bool
 
     public init(
@@ -1406,7 +1408,7 @@ public struct LocalChatHomeView: View {
                 if model.conversationID != nil {
                     Button {
                         if let convId = model.conversationID, let conv = model.history.first(where: { $0.id == convId }) {
-                            model.deleteConversation(conv)
+                            pendingDeleteConversations = [conv]
                         } else {
                             model.newConversation()
                         }
@@ -1623,7 +1625,7 @@ public struct LocalChatHomeView: View {
                                     }
                                     Spacer()
                                     Button {
-                                        model.deleteConversation(conv)
+                                        pendingDeleteConversations = [conv]
                                     } label: {
                                         Image(systemName: "trash")
                                             .font(.system(size: 14))
@@ -1634,7 +1636,7 @@ public struct LocalChatHomeView: View {
                                 }
                                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                     Button(role: .destructive) {
-                                        model.deleteConversation(conv)
+                                        pendingDeleteConversations = [conv]
                                     } label: {
                                         Label("删除", systemImage: "trash")
                                     }
@@ -1646,7 +1648,7 @@ public struct LocalChatHomeView: View {
                                         Label("清空记录", systemImage: "eraser")
                                     }
                                     Button(role: .destructive) {
-                                        model.deleteConversation(conv)
+                                        pendingDeleteConversations = [conv]
                                     } label: {
                                         Label("删除会话", systemImage: "trash")
                                     }
@@ -1657,9 +1659,11 @@ public struct LocalChatHomeView: View {
                                     }
                                 }
                             }
-                            .onDelete { offsets in
-                                model.deleteConversations(at: offsets, in: filteredHistory)
-                            }
+                             .onDelete { offsets in
+                                 pendingDeleteConversations = offsets.compactMap {
+                                     $0 < filteredHistory.count ? filteredHistory[$0] : nil
+                                 }
+                             }
                         }
                     } header: { Text("历史会话").textCase(nil) }
                 }
@@ -1667,7 +1671,16 @@ public struct LocalChatHomeView: View {
                 .toolbar {
                     Button("完成") { model.showHistory = false }
                 }
-                .onDisappear { query = "" }
+                 .onDisappear { query = "" }
+                 .confirmationDialog("删除会话", isPresented: Binding(get: { !pendingDeleteConversations.isEmpty }, set: { if !$0 { pendingDeleteConversations = [] } })) {
+                     Button("删除", role: .destructive) {
+                         pendingDeleteConversations.forEach { model.deleteConversation($0) }
+                         pendingDeleteConversations = []
+                     }
+                     Button("取消", role: .cancel) { pendingDeleteConversations = [] }
+                 } message: {
+                     Text("确定删除选中的 \(pendingDeleteConversations.count) 个会话吗？全部消息记录都会删除，无法恢复。")
+                 }
             }
         }
     }
@@ -2797,7 +2810,8 @@ public struct ChatComposerBar: View {
                 placeholder: "向 Agent 提问或分派任务",
                 layout: .stacked,
                 sendButtonStyle: .blackCircle,
-                isSending: model.isSending && model.sendingConversationID == model.conversationID,
+                 isSending: model.isSending && model.sendingConversationID == model.conversationID,
+                 hasAttachment: !model.attachedFiles.isEmpty,
                 focused: focused,
                 onTextChange: { model.persistDraft() },
                 onSend: {

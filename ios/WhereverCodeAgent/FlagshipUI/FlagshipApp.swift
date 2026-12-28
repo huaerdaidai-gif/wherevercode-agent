@@ -252,6 +252,7 @@ public struct FlagshipDrawerView: View {
     public var onOpenFeatureCenter: () -> Void
 
     @State private var recentConversations: [Conversation] = []
+    @State private var pendingDeleteConversation: Conversation?
 
     public init(
         isOpen: Binding<Bool>,
@@ -280,7 +281,16 @@ public struct FlagshipDrawerView: View {
     private var filteredConversations: [Conversation] {
         let q = searchChatQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return recentConversations }
-        return recentConversations.filter { $0.title.lowercased().contains(q) }
+        return recentConversations.filter { conversation in
+            if conversation.title.lowercased().contains(q)
+                || conversation.id.lowercased().contains(q)
+                || (conversation.brainId?.lowercased().contains(q) ?? false) {
+                return true
+            }
+            let messages = (try? LocalData.shared.conversations.listMessages(
+                conversationId: conversation.id, limit: nil)) ?? []
+            return messages.contains { $0.content.lowercased().contains(q) }
+        }
     }
 
     public var body: some View {
@@ -416,8 +426,7 @@ public struct FlagshipDrawerView: View {
 
                                     if let onDelete = onDeleteConversation {
                                         Button {
-                                            onDelete(conv)
-                                            loadRecentConversations()
+                                             pendingDeleteConversation = conv
                                         } label: {
                                             Image(systemName: "trash")
                                                 .font(.system(size: 12))
@@ -442,8 +451,7 @@ public struct FlagshipDrawerView: View {
                                     }
                                     if let onDelete = onDeleteConversation {
                                         Button(role: .destructive) {
-                                            onDelete(conv)
-                                            loadRecentConversations()
+                                            pendingDeleteConversation = conv
                                         } label: {
                                             Label("删除会话", systemImage: "trash")
                                         }
@@ -550,7 +558,23 @@ public struct FlagshipDrawerView: View {
         .frame(maxWidth: 320, maxHeight: .infinity)
         .background(Color(red: 0.969, green: 0.969, blue: 0.961).ignoresSafeArea())
         .shadow(color: .black.opacity(0.12), radius: 16, x: 6, y: 0)
-        .onAppear(perform: loadRecentConversations)
+         .onAppear(perform: loadRecentConversations)
+         .confirmationDialog(
+             "删除会话",
+             isPresented: Binding(
+                 get: { pendingDeleteConversation != nil },
+                 set: { if !$0 { pendingDeleteConversation = nil } }),
+             presenting: pendingDeleteConversation
+         ) { conversation in
+             Button("删除", role: .destructive) {
+                 onDeleteConversation?(conversation)
+                 pendingDeleteConversation = nil
+                 loadRecentConversations()
+             }
+             Button("取消", role: .cancel) { pendingDeleteConversation = nil }
+         } message: { conversation in
+             Text("删除“\(conversation.title.isEmpty ? conversation.id : conversation.title)”？全部消息记录都会删除，无法恢复。")
+         }
     }
 
     private func loadRecentConversations() {

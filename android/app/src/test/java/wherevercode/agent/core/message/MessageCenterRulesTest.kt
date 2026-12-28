@@ -64,6 +64,16 @@ private fun message(
 class MessageCenterRulesTest {
     private val selfNames = listOf("本机 App", "协调者", "Codex")
 
+    @Test
+    fun `pending task filter uses canonical terminal states`() {
+        listOf("completed", "failed", "cancelled", "done", "approved").forEach {
+            assertTrue(MessageCenterRules.isTerminalTaskState(it))
+        }
+        listOf("queued", "assigned", "working", "review").forEach {
+            assertTrue(!MessageCenterRules.isTerminalTaskState(it))
+        }
+    }
+
     // ---- @我 判定 ----
 
     @Test

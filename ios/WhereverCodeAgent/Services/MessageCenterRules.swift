@@ -167,6 +167,11 @@ public enum MessageCenterRules {
     /// 每区最多呈现条数（一页读回上限，超出如实截断并计数）。
     public static let maxPerSection = 20
 
+    /// Canonical terminal states stay aligned with the task-state contract.
+    public static func isTerminalTaskState(_ state: String) -> Bool {
+        TaskStates.terminalStates.contains(state) || ["done", "approved"].contains(state)
+    }
+
     /// 归属头解析结果（与 Android TeamAttribution 同构）。
     public struct TeamAttribution: Equatable {
         public let senderName: String
