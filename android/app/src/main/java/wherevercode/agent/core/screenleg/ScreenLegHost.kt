@@ -8,8 +8,10 @@ import org.json.JSONObject
  * from NativeHandServer to the accessibility service. Every failure is
  * an explicit error object, never a silent empty reply. Password node
  * text never leaves the service (collection already strips it).
- * App-management actions: screen_app_list/stop/uninstall and
- * screen_wifi/screen_bluetooth (state=on/off/status).
+ * App-management actions: screen_app_list,
+ * screen_app_kill_background (background processes only, NOT
+ * force-stop -- that is Hand app_force_stop), screen_app_uninstall
+ * and screen_wifi/screen_bluetooth (state=on/off/status).
  */
 object ScreenLegHost {
 
@@ -75,8 +77,13 @@ object ScreenLegHost {
                     }
                     JSONObject().put("apps", apps).put("count", apps.length())
                 }
-                "screen_app_stop" -> JSONObject().put("outcome",
-                    svc.stopApp(args.optString("package").trim()))
+                AppManageGate.KILL_BACKGROUND_ACTION -> {
+                    val pkg = args.optString("package").trim()
+                    JSONObject().put("outcome", svc.killBackgroundApp(pkg))
+                        .put("package", pkg)
+                        .put("semantics",
+                            AppManageGate.KILL_BACKGROUND_SEMANTICS)
+                }
                 "screen_app_uninstall" -> JSONObject().put("outcome",
                     svc.uninstallApp(args.optString("package").trim()))
                 "screen_wifi" -> radioJson("wifi", args.optString("state"),
