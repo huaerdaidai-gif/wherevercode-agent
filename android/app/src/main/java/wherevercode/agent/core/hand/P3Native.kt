@@ -40,6 +40,8 @@ object P3Native {
             "v$OPENCODE_VERSION/opencode-linux-arm64-musl.tar.gz"
     const val OPENCODE_TARBALL_SHA256 =
         "befa94dd732dbb13cfc10c01bb5c84cba25885ee82b4fa8edf656d6958ff96d7"
+    /** Hard cap so a bad mirror/redirect cannot fill the sandbox. */
+    const val OPENCODE_TARBALL_MAX_BYTES = 512L * 1024 * 1024
 
     val SHIM_FILES = listOf(
         "ld-musl-aarch64.so.1", "libstdc++.so.6", "libgcc_s.so.1", "execshim.so",
@@ -55,7 +57,7 @@ object P3Native {
         // without it opencode's ACP private-server re-exec is
         // [loader, "serve", ...] and exits before readiness.
         "execshim.so" to
-            "c5fe2bab2a689ec789d87e8f16960e86bb7beca33a34da68a12a27544052d8bc",
+            "1ed4eeeeb6160f27070e4ce27a65050783c7cf83be3e8f0bf2dca0313745577b",
     )
 
     class P3Error(message: String) : RuntimeException(message)
@@ -1289,6 +1291,22 @@ object P3Native {
                 "sandbox opencode port allocation failed: " +
                     (e.message ?: e.toString()))
         }
+        // Sandbox DNS: musl/c-ares read /etc/resolv.conf (absent in
+        // the sandbox) and default to 127.0.0.1:53, which an
+        // unprivileged App cannot bind (EACCES), so SandboxDns
+        // degrades to a high-port forwarder. The consumer is
+        // execshim, LD_PRELOADed into the musl opencode process:
+        // it rewrites 127.0.0.1:53 UDP to P3_SANDBOX_DNS and reply
+        // source ports back to 53. Export the actual endpoint;
+        // absence means DNS forwarding is down.
+        val resolvConf = SandboxDns.resolvConfFile(stateDir)
+        if (resolvConf.isFile) env["P3_RESOLV_CONF"] = resolvConf.path
+        if (SandboxDns.isRunning()) {
+            env["P3_SANDBOX_DNS"] =
+                "127.0.0.1:${SandboxDns.listenPort()}"
+            env["P3_SANDBOX_DNS_DEGRADED"] =
+                if (SandboxDns.isDegraded()) "1" else "0"
+        }
         return env
     }
 
@@ -1709,36 +1727,184 @@ object P3Native {
         return devEcoFallbackEnv()
     }
 
-    fun downloadTarball(url: String, dest: File, stateDir: File): File {
+    /**
+     * Download the pinned tarball with resume, retry and verification.
+     *
+     * Root cause of the 378 device failure: the old implementation made
+     * a single attempt, opened the partial file with a truncating
+     * stream (discarding the 94 MB already on disk), never checked the
+     * received length against Content-Length, and never retried, so one
+     * `ProtocolException: unexpected end of stream` left opencode
+     * uninstalled and every restart began from zero.
+     *
+     * Now: an existing `.tmp` partial is resumed with
+     * `Range: bytes=<len>-`; a 206 must carry a Content-Range starting
+     * exactly at the partial length; a 200 (server ignored Range)
+     * restarts from scratch instead of appending a full body to a
+     * partial; a short body is an error, never renamed into place; the
+     * pinned SHA-256 is verified before the rename, and a mismatch
+     * deletes the corrupt file so the retry starts clean. Transient
+     * failures retry with backoff and the partial is kept across
+     * attempts and across process restarts for the next resume.
+     */
+    fun downloadTarball(
+        url: String, dest: File, stateDir: File,
+        expectedSha256: String = OPENCODE_TARBALL_SHA256,
+        maxAttempts: Int = 4,
+        retryDelayMs: Long = 1000,
+    ): File {
+        dest.parentFile?.mkdirs()
         val tmp = File(dest.path + ".tmp")
-        var done = 0L
+        // A complete tarball from an earlier run (e.g. extract failed
+        // after download) is reused, never re-downloaded.
+        if (dest.isFile && dest.length() > 0) {
+            if (sha256(dest) == expectedSha256) return dest
+            dest.delete()
+        }
+        if (tmp.isFile && tmp.length() > 0 &&
+            sha256(tmp) == expectedSha256) {
+            check(tmp.renameTo(dest)) { "download rename failed" }
+            return dest
+        }
+        val attempts = maxAttempts.coerceAtLeast(1)
+        var lastError: Exception? = null
+        for (attempt in 1..attempts) {
+            try {
+                downloadOnce(url, tmp, stateDir, attempt)
+                val actual = sha256(tmp)
+                if (actual != expectedSha256) {
+                    tmp.delete()
+                    throw P3Error(
+                        "opencode tarball sha256 mismatch: got $actual " +
+                            "want $expectedSha256 (corrupt file deleted, " +
+                            "retry from scratch)")
+                }
+                check(tmp.renameTo(dest)) { "download rename failed" }
+                return dest
+            } catch (e: Exception) {
+                lastError = e
+                appendDiag(stateDir, "download_attempt_failed", mapOf(
+                    "attempt" to attempt,
+                    "bytes_done" to if (tmp.isFile) tmp.length() else 0L,
+                    "error" to (e.message ?: e.toString())))
+                if (attempt >= attempts || !isRetryableDownload(e)) break
+                if (retryDelayMs > 0) {
+                    try {
+                        Thread.sleep(
+                            retryDelayMs shl (attempt - 1).coerceAtMost(4))
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+            }
+        }
+        throw P3Error(
+            "opencode tarball download failed after $attempts " +
+                "attempt(s), partial kept for resume at ${tmp.path} " +
+                "(${if (tmp.isFile) tmp.length() else 0} bytes): " +
+                (lastError?.message ?: lastError.toString()))
+    }
+
+    /** HTTP 4xx (except 408/429) will not heal by retrying. */
+    private fun isRetryableDownload(e: Exception): Boolean {
+        val code = Regex("download HTTP (\\d+)")
+            .find(e.message ?: "")?.groupValues?.get(1)?.toIntOrNull()
+            ?: return true
+        return code == 408 || code == 429 || code >= 500
+    }
+
+    private fun downloadOnce(
+        url: String, tmp: File, stateDir: File, attempt: Int,
+    ) {
+        var offset = if (tmp.isFile) tmp.length() else 0L
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 60_000
         conn.readTimeout = 60_000
         conn.instanceFollowRedirects = true
+        // Identity encoding: a gzip content-encoding would make
+        // Content-Length and Range offsets meaningless.
+        conn.setRequestProperty("Accept-Encoding", "identity")
+        if (offset > 0) {
+            conn.setRequestProperty("Range", "bytes=$offset-")
+        }
         try {
-            val total = conn.contentLengthLong.coerceAtLeast(0)
+            val code = conn.responseCode
+            if (code == 416 && offset > 0) {
+                // Partial already covers the whole body (or is stale
+                // and longer): the caller's SHA-256 check decides,
+                // deleting and retrying from scratch on mismatch.
+                return
+            }
+            if (code != 200 && code != 206) {
+                throw P3Error("download HTTP $code for $url")
+            }
+            var total = -1L
+            if (code == 206) {
+                val range = conn.getHeaderField("Content-Range")
+                    ?: throw P3Error("download 206 without Content-Range")
+                val match = Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)")
+                    .matchEntire(range.trim())
+                    ?: throw P3Error(
+                        "download bad Content-Range: $range")
+                val start = match.groupValues[1].toLong()
+                if (start != offset) {
+                    throw P3Error(
+                        "download resume offset mismatch: server " +
+                            "start $start, partial $offset")
+                }
+                total = match.groupValues[3].toLongOrNull() ?: -1L
+                if (total < 0 && conn.contentLengthLong >= 0) {
+                    total = offset + conn.contentLengthLong
+                }
+            } else {
+                // Server ignored Range: restart from scratch, never
+                // append a full body onto an existing partial.
+                offset = 0
+                total = conn.contentLengthLong
+            }
+            if (total > OPENCODE_TARBALL_MAX_BYTES) {
+                tmp.delete()
+                throw P3Error(
+                    "download too large: $total bytes " +
+                        "(cap $OPENCODE_TARBALL_MAX_BYTES)")
+            }
+            var done = offset
             writeStatus(stateDir, "downloading", JSONObject()
-                .put("bytes_done", 0).put("bytes_total", total))
+                .put("bytes_done", done)
+                .put("bytes_total", total.coerceAtLeast(0))
+                .put("attempt", attempt))
             conn.inputStream.use { input ->
-                tmp.outputStream().use { out ->
+                java.io.FileOutputStream(tmp, offset > 0).use { out ->
                     val buf = ByteArray(1 shl 20)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
                         out.write(buf, 0, n)
                         done += n
+                        if (done > OPENCODE_TARBALL_MAX_BYTES) {
+                            throw P3Error(
+                                "download too large: over " +
+                                    "$OPENCODE_TARBALL_MAX_BYTES bytes")
+                        }
                         writeStatus(stateDir, "downloading", JSONObject()
-                            .put("bytes_done", done).put("bytes_total", total))
+                            .put("bytes_done", done)
+                            .put("bytes_total", total.coerceAtLeast(0))
+                            .put("attempt", attempt))
                     }
+                    out.flush()
+                    out.fd.sync()
                 }
             }
+            if (total > 0 && done != total) {
+                throw P3Error(
+                    "download incomplete: got $done of $total bytes " +
+                        "(partial kept for resume)")
+            }
+            requireNonempty(tmp, "downloaded opencode tarball")
         } finally {
             conn.disconnect()
         }
-        requireNonempty(tmp, "downloaded opencode tarball")
-        check(tmp.renameTo(dest)) { "download rename failed" }
-        return dest
     }
 
     /**
@@ -1819,6 +1985,13 @@ object P3Native {
         val loader = File(libDir, "ld-musl-aarch64.so.1").path
         val p3 = libDir.parentFile.path
         val script = "#!/bin/sh\n" +
+            "# SandboxDns endpoint (written on forwarder start): feed\n" +
+            "# the execshim DNS redirect even when this wrapper is\n" +
+            "# launched outside sandboxEnv. File wins over inherited\n" +
+            "# env so a forwarder restart on a new port is picked up.\n" +
+            "if [ -f '$p3/etc/sandbox-dns.endpoint' ]; then " +
+            "P3_SANDBOX_DNS=\"\$(cat '$p3/etc/sandbox-dns.endpoint')\"; " +
+            "export P3_SANDBOX_DNS; fi\n" +
             "# P3 wrapper: musl opencode via bundled loader (K70-verified).\n" +
             "# Pin writable dirs under p3/; LD_PRELOAD=execshim.so rewrites\n" +
             "# opencode's private-server re-exec ([loader, serve] ->\n" +
@@ -2019,16 +2192,16 @@ object P3Native {
         } else if (!(binary.isFile && binary.length() > 0)) {
             if (!download) throw P3Error("opencode binary absent and download disabled")
             val tmpTar = File(p3, "opencode.tar.gz")
-            try {
-                downloadTarball(OPENCODE_URL, tmpTar, stateDir)
-                writeStatus(stateDir, "verifying", JSONObject()
-                    .put("bytes_done", tmpTar.length()))
-                verifyTarball(tmpTar)
-                writeStatus(stateDir, "extracting")
-                extractOpencode(tmpTar, binary)
-            } finally {
-                if (tmpTar.exists()) tmpTar.delete()
-            }
+            // Delete the tarball only after a successful extract: on
+            // failure it (and any .tmp partial) stays on disk so the
+            // next prepare resumes/reuses instead of re-downloading.
+            downloadTarball(OPENCODE_URL, tmpTar, stateDir)
+            writeStatus(stateDir, "verifying", JSONObject()
+                .put("bytes_done", tmpTar.length()))
+            verifyTarball(tmpTar)
+            writeStatus(stateDir, "extracting")
+            extractOpencode(tmpTar, binary)
+            tmpTar.delete()
         }
         requireNonempty(binary, "opencode binary")
         val wrapper = writeWrapper(binDir, libDir, binary)
