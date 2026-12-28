@@ -378,8 +378,15 @@ def _iso(epoch):
     return datetime.fromtimestamp(epoch, timezone.utc).isoformat()
 
 
-def _cpu_fields(getloadavg=os.getloadavg, cpu_count=os.cpu_count):
+def _cpu_fields(getloadavg=None, cpu_count=os.cpu_count):
+    # Resolve lazily: os.getloadavg does not exist on some platforms
+    # (e.g. Termux/Android), and a default argument would raise
+    # AttributeError at import time there. Missing -> load fields null.
+    if getloadavg is None:
+        getloadavg = getattr(os, "getloadavg", None)
     try:
+        if getloadavg is None:
+            raise OSError("os.getloadavg unavailable on this platform")
         load1, load5, load15 = (float(v) for v in getloadavg())
     except (OSError, ValueError, TypeError):
         return {"cpu_count": cpu_count(), "load_1m": None, "load_5m": None,
