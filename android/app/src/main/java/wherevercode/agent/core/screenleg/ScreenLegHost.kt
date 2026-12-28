@@ -12,6 +12,7 @@ import org.json.JSONObject
  * screen_app_kill_background (background processes only, NOT
  * force-stop -- that is Hand app_force_stop), screen_app_uninstall
  * and screen_wifi/screen_bluetooth (state=on/off/status).
+ * Clipboard/file actions live in ScreenClipboardFiles.
  */
 object ScreenLegHost {
 
@@ -28,6 +29,8 @@ object ScreenLegHost {
                 .put("approved_confirmation", svc?.approvedConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("last_approve_result", svc?.lastApproveResult ?: JSONObject.NULL)
                 .put("capture", ScreenCaptureManager.statusJson())
+                .put("clipboard_file_actions",
+                    JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -152,6 +155,8 @@ object ScreenLegHost {
                 "screen_bluetooth" -> radioJson("bluetooth",
                     args.optString("state"), svc.bluetoothEnabled()) {
                     svc.setBluetooth(it) }
+                in ScreenClipboardFiles.ACTIONS -> ScreenClipboardFiles.handle(
+                    svc, action, args) { a, d, o -> svc.auditLog.add(a, d, o) }
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
                 "screen_screenshot", "screen_capture" -> capture(action, svc) {
