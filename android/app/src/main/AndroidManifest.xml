@@ -5,6 +5,7 @@
     <!-- Foreground service keeps the agent process alive while in background. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Screen rotation (screen_global rotate:<direction>): writes
          accelerometer_rotation/user_rotation. signature|privileged
@@ -202,5 +203,16 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-enabled gateway TUN global mode routing other apps via local gateway" />
         </service>
+        <!-- MediaProjection 截图录屏：授权中转 Activity（系统弹窗）
+             + mediaProjection 前台服务（Android 14+ 硬性要求）。 -->
+        <activity
+            android:name=".core.screenleg.ScreenCaptureConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service
+            android:name=".core.screenleg.ScreenCaptureService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

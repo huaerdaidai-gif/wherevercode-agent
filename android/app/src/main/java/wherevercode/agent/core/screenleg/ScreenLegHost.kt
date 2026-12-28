@@ -27,7 +27,13 @@ object ScreenLegHost {
                 .put("pending_confirmation", svc?.pendingConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("approved_confirmation", svc?.approvedConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("last_approve_result", svc?.lastApproveResult ?: JSONObject.NULL)
+                .put("capture", ScreenCaptureManager.statusJson())
                 .put("audit", auditJson(svc))
+        }
+        if (action == "screen_capture_status") {
+            // Status must stay queryable without the accessibility
+            // service, as documented.
+            return ScreenCaptureManager.statusJson()
         }
         if (svc == null) {
             return error("screen_not_connected",
@@ -148,6 +154,25 @@ object ScreenLegHost {
                     svc.setBluetooth(it) }
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
+                "screen_screenshot", "screen_capture" -> capture(action, svc) {
+                    ScreenCaptureManager.screenshot(
+                        svc, args.optInt("max_dimension", 1280))
+                }
+                "screen_record_start" -> capture(action, svc) {
+                    ScreenCaptureManager.recordStart(
+                        svc,
+                        args.optInt("max_dimension", 1280),
+                        args.optInt("fps", 15),
+                        args.optLong("max_duration_ms", 30_000L))
+                }
+                "screen_record_stop" -> capture(action, svc) {
+                    ScreenCaptureManager.recordStop(
+                        svc, args.optBoolean("include_base64", false))
+                }
+                "screen_capture_status" -> ScreenCaptureManager.statusJson()
+                "screen_capture_release" -> capture(action, svc) {
+                    ScreenCaptureManager.release(svc)
+                }
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
             }
         } catch (e: Exception) {
@@ -167,6 +192,19 @@ object ScreenLegHost {
             ?: return error("screen_bad_args", "state 须为 on/off/status")
         return JSONObject().put("radio", radio).put("outcome", set(on))
             .put("enabled_before", current ?: JSONObject.NULL)
+    }
+
+    /** Capture actions audit their outcome; the PNG/MP4 payload
+     *  itself never enters the audit log. */
+    private fun capture(
+        action: String,
+        svc: ScreenLegAccessibilityService,
+        block: () -> JSONObject,
+    ): JSONObject {
+        val result = block()
+        svc.auditLog.add(action, "",
+            result.optString("error").ifBlank { "ok" })
+        return result
     }
 
     private fun error(code: String, message: String): JSONObject =
