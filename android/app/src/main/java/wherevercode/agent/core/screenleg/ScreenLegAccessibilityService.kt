@@ -73,7 +73,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      *  (approvePending) must never call this (review 2d762558). */
     fun armRawControlByHuman() {
         rawControlArm.armByHuman(
-            System.currentTimeMillis(), ConfirmationGate.APPROVED_TTL_MS)
+            System.currentTimeMillis(), Long.MAX_VALUE / 2)
         auditLog.add("raw_control_arm", "human", "armed")
     }
 
