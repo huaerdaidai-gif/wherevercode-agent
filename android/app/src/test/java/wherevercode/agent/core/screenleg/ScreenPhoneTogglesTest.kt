@@ -158,7 +158,7 @@ class ScreenPhoneTogglesTest {
     }
 
     private class FakeDnd(
-        var filter: Int,
+        var current: Int,
         var access: Boolean = true,
         var setThrows: Exception? = null,
         var launchResult: Boolean = true,
@@ -167,11 +167,11 @@ class ScreenPhoneTogglesTest {
         var sets = 0
         var launches = 0
         override fun policyAccessGranted() = access
-        override fun filter() = filter
+        override fun filter() = current
         override fun setFilter(filter: Int) {
             sets++
             setThrows?.let { throw it }
-            if (applySet) this.filter = filter
+            if (applySet) current = filter
         }
         override fun launchPolicySettings(): Boolean {
             launches++
@@ -227,7 +227,7 @@ class ScreenPhoneTogglesTest {
         val out = ScreenPhoneToggles.executeDnd(req, true, fake,
             verifyTimeoutMs = 0)
         assertEquals("DONE", out.outcome)
-        assertEquals(ScreenPhoneToggles.FILTER_ALL, fake.filter)
+        assertEquals(ScreenPhoneToggles.FILTER_ALL, fake.current)
     }
 
     @Test fun dndAlreadyInTargetFilter() {
