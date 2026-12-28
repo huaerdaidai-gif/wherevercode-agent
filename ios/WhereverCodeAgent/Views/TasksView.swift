@@ -17,6 +17,7 @@ import SwiftUI
 struct TaskListContentView: View {
     let tasks: [AgentTask]
     let loadError: String?
+    var queuedIncomplete: Bool = false
     var isPendingApprovalList: Bool = false
     let onRetry: () -> Void
     let onRefresh: () -> Void
@@ -31,6 +32,9 @@ struct TaskListContentView: View {
                         .textSelection(.enabled)
                     Button("重试") { onRetry() }
                 } header: { Text("连接平台失败").textCase(nil) }
+            }
+            if queuedIncomplete {
+                Section { Text("排队任务加载不完整，以下列表可能缺排队单，点刷新重试。").foregroundStyle(.orange) }
             }
             Section {
                 if tasks.isEmpty {
@@ -160,6 +164,7 @@ struct TasksView: View {
     @State private var localTasks: [LocalTask] = []
     @State private var localError: String?
     @State private var tasks: [AgentTask] = []
+    @State private var queuedIncomplete = false
     @State private var isLoading = false
     @State private var errorMessage: String?
 
@@ -227,7 +232,7 @@ struct TasksView: View {
                 } else {
                     TaskListContentView(
                         tasks: filteredPlatformTasks,
-                        loadError: errorMessage,
+                        loadError: errorMessage, queuedIncomplete: queuedIncomplete,
                         isPendingApprovalList: pendingApprovals,
                         onRetry: { Task { await loadTasks() } },
                         onRefresh: { Task { await loadTasks() } }
@@ -266,7 +271,8 @@ struct TasksView: View {
         isLoading = true
         defer { isLoading = false }
         do {
-            tasks = try await (pendingApprovals ? service.listPendingDecisions() : service.listMyTasks())
+            if pendingApprovals { tasks = try await service.listPendingDecisions(); queuedIncomplete = false }
+            else { let r = try await service.listMyTasks(); tasks = r.tasks; queuedIncomplete = !r.queuedComplete }
             errorMessage = nil
         } catch {
             errorMessage = (error as? McpError)?.message ?? "加载任务失败。"

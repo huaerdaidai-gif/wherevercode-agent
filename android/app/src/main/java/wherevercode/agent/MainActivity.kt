@@ -7414,13 +7414,14 @@ class MainActivity : AppCompatActivity() {
             if (platformScope) {
                 val platformResult = runCatching {
                     val mine = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_my_tasks", org.json.JSONObject()))
-                    val queued = runCatching { val all = mutableListOf<PlatformTaskSummary>(); var off = 0; while (true) { val page = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_tasks", org.json.JSONObject().put("state", "queued").put("limit", 50).put("offset", off))); if (page.isEmpty()) break; all += page; if (page.size < 50) break; off += 50 }; all }.getOrDefault(emptyList())
-                    (mine + queued).distinctBy { it.id }
+                    val q = collectQueuedPages { off -> parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_tasks", org.json.JSONObject().put("state", "queued").put("limit", 50).put("offset", off))) }
+                    Pair((mine + q.first).distinctBy { it.id }, q.second)
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     taskList.removeAllViews()
-                    platformResult.onSuccess { tasks ->
+                    platformResult.onSuccess { (tasks, queuedComplete) ->
+                        if (!queuedComplete) taskList.addView(hint("排队任务加载不完整，以下列表可能缺排队单，点刷新重试。"))
                         val filtered = tasks.filter { taskCenterFilter.matchesPlatform(it.status) }
                         if (filtered.isEmpty()) {
                             taskList.addView(hint(if (tasks.isEmpty()) "当前没有分配给你的平台任务。" else "当前筛选下暂无平台任务。"))

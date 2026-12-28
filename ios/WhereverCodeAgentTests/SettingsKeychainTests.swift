@@ -457,3 +457,21 @@ final class SettingsKeychainTests: XCTestCase {
             .ok)
     }
 }
+
+final class QueuedPagingTests: XCTestCase {
+    private func task(_ id: Int) -> AgentTask { AgentTask(id: "\(id)", title: "t") }
+    func testOverOnePageAllFetched() async {
+        let r = await TaskService.collectQueued { off in (off..<min(off + 50, 120)).map { self.task($0) } }
+        XCTAssertEqual(r.tasks.count, 120); XCTAssertTrue(r.complete)
+    }
+    func testSecondPageFailureIsPartial() async {
+        struct E: Error {}
+        let r = await TaskService.collectQueued { off in if off == 0 { return (0..<50).map { self.task($0) } }; throw E() }
+        XCTAssertEqual(r.tasks.count, 50); XCTAssertFalse(r.complete)
+    }
+    func testFirstPageFailureIncomplete() async {
+        struct E: Error {}
+        let r = await TaskService.collectQueued { _ in throw E() }
+        XCTAssertTrue(r.tasks.isEmpty); XCTAssertFalse(r.complete)
+    }
+}

@@ -55,11 +55,19 @@ public struct TaskService {
     }
 
     /// Tasks assigned to this token, in claim order.
-    public func listMyTasks() async throws -> [AgentTask] {
+    public struct TaskListResult { public let tasks: [AgentTask]; public let queuedComplete: Bool }
+    public static func collectQueued(fetch: (Int) async throws -> [AgentTask]) async -> (tasks: [AgentTask], complete: Bool) {
+        var all: [AgentTask] = []; var offset = 0
+        while true {
+            do { let page = try await fetch(offset); if page.isEmpty { return (all, true) }; all += page; if page.count < 50 { return (all, true) }; offset += 50 }
+            catch { return (all, false) }
+        }
+    }
+    public func listMyTasks() async throws -> TaskListResult {
         let mine = AgentTask.list(from: try await client.callTool(name: "list_my_tasks"))
-        var queued: [AgentTask] = []; var offset = 0
-        while true { guard let page = try? AgentTask.list(from: await client.callTool(name: "list_tasks", arguments: ["state": "queued", "limit": 50, "offset": offset])), !page.isEmpty else { break }; queued += page; if page.count < 50 { break }; offset += 50 }
-        var seen = Set(mine.map(\.id)); return mine + queued.filter { seen.insert($0.id).inserted }
+        let q = await Self.collectQueued { offset in AgentTask.list(from: try await client.callTool(name: "list_tasks", arguments: ["state": "queued", "limit": 50, "offset": offset])) }
+        var seen = Set(mine.map(\.id))
+        return TaskListResult(tasks: mine + q.tasks.filter { seen.insert($0.id).inserted }, queuedComplete: q.complete)
     }
 
     /// Task-center approval section: list server tasks waiting for an explicit decision.
