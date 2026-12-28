@@ -8807,6 +8807,7 @@ DEVICE_CONTROL_GUI_MUTATING = frozenset({
     "screen_click", "screen_type", "screen_key", "screen_scroll",
     "screen_drag", "app_activate", "adb_pair",
     "screen_rotate", "screen_lock", "screen_wake",
+    "app_force_stop", "app_uninstall", "wifi_toggle", "bluetooth_toggle",
 })
 _DC_ROTATIONS = {"portrait": "0", "0": "0", "landscape": "1", "1": "1",
                 "reverse_portrait": "2", "reverse-portrait": "2", "2": "2",

@@ -105,7 +105,18 @@ class ScreenCommandTest(unittest.TestCase):
                   {"name": "rotate:landscape"}),
                  ("screen_lock", {}, {"name": "lock"}),
                  ("screen_wake", {}, {"name": "wake_screen"})]
-        cases += [("screen_app_list", {"limit": 50}, {"limit": 50}),
+        for action, args, want_args in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", "inst-1")["command"]
+            self.assertEqual(claimed["action"], "screen_global", action)
+            self.assertEqual(claimed["args"], want_args, action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+    def test_app_manage_actions_allowed(self):
+        cases = [("screen_app_list", {"limit": 50}, {"limit": 50}),
                  ("screen_app_kill_background", {"package": "com.termux"},
                   {"package": "com.termux"}),
                  ("screen_app_uninstall", {"package": "com.termux"},
@@ -117,7 +128,7 @@ class ScreenCommandTest(unittest.TestCase):
                 "muse", action, args, wait_seconds=0)
             claimed = self.store.screen_command_claim(
                 "app", "inst-1")["command"]
-            self.assertEqual(claimed["action"], "screen_global", action)
+            self.assertEqual(claimed["action"], action)
             self.assertEqual(claimed["args"], want_args, action)
             self.store.screen_command_result(
                 "app", claimed["command_id"], {"outcome": "DONE"},
@@ -137,12 +148,7 @@ class ScreenCommandTest(unittest.TestCase):
             claimed = self.store.screen_command_claim(
                 "app", instance_id="inst-1")["command"]
             self.assertEqual(claimed["action"], action)
-            self.store.screen_command_result(
-                "app", claimed["command_id"], {"outcome": "DONE"},
-                instance_id="inst-1")
-
-            self.assertEqual(claimed["action"], action)
-            self.assertEqual(claimed["args"], want, action)
+            self.assertEqual(claimed["args"], args, action)
             self.store.screen_command_result(
                 "app", claimed["command_id"], {"outcome": "DONE"},
                 instance_id="inst-1")
