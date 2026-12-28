@@ -119,7 +119,13 @@ class ScreenCommandTest(unittest.TestCase):
                  ("screen_app_uninstall", {"package": "com.termux"},
                   {"package": "com.termux"}),
                  ("screen_wifi", {"state": "off"}, {"state": "off"}),
-                 ("screen_bluetooth", {}, {"state": "status"})]
+                 ("screen_bluetooth", {}, {"state": "status"}),
+                 ("screen_airplane_mode", {"state": "on"},
+                  {"state": "on"}),
+                 ("screen_airplane_mode", {}, {"state": "status"}),
+                 ("screen_dnd", {"state": "on", "mode": "none"},
+                  {"state": "on", "mode": "none"}),
+                 ("screen_dnd", {}, {"state": "status", "mode": ""})]
         for action, args, want_args in cases:
             self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)
@@ -159,6 +165,11 @@ class ScreenCommandTest(unittest.TestCase):
                 ("screen_app_uninstall", {}),
                 ("screen_wifi", {"state": "toggle"}),
                 ("screen_bluetooth", {"state": "on:off"}),
+                ("screen_airplane_mode", {"state": "toggle"}),
+                ("screen_dnd", {"state": "toggle"}),
+                ("screen_dnd", {"state": "on", "mode": "loud"}),
+                ("screen_dnd", {"state": "off", "mode": "none"}),
+                ("screen_dnd", {"state": "status", "mode": "none"}),
                 ("screen_app_list", {"limit": 0}),
                 ("screen_app_list", {"limit": True}),
                 ("screen_app_list", {"limit": 501}),
