@@ -97,6 +97,21 @@ class ScreenCommandTest(unittest.TestCase):
         again = self.store.screen_command_claim(
             "app", instance_id="inst-c")["command"]
         self.assertEqual(again["command_id"], c["command_id"])
+    def test_device_control_actions_allowed(self):
+        for action, args in (
+                ("screen_volume", {"op": "set", "percent": 40}),
+                ("screen_brightness", {"op": "get"}),
+                ("screen_global", {"name": "quick_settings"})):
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
