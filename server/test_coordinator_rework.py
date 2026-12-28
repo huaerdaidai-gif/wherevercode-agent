@@ -421,3 +421,20 @@ class TestF4ReviewInvalidation(Base):
                                  "reason": "test close"})
         self.assertFalse(is_err, self.msg(res))
         self.assertEqual(self.store._row(tid)["state"], "done")
+
+    def test_cancel_one_of_two_reviews_keeps_parent_reviewing(self):
+        tid, review_id = self._reviewing_task()
+        self.store._conn.execute(
+            "INSERT INTO tasks(task_id,project_id,kind,parent_id,assignee_id,"
+            "reviewer_id,title,goal,state,version,attempt,created_at,updated_at)"
+            " VALUES('review2','proj-x','review',?,? ,?,'Review2','g','queued',1,0,0,0)",
+            (tid, self.rev_id, self.rev_id))
+        self.store._conn.commit()
+        is_err, res = self.call(self.coord, "cancel_task",
+                                {"task_id": review_id, "reason": "drop one"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(tid)["state"], "reviewing")
+        is_err, res = self.call(self.coord, "cancel_task",
+                                {"task_id": "review2", "reason": "drop last"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(tid)["state"], "needs_decision")
