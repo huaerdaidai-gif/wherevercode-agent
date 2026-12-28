@@ -50,7 +50,7 @@ class DeviceControlTest(unittest.TestCase):
                              ("screen_type", {"text": "hi"}),
                              ("screen_key", {"key": "return"}),
                              ("app_activate", {"app": "Finder"}),
-                             ("app_stop", {"package": "com.termux"}),
+                             ("app_force_stop", {"package": "com.termux"}),
                              ("app_uninstall", {"package": "com.termux"}),
                              ("wifi_toggle", {"enabled": False}),
                              ("bluetooth_toggle", {"enabled": True})]:
@@ -143,9 +143,10 @@ class DeviceControlTest(unittest.TestCase):
                              ["com.example.app", "com.termux"])
             self.assertEqual(calls[-1], ["/system/bin/pm", "list",
                                          "packages", "-3"])
-            stopped = self.call("app_stop", {"package": "com.termux"},
+            stopped = self.call("app_force_stop", {"package": "com.termux"},
                                 confirmed=True)
             self.assertEqual(stopped["outcome"], "FORCE_STOPPED")
+            self.assertEqual(stopped["semantics"], "force_stop")
             self.assertEqual(calls[-1], ["/system/bin/am", "force-stop",
                                          "com.termux"])
             gone = self.call("app_uninstall", {"package": "com.termux"},
@@ -163,6 +164,28 @@ class DeviceControlTest(unittest.TestCase):
                               confirmed=True)
             self.assertEqual(again["outcome"], "DONE_ALREADY")
 
+    def test_stop_semantics_split_and_manifest_queries(self):
+        # Review f321f6b2 round 3: Hand force-stop and screen-leg
+        # kill-background are different operations and must not
+        # share a name; the ambiguous app_stop is gone from the
+        # Hand surface, and the manifest declares the API 30+
+        # MAIN/LAUNCHER <queries> scope (no QUERY_ALL_PACKAGES).
+        self.assertIn("app_force_stop", hs.DEVICE_CONTROL_ACTIONS)
+        self.assertNotIn("app_stop", hs.DEVICE_CONTROL_ACTIONS)
+        self.assertIn("app_force_stop",
+                      hs.DEVICE_CONTROL_GUI_MUTATING)
+        manifest = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..",
+            "android", "app", "src", "main", "AndroidManifest.xml"))
+        with open(manifest, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("<queries>", text)
+        self.assertIn(
+            'android:name="android.intent.action.MAIN"', text)
+        self.assertIn(
+            'android:name="android.intent.category.LAUNCHER"', text)
+        self.assertNotIn("QUERY_ALL_PACKAGES", text)
+
     def test_android_app_manage_rejections(self):
         calls = []
 
@@ -173,9 +196,9 @@ class DeviceControlTest(unittest.TestCase):
         with self._android_backend(), \
                 patch.object(hs, "_dc_run", side_effect=fake_run):
             for action, args in [
-                    ("app_stop", {"package": "wherevercode.agent"}),
+                    ("app_force_stop", {"package": "wherevercode.agent"}),
                     ("app_uninstall", {"package": "wherevercode.agent"}),
-                    ("app_stop", {"package": "com.termux;rm"}),
+                    ("app_force_stop", {"package": "com.termux;rm"}),
                     ("wifi_toggle", {"enabled": "toggle"})]:
                 with self.assertRaises(hs.DeviceControlError) as cm:
                     self.call(action, args, confirmed=True)
