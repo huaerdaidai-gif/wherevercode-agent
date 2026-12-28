@@ -263,6 +263,28 @@ object ChannelExtras {
         channels.filter { isDm(it) }
 
     /**
+     * 私聊行标题（机主默认可见所有 DM，2026-12-27）：本人是成员时显对方名；
+     * 本人不在成员里（机主旁观席位间私聊）时显双方名「甲 ↔ 乙」，
+     * 不得只显一方冒充自己的私聊。无参与者明细时回落频道名。
+     */
+    fun dmDisplayTitle(channel: ChannelSummary): String {
+        val details = channel.participantDetails
+        if (details.isEmpty()) return channel.name
+        if (details.any { it.isSelf }) {
+            return details.firstOrNull { !it.isSelf }?.agentName
+                ?.takeIf { it.isNotBlank() } ?: channel.name
+        }
+        val names = details.map { it.agentName.ifBlank { it.agentId } }
+            .filter { it.isNotBlank() }
+        return if (names.isEmpty()) channel.name else names.joinToString(" ↔ ")
+    }
+
+    /** 本人是否不在该私聊成员里（机主旁观）。 */
+    fun dmIsObserved(channel: ChannelSummary): Boolean =
+        isDm(channel) && channel.participantDetails.isNotEmpty() &&
+            channel.participantDetails.none { it.isSelf }
+
+    /**
      * 发帖幂等键（客户端口径）：入口处为“这一次发送意图”铸造，
      * 键 = 前缀 + 调用方给的随机 nonce（已清洗）；重试/重复点按复用
      * 同一键，平台按 (频道, 发送者, 键) 去重，只落一条。

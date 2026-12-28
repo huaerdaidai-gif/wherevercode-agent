@@ -8785,8 +8785,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
         }
         val titleText = if (ch.kind == "dm") {
-            ch.participantDetails.firstOrNull { !it.isSelf }?.agentName
-                ?.takeIf { it.isNotBlank() } ?: ch.name
+            ChannelExtras.dmDisplayTitle(ch)
         } else {
             ch.name
         }

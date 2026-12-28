@@ -1758,7 +1758,7 @@ class TeamChannelController(
     /** 私聊行（全量对齐批四 2.2：与 iOS directMessageRow 同构——圆形头像＋名称＋身份徽标＋时间／最近消息预览／对方身份行）。 */
     private fun dmListRow(dm: ChannelSummary): LinearLayout {
         val peer = dm.participantDetails.firstOrNull { !it.isSelf }
-        val displayName = peer?.agentName?.takeIf { it.isNotBlank() } ?: dm.name
+        val displayName = ChannelExtras.dmDisplayTitle(dm)
         val isAgent = peer?.isAgent != false
         val row = UiKit.horizontal(context).apply {
             setPadding(dp(4), dp(10), dp(4), dp(10))
