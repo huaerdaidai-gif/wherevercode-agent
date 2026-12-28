@@ -156,6 +156,10 @@ object ScreenLegHost {
                 "screen_bluetooth" -> radioJson("bluetooth",
                     args.optString("state"), svc.bluetoothEnabled()) {
                     svc.setBluetooth(it) }
+                "screen_torch" -> svc.torchControl(args.optString("state"))
+                "screen_vibrate" -> svc.vibrateControl(
+                    if (args.has("duration_ms")) args.optLong("duration_ms") else null)
+                "screen_device_status" -> svc.deviceStatus()
                 in ScreenClipboardFiles.ACTIONS -> ScreenClipboardFiles.handle(
                     svc, action, args) { a, d, o -> svc.auditLog.add(a, d, o) }
                 "screen_dialog" -> {

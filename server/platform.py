@@ -9870,7 +9870,8 @@ class Store:
         "screen_file_list", "screen_file_read",
         "screen_file_write", "screen_file_mkdir",
         "screen_file_delete", "screen_file_move",
-        "screen_dialog"))
+        "screen_dialog",
+        "screen_torch", "screen_vibrate", "screen_device_status"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -9930,6 +9931,19 @@ class Store:
                 raise PlatformError("state 须为 on/off/status", 400,
                                     "screen_bad_args")
             args = {"state": state}
+        if action == "screen_torch":
+            state = str((args or {}).get("state", "")).strip().lower()
+            if state not in ("on", "off"):
+                raise PlatformError("state 须为 on/off", 400,
+                                    "screen_bad_args")
+            args = {"state": state}
+        if action == "screen_vibrate":
+            ms = (args or {}).get("duration_ms", 200)
+            if not isinstance(ms, int) or isinstance(ms, bool) \
+                    or not 1 <= ms <= 10000:
+                raise PlatformError("duration_ms 须为 1..10000 整数", 400,
+                                    "screen_bad_args")
+            args = {"duration_ms": ms}
         if action == "screen_app_list":
             limit = (args or {}).get("limit", 200)
             if not isinstance(limit, int) or isinstance(limit, bool) \
@@ -15609,7 +15623,8 @@ AGENT_TOOL_DEFS = [
                     "screen_app_uninstall/screen_wifi/screen_bluetooth/"
                     "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
-                    "screen_file_delete/screen_file_move/screen_dialog。args 与屏幕腿同名参数"
+                    "screen_file_delete/screen_file_move/screen_dialog/"
+                    "screen_torch/screen_vibrate/screen_device_status。args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
                     "notifications/quick_settings/dismiss_shade；volume "
@@ -15625,6 +15640,8 @@ AGENT_TOOL_DEFS = [
                     "content_base64 单片≤3800字节、append 分片续写，"
                     "delete 非空目录须 recursive，move 用 dest_path/overwrite；"
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
+                    "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
+                    "device_status 只读电量/网络/存储/亮度；"
                     "识别与点击，点击需 App 内人工武装）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
