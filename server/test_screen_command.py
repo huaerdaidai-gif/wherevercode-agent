@@ -97,6 +97,17 @@ class ScreenCommandTest(unittest.TestCase):
         again = self.store.screen_command_claim(
             "app", instance_id="inst-c")["command"]
         self.assertEqual(again["command_id"], c["command_id"])
+    def test_clipboard_file_actions_whitelisted_coordinator_only(self):
+        for action in ("screen_clipboard_get", "screen_clipboard_set",
+                       "screen_file_list", "screen_file_read",
+                       "screen_file_write", "screen_file_mkdir",
+                       "screen_file_delete", "screen_file_move"):
+            r = self.store.screen_command_create(
+                "muse", action, {"path": "a.txt"}, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", action)
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
