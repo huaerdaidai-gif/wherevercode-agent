@@ -23,6 +23,7 @@ package wherevercode.agent.core.screenleg
  *   and this is stated in docs/phone-toggles-20261229.md instead
  *   of pretending parity.
  *
+ * Actions are broadcast in screen_status.phone_toggle_actions.
  * Mutations are device-global (airplane mode drops the control
  * channel itself), so they follow the radio tiering: a human arm
  * is required (AppManageGate.radioAllowed). Reading state is
