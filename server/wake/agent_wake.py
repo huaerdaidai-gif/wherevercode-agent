@@ -573,14 +573,17 @@ def _urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> int:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
-    except Exception:
-        # Gateway proxy down (public deploy without it): fall back direct
-        # instead of losing the wake delivery entirely.
+    except urllib.error.URLError as exc:
+        # Only a refused proxy connection proves the request was never
+        # sent; timeouts/TLS/read errors are unknown-outcome and must
+        # not re-POST (duplicate wake). Those propagate to retry/dedup.
+        if not isinstance(exc.reason, ConnectionRefusedError):
+            raise
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return int(resp.status)
-        except urllib.error.HTTPError as exc:
-            return int(exc.code)
+        except urllib.error.HTTPError as exc2:
+            return int(exc2.code)
 
 
 def _task_row_to_ingest(task, task_id, target_agent_id, kind,
