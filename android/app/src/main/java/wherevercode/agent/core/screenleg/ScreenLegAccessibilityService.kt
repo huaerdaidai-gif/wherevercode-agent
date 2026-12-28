@@ -1464,70 +1464,71 @@ class ScreenLegAccessibilityService : AccessibilityService() {
 
     /** Read-only device status: battery / network / storage /
      *  brightness, each read independently so one failure never
-     *  hides the rest (dispatch-21 semantics). */
+     *  hides the rest; outcome is DONE only when all four read,
+     *  DONE_PARTIAL when some fail, REJECTED_ALL_SECTIONS_FAILED
+     *  when none read -- never fake DONE. */
     fun deviceStatus(): JSONObject {
-        val out = JSONObject().put("outcome", "DONE")
-        out.put("battery", try {
-            val intent = registerReceiver(null,
-                IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-            val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-            val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS,
-                BatteryManager.BATTERY_STATUS_UNKNOWN)
-            val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
-            JSONObject()
-                .put("percent", ScreenDeviceTools.batteryPercent(level, scale)
-                    ?: JSONObject.NULL)
-                .put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                    status == BatteryManager.BATTERY_STATUS_FULL)
-                .put("plugged", when (plugged) {
-                    BatteryManager.BATTERY_PLUGGED_AC -> "ac"
-                    BatteryManager.BATTERY_PLUGGED_USB -> "usb"
-                    BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
-                    else -> "none"
+        val status = ScreenDeviceTools.collectStatus(listOf(
+            "battery" to {
+                val intent = registerReceiver(null,
+                    IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+                val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+                val battStatus = intent?.getIntExtra(BatteryManager.EXTRA_STATUS,
+                    BatteryManager.BATTERY_STATUS_UNKNOWN)
+                val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+                JSONObject()
+                    .put("percent", ScreenDeviceTools.batteryPercent(level, scale)
+                        ?: JSONObject.NULL)
+                    .put("charging", battStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        battStatus == BatteryManager.BATTERY_STATUS_FULL)
+                    .put("plugged", when (plugged) {
+                        BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+                        BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+                        BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
+                        else -> "none"
+                    })
+            },
+            "network" to {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
+                    as? ConnectivityManager
+                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+                JSONObject().put("type", when {
+                    caps == null -> "none"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                    else -> "other"
                 })
-        } catch (e: Exception) {
-            JSONObject().put("error", e.javaClass.simpleName)
-        })
-        out.put("network", try {
-            val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
-                as? ConnectivityManager
-            val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-            JSONObject().put("type", when {
-                caps == null -> "none"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
-                else -> "other"
+            },
+            "storage" to {
+                val stat = StatFs(Environment.getDataDirectory().path)
+                val available = stat.availableBytes
+                val total = stat.totalBytes
+                JSONObject().put("available_bytes", available)
+                    .put("total_bytes", total)
+                    .put("available", ScreenDeviceTools.formatBytes(available))
+                    .put("total", ScreenDeviceTools.formatBytes(total))
+            },
+            "brightness" to {
+                val value = Settings.System.getInt(contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS)
+                val auto = Settings.System.getInt(contentResolver,
+                    Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                JSONObject().put("value", value)
+                    .put("percent", ScreenDeviceControls.brightnessToPercent(value))
+                    .put("auto", auto)
+            },
+        ))
+        val out = JSONObject().put("outcome", status.outcome)
+        for ((name, section) in status.sections) {
+            out.put(name, section.getOrElse {
+                JSONObject().put("error", it.javaClass.simpleName)
             })
-        } catch (e: Exception) {
-            JSONObject().put("error", e.javaClass.simpleName)
-        })
-        out.put("storage", try {
-            val stat = StatFs(Environment.getDataDirectory().path)
-            val available = stat.availableBytes
-            val total = stat.totalBytes
-            JSONObject().put("available_bytes", available)
-                .put("total_bytes", total)
-                .put("available", ScreenDeviceTools.formatBytes(available))
-                .put("total", ScreenDeviceTools.formatBytes(total))
-        } catch (e: Exception) {
-            JSONObject().put("error", e.javaClass.simpleName)
-        })
-        out.put("brightness", try {
-            val value = Settings.System.getInt(contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS)
-            val auto = Settings.System.getInt(contentResolver,
-                Settings.System.SCREEN_BRIGHTNESS_MODE) ==
-                Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-            JSONObject().put("value", value)
-                .put("percent", ScreenDeviceControls.brightnessToPercent(value))
-                .put("auto", auto)
-        } catch (e: Exception) {
-            JSONObject().put("error", e.javaClass.simpleName)
-        })
-        auditLog.add("device_status", "", "DONE")
+        }
+        auditLog.add("device_status", "", status.outcome)
         return out
     }
 

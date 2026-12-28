@@ -11,6 +11,10 @@ class ScreenDeviceToolsTest {
         assertEquals(false, ScreenDeviceTools.parseTorch(" OFF "))
         assertNull(ScreenDeviceTools.parseTorch("toggle"))
         assertNull(ScreenDeviceTools.parseTorch(""))
+        // Contract is on/off only (review 1d3ef13c item 3).
+        for (bad in listOf("true", "false", "1", "0", "TRUE", " 1 ")) {
+            assertNull(bad, ScreenDeviceTools.parseTorch(bad))
+        }
     }
     @Test fun vibrateBounds() {
         assertEquals(200L, ScreenDeviceTools.parseVibrateMs(null))
@@ -78,6 +82,35 @@ class ScreenDeviceToolsTest {
             throw RuntimeException("battery") }
         val good = ScreenDeviceTools.readSection { 42 }
         assertTrue(bad.isFailure); assertEquals(42, good.getOrNull())
+    }
+    @Test fun statusAllSectionsFailNeverDone() {
+        val names = listOf("battery", "network", "storage", "brightness")
+        val status = ScreenDeviceTools.collectStatus(names.map { name ->
+            name to { throw RuntimeException(name) }
+        })
+        assertEquals("REJECTED_ALL_SECTIONS_FAILED", status.outcome)
+        assertEquals(names, status.sections.keys.toList())
+        assertTrue(status.sections.values.all { it.isFailure })
+    }
+    @Test fun statusPartialAndFullOutcomes() {
+        val partial = ScreenDeviceTools.collectStatus(listOf(
+            "battery" to { 87 },
+            "network" to { throw RuntimeException("net") },
+            "storage" to { "12.0 GB" },
+            "brightness" to { throw IllegalStateException("settings") },
+        ))
+        assertEquals("DONE_PARTIAL", partial.outcome)
+        assertEquals(87, partial.sections.getValue("battery").getOrNull())
+        assertTrue(partial.sections.getValue("network").isFailure)
+        assertEquals("12.0 GB",
+            partial.sections.getValue("storage").getOrNull())
+        assertTrue(partial.sections.getValue("brightness").isFailure)
+        val full = ScreenDeviceTools.collectStatus(listOf(
+            "battery" to { 87 }, "network" to { "wifi" },
+            "storage" to { "12.0 GB" }, "brightness" to { 50 },
+        ))
+        assertEquals("DONE", full.outcome)
+        assertTrue(full.sections.values.all { it.isSuccess })
     }
     @Test fun formatBytesUnits() {
         assertEquals("512 B", ScreenDeviceTools.formatBytes(512))

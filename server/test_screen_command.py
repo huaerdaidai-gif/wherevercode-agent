@@ -167,6 +167,11 @@ class ScreenCommandTest(unittest.TestCase):
                 ("screen_app_list", {"limit": 501}),
                 ("screen_torch", {"state": "toggle"}),
                 ("screen_torch", {}),
+                # Contract is on/off only (review 1d3ef13c item 3).
+                ("screen_torch", {"state": "true"}),
+                ("screen_torch", {"state": "false"}),
+                ("screen_torch", {"state": "1"}),
+                ("screen_torch", {"state": "0"}),
                 ("screen_vibrate", {"duration_ms": 0}),
                 ("screen_vibrate", {"duration_ms": 10001}),
                 ("screen_vibrate", {"duration_ms": True}),

@@ -9928,7 +9928,7 @@ class Store:
             args = {"state": state}
         if action == "screen_torch":
             state = str((args or {}).get("state", "")).strip().lower()
-            if state not in ("on", "off", "true", "false", "1", "0"):
+            if state not in ("on", "off"):
                 raise PlatformError("state 须为 on/off", 400,
                                     "screen_bad_args")
             args = {"state": state}

@@ -12,11 +12,12 @@ object ScreenDeviceTools {
     const val MAX_VIBRATE_MS = 10_000L
     const val DEFAULT_VIBRATE_MS = 200L
 
-    /** state=on/off -> Boolean, null when invalid. */
+    /** Contract is state=on/off only; true/false/1/0 are rejected
+     *  (review 1d3ef13c item 3). */
     fun parseTorch(state: String): Boolean? =
         when (state.trim().lowercase()) {
-            "on", "true", "1" -> true
-            "off", "false", "0" -> false
+            "on" -> true
+            "off" -> false
             else -> null
         }
 
@@ -77,6 +78,29 @@ object ScreenDeviceTools {
     /** One status section failing never hides the others. */
     fun <T> readSection(read: () -> T): Result<T> =
         try { Result.success(read()) } catch (e: Exception) { Result.failure(e) }
+
+    data class StatusResult(
+        val outcome: String,
+        val sections: Map<String, Result<Any>>,
+    )
+
+    /** Aggregate outcome is honest (review 1d3ef13c item 1): all
+     *  sections failed is REJECTED_ALL_SECTIONS_FAILED, never DONE;
+     *  some failed is DONE_PARTIAL; only all-read is DONE. */
+    fun collectStatus(
+        readers: List<Pair<String, () -> Any>>,
+    ): StatusResult {
+        val sections = readers.associate { (name, read) ->
+            name to readSection(read)
+        }
+        val ok = sections.values.count { it.isSuccess }
+        val outcome = when {
+            ok == 0 -> "REJECTED_ALL_SECTIONS_FAILED"
+            ok < sections.size -> "DONE_PARTIAL"
+            else -> "DONE"
+        }
+        return StatusResult(outcome, sections)
+    }
 
     /** Human-readable byte size, one decimal for KB and above. */
     fun formatBytes(bytes: Long): String {
