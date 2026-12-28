@@ -359,6 +359,7 @@ struct AutonomySettingsView: View {
 /// Android's DEV block opens with a 本机信息 card; the values
 /// here are read live from the device and the bundle.
 struct DeveloperOptionsView: View {
+    @State private var loopbackProbeResult = "未探测"
     var body: some View {
         Form {
             Section {
@@ -367,6 +368,17 @@ struct DeveloperOptionsView: View {
                 LabeledContent("App 版本", value: SettingsVersionInfo.versionString)
                 LabeledContent("Bundle ID", value: "wherevercode.agent")
             } header: { Text("本机信息").textCase(nil) }
+            Section {
+                LabeledContent("回环地址", value: LoopbackProbe.loopbackHost)
+                LabeledContent("探测结果", value: loopbackProbeResult)
+                Button("探测回环连通（屏幕腿）") {
+                    loopbackProbeResult = "探测中…"
+                    Task {
+                        let results = await LoopbackProbe.probe()
+                        loopbackProbeResult = results.joined(separator: "；")
+                    }
+                }
+            } header: { Text("iOS 屏幕腿回环").textCase(nil) }
         }
         .navigationTitle("开发者选项")
     }
