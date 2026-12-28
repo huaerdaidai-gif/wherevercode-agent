@@ -9790,6 +9790,23 @@ class Store:
                                 "screen_dispatch_forbidden")
         if action == "wake_front":
             action, args = "screen_global", {"name": "wake_front"}
+        # Display actions ride the same screen_global channel; the
+        # App-side ScreenDisplayGate enforces fail-closed tiering
+        # (rotate/lock need measured-foreground match or a human arm;
+        # wake only turns the screen on, never bypasses PIN locks).
+        _DISPLAY_ALIASES = {
+            "screen_rotate": ("rotate:", "direction"),
+            "screen_lock": ("lock", None),
+            "screen_wake": ("wake_screen", None),
+        }
+        if action in _DISPLAY_ALIASES:
+            _prefix, _arg_key = _DISPLAY_ALIASES[action]
+            _extra = (args or {}).get(_arg_key) if _arg_key else None
+            if _arg_key and not str(_extra or "").strip():
+                raise PlatformError("screen_rotate 需要 direction 参数", 400,
+                                    "screen_bad_args")
+            _name = _prefix + str(_extra).strip() if _arg_key else _prefix
+            action, args = "screen_global", {"name": _name}
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
