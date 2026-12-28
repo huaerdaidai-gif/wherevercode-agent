@@ -407,3 +407,17 @@ class TestF4ReviewInvalidation(Base):
         is_err, _ = self.call(self.rev, "claim_task",
                               {"task_id": review_id})
         self.assertTrue(is_err)
+
+    def test_cancel_review_child_moves_parent_to_needs_decision(self):
+        tid, review_id = self._reviewing_task()
+        self.assertEqual(self.store._row(tid)["state"], "reviewing")
+        is_err, res = self.call(self.coord, "cancel_task",
+                                {"task_id": review_id, "reason": "drop review"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(review_id)["state"], "cancelled")
+        self.assertEqual(self.store._row(tid)["state"], "needs_decision")
+        is_err, res = self.call(self.coord, "decide_task",
+                                {"task_id": tid, "action": "done",
+                                 "reason": "test close"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(tid)["state"], "done")
