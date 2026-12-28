@@ -142,6 +142,19 @@ class ScreenBridgeGatesTest {
     }
 
     @Test
+    fun lifecycleClearDisarmsAlwaysArm() {
+        val arm = RawControlArmState()
+        arm.armByHuman(1_000, Long.MAX_VALUE / 2)
+        assertTrue(arm.isArmed(999_999_999))
+        arm.clear()
+        assertFalse(arm.isArmed(2_000))
+        assertFalse(RawGlobalActionGate.launchAllowed("com.termux", arm.isArmed(2_000)))
+        assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", "com.termux", arm.isArmed(2_000)))
+        arm.armByHuman(3_000, Long.MAX_VALUE / 2)
+        assertTrue(arm.isArmed(4_000))
+    }
+
+    @Test
     fun stopVersusBeginRaceBothOrders() {
         // Order 1: stop wins before begin -> RELEASE, never execute.
         run {
