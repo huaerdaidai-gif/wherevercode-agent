@@ -164,7 +164,13 @@ class ScreenCommandTest(unittest.TestCase):
                 ("screen_bluetooth", {"state": "on:off"}),
                 ("screen_app_list", {"limit": 0}),
                 ("screen_app_list", {"limit": True}),
-                ("screen_app_list", {"limit": 501})]:
+                ("screen_app_list", {"limit": 501}),
+                ("screen_torch", {"state": "toggle"}),
+                ("screen_torch", {}),
+                ("screen_vibrate", {"duration_ms": 0}),
+                ("screen_vibrate", {"duration_ms": 10001}),
+                ("screen_vibrate", {"duration_ms": True}),
+                ("screen_vibrate", {"duration_ms": "300"})]:
             with self.assertRaises(pf.PlatformError, msg=f"{action} {args}"):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)

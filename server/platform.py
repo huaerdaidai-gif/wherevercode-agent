@@ -9926,6 +9926,19 @@ class Store:
                 raise PlatformError("state 须为 on/off/status", 400,
                                     "screen_bad_args")
             args = {"state": state}
+        if action == "screen_torch":
+            state = str((args or {}).get("state", "")).strip().lower()
+            if state not in ("on", "off", "true", "false", "1", "0"):
+                raise PlatformError("state 须为 on/off", 400,
+                                    "screen_bad_args")
+            args = {"state": state}
+        if action == "screen_vibrate":
+            ms = (args or {}).get("duration_ms", 200)
+            if not isinstance(ms, int) or isinstance(ms, bool) \
+                    or not 1 <= ms <= 10000:
+                raise PlatformError("duration_ms 须为 1..10000 整数", 400,
+                                    "screen_bad_args")
+            args = {"duration_ms": ms}
         if action == "screen_app_list":
             limit = (args or {}).get("limit", 200)
             if not isinstance(limit, int) or isinstance(limit, bool) \
