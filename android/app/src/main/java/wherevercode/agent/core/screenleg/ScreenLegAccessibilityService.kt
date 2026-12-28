@@ -898,8 +898,13 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      * WiFi toggle. setWifiEnabled is a no-op returning false for
      * non-system apps on Android 10+, so on refusal the system
      * WiFi panel is opened and the outcome is PENDING_USER_CONFIRM
-     * -- never faked as DONE. Human arm required (device-global;
-     * turning WiFi off can drop the control channel itself).
+     * -- never faked as DONE. A true return only means the request
+     * was accepted: the real state is then polled
+     * (RadioToggleVerifier) and DONE is reported only once
+     * wifiEnabled() equals the target; timeout/unconfirmed state
+     * reports PENDING_STATE_UNCONFIRMED. Human arm required
+     * (device-global; turning WiFi off can drop the control
+     * channel itself).
      */
     fun setWifi(on: Boolean): String {
         if (!AppManageGate.radioAllowed(rawControlArmed())) {
@@ -911,8 +916,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
             @Suppress("DEPRECATION")
             if (wm.setWifiEnabled(on)) {
-                auditLog.add("wifi", on.toString(), "DONE")
-                "DONE"
+                val outcome = RadioToggleVerifier.awaitState(on) {
+                    wifiEnabled() }
+                auditLog.add("wifi", on.toString(), outcome)
+                outcome
             } else {
                 startActivity(Intent(Settings.Panel.ACTION_WIFI)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -928,8 +935,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     /**
      * Bluetooth toggle. enable()/disable() are deprecated and
      * restricted on Android 13+; on refusal the system Bluetooth
-     * settings are opened with PENDING_USER_CONFIRM. Human arm
-     * required.
+     * settings are opened with PENDING_USER_CONFIRM. A true return
+     * only means the request was accepted: the real state is then
+     * polled (RadioToggleVerifier) and DONE is reported only once
+     * bluetoothEnabled() equals the target; timeout/unconfirmed
+     * state reports PENDING_STATE_UNCONFIRMED. Human arm required.
      */
     fun setBluetooth(on: Boolean): String {
         if (!AppManageGate.radioAllowed(rawControlArmed())) {
@@ -945,8 +955,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             @Suppress("DEPRECATION")
             val ok = if (on) adapter.enable() else adapter.disable()
             if (ok) {
-                auditLog.add("bluetooth", on.toString(), "DONE")
-                "DONE"
+                val outcome = RadioToggleVerifier.awaitState(on) {
+                    bluetoothEnabled() }
+                auditLog.add("bluetooth", on.toString(), outcome)
+                outcome
             } else {
                 startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
