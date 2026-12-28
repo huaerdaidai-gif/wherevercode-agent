@@ -186,6 +186,49 @@ internal object AppManageGate {
     }
 }
 
+/**
+ * Radio toggle completion check (review f321f6b2 round 2):
+ * WifiManager.setWifiEnabled / BluetoothAdapter.enable()/disable()
+ * returning true only means the request was accepted, not that the
+ * radio has actually switched. Poll the real state until it equals
+ * the target; only then is the outcome DONE. On timeout, unreadable
+ * state (null), or interruption the outcome is
+ * PENDING_STATE_UNCONFIRMED -- never DONE -- because the switch may
+ * still land later or may never land. Clock/sleep are injectable so
+ * the unchanged / delayed / timeout cases are unit-testable without
+ * real waiting.
+ */
+internal object RadioToggleVerifier {
+    const val DONE = "DONE"
+    const val PENDING = "PENDING_STATE_UNCONFIRMED"
+    const val DEFAULT_TIMEOUT_MS = 10_000L
+    const val DEFAULT_POLL_MS = 200L
+
+    fun awaitState(
+        target: Boolean,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        pollMs: Long = DEFAULT_POLL_MS,
+        readState: () -> Boolean?,
+        sleep: (Long) -> Unit = { Thread.sleep(it) },
+        nowMs: () -> Long = System::currentTimeMillis,
+    ): String {
+        val timeout = timeoutMs.coerceAtLeast(0L)
+        val poll = pollMs.coerceAtLeast(1L)
+        val deadline = nowMs() + timeout
+        while (true) {
+            if (readState() == target) return DONE
+            val remaining = deadline - nowMs()
+            if (remaining <= 0L) return PENDING
+            try {
+                sleep(minOf(poll, remaining))
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return PENDING
+            }
+        }
+    }
+}
+
 internal object RawControlLifecycle {
     fun onInterrupt(arm: RawControlArmState) = arm.clear()
     fun onDestroy(arm: RawControlArmState) = arm.clear()
