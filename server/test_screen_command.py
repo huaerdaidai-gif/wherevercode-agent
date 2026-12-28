@@ -99,7 +99,7 @@ class ScreenCommandTest(unittest.TestCase):
         self.assertEqual(again["command_id"], c["command_id"])
     def test_app_manage_and_radio_actions(self):
         cases = [("screen_app_list", {"limit": 50}, {"limit": 50}),
-                 ("screen_app_stop", {"package": "com.termux"},
+                 ("screen_app_kill_background", {"package": "com.termux"},
                   {"package": "com.termux"}),
                  ("screen_app_uninstall", {"package": "com.termux"},
                   {"package": "com.termux"}),
@@ -117,8 +117,8 @@ class ScreenCommandTest(unittest.TestCase):
                 instance_id="inst-1")
     def test_app_manage_bad_args_rejected(self):
         for action, args in [
-                ("screen_app_stop", {"package": "termux"}),
-                ("screen_app_stop", {"package": "com.termux;rm -rf"}),
+                ("screen_app_kill_background", {"package": "termux"}),
+                ("screen_app_kill_background", {"package": "com.termux;rm -rf"}),
                 ("screen_app_uninstall", {}),
                 ("screen_wifi", {"state": "toggle"}),
                 ("screen_bluetooth", {"state": "on:off"}),
