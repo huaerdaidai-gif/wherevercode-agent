@@ -573,6 +573,14 @@ def _urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> int:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
+    except Exception:
+        # Gateway proxy down (public deploy without it): fall back direct
+        # instead of losing the wake delivery entirely.
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return int(resp.status)
+        except urllib.error.HTTPError as exc:
+            return int(exc.code)
 
 
 def _task_row_to_ingest(task, task_id, target_agent_id, kind,
