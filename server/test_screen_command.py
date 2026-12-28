@@ -260,6 +260,13 @@ class ScreenCommandTest(unittest.TestCase):
                          "/x/screen-recordings/a.mp4")
         self.assertEqual(result["duration_ms"], 30000)
         self.assertTrue(result["valid"])
+    def test_screenshot_alias_allowed(self):
+        self.store.screen_command_create(
+            "muse", "screen_capture", {}, wait_seconds=0)
+        claimed = self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"]
+        self.assertEqual(claimed["action"], "screen_capture")
+        self.assertEqual(claimed["args"], {"max_dimension": 1280})
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.

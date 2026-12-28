@@ -149,6 +149,13 @@ class ScreenCaptureLogicTest {
             .recordingRemainingMs(2_000L, 0L, 5_000L))
     }
 
+    @Test fun recordingRemainingAtExactCap() {
+        assertEquals(0L, ScreenCaptureLogic
+            .recordingRemainingMs(1_000L, 30_000L, 31_000L))
+        assertEquals(1L, ScreenCaptureLogic
+            .recordingRemainingMs(1_000L, 30_000L, 30_999L))
+    }
+
     @Test fun systemStopCleanupPlan() {
         val recording = CaptureCleanupLogic.onSystemStop(
             recording = true, displayCreated = true)
