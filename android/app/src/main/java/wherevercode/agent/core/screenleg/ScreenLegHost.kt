@@ -26,6 +26,11 @@ object ScreenLegHost {
                 .put("capture", ScreenCaptureManager.statusJson())
                 .put("audit", auditJson(svc))
         }
+        if (action == "screen_capture_status") {
+            // Status must stay queryable without the accessibility
+            // service, as documented.
+            return ScreenCaptureManager.statusJson()
+        }
         if (svc == null) {
             return error("screen_not_connected",
                 "屏幕腿未连接：请在系统设置无障碍里开启 WhereverCode 屏幕腿")

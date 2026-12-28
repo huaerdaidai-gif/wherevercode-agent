@@ -36,6 +36,78 @@ class ScreenCaptureLogicTest {
 
     @Test fun recordingName() {
         assertTrue(ScreenCaptureLogic.recordingFileName(0L)
-            .matches(Regex("screen-\\d{8}-\\d{6}\\.mp4")))
+            .matches(Regex("screen-\\d{8}-\\d{6}-\\d{3}\\.mp4")))
+        // Same instant, different suffix: never the same file.
+        val a = ScreenCaptureLogic.recordingFileName(1_000L, "1-aa")
+        val b = ScreenCaptureLogic.recordingFileName(1_000L, "2-bb")
+        assertTrue(a != b)
+        assertTrue(a.endsWith("-1-aa.mp4"))
+    }
+
+    @Test fun screenshotCapAndBoundedDownsample() {
+        assertTrue(ScreenCaptureLogic.screenshotFitsCap(
+            ScreenCaptureLogic.MAX_SCREENSHOT_PNG_BYTES))
+        assertFalse(ScreenCaptureLogic.screenshotFitsCap(
+            ScreenCaptureLogic.MAX_SCREENSHOT_PNG_BYTES + 1))
+        assertFalse(ScreenCaptureLogic.screenshotFitsCap(0))
+        val over = ScreenCaptureLogic.MAX_SCREENSHOT_PNG_BYTES + 1
+        assertTrue(ScreenCaptureLogic.shouldDownsampleScreenshot(over, 0))
+        assertTrue(ScreenCaptureLogic.shouldDownsampleScreenshot(
+            over, ScreenCaptureLogic.MAX_SCREENSHOT_DOWNSAMPLES - 1))
+        assertFalse(ScreenCaptureLogic.shouldDownsampleScreenshot(
+            over, ScreenCaptureLogic.MAX_SCREENSHOT_DOWNSAMPLES))
+        assertFalse(ScreenCaptureLogic.shouldDownsampleScreenshot(1024, 0))
+        val (w, h) = ScreenCaptureLogic.downsampledSize(1000, 2000)
+        assertTrue(w < 1000 && h < 2000 && w % 2 == 0 && h % 2 == 0)
+    }
+
+    @Test fun virtualDisplayReusedAcrossCaptureSequences() {
+        val slot = VirtualDisplaySlot()
+        // screenshot -> screenshot
+        assertEquals(VirtualDisplaySlot.Action.CREATE, slot.action())
+        slot.markCreated()
+        assertEquals(VirtualDisplaySlot.Action.REUSE, slot.action())
+        // screenshot -> record -> stop -> screenshot: still reuse.
+        assertEquals(VirtualDisplaySlot.Action.REUSE, slot.action())
+        assertEquals(VirtualDisplaySlot.Action.REUSE, slot.action())
+        // System stop/release resets: next projection creates anew.
+        assertTrue(slot.reset())
+        assertEquals(VirtualDisplaySlot.Action.CREATE, slot.action())
+        assertFalse(slot.reset())
+    }
+
+    @Test fun serviceReadyGate() {
+        val gate = ServiceReadyGate()
+        val token = gate.begin()
+        assertTrue(gate.isWaiting())
+        // Ready success allows projection creation exactly once.
+        assertTrue(gate.onServiceReady(token, true))
+        assertFalse(gate.onServiceReady(token, true))
+        // Failure never allows creation.
+        val failed = gate.begin()
+        assertFalse(gate.onServiceReady(failed, false))
+        // Timeout never allows creation; late ready is ignored.
+        val timedOut = gate.begin()
+        assertTrue(gate.onTimeout(timedOut))
+        assertFalse(gate.onServiceReady(timedOut, true))
+        // Stale token from an earlier consent is ignored.
+        val current = gate.begin()
+        assertFalse(gate.onServiceReady(token, true))
+        assertTrue(gate.onServiceReady(current, true))
+    }
+
+    @Test fun systemStopCleanupPlan() {
+        val recording = CaptureCleanupLogic.onSystemStop(
+            recording = true, displayCreated = true)
+        assertTrue(recording.stopRecorder)
+        assertTrue(recording.releaseDisplay)
+        assertTrue(recording.clearProjection)
+        assertTrue(recording.stopService)
+        val idle = CaptureCleanupLogic.onSystemStop(
+            recording = false, displayCreated = false)
+        assertFalse(idle.stopRecorder)
+        assertFalse(idle.releaseDisplay)
+        assertTrue(idle.clearProjection)
+        assertTrue(idle.stopService)
     }
 }
