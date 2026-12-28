@@ -17,6 +17,19 @@
     <!-- mDNS device discovery needs a multicast lock (LanTransport). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- App management screen tools: stop = killBackgroundProcesses
+         only (no force-stop API for non-system apps); uninstall goes
+         through the system uninstaller UI with user confirmation. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Bluetooth toggle/status (screen_bluetooth). Legacy pair capped
+         at API 30; BLUETOOTH_CONNECT is the API 31+ runtime grant --
+         without it the toggle falls back to system settings UI. -->
+    <uses-permission android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Notification permission (API 33+); harmless on targetSdk 28. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
