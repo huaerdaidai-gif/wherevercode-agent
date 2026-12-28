@@ -9864,6 +9864,10 @@ class Store:
         "screen_click", "screen_swipe", "screen_input",
         "screen_global", "screen_stop", "screen_reset",
         "screen_ocr_locate"))
+        "screen_volume", "screen_brightness"))
+        "screen_app_list", "screen_app_kill_background",
+        "screen_app_uninstall",
+        "screen_wifi", "screen_bluetooth"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -9901,6 +9905,35 @@ class Store:
                                     "screen_bad_args")
             _name = _prefix + str(_extra).strip() if _arg_key else _prefix
             action, args = "screen_global", {"name": _name}
+        # App management + radio toggles: validate args here so a
+        # malformed package/state never reaches the device. The
+        # App-side AppManageGate still enforces human-arm tiering
+        # and own-package refusal; uninstall/radio fallbacks that
+        # need the user report PENDING_USER_CONFIRM from the device.
+        if action in ("screen_app_kill_background",
+                      "screen_app_uninstall"):
+            pkg = str((args or {}).get("package", "")).strip()
+            if not re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+                    pkg) or len(pkg) > 200:
+                raise PlatformError("package 须为合法包名", 400,
+                                    "screen_bad_args")
+            args = {"package": pkg}
+        if action in ("screen_wifi", "screen_bluetooth"):
+            state = str((args or {}).get("state", "status")).strip().lower()
+            if state not in ("on", "off", "status", "enable", "disable",
+                             "enabled", "disabled", "true", "false",
+                             "1", "0"):
+                raise PlatformError("state 须为 on/off/status", 400,
+                                    "screen_bad_args")
+            args = {"state": state}
+        if action == "screen_app_list":
+            limit = (args or {}).get("limit", 200)
+            if not isinstance(limit, int) or isinstance(limit, bool) \
+                    or not 1 <= limit <= 500:
+                raise PlatformError("limit 须为 1..500 整数", 400,
+                                    "screen_bad_args")
+            args = {"limit": limit}
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
@@ -15565,6 +15598,16 @@ AGENT_TOOL_DEFS = [
                     "screen_stop/screen_reset/screen_ocr_locate。args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact）。"
+                    "screen_stop/screen_reset/screen_volume/screen_brightness。global name 可用 notifications/quick_settings/dismiss_shade；volume op=get/set/up/down/mute/unmute+stream/percent/steps；brightness op=get/set/auto_on/auto_off+percent。args 与屏幕腿同名参数"
+                    "screen_stop/screen_reset/screen_app_list/"
+                     "screen_app_kill_background/"
+                     "screen_app_uninstall/screen_wifi/screen_bluetooth。"
+                     "args 与屏幕腿同名参数（app_kill_background/app_uninstall "
+                     "用 package；kill_background 只杀后台进程、"
+                     "不能停前台 App，真强停走 Hand app_force_stop，"
+                     "wifi/bluetooth 用 state=on/off/status，app_list 用 limit；"
+                     "变更需 App 内人工武装，自家包拒绝 stop/uninstall）。"
+                    "（click 用 element，global 用 name，set_target 用 package）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),

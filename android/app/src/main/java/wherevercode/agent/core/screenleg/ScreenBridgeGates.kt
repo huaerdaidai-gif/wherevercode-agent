@@ -160,6 +160,112 @@ internal class RawControlArmState {
     fun clear() { armedUntilMs = 0 }
 }
 
+/**
+ * App-management + radio-toggle gate. Listing launcher apps and
+ * reading WiFi/Bluetooth state are read-only. Mutating another app
+ * (stop/uninstall) or flipping a radio is device-global, so it
+ * follows the raw-control tiering: own package direct, any other
+ * package / radio only while a human approval is armed. Own-package
+ * stop/uninstall is refused outright (never kill the leg itself).
+ */
+internal object AppManageGate {
+    // Android 11+ package visibility (review f321f6b2 round 3):
+    // AndroidManifest declares <queries> for exactly this
+    // MAIN/LAUNCHER intent (no QUERY_ALL_PACKAGES). The service
+    // must query with these same constants so the declared scope
+    // and the runtime query cannot drift apart.
+    const val LAUNCHER_QUERY_ACTION = "android.intent.action.MAIN"
+    const val LAUNCHER_QUERY_CATEGORY =
+        "android.intent.category.LAUNCHER"
+
+    // Stop semantics are split by name (review f321f6b2 round 3):
+    // the screen leg can only killBackgroundProcesses, while the
+    // Hand path runs am force-stop. Neither may borrow the
+    // other's name or outcome.
+    const val KILL_BACKGROUND_ACTION = "screen_app_kill_background"
+    const val KILL_BACKGROUND_OUTCOME = "DONE_BACKGROUND_KILLED"
+    const val KILL_BACKGROUND_SEMANTICS =
+        "kill_background_only_not_force_stop"
+
+    /**
+     * Existence check under API 30+ package-visibility filtering:
+     * getPackageInfo alone can throw for an installed package
+     * outside the declared query scope, so a package that is
+     * visible through the declared MAIN/LAUNCHER query also
+     * counts as installed. Both signals false = not installed
+     * (or not visible); never guessed true.
+     */
+    fun packageVisible(directInfoFound: Boolean,
+                       launcherQueryFound: Boolean): Boolean =
+        directInfoFound || launcherQueryFound
+
+    private val PACKAGE_RE = Regex(
+        "[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
+
+    fun validPackage(pkg: String): Boolean =
+        pkg.length in 3..200 && PACKAGE_RE.matches(pkg)
+
+    /** stop/uninstall: own package never, others need human arm. */
+    fun appMutateAllowed(pkg: String, humanArmed: Boolean): Boolean {
+        if (!validPackage(pkg)) return false
+        if (pkg == RawGlobalActionGate.OWN_PACKAGE) return false
+        return humanArmed
+    }
+
+    /** Radio toggles affect the whole device: human arm required. */
+    fun radioAllowed(humanArmed: Boolean): Boolean = humanArmed
+
+    /** Parse on/off tokens; null for anything else, never guessed. */
+    fun parseToggle(raw: String): Boolean? = when (raw.trim().lowercase()) {
+        "on", "enable", "enabled", "true", "1" -> true
+        "off", "disable", "disabled", "false", "0" -> false
+        else -> null
+    }
+}
+
+/**
+ * Radio toggle completion check (review f321f6b2 round 2):
+ * WifiManager.setWifiEnabled / BluetoothAdapter.enable()/disable()
+ * returning true only means the request was accepted, not that the
+ * radio has actually switched. Poll the real state until it equals
+ * the target; only then is the outcome DONE. On timeout, unreadable
+ * state (null), or interruption the outcome is
+ * PENDING_STATE_UNCONFIRMED -- never DONE -- because the switch may
+ * still land later or may never land. Clock/sleep are injectable so
+ * the unchanged / delayed / timeout cases are unit-testable without
+ * real waiting.
+ */
+internal object RadioToggleVerifier {
+    const val DONE = "DONE"
+    const val PENDING = "PENDING_STATE_UNCONFIRMED"
+    const val DEFAULT_TIMEOUT_MS = 10_000L
+    const val DEFAULT_POLL_MS = 200L
+
+    fun awaitState(
+        target: Boolean,
+        timeoutMs: Long = DEFAULT_TIMEOUT_MS,
+        pollMs: Long = DEFAULT_POLL_MS,
+        readState: () -> Boolean?,
+        sleep: (Long) -> Unit = { Thread.sleep(it) },
+        nowMs: () -> Long = System::currentTimeMillis,
+    ): String {
+        val timeout = timeoutMs.coerceAtLeast(0L)
+        val poll = pollMs.coerceAtLeast(1L)
+        val deadline = nowMs() + timeout
+        while (true) {
+            if (readState() == target) return DONE
+            val remaining = deadline - nowMs()
+            if (remaining <= 0L) return PENDING
+            try {
+                sleep(minOf(poll, remaining))
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return PENDING
+            }
+        }
+    }
+}
+
 internal object RawControlLifecycle {
     fun onInterrupt(arm: RawControlArmState) = arm.clear()
     fun onDestroy(arm: RawControlArmState) = arm.clear()

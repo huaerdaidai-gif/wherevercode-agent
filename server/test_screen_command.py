@@ -1,4 +1,7 @@
-"""P0 Native Tool Bridge command queue."""
+"""P0 Native Tool Bridge command queue (shade/volume/brightness included).
+
+Round-3 rework retrigger: CodeCache VM flake, same-head Android+Hand CI.
+"""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
@@ -103,6 +106,15 @@ class ScreenCommandTest(unittest.TestCase):
                  ("screen_lock", {}, {"name": "lock"}),
                  ("screen_wake", {}, {"name": "wake_screen"})]
         for action, args, want_args in cases:
+    def test_app_manage_and_radio_actions(self):
+        cases = [("screen_app_list", {"limit": 50}, {"limit": 50}),
+                 ("screen_app_kill_background", {"package": "com.termux"},
+                  {"package": "com.termux"}),
+                 ("screen_app_uninstall", {"package": "com.termux"},
+                  {"package": "com.termux"}),
+                 ("screen_wifi", {"state": "off"}, {"state": "off"}),
+                 ("screen_bluetooth", {}, {"state": "status"})]
+        for action, args, want in cases:
             self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)
             claimed = self.store.screen_command_claim(
@@ -116,6 +128,39 @@ class ScreenCommandTest(unittest.TestCase):
         with self.assertRaises(pf.PlatformError):
             self.store.screen_command_create(
                 "muse", "screen_rotate", {}, wait_seconds=0)
+    def test_device_control_actions_allowed(self):
+        for action, args in (
+                ("screen_volume", {"op": "set", "percent": 40}),
+                ("screen_brightness", {"op": "get"}),
+                ("screen_global", {"name": "quick_settings"})):
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want, action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+    def test_app_manage_bad_args_rejected(self):
+        for action, args in [
+                ("screen_app_kill_background", {"package": "termux"}),
+                ("screen_app_kill_background", {"package": "com.termux;rm -rf"}),
+                ("screen_app_uninstall", {}),
+                ("screen_wifi", {"state": "toggle"}),
+                ("screen_bluetooth", {"state": "on:off"}),
+                ("screen_app_list", {"limit": 0}),
+                ("screen_app_list", {"limit": True}),
+                ("screen_app_list", {"limit": 501})]:
+            with self.assertRaises(pf.PlatformError, msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.

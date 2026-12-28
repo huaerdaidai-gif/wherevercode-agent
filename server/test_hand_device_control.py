@@ -53,6 +53,10 @@ class DeviceControlTest(unittest.TestCase):
                              ("screen_rotate", {"direction": "landscape"}),
                              ("screen_lock", {}),
                              ("screen_wake", {})]:
+                             ("app_force_stop", {"package": "com.termux"}),
+                             ("app_uninstall", {"package": "com.termux"}),
+                             ("wifi_toggle", {"enabled": False}),
+                             ("bluetooth_toggle", {"enabled": True})]:
             with self.assertRaises(hs.DeviceControlError) as cm:
                 self.call(action, args, confirmed=False)
             self.assertEqual(cm.exception.code, "confirm_required")
@@ -119,6 +123,75 @@ class DeviceControlTest(unittest.TestCase):
             self.assertEqual(calls, [["/system/bin/input", "tap", "10", "20"]] * 2)
 
     def test_android_rotate_lock_wake_argv(self):
+    def test_android_app_manage_and_radio_argv(self):
+        calls = []
+        state = {"wifi_on": "1", "bluetooth_on": "0"}
+
+        def fake_run(argv, timeout=20.0, stdin_text=None):
+            calls.append(list(argv))
+            out = ""
+            if argv[0:3] == ["/system/bin/pm", "list", "packages"]:
+                out = "package:com.termux\npackage:com.example.app\nbad\n"
+            elif argv[0:2] == ["/system/bin/pm", "uninstall"]:
+                out = "Success\n"
+            elif argv[0:3] == ["/system/bin/settings", "get", "global"]:
+                out = state[argv[3]] + "\n"
+            elif argv[0] == "/system/bin/svc":
+                state[argv[1] + "_on"] = "1" if argv[2] == "enable" else "0"
+            return subprocess.CompletedProcess(argv, 0, out, "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            listed = self.call("app_list")
+            self.assertEqual(listed["packages"],
+                             ["com.example.app", "com.termux"])
+            self.assertEqual(calls[-1], ["/system/bin/pm", "list",
+                                         "packages", "-3"])
+            stopped = self.call("app_force_stop", {"package": "com.termux"},
+                                confirmed=True)
+            self.assertEqual(stopped["outcome"], "FORCE_STOPPED")
+            self.assertEqual(stopped["semantics"], "force_stop")
+            self.assertEqual(calls[-1], ["/system/bin/am", "force-stop",
+                                         "com.termux"])
+            gone = self.call("app_uninstall", {"package": "com.termux"},
+                             confirmed=True)
+            self.assertEqual(gone["outcome"], "UNINSTALLED")
+            self.assertTrue(self.call("wifi_status")["enabled"])
+            off = self.call("wifi_toggle", {"enabled": False},
+                            confirmed=True)
+            self.assertEqual((off["outcome"], off["enabled"]),
+                             ("DONE", False))
+            on = self.call("bluetooth_toggle", {"enabled": True},
+                           confirmed=True)
+            self.assertEqual((on["outcome"], on["enabled"]), ("DONE", True))
+            again = self.call("bluetooth_toggle", {"enabled": True},
+                              confirmed=True)
+            self.assertEqual(again["outcome"], "DONE_ALREADY")
+
+    def test_stop_semantics_split_and_manifest_queries(self):
+        # Review f321f6b2 round 3: Hand force-stop and screen-leg
+        # kill-background are different operations and must not
+        # share a name; the ambiguous app_stop is gone from the
+        # Hand surface, and the manifest declares the API 30+
+        # MAIN/LAUNCHER <queries> scope (no QUERY_ALL_PACKAGES).
+        self.assertIn("app_force_stop", hs.DEVICE_CONTROL_ACTIONS)
+        self.assertNotIn("app_stop", hs.DEVICE_CONTROL_ACTIONS)
+        self.assertIn("app_force_stop",
+                      hs.DEVICE_CONTROL_GUI_MUTATING)
+        manifest = os.path.normpath(os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..",
+            "android", "app", "src", "main", "AndroidManifest.xml"))
+        with open(manifest, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertIn("<queries>", text)
+        self.assertIn(
+            'android:name="android.intent.action.MAIN"', text)
+        self.assertIn(
+            'android:name="android.intent.category.LAUNCHER"', text)
+        self.assertNotIn(
+            "android.permission.QUERY_ALL_PACKAGES", text)
+
+    def test_android_app_manage_rejections(self):
         calls = []
 
         def fake_run(argv, timeout=20.0, stdin_text=None):
@@ -166,6 +239,21 @@ class DeviceControlTest(unittest.TestCase):
                 patch.object(hs, "_dc_run", side_effect=deny_run):
             with self.assertRaises(hs.DeviceControlError) as cm:
                 self.call("screen_rotate", {"direction": "portrait"},
+            return subprocess.CompletedProcess(argv, 0, "Failure\n", "")
+
+        with self._android_backend(), \
+                patch.object(hs, "_dc_run", side_effect=fake_run):
+            for action, args in [
+                    ("app_force_stop", {"package": "wherevercode.agent"}),
+                    ("app_uninstall", {"package": "wherevercode.agent"}),
+                    ("app_force_stop", {"package": "com.termux;rm"}),
+                    ("wifi_toggle", {"enabled": "toggle"})]:
+                with self.assertRaises(hs.DeviceControlError) as cm:
+                    self.call(action, args, confirmed=True)
+                self.assertEqual(cm.exception.code, "invalid", action)
+            self.assertEqual(calls, [])  # 非法入参绝不下发命令
+            with self.assertRaises(hs.DeviceControlError) as cm:
+                self.call("app_uninstall", {"package": "com.termux"},
                           confirmed=True)
             self.assertEqual(cm.exception.code, "execution_failed")
 

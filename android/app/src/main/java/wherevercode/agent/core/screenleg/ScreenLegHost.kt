@@ -8,6 +8,10 @@ import org.json.JSONObject
  * from NativeHandServer to the accessibility service. Every failure is
  * an explicit error object, never a silent empty reply. Password node
  * text never leaves the service (collection already strips it).
+ * App-management actions: screen_app_list,
+ * screen_app_kill_background (background processes only, NOT
+ * force-stop -- that is Hand app_force_stop), screen_app_uninstall
+ * and screen_wifi/screen_bluetooth (state=on/off/status).
  */
 object ScreenLegHost {
 
@@ -110,6 +114,38 @@ object ScreenLegHost {
                         .put("count", outcome.matches.size)
                         .put("matches", matches)
                 }
+                "screen_volume" -> svc.volumeControl(
+                    args.optString("op", "get"), args.optString("stream", "music"),
+                    if (args.has("percent")) args.optInt("percent") else null,
+                    if (args.has("steps")) args.optInt("steps") else null)
+                "screen_brightness" -> svc.brightnessControl(
+                    args.optString("op", "get"),
+                    if (args.has("percent")) args.optInt("percent") else null)
+                // App management + radio toggles. Mutations are gated
+                // in the service (human arm; own package refused);
+                // outcomes that need the user on screen report
+                // PENDING_USER_CONFIRM, never DONE.
+                "screen_app_list" -> {
+                    val apps = JSONArray()
+                    svc.launcherApps(args.optInt("limit", 200)).forEach { (label, pkg) ->
+                        apps.put(JSONObject().put("label", label).put("package", pkg))
+                    }
+                    JSONObject().put("apps", apps).put("count", apps.length())
+                }
+                AppManageGate.KILL_BACKGROUND_ACTION -> {
+                    val pkg = args.optString("package").trim()
+                    JSONObject().put("outcome", svc.killBackgroundApp(pkg))
+                        .put("package", pkg)
+                        .put("semantics",
+                            AppManageGate.KILL_BACKGROUND_SEMANTICS)
+                }
+                "screen_app_uninstall" -> JSONObject().put("outcome",
+                    svc.uninstallApp(args.optString("package").trim()))
+                "screen_wifi" -> radioJson("wifi", args.optString("state"),
+                    svc.wifiEnabled()) { svc.setWifi(it) }
+                "screen_bluetooth" -> radioJson("bluetooth",
+                    args.optString("state"), svc.bluetoothEnabled()) {
+                    svc.setBluetooth(it) }
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
@@ -117,6 +153,20 @@ object ScreenLegHost {
         } catch (e: Exception) {
             error("screen_failed", "屏幕腿执行失败：${e.stackTraceToString()}")
         }
+    }
+
+    private fun radioJson(
+        radio: String, state: String, current: Boolean?,
+        set: (Boolean) -> String,
+    ): JSONObject {
+        if (state.trim().lowercase() in setOf("", "status")) {
+            return JSONObject().put("radio", radio)
+                .put("enabled", current ?: JSONObject.NULL)
+        }
+        val on = AppManageGate.parseToggle(state)
+            ?: return error("screen_bad_args", "state 须为 on/off/status")
+        return JSONObject().put("radio", radio).put("outcome", set(on))
+            .put("enabled_before", current ?: JSONObject.NULL)
     }
 
     private fun error(code: String, message: String): JSONObject =

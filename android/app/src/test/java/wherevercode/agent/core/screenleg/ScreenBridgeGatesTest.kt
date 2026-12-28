@@ -264,4 +264,117 @@ class ScreenBridgeGatesTest {
             assertFalse(gate.tryBegin(gen))
         }
     }
+
+    @Test
+    fun appManageGateFailClosed() {
+        // Own package: never stop/uninstall, armed or not.
+        assertFalse(AppManageGate.appMutateAllowed(
+            RawGlobalActionGate.OWN_PACKAGE, true))
+        // Other package: human arm required.
+        assertFalse(AppManageGate.appMutateAllowed("com.termux", false))
+        assertTrue(AppManageGate.appMutateAllowed("com.termux", true))
+        // Malformed packages never pass, armed or not.
+        for (bad in listOf("", "termux", "com..termux", "com.termux;rm",
+                "com.termux/x", "-com.termux", "com.1termux")) {
+            assertFalse(bad, AppManageGate.validPackage(bad))
+            assertFalse(bad, AppManageGate.appMutateAllowed(bad, true))
+        }
+        assertTrue(AppManageGate.validPackage("com.example.app_2"))
+        // Radios are device-global: arm required.
+        assertFalse(AppManageGate.radioAllowed(false))
+        assertTrue(AppManageGate.radioAllowed(true))
+        // Toggle parsing: known tokens only.
+        assertEquals(true, AppManageGate.parseToggle("on"))
+        assertEquals(false, AppManageGate.parseToggle(" Off "))
+        assertNull(AppManageGate.parseToggle(""))
+        assertNull(AppManageGate.parseToggle("toggle"))
+        assertNull(AppManageGate.parseToggle("on:off"))
+    }
+
+    @Test
+    fun packageVisibilityApi30LauncherQueryScope() {
+        // Review f321f6b2 round 3: Android 11+ (API 30+) filters
+        // package queries. The manifest declares <queries> for
+        // exactly MAIN/LAUNCHER; the runtime query must use the
+        // same action/category (asserted against the platform
+        // string values, not Intent constants, so a drift in
+        // either place fails here or in the manifest test).
+        assertEquals("android.intent.action.MAIN",
+            AppManageGate.LAUNCHER_QUERY_ACTION)
+        assertEquals("android.intent.category.LAUNCHER",
+            AppManageGate.LAUNCHER_QUERY_CATEGORY)
+        // List visibility: a third-party launcher app is found
+        // through the declared query even when getPackageInfo
+        // is filtered out -> counts as installed/visible.
+        assertTrue(AppManageGate.packageVisible(
+            directInfoFound = false, launcherQueryFound = true))
+        // Target-package existence: direct hit counts too.
+        assertTrue(AppManageGate.packageVisible(
+            directInfoFound = true, launcherQueryFound = false))
+        assertTrue(AppManageGate.packageVisible(
+            directInfoFound = true, launcherQueryFound = true))
+        // Neither signal: not installed / not visible, never
+        // guessed true (stop/uninstall must reject, not act).
+        assertFalse(AppManageGate.packageVisible(
+            directInfoFound = false, launcherQueryFound = false))
+    }
+
+    @Test
+    fun killBackgroundSemanticsNeverClaimsForceStop() {
+        // Review f321f6b2 round 3: screen leg is kill_background
+        // only; Hand app_force_stop is the force-stop path. The
+        // names/outcome/semantics must keep that split explicit
+        // so no caller can read one as the other.
+        assertEquals("screen_app_kill_background",
+            AppManageGate.KILL_BACKGROUND_ACTION)
+        assertEquals("DONE_BACKGROUND_KILLED",
+            AppManageGate.KILL_BACKGROUND_OUTCOME)
+        assertEquals("kill_background_only_not_force_stop",
+            AppManageGate.KILL_BACKGROUND_SEMANTICS)
+        assertFalse(AppManageGate.KILL_BACKGROUND_ACTION
+            .contains("force"))
+        assertFalse(AppManageGate.KILL_BACKGROUND_OUTCOME
+            .contains("FORCE"))
+    }
+
+    @Test
+    fun radioToggleAcceptedButStateUnchangedIsPending() {
+        // API returned true (request accepted) but the radio never
+        // actually switched: must not report DONE.
+        var now = 0L
+        val outcome = RadioToggleVerifier.awaitState(
+            target = true, timeoutMs = 1000, pollMs = 200,
+            readState = { false },
+            sleep = { now += it }, nowMs = { now })
+        assertEquals(RadioToggleVerifier.PENDING, outcome)
+    }
+
+    @Test
+    fun radioToggleDelayedStateChangeIsDone() {
+        // State flips after a few polls: DONE only once read-back
+        // equals the target.
+        var now = 0L
+        var reads = 0
+        val outcome = RadioToggleVerifier.awaitState(
+            target = true, timeoutMs = 5000, pollMs = 200,
+            readState = { ++reads >= 4 },
+            sleep = { now += it }, nowMs = { now })
+        assertEquals(RadioToggleVerifier.DONE, outcome)
+        assertEquals(4, reads)
+    }
+
+    @Test
+    fun radioToggleTimeoutAndUnreadableStateIsPending() {
+        // Unreadable state (null) until the deadline: PENDING, and
+        // polling stops at the timeout instead of waiting forever.
+        var now = 0L
+        var reads = 0
+        val outcome = RadioToggleVerifier.awaitState(
+            target = false, timeoutMs = 600, pollMs = 200,
+            readState = { reads++; null },
+            sleep = { now += it }, nowMs = { now })
+        assertEquals(RadioToggleVerifier.PENDING, outcome)
+        assertEquals(600L, now)
+        assertTrue(reads in 3..5)
+    }
 }

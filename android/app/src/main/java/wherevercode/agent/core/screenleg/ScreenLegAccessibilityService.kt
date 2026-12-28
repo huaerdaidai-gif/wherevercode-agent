@@ -1,11 +1,20 @@
 package wherevercode.agent.core.screenleg
 
 import android.accessibilityservice.AccessibilityService
+import android.app.ActivityManager
+import android.bluetooth.BluetoothAdapter
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.provider.Settings
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityEvent
 import android.os.SystemClock
 import android.content.Intent
 import android.os.PowerManager
+import android.media.AudioManager
+import android.provider.Settings
+import android.net.Uri
+import org.json.JSONObject
 import android.view.accessibility.AccessibilityNodeInfo
 import android.accessibilityservice.GestureDescription
 import android.graphics.Path
@@ -902,6 +911,198 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "DONE"
         } catch (e: Exception) {
             auditLog.add("wake_screen", packageName, e.message ?: "error")
+    /** Launcher apps (label to package), sorted, capped. Read-only.
+     *  Android 11+ package visibility: AndroidManifest declares
+     *  <queries> for exactly this MAIN/LAUNCHER intent (constants
+     *  in AppManageGate, shared so declaration and query cannot
+     *  drift); no QUERY_ALL_PACKAGES. */
+    fun launcherApps(limit: Int = 200): List<Pair<String, String>> {
+        val intent = Intent(AppManageGate.LAUNCHER_QUERY_ACTION)
+            .addCategory(AppManageGate.LAUNCHER_QUERY_CATEGORY)
+        @Suppress("DEPRECATION")
+        val resolved = packageManager.queryIntentActivities(intent, 0)
+        return resolved.mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            val label = ri.loadLabel(packageManager)?.toString()?.take(80) ?: pkg
+            label to pkg
+        }.distinctBy { it.second }
+            .sortedBy { it.first.lowercase() }
+            .take(limit.coerceIn(1, 500))
+    }
+
+    /**
+     * Existence check that survives API 30+ package-visibility
+     * filtering: getPackageInfo can throw for an installed
+     * package outside the declared <queries> scope, so fall
+     * back to the declared MAIN/LAUNCHER query scoped to the
+     * target package. Either signal proves installed; neither
+     * means not installed / not visible (never guessed).
+     */
+    private fun isInstalled(pkg: String): Boolean {
+        val direct = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(pkg, 0); true
+        } catch (e: Exception) { false }
+        if (direct) return true
+        val launcherVisible = try {
+            val intent = Intent(AppManageGate.LAUNCHER_QUERY_ACTION)
+                .addCategory(AppManageGate.LAUNCHER_QUERY_CATEGORY)
+                .setPackage(pkg)
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(intent, 0).isNotEmpty()
+        } catch (e: Exception) { false }
+        return AppManageGate.packageVisible(direct, launcherVisible)
+    }
+
+    /**
+     * Kill another app's BACKGROUND processes only
+     * (screen_app_kill_background). Android gives a non-system
+     * app no force-stop API, so this can never stop a foreground
+     * app and must not be called app_stop / force-stop: the
+     * Hand path app_force_stop (am force-stop) is the real
+     * force-stop. Outcome DONE_BACKGROUND_KILLED says exactly
+     * what happened. Own package refused; other packages need
+     * a human arm (AppManageGate).
+     */
+    fun killBackgroundApp(pkg: String): String {
+        if (!AppManageGate.validPackage(pkg)) return "REJECTED_BAD_ACTION"
+        if (pkg == packageName) return "REJECTED_OWN_PACKAGE"
+        if (!AppManageGate.appMutateAllowed(pkg, rawControlArmed())) {
+            auditLog.add("app_kill_background", pkg,
+                "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        if (!isInstalled(pkg)) return "REJECTED_NOT_INSTALLED"
+        return try {
+            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            am.killBackgroundProcesses(pkg)
+            auditLog.add("app_kill_background", pkg,
+                AppManageGate.KILL_BACKGROUND_OUTCOME)
+            AppManageGate.KILL_BACKGROUND_OUTCOME
+        } catch (e: Exception) {
+            auditLog.add("app_kill_background", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    /**
+     * Uninstall another app via the system uninstaller UI. The
+     * user must confirm on screen; outcome is PENDING_USER_CONFIRM,
+     * never DONE. Own package refused; human arm required.
+     */
+    fun uninstallApp(pkg: String): String {
+        if (!AppManageGate.validPackage(pkg)) return "REJECTED_BAD_ACTION"
+        if (pkg == packageName) return "REJECTED_OWN_PACKAGE"
+        if (!AppManageGate.appMutateAllowed(pkg, rawControlArmed())) {
+            auditLog.add("app_uninstall", pkg, "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        if (!isInstalled(pkg)) return "REJECTED_NOT_INSTALLED"
+        return try {
+            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$pkg"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(intent)
+            auditLog.add("app_uninstall", pkg, "PENDING_USER_CONFIRM")
+            "PENDING_USER_CONFIRM"
+        } catch (e: Exception) {
+            auditLog.add("app_uninstall", pkg, e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    fun wifiEnabled(): Boolean? = try {
+        (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
+            .isWifiEnabled
+    } catch (e: Exception) { null }
+
+    fun bluetoothEnabled(): Boolean? = try {
+        @Suppress("DEPRECATION")
+        BluetoothAdapter.getDefaultAdapter()?.isEnabled
+    } catch (e: Exception) { null }
+
+    /**
+     * WiFi toggle. setWifiEnabled is a no-op returning false for
+     * non-system apps on Android 10+, so on refusal the system
+     * WiFi panel is opened and the outcome is PENDING_USER_CONFIRM
+     * -- never faked as DONE. A true return only means the request
+     * was accepted: the real state is then polled
+     * (RadioToggleVerifier) and DONE is reported only once
+     * wifiEnabled() equals the target; timeout/unconfirmed state
+     * reports PENDING_STATE_UNCONFIRMED. Human arm required
+     * (device-global; turning WiFi off can drop the control
+     * channel itself).
+     */
+    fun setWifi(on: Boolean): String {
+        if (!AppManageGate.radioAllowed(rawControlArmed())) {
+            auditLog.add("wifi", on.toString(), "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        if (wifiEnabled() == on) return "DONE_ALREADY"
+        return try {
+            val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            if (wm.setWifiEnabled(on)) {
+                val outcome = RadioToggleVerifier.awaitState(on,
+                    readState = { wifiEnabled() })
+                auditLog.add("wifi", on.toString(), outcome)
+                outcome
+            } else {
+                startActivity(Intent(Settings.Panel.ACTION_WIFI)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                auditLog.add("wifi", on.toString(), "PENDING_USER_CONFIRM")
+                "PENDING_USER_CONFIRM"
+            }
+        } catch (e: Exception) {
+            auditLog.add("wifi", on.toString(), e.message ?: "error")
+            "REJECTED_PERFORM_FAILED"
+        }
+    }
+
+    /**
+     * Bluetooth toggle. enable()/disable() are deprecated and
+     * restricted on Android 13+; on refusal the system Bluetooth
+     * settings are opened with PENDING_USER_CONFIRM. A true return
+     * only means the request was accepted: the real state is then
+     * polled (RadioToggleVerifier) and DONE is reported only once
+     * bluetoothEnabled() equals the target; timeout/unconfirmed
+     * state reports PENDING_STATE_UNCONFIRMED. Human arm required.
+     */
+    fun setBluetooth(on: Boolean): String {
+        if (!AppManageGate.radioAllowed(rawControlArmed())) {
+            auditLog.add("bluetooth", on.toString(),
+                "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        @Suppress("DEPRECATION")
+        val adapter = BluetoothAdapter.getDefaultAdapter()
+            ?: return "REJECTED_NO_ADAPTER"
+        if (adapter.isEnabled == on) return "DONE_ALREADY"
+        return try {
+            @Suppress("DEPRECATION")
+            val ok = if (on) adapter.enable() else adapter.disable()
+            if (ok) {
+                val outcome = RadioToggleVerifier.awaitState(on,
+                    readState = { bluetoothEnabled() })
+                auditLog.add("bluetooth", on.toString(), outcome)
+                outcome
+            } else {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                auditLog.add("bluetooth", on.toString(), "PENDING_USER_CONFIRM")
+                "PENDING_USER_CONFIRM"
+            }
+        } catch (e: SecurityException) {
+            try {
+                startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                auditLog.add("bluetooth", on.toString(), "PENDING_USER_CONFIRM")
+                "PENDING_USER_CONFIRM"
+            } catch (e2: Exception) {
+                auditLog.add("bluetooth", on.toString(), e2.message ?: "error")
+                "REJECTED_PERFORM_FAILED"
+            }
+        } catch (e: Exception) {
+            auditLog.add("bluetooth", on.toString(), e.message ?: "error")
             "REJECTED_PERFORM_FAILED"
         }
     }
@@ -973,6 +1174,12 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "back" -> GLOBAL_ACTION_BACK
             "home" -> GLOBAL_ACTION_HOME
             "recents" -> GLOBAL_ACTION_RECENTS
+            "notifications", "notification_shade" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "dismiss_shade", "close_shade" ->
+                if (android.os.Build.VERSION.SDK_INT >= 31)
+                    GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
+                else return "REJECTED_UNSUPPORTED_API"
             else -> return "REJECTED_BAD_ACTION"
         }
         val ok = performGlobalAction(action)
@@ -1094,6 +1301,103 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             executor.shutdown()
             recognizer.close()
         }
+    /** Volume tool: get/set percent/step/mute per stream. Execution
+     *  semantics (incl. SecurityException -> REJECTED_PERMISSION_REQUIRED)
+     *  live in ScreenDeviceControls.executeVolume, unit-tested with a
+     *  fake backend; this only adapts AudioManager. Requires the
+     *  MODIFY_AUDIO_SETTINGS manifest declaration. */
+    fun volumeControl(op: String, stream: String, percent: Int?, steps: Int?): JSONObject {
+        val req = ScreenDeviceControls.parseVolume(op, stream, percent, steps)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val audio = getSystemService(AUDIO_SERVICE) as AudioManager
+        fun streamType(name: String) = when (name) {
+            "ring" -> AudioManager.STREAM_RING
+            "notification" -> AudioManager.STREAM_NOTIFICATION
+            "alarm" -> AudioManager.STREAM_ALARM
+            "call" -> AudioManager.STREAM_VOICE_CALL
+            else -> AudioManager.STREAM_MUSIC
+        }
+        val backend = object : ScreenDeviceControls.VolumeBackend {
+            override fun maxIndex(stream: String) =
+                audio.getStreamMaxVolume(streamType(stream))
+            override fun index(stream: String) =
+                audio.getStreamVolume(streamType(stream))
+            override fun setIndex(stream: String, index: Int) =
+                audio.setStreamVolume(streamType(stream), index, 0)
+            override fun setMuted(stream: String, muted: Boolean) {
+                audio.adjustStreamVolume(streamType(stream),
+                    if (muted) AudioManager.ADJUST_MUTE
+                    else AudioManager.ADJUST_UNMUTE, 0)
+            }
+            override fun isMuted(stream: String) =
+                audio.isStreamMute(streamType(stream))
+        }
+        val out = ScreenDeviceControls.executeVolume(req, backend)
+        auditLog.add("volume", "${req.stream} $op", out.outcome)
+        return JSONObject()
+            .put("outcome", out.outcome)
+            .put("stream", out.stream)
+            .put("index", out.index)
+            .put("max_index", out.maxIndex)
+            .put("percent", out.percent)
+            .put("muted", out.muted)
+    }
+
+    /**
+     * Brightness tool via Settings.System. Writing needs the
+     * user-granted WRITE_SETTINGS special access (declared in the
+     * manifest); without it the result is an explicit refusal and the
+     * ACTION_MANAGE_WRITE_SETTINGS guidance screen for this package is
+     * launched so the user can grant it, never a fake success.
+     * Execution semantics live in
+     * ScreenDeviceControls.executeBrightness (fake-backend tested).
+     */
+    fun brightnessControl(op: String, percent: Int?): JSONObject {
+        val req = ScreenDeviceControls.parseBrightness(op, percent)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val resolver = contentResolver
+        val backend = object : ScreenDeviceControls.BrightnessBackend {
+            override fun canWriteSettings() = Settings.System.canWrite(
+                this@ScreenLegAccessibilityService)
+            override fun brightnessValue() = try {
+                Settings.System.getInt(resolver, Settings.System.SCREEN_BRIGHTNESS)
+            } catch (_: Exception) { -1 }
+            override fun autoMode() = try {
+                Settings.System.getInt(
+                    resolver, Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+            } catch (_: Exception) { false }
+            override fun putBrightness(value: Int) = Settings.System.putInt(
+                resolver, Settings.System.SCREEN_BRIGHTNESS, value)
+            override fun putAutoMode(auto: Boolean) = Settings.System.putInt(
+                resolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
+                if (auto) Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                else Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            override fun launchWriteSettingsGuidance(): Boolean = try {
+                startActivity(Intent(
+                    Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:$packageName"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) { false }
+        }
+        val out = ScreenDeviceControls.executeBrightness(req, backend)
+        auditLog.add("brightness", op, out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("value", out.value)
+            .put("percent", out.percent ?: JSONObject.NULL)
+            .put("auto", out.auto)
+            .put("can_write_settings", out.canWriteSettings)
+            .put("guidance_launched", out.guidanceLaunched)
+        if (out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action", Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                .put("settings_package", packageName)
+                .put("message", if (out.guidanceLaunched)
+                    "已打开系统设置引导：请授予 WhereverCode 修改系统设置权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
+        }
+        return json
     }
 
     fun emergencyStopNow(): Int {

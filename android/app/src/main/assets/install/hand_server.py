@@ -8799,6 +8799,8 @@ DEVICE_CONTROL_ACTIONS = (
     "screen_scroll", "screen_drag",
     "screen_rotate", "screen_lock", "screen_wake",
     "window_list", "app_activate",
+    "app_list", "app_force_stop", "app_uninstall",
+    "wifi_status", "wifi_toggle", "bluetooth_status", "bluetooth_toggle",
     "events_list", "events_ack", "events_test", "agent_heartbeat",
 )
 DEVICE_CONTROL_GUI_MUTATING = frozenset({
@@ -8809,6 +8811,11 @@ DEVICE_CONTROL_GUI_MUTATING = frozenset({
 _DC_ROTATIONS = {"portrait": "0", "0": "0", "landscape": "1", "1": "1",
                 "reverse_portrait": "2", "reverse-portrait": "2", "2": "2",
                 "reverse_landscape": "3", "reverse-landscape": "3", "3": "3"}
+    "app_force_stop", "app_uninstall", "wifi_toggle",
+    "bluetooth_toggle",
+})
+_DC_PACKAGE_RE = r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"
+_DC_OWN_PACKAGE = "wherevercode.agent"
 _DC_EVENTS_FILE = "device_events.json"
 _DC_HEARTBEATS_FILE = "device_heartbeats.json"
 _DC_MAX_EVENTS = 500
@@ -9309,6 +9316,12 @@ def device_capabilities(hand: "HandServer", *,
             "window_list": cap(win_ok, backend["windows"]),
             "app_activate": cap(win_ok or gui_ok,
                                 backend["windows"] or backend["gui"]),
+            **{name: cap(plat == "android" and gui_ok,
+                         "pm/svc" if plat == "android" else None,
+                         "" if plat == "android" else "仅 Android")
+               for name in ("app_list", "app_force_stop", "app_uninstall",
+                            "wifi_status", "wifi_toggle",
+                            "bluetooth_status", "bluetooth_toggle")},
             "events_list": cap(True, "hand"),
             "events_ack": cap(True, "hand"),
             "events_test": cap(True, "hand"),
@@ -9789,6 +9802,99 @@ def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
     return result
 
 
+def _dc_app_manage(hand: "HandServer", action: str, args: dict) -> dict:
+    """应用管理 + WiFi/蓝牙开关（仅 Android，pm/am/svc/settings）。
+
+    app_force_stop 走 am force-stop（adb shell 权限，真强停，
+    含前台 App）；屏幕腿 screen_app_kill_background 只是
+    killBackgroundProcesses（杀后台、不能停前台），两条路径
+    命名/语义严格拆分，不得互称。uninstall 走
+    pm uninstall 并核 Success 回执；自家包 wherevercode.agent
+    拒绝 stop/uninstall（不杀控制腿本身）。开关切换后回读
+    settings global 状态核对，不一致如实报 execution_failed。
+    """
+    backend = _dc_backend(hand)
+    plat = backend["platform"]
+    if plat != "android" or not backend["gui"]:
+        raise DeviceControlError(
+            "unavailable", f"{plat} 不支持 {action}（仅 Android）")
+    prefix = _dc_android_prefix(backend)
+
+    def run(argv):
+        proc = _dc_run(prefix + argv)
+        out = (proc.stdout or "") + (proc.stderr or "")
+        if proc.returncode != 0 or "SecurityException" in out:
+            _dc_clear_probe_cache()
+            raise DeviceControlError(
+                "execution_failed",
+                f"{action} 失败（退出码 {proc.returncode}）：{out[-300:]}")
+        return out
+
+    def package_arg():
+        pkg = str(args.get("package", "")).strip()
+        if not re.fullmatch(_DC_PACKAGE_RE, pkg) or len(pkg) > 200:
+            raise DeviceControlError("invalid", "package 须为合法包名")
+        if pkg == _DC_OWN_PACKAGE:
+            raise DeviceControlError(
+                "invalid", "拒绝 stop/uninstall 自家包 wherevercode.agent")
+        return pkg
+
+    def radio_state(key):
+        out = run(["/system/bin/settings", "get", "global", key]).strip()
+        return {"1": True, "0": False}.get(out)
+
+    if action == "app_list":
+        argv = ["/system/bin/pm", "list", "packages"]
+        if args.get("third_party_only", True) is not False:
+            argv.append("-3")
+        pkgs = [line.split(":", 1)[1].strip()
+                for line in run(argv).splitlines()
+                if line.startswith("package:")]
+        pkgs = sorted(p for p in pkgs if re.fullmatch(_DC_PACKAGE_RE, p))
+        return {"ok": True, "packages": pkgs[:500], "count": len(pkgs),
+                "truncated": len(pkgs) > 500}
+    if action == "app_force_stop":
+        pkg = package_arg()
+        run(["/system/bin/am", "force-stop", pkg])
+        return {"ok": True, "package": pkg,
+                "outcome": "FORCE_STOPPED", "semantics": "force_stop"}
+    if action == "app_uninstall":
+        pkg = package_arg()
+        out = run(["/system/bin/pm", "uninstall", pkg])
+        if "Success" not in out:
+            raise DeviceControlError(
+                "execution_failed", f"pm uninstall 未成功：{out[-300:]}")
+        return {"ok": True, "package": pkg, "outcome": "UNINSTALLED"}
+    if action in ("wifi_status", "bluetooth_status"):
+        key = "wifi_on" if action == "wifi_status" else "bluetooth_on"
+        return {"ok": True, "radio": key[:-3], "enabled": radio_state(key)}
+    if action in ("wifi_toggle", "bluetooth_toggle"):
+        radio = "wifi" if action == "wifi_toggle" else "bluetooth"
+        raw = args.get("enabled")
+        if isinstance(raw, bool):
+            on = raw
+        elif str(raw).strip().lower() in ("on", "true", "1", "enable"):
+            on = True
+        elif str(raw).strip().lower() in ("off", "false", "0", "disable"):
+            on = False
+        else:
+            raise DeviceControlError("invalid", "enabled 须为 true/false")
+        key = radio + "_on"
+        before = radio_state(key)
+        if before is on:
+            return {"ok": True, "radio": radio, "enabled": on,
+                    "outcome": "DONE_ALREADY"}
+        run(["/system/bin/svc", radio, "enable" if on else "disable"])
+        after = radio_state(key)
+        if after is not on:
+            raise DeviceControlError(
+                "execution_failed",
+                f"{radio} 切换后回读 enabled={after}，与目标 {on} 不一致")
+        return {"ok": True, "radio": radio, "enabled": after,
+                "enabled_before": before, "outcome": "DONE"}
+    raise DeviceControlError("invalid", f"未知应用管理动作 {action}")
+
+
 def _dc_adb_host(target: str) -> str:
     host = target.rsplit(":", 1)[0].lower()
     return "127.0.0.1" if host == "localhost" else host
@@ -9890,6 +9996,10 @@ def device_control_call(hand: "HandServer", action: str, args: dict,
             result = _dc_adb_pair(hand, args)
         elif action == "screen_capture":
             result = _dc_screenshot(hand)
+        elif action in ("app_list", "app_force_stop", "app_uninstall",
+                        "wifi_status", "wifi_toggle",
+                        "bluetooth_status", "bluetooth_toggle"):
+            result = _dc_app_manage(hand, action, args)
         elif action in DEVICE_CONTROL_GUI_MUTATING and action != "app_activate":
             result = _dc_gui(hand, action, args)
         elif action == "window_list":
@@ -10039,6 +10149,21 @@ def _dc_mcp_tool_defs() -> list[dict]:
         tool("window_list", "列出本设备可见 App/窗口与前台 App。"),
         tool("app_activate", "把本设备上的 App 切到前台（Android 传包名）。",
              {"app": {"type": "string"}, **confirm}, ["app"]),
+        tool("app_list", "列出本设备已装应用包名（仅 Android，默认第三方）。",
+             {"third_party_only": {"type": "boolean"}}),
+        tool("app_force_stop",
+             "强停本设备上的 App（am force-stop，含前台；仅 Android，"
+             "自家包拒绝。只杀后台走屏幕腿 "
+             "screen_app_kill_background，两者语义不同）。",
+             {"package": {"type": "string"}, **confirm}, ["package"]),
+        tool("app_uninstall", "卸载本设备上的 App（仅 Android，自家包拒绝）。",
+             {"package": {"type": "string"}, **confirm}, ["package"]),
+        tool("wifi_status", "读本设备 WiFi 开关状态（仅 Android）。"),
+        tool("wifi_toggle", "开/关本设备 WiFi（仅 Android，切换后回读核对）。",
+             {"enabled": {"type": "boolean"}, **confirm}, ["enabled"]),
+        tool("bluetooth_status", "读本设备蓝牙开关状态（仅 Android）。"),
+        tool("bluetooth_toggle", "开/关本设备蓝牙（仅 Android，切换后回读核对）。",
+             {"enabled": {"type": "boolean"}, **confirm}, ["enabled"]),
         tool("events_list", "读设备事件队列（默认只看未 ack）。",
              {"pending_only": {"type": "boolean"}}),
         tool("events_ack", "确认已处理事件（ids 列表）。",

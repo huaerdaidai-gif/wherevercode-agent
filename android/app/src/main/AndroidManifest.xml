@@ -23,11 +23,45 @@
     <!-- mDNS device discovery needs a multicast lock (LanTransport). -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- App management screen tools: screen_app_kill_background =
+         killBackgroundProcesses only (no force-stop API for
+         non-system apps; Hand app_force_stop is the force-stop
+         path); uninstall goes
+         through the system uninstaller UI with user confirmation. -->
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
+    <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
+    <!-- Bluetooth toggle/status (screen_bluetooth). Legacy pair capped
+         at API 30; BLUETOOTH_CONNECT is the API 31+ runtime grant:
+         without it the toggle falls back to system settings UI. -->
+    <uses-permission android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Notification permission (API 33+); harmless on targetSdk 28. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Camera permission for the "+" menu photo capture (requested at runtime). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- screen_volume: AudioManager.setStreamVolume/adjustStreamVolume
+         need MODIFY_AUDIO_SETTINGS or they throw SecurityException. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- screen_brightness: WRITE_SETTINGS is special access the user
+         grants per-app in system Settings (ACTION_MANAGE_WRITE_SETTINGS);
+         without this declaration canWrite() can never become true. -->
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+
+    <!-- Android 11+ (API 30+) package visibility: screen_app_list
+         queries MAIN/LAUNCHER activities and stop/uninstall check
+         the target package exists. Declare exactly that query
+         scope so third-party launcher apps stay visible; this is
+         deliberately NOT QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <!-- extractNativeLibs=true: the app EXECUTES libnode.so from nativeLibraryDir,
          so the .so files must be extracted as real files at install. Without it,
