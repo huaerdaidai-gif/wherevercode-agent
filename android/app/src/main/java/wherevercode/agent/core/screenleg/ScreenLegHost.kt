@@ -58,6 +58,25 @@ object ScreenLegHost {
                 }
                 "screen_swipe" -> JSONObject().put("outcome",
                     svc.swipeElement(args.optInt("element", -1), args.optString("direction", "up")))
+                "screen_multi_swipe" -> {
+                    val jsonStrokes = args.optJSONArray("strokes")
+                        ?: return error("screen_bad_args", "strokes 必须是轨迹数组")
+                    val strokes = mutableListOf<List<Float>>()
+                    for (i in 0 until jsonStrokes.length()) {
+                        val stroke = jsonStrokes.optJSONArray(i)
+                            ?: return error("screen_bad_args", "每条轨迹必须是四个坐标")
+                        if (stroke.length() != 4) {
+                            return error("screen_bad_args", "每条轨迹必须是四个坐标")
+                        }
+                        strokes += listOf(
+                            stroke.optDouble(0, Double.NaN).toFloat(),
+                            stroke.optDouble(1, Double.NaN).toFloat(),
+                            stroke.optDouble(2, Double.NaN).toFloat(),
+                            stroke.optDouble(3, Double.NaN).toFloat(),
+                        )
+                    }
+                    JSONObject().put("outcome", svc.multiSwipe(strokes))
+                }
                 "screen_input" -> JSONObject().put("outcome",
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
                 "screen_global" -> JSONObject().put("outcome",
