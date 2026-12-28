@@ -14889,7 +14889,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         box.addView(Button(this).apply {
-            text = "人工授权原始坐标控制（60秒）"
+            text = "人工授权原始坐标控制（常开）"
             setOnClickListener {
                 val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
                 if (svc == null) {
