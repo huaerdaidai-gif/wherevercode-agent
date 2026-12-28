@@ -28,7 +28,8 @@ class ScreenDeviceToolsTest {
     }
     @Test fun torchAuditsEveryPath() {
         val audits = mutableListOf<Triple<String, String, String>>()
-        val audit = { a: String, d: String, o: String -> audits.add(Triple(a, d, o)) }
+        val audit: (String, String, String) -> Unit =
+            { a, d, o -> audits.add(Triple(a, d, o)) }
         var setCalls = 0
         assertEquals("REJECTED_BAD_ARGS", ScreenDeviceTools.executeTorch(
             "toggle", audit, { "0" }, { _, _ -> setCalls++ }).outcome)
@@ -52,7 +53,8 @@ class ScreenDeviceToolsTest {
     }
     @Test fun vibrateAuditsEveryPath() {
         val audits = mutableListOf<Triple<String, String, String>>()
-        val audit = { a: String, d: String, o: String -> audits.add(Triple(a, d, o)) }
+        val audit: (String, String, String) -> Unit =
+            { a, d, o -> audits.add(Triple(a, d, o)) }
         var vibCalls = 0
         assertEquals("REJECTED_BAD_ARGS", ScreenDeviceTools.executeVibrate(
             0, audit, { true }, { vibCalls++ }).outcome)
