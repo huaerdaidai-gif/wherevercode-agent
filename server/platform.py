@@ -15481,7 +15481,11 @@ AGENT_TOOL_DEFS = [
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
                     "action: screen_status/screen_set_target/screen_observe/"
                     "screen_click/screen_swipe/screen_input/screen_global/"
-                    "screen_stop/screen_reset。args 与屏幕腿同名参数"
+                    "screen_stop/screen_reset/screen_app_list/screen_app_stop/"
+                     "screen_app_uninstall/screen_wifi/screen_bluetooth。"
+                     "args 与屏幕腿同名参数（app_stop/app_uninstall 用 package，"
+                     "wifi/bluetooth 用 state=on/off/status，app_list 用 limit；"
+                     "变更需 App 内人工武装，自家包拒绝 stop/uninstall）。"
                     "（click 用 element，global 用 name，set_target 用 package）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
