@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -82,5 +83,72 @@ class ScreenClipboardFilesTest {
         assertEquals(1, ops.delete("d", true).getInt("deleted"))
         assertEquals("file_not_found",
             ops.read("d/x.txt", 0, 10).getString("error"))
+    }
+
+    @Test
+    fun `move same path refused and file survives`() {
+        val (root, ops) = ops()
+        ops.write("a.txt", "keep".toByteArray(), false, true)
+        assertEquals("file_same_path",
+            ops.move("a.txt", "a.txt", true).getString("error"))
+        assertEquals("file_same_path",
+            ops.move("a.txt", "./a.txt", true).getString("error"))
+        assertEquals("keep", File(root, "a.txt").readText())
+    }
+
+    @Test
+    fun `move overwrite copy failure keeps old destination and source`() {
+        val root = Files.createTempDirectory("screen-files").toFile()
+        val failing = ScreenFileOps(root) { _, _ ->
+            throw java.io.IOException("forced copy failure")
+        }
+        File(root, "src.txt").writeText("new")
+        File(root, "dst.txt").writeText("old")
+        val r = failing.move("src.txt", "dst.txt", true)
+        assertEquals("file_move_failed", r.getString("error"))
+        assertEquals("old", File(root, "dst.txt").readText())
+        assertEquals("new", File(root, "src.txt").readText())
+        // No staging leftovers beside the destination.
+        assertEquals(setOf("src.txt", "dst.txt"),
+            root.listFiles()!!.map { it.name }.toSet())
+    }
+
+    @Test
+    fun `move directory overwrite replaces tree`() {
+        val (root, ops) = ops()
+        ops.write("src/inner.txt", "in".toByteArray(), false, true)
+        ops.write("dst/stale.txt", "stale".toByteArray(), false, true)
+        val r = ops.move("src", "dst", true)
+        assertFalse(r.has("error"))
+        assertEquals("in", File(root, "dst/inner.txt").readText())
+        assertFalse(File(root, "dst/stale.txt").exists())
+        assertFalse(File(root, "src").exists())
+        assertEquals("file_bad_path",
+            ops.move("dst", "dst/sub", true).getString("error"))
+    }
+
+    @Test
+    fun `symlink components refused inside and outside`() {
+        val (root, ops) = ops()
+        ops.write("real.txt", "real".toByteArray(), false, true)
+        val outside = Files.createTempDirectory("screen-outside").toFile()
+        File(outside, "secret.txt").writeText("secret")
+        val linkedIn = try {
+            Files.createSymbolicLink(
+                File(root, "link-in.txt").toPath(),
+                File(root, "real.txt").toPath())
+            Files.createSymbolicLink(
+                File(root, "link-out.txt").toPath(),
+                File(outside, "secret.txt").toPath())
+            true
+        } catch (e: Exception) { false }
+        assumeTrue(linkedIn)
+        assertNull(ops.resolve("link-in.txt"))
+        assertNull(ops.resolve("link-out.txt"))
+        assertEquals("file_bad_path",
+            ops.read("link-out.txt", 0, 10).getString("error"))
+        assertEquals("file_bad_path",
+            ops.delete("link-in.txt", false).getString("error"))
+        assertEquals("real", File(root, "real.txt").readText())
     }
 }

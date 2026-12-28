@@ -14,6 +14,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.util.concurrent.CountDownLatch
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 /**
@@ -180,7 +181,16 @@ object ScreenClipboardFiles {
  * Pure file operations fenced inside [root]; unit-testable on a temp dir.
  * Every failure is an explicit error object, never a silent empty reply.
  */
-class ScreenFileOps(private val root: File) {
+class ScreenFileOps(
+    private val root: File,
+    // Injectable so tests can force a staging-copy failure and prove the
+    // old destination survives an overwrite attempt.
+    private val copyFile: (File, File) -> Unit = { from, to ->
+        from.inputStream().use { input ->
+            FileOutputStream(to).use { input.copyTo(it) }
+        }
+    },
+) {
 
     /** Resolve [path] inside root; null when it escapes or is absolute. */
     fun resolve(path: String): File? {
@@ -192,6 +202,26 @@ class ScreenFileOps(private val root: File) {
         val rootPath = rootCanon.path
         if (target.path != rootPath &&
             !target.path.startsWith(rootPath + File.separator)) return null
+        // Symlink policy: any symlink component under the root is refused,
+        // whether it points outside (escape) or inside (would silently
+        // redirect read/write/delete onto the target entity). Compare each
+        // lexical prefix with its canonical form; a mismatch means a link.
+        val parts = mutableListOf<String>()
+        for (part in trimmed.split('/', '\\')) {
+            when {
+                part.isEmpty() || part == "." -> Unit
+                part == ".." -> {
+                    if (parts.isEmpty()) return null
+                    parts.removeAt(parts.lastIndex)
+                }
+                else -> parts.add(part)
+            }
+        }
+        var prefix = rootCanon
+        for (part in parts) {
+            prefix = File(prefix, part)
+            if (prefix.canonicalPath != prefix.absolutePath) return null
+        }
         return target
     }
 
@@ -359,29 +389,94 @@ class ScreenFileOps(private val root: File) {
             dst.path == root.canonicalFile.path) return badPath()
         if (!src.exists()) return ScreenClipboardFiles.error(
             "file_not_found", "不存在：$path")
-        if (dst.exists()) {
-            if (!overwrite) return ScreenClipboardFiles.error(
-                "file_exists", "目标已存在，确认后带 overwrite=true：$destPath")
-            val cleared = delete(destPath, recursive = true)
-            if (cleared.has("error")) return cleared
-        }
-        dst.parentFile?.mkdirs()
-        if (src.renameTo(dst)) {
-            return JSONObject().put("path", rel(dst)).put("moved", true)
-        }
-        // Cross-filesystem fallback: copy then delete (files only).
-        if (src.isDirectory) return ScreenClipboardFiles.error(
-            "file_move_failed", "跨文件系统移动目录不支持：$path")
-        try {
-            src.inputStream().use { input ->
-                FileOutputStream(dst).use { input.copyTo(it) }
-            }
-        } catch (e: Exception) {
+        // Same canonical path: refuse before touching anything, otherwise
+        // overwrite would delete the source itself.
+        if (src.canonicalPath == dst.canonicalPath) {
             return ScreenClipboardFiles.error(
-                "file_permission_denied", "移动复制失败：${e.message}")
+                "file_same_path", "源与目标是同一路径，拒绝移动：$path")
         }
-        if (!src.delete()) return ScreenClipboardFiles.error(
+        if (src.isDirectory &&
+            dst.canonicalPath.startsWith(src.canonicalPath + File.separator)) {
+            return ScreenClipboardFiles.error(
+                "file_bad_path", "不许把目录移动到自身子目录：$destPath")
+        }
+        if (dst.exists() && !overwrite) return ScreenClipboardFiles.error(
+            "file_exists", "目标已存在，确认后带 overwrite=true：$destPath")
+        val parent = dst.parentFile ?: return badPath()
+        if (!parent.exists() && !parent.mkdirs()) {
+            return ScreenClipboardFiles.error(
+                "file_permission_denied", "建目标父目录失败：$destPath")
+        }
+        // Safe replace: stage a verified copy beside the destination first.
+        // Until the swap below, neither src nor an existing dst is touched,
+        // so a copy failure leaves both intact.
+        val stage = File(parent, ".screen-move-${UUID.randomUUID()}.tmp")
+        try {
+            stageCopy(src, stage)
+        } catch (e: Exception) {
+            deleteTreeQuietly(stage)
+            return ScreenClipboardFiles.error(
+                "file_move_failed",
+                "移动暂存复制失败，源与旧目标均保留：${e.message}")
+        }
+        var backup: File? = null
+        if (dst.exists()) {
+            backup = File(parent, ".screen-move-old-${UUID.randomUUID()}.tmp")
+            if (!dst.renameTo(backup)) {
+                deleteTreeQuietly(stage)
+                return ScreenClipboardFiles.error(
+                    "file_move_failed", "旧目标暂存失败，未覆盖：$destPath")
+            }
+        }
+        if (!stage.renameTo(dst)) {
+            // Roll the old destination back before reporting failure.
+            val restored = backup?.renameTo(dst) ?: true
+            deleteTreeQuietly(stage)
+            return ScreenClipboardFiles.error(
+                "file_move_failed",
+                if (restored) "目标换位失败，旧目标已恢复：$destPath"
+                else "目标换位失败且旧目标恢复失败，旧目标暂存于 ${backup?.name}")
+        }
+        backup?.let { deleteTreeQuietly(it) }
+        val srcGone = if (src.isDirectory) {
+            src.walkBottomUp().all { it.delete() }
+        } else src.delete()
+        if (!srcGone) return ScreenClipboardFiles.error(
             "file_move_failed", "已复制到 $destPath 但源删除失败，未假报成功")
         return JSONObject().put("path", rel(dst)).put("moved", true)
+    }
+
+    /** Copy [src] (file or directory tree) to [stage] and verify sizes. */
+    private fun stageCopy(src: File, stage: File) {
+        if (!src.isDirectory) {
+            copyFile(src, stage)
+            check(stage.length() == src.length()) { "暂存文件大小不一致" }
+            return
+        }
+        val entries = src.walkTopDown().toList()
+        check(entries.size <= ScreenClipboardFiles.MAX_DELETE_ENTRIES) {
+            "目录条目超过 ${ScreenClipboardFiles.MAX_DELETE_ENTRIES}，分批移动"
+        }
+        for (entry in entries) {
+            val relPath = entry.canonicalPath
+                .removePrefix(src.canonicalPath).removePrefix(File.separator)
+            val target = if (relPath.isEmpty()) stage else File(stage, relPath)
+            if (entry.isDirectory) {
+                check(target.mkdirs() || target.isDirectory) { "建暂存目录失败" }
+            } else {
+                target.parentFile?.mkdirs()
+                copyFile(entry, target)
+                check(target.length() == entry.length()) { "暂存文件大小不一致" }
+            }
+        }
+    }
+
+    private fun deleteTreeQuietly(target: File) {
+        try {
+            if (target.isDirectory) target.walkBottomUp().forEach { it.delete() }
+            else target.delete()
+        } catch (_: Exception) {
+            // Best-effort cleanup of our own staging files only.
+        }
     }
 }
