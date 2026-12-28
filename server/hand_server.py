@@ -8798,14 +8798,15 @@ DEVICE_CONTROL_ACTIONS = (
     "screen_capture", "screen_click", "screen_type", "screen_key",
     "screen_scroll", "screen_drag",
     "window_list", "app_activate",
-    "app_list", "app_stop", "app_uninstall",
+    "app_list", "app_force_stop", "app_uninstall",
     "wifi_status", "wifi_toggle", "bluetooth_status", "bluetooth_toggle",
     "events_list", "events_ack", "events_test", "agent_heartbeat",
 )
 DEVICE_CONTROL_GUI_MUTATING = frozenset({
     "screen_click", "screen_type", "screen_key", "screen_scroll",
     "screen_drag", "app_activate", "adb_pair",
-    "app_stop", "app_uninstall", "wifi_toggle", "bluetooth_toggle",
+    "app_force_stop", "app_uninstall", "wifi_toggle",
+    "bluetooth_toggle",
 })
 _DC_PACKAGE_RE = r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+"
 _DC_OWN_PACKAGE = "wherevercode.agent"
@@ -9306,7 +9307,7 @@ def device_capabilities(hand: "HandServer", *,
             **{name: cap(plat == "android" and gui_ok,
                          "pm/svc" if plat == "android" else None,
                          "" if plat == "android" else "仅 Android")
-               for name in ("app_list", "app_stop", "app_uninstall",
+               for name in ("app_list", "app_force_stop", "app_uninstall",
                             "wifi_status", "wifi_toggle",
                             "bluetooth_status", "bluetooth_toggle")},
             "events_list": cap(True, "hand"),
@@ -9747,7 +9748,10 @@ def _dc_app_activate(hand: "HandServer", args: dict) -> dict:
 def _dc_app_manage(hand: "HandServer", action: str, args: dict) -> dict:
     """应用管理 + WiFi/蓝牙开关（仅 Android，pm/am/svc/settings）。
 
-    stop 走 am force-stop（adb shell 权限，真强停）；uninstall 走
+    app_force_stop 走 am force-stop（adb shell 权限，真强停，
+    含前台 App）；屏幕腿 screen_app_kill_background 只是
+    killBackgroundProcesses（杀后台、不能停前台），两条路径
+    命名/语义严格拆分，不得互称。uninstall 走
     pm uninstall 并核 Success 回执；自家包 wherevercode.agent
     拒绝 stop/uninstall（不杀控制腿本身）。开关切换后回读
     settings global 状态核对，不一致如实报 execution_failed。
@@ -9792,10 +9796,11 @@ def _dc_app_manage(hand: "HandServer", action: str, args: dict) -> dict:
         pkgs = sorted(p for p in pkgs if re.fullmatch(_DC_PACKAGE_RE, p))
         return {"ok": True, "packages": pkgs[:500], "count": len(pkgs),
                 "truncated": len(pkgs) > 500}
-    if action == "app_stop":
+    if action == "app_force_stop":
         pkg = package_arg()
         run(["/system/bin/am", "force-stop", pkg])
-        return {"ok": True, "package": pkg, "outcome": "FORCE_STOPPED"}
+        return {"ok": True, "package": pkg,
+                "outcome": "FORCE_STOPPED", "semantics": "force_stop"}
     if action == "app_uninstall":
         pkg = package_arg()
         out = run(["/system/bin/pm", "uninstall", pkg])
@@ -9934,7 +9939,7 @@ def device_control_call(hand: "HandServer", action: str, args: dict,
             result = _dc_adb_pair(hand, args)
         elif action == "screen_capture":
             result = _dc_screenshot(hand)
-        elif action in ("app_list", "app_stop", "app_uninstall",
+        elif action in ("app_list", "app_force_stop", "app_uninstall",
                         "wifi_status", "wifi_toggle",
                         "bluetooth_status", "bluetooth_toggle"):
             result = _dc_app_manage(hand, action, args)
