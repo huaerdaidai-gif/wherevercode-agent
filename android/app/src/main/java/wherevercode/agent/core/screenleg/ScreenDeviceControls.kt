@@ -23,8 +23,13 @@ object ScreenDeviceControls { // shade/volume/brightness (round-3 rework)
     sealed interface BrightnessRequest {
         data object Get : BrightnessRequest
         data class SetPercent(val percent: Int) : BrightnessRequest
+        /** Step by [deltaPercent] points; result clamped to 0..100. */
+        data class Step(val up: Boolean, val deltaPercent: Int) : BrightnessRequest
         data class SetAuto(val auto: Boolean) : BrightnessRequest
     }
+
+    /** Default brightness step, in percent points, for op=up/down. */
+    const val DEFAULT_BRIGHTNESS_DELTA_PERCENT = 10
 
     /** Returns the request, or null when args are invalid. */
     fun parseVolume(op: String, stream: String, percent: Int?, steps: Int?): VolumeRequest? {
@@ -42,15 +47,25 @@ object ScreenDeviceControls { // shade/volume/brightness (round-3 rework)
         }
     }
 
-    fun parseBrightness(op: String, percent: Int?): BrightnessRequest? =
+    fun parseBrightness(
+        op: String, percent: Int?, deltaPercent: Int? = null,
+    ): BrightnessRequest? =
         when (op.trim().lowercase().ifBlank { "get" }) {
             "get" -> BrightnessRequest.Get
             "set" -> percent?.takeIf { it in 0..100 }
                 ?.let { BrightnessRequest.SetPercent(it) }
+            "up" -> deltaOrDefault(deltaPercent)
+                ?.let { BrightnessRequest.Step(true, it) }
+            "down" -> deltaOrDefault(deltaPercent)
+                ?.let { BrightnessRequest.Step(false, it) }
             "auto_on" -> BrightnessRequest.SetAuto(true)
             "auto_off" -> BrightnessRequest.SetAuto(false)
             else -> null
         }
+
+    private fun deltaOrDefault(deltaPercent: Int?): Int? =
+        (deltaPercent ?: DEFAULT_BRIGHTNESS_DELTA_PERCENT)
+            .takeIf { it in 1..100 }
 
     private fun stepsOrDefault(steps: Int?): Int? =
         (steps ?: 1).takeIf { it in 1..20 }
@@ -190,11 +205,26 @@ object ScreenDeviceControls { // shade/volume/brightness (round-3 rework)
                 catch (_: Exception) { false }
             return snapshot("REJECTED_PERMISSION_REQUIRED", guidance)
         }
+        // Step target derives from the current readable value; an
+        // unreadable current value is an explicit failure, never a
+        // step from an invented default. The stepped percent is
+        // clamped to 0..100 (value 0..255) at the boundaries.
+        val stepTarget: Int? = if (req is BrightnessRequest.Step) {
+            val current = try { backend.brightnessValue() }
+                catch (_: Exception) { -1 }
+            if (current < 0) return snapshot("REJECTED_WRITE_FAILED")
+            val delta = if (req.up) req.deltaPercent else -req.deltaPercent
+            percentToBrightness(
+                (brightnessToPercent(current) + delta).coerceIn(0, 100))
+        } else null
         return try {
             val ok = when (req) {
                 is BrightnessRequest.SetPercent ->
                     backend.putAutoMode(false) &&
                         backend.putBrightness(percentToBrightness(req.percent))
+                is BrightnessRequest.Step ->
+                    backend.putAutoMode(false) &&
+                        backend.putBrightness(stepTarget!!)
                 is BrightnessRequest.SetAuto -> backend.putAutoMode(req.auto)
                 is BrightnessRequest.Get -> true
             }
@@ -205,6 +235,9 @@ object ScreenDeviceControls { // shade/volume/brightness (round-3 rework)
                 is BrightnessRequest.SetPercent ->
                     !backend.autoMode() &&
                         backend.brightnessValue() == percentToBrightness(req.percent)
+                is BrightnessRequest.Step ->
+                    !backend.autoMode() &&
+                        backend.brightnessValue() == stepTarget
                 is BrightnessRequest.SetAuto -> backend.autoMode() == req.auto
                 is BrightnessRequest.Get -> true
             }
