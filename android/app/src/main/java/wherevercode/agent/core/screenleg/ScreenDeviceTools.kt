@@ -31,6 +31,13 @@ object ScreenDeviceTools {
         return (level * 100 / scale).coerceIn(0, 100)
     }
 
+    /** Battery percent or throw: an unreadable battery (null sticky
+     *  intent, invalid level/scale) is a failed section, never a
+     *  success with percent=null (review 2ff02d8d). */
+    fun requireBatteryPercent(level: Int, scale: Int): Int =
+        batteryPercent(level, scale)
+            ?: throw IllegalStateException("battery_unreadable")
+
     data class TorchResult(val outcome: String, val cameraId: String?)
     data class VibrateResult(val outcome: String, val durationMs: Long?)
 

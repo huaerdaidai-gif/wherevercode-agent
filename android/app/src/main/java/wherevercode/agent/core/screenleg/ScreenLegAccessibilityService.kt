@@ -1472,14 +1472,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             "battery" to {
                 val intent = registerReceiver(null,
                     IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
-                val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
-                val battStatus = intent?.getIntExtra(BatteryManager.EXTRA_STATUS,
+                    ?: throw IllegalStateException("battery_unreadable")
+                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                val battStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
                     BatteryManager.BATTERY_STATUS_UNKNOWN)
-                val plugged = intent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+                val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
                 JSONObject()
-                    .put("percent", ScreenDeviceTools.batteryPercent(level, scale)
-                        ?: JSONObject.NULL)
+                    .put("percent",
+                        ScreenDeviceTools.requireBatteryPercent(level, scale))
                     .put("charging", battStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
                         battStatus == BatteryManager.BATTERY_STATUS_FULL)
                     .put("plugged", when (plugged) {

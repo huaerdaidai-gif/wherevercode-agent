@@ -30,6 +30,24 @@ class ScreenDeviceToolsTest {
         assertNull(ScreenDeviceTools.batteryPercent(-1, 100))
         assertNull(ScreenDeviceTools.batteryPercent(50, 0))
     }
+    @Test fun batteryUnreadableFailsSectionNeverDone() {
+        // registerReceiver null maps to level/scale -1/-1 in the
+        // service (which now throws on null intent); invalid
+        // level/scale must fail the section, not succeed with
+        // percent=null (review 2ff02d8d).
+        for ((level, scale) in listOf(-1 to -1, -1 to 100, 50 to 0)) {
+            val status = ScreenDeviceTools.collectStatus(listOf(
+                "battery" to {
+                    ScreenDeviceTools.requireBatteryPercent(level, scale) },
+                "network" to { "wifi" },
+                "storage" to { "12.0 GB" },
+                "brightness" to { 50 },
+            ))
+            assertEquals("DONE_PARTIAL", status.outcome)
+            assertTrue(status.sections.getValue("battery").isFailure)
+        }
+        assertEquals(50, ScreenDeviceTools.requireBatteryPercent(50, 100))
+    }
     @Test fun torchAuditsEveryPath() {
         val audits = mutableListOf<Triple<String, String, String>>()
         val audit: (String, String, String) -> Unit =
