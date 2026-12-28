@@ -30,24 +30,6 @@ class ScreenDeviceToolsTest {
         assertNull(ScreenDeviceTools.batteryPercent(-1, 100))
         assertNull(ScreenDeviceTools.batteryPercent(50, 0))
     }
-    @Test fun batteryUnreadableFailsSectionNeverDone() {
-        // registerReceiver null maps to level/scale -1/-1 in the
-        // service (which now throws on null intent); invalid
-        // level/scale must fail the section, not succeed with
-        // percent=null (review 2ff02d8d).
-        for ((level, scale) in listOf(-1 to -1, -1 to 100, 50 to 0)) {
-            val status = ScreenDeviceTools.collectStatus(listOf(
-                "battery" to {
-                    ScreenDeviceTools.requireBatteryPercent(level, scale) },
-                "network" to { "wifi" },
-                "storage" to { "12.0 GB" },
-                "brightness" to { 50 },
-            ))
-            assertEquals("DONE_PARTIAL", status.outcome)
-            assertTrue(status.sections.getValue("battery").isFailure)
-        }
-        assertEquals(50, ScreenDeviceTools.requireBatteryPercent(50, 100))
-    }
     @Test fun torchAuditsEveryPath() {
         val audits = mutableListOf<Triple<String, String, String>>()
         val audit: (String, String, String) -> Unit =
@@ -129,6 +111,36 @@ class ScreenDeviceToolsTest {
         ))
         assertEquals("DONE", full.outcome)
         assertTrue(full.sections.values.all { it.isSuccess })
+    }
+    @Test fun statusBatteryUnreadableNeverDone() {
+        // Review 2ff02d8d: null battery intent (null level/scale) or
+        // invalid level/scale must fail the battery section with a
+        // named error; with the other three sections readable the
+        // aggregate is DONE_PARTIAL at most, never DONE.
+        val unreadable: List<Pair<Int?, Int?>> = listOf(
+            null to null, -1 to 100, 50 to 0, 50 to -1)
+        for ((level, scale) in unreadable) {
+            val status = ScreenDeviceTools.collectStatus(listOf(
+                "battery" to {
+                    ScreenDeviceTools.requireBatteryPercent(level, scale) },
+                "network" to { "wifi" },
+                "storage" to { "12.0 GB" },
+                "brightness" to { 50 },
+            ))
+            assertEquals("level=$level scale=$scale",
+                "DONE_PARTIAL", status.outcome)
+            val battery = status.sections.getValue("battery")
+            assertTrue(battery.isFailure)
+            val error = battery.exceptionOrNull()
+            assertTrue(error is
+                ScreenDeviceTools.BatteryUnreadableException)
+            assertTrue(ScreenDeviceTools.statusSectionError(error!!)
+                .contains("battery_unreadable"))
+            assertTrue(status.sections.getValue("network").isSuccess)
+            assertTrue(status.sections.getValue("storage").isSuccess)
+            assertTrue(status.sections.getValue("brightness").isSuccess)
+        }
+        assertEquals(87, ScreenDeviceTools.requireBatteryPercent(87, 100))
     }
     @Test fun formatBytesUnits() {
         assertEquals("512 B", ScreenDeviceTools.formatBytes(512))

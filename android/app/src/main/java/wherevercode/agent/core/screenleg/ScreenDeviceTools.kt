@@ -31,12 +31,29 @@ object ScreenDeviceTools {
         return (level * 100 / scale).coerceIn(0, 100)
     }
 
-    /** Battery percent or throw: an unreadable battery (null sticky
-     *  intent, invalid level/scale) is a failed section, never a
-     *  success with percent=null (review 2ff02d8d). */
-    fun requireBatteryPercent(level: Int, scale: Int): Int =
-        batteryPercent(level, scale)
-            ?: throw IllegalStateException("battery_unreadable")
+    /** Battery unreadable is an explicit section failure, never a
+     *  percent=null success (review 2ff02d8d): a null battery intent
+     *  or invalid level/scale must fail the battery section so the
+     *  aggregate is at most DONE_PARTIAL, with a named error. */
+    class BatteryUnreadableException(message: String) :
+        IllegalStateException(message)
+
+    fun requireBatteryPercent(level: Int?, scale: Int?): Int {
+        if (level == null || scale == null) {
+            throw BatteryUnreadableException(
+                "battery_unreadable: no battery intent")
+        }
+        return batteryPercent(level, scale)
+            ?: throw BatteryUnreadableException(
+                "battery_unreadable: level=$level scale=$scale")
+    }
+
+    /** Section error text carried in the status JSON error field. */
+    fun statusSectionError(error: Throwable): String {
+        val message = error.message?.takeIf { it.isNotBlank() }
+        return if (message == null) error.javaClass.simpleName
+            else "${error.javaClass.simpleName}: $message"
+    }
 
     data class TorchResult(val outcome: String, val cameraId: String?)
     data class VibrateResult(val outcome: String, val durationMs: Long?)

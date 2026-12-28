@@ -1470,17 +1470,21 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     fun deviceStatus(): JSONObject {
         val status = ScreenDeviceTools.collectStatus(listOf(
             "battery" to {
+                // Null intent / invalid level/scale is an explicit
+                // battery-section failure (review 2ff02d8d), never a
+                // percent=null success counted toward DONE.
                 val intent = registerReceiver(null,
                     IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    ?: throw IllegalStateException("battery_unreadable")
+                    ?: throw ScreenDeviceTools.BatteryUnreadableException(
+                        "battery_unreadable: no battery intent")
                 val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
                 val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                val percent = ScreenDeviceTools.requireBatteryPercent(level, scale)
                 val battStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
                     BatteryManager.BATTERY_STATUS_UNKNOWN)
                 val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
                 JSONObject()
-                    .put("percent",
-                        ScreenDeviceTools.requireBatteryPercent(level, scale))
+                    .put("percent", percent)
                     .put("charging", battStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
                         battStatus == BatteryManager.BATTERY_STATUS_FULL)
                     .put("plugged", when (plugged) {
@@ -1526,7 +1530,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val out = JSONObject().put("outcome", status.outcome)
         for ((name, section) in status.sections) {
             out.put(name, section.getOrElse {
-                JSONObject().put("error", it.javaClass.simpleName)
+                JSONObject().put("error",
+                    ScreenDeviceTools.statusSectionError(it))
             })
         }
         auditLog.add("device_status", "", status.outcome)
