@@ -7414,7 +7414,7 @@ class MainActivity : AppCompatActivity() {
             if (platformScope) {
                 val platformResult = runCatching {
                     val mine = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_my_tasks", org.json.JSONObject()))
-                    val queued = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_tasks", org.json.JSONObject().put("state", "queued").put("limit", 50)))
+                    val queued = runCatching { val all = mutableListOf<PlatformTaskSummary>(); var off = 0; while (true) { val page = parsePlatformTasks(supervisionPlatformTasksTransport().callTool("list_tasks", org.json.JSONObject().put("state", "queued").put("limit", 50).put("offset", off))); if (page.isEmpty()) break; all += page; if (page.size < 50) break; off += 50 }; all }.getOrDefault(emptyList())
                     (mine + queued).distinctBy { it.id }
                 }
                 runOnUiThread {

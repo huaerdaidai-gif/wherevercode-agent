@@ -57,7 +57,8 @@ public struct TaskService {
     /// Tasks assigned to this token, in claim order.
     public func listMyTasks() async throws -> [AgentTask] {
         let mine = AgentTask.list(from: try await client.callTool(name: "list_my_tasks"))
-        let queued = AgentTask.list(from: try await client.callTool(name: "list_tasks", arguments: ["state": "queued", "limit": 50]))
+        var queued: [AgentTask] = []; var offset = 0
+        while true { guard let page = try? AgentTask.list(from: await client.callTool(name: "list_tasks", arguments: ["state": "queued", "limit": 50, "offset": offset])), !page.isEmpty else { break }; queued += page; if page.count < 50 { break }; offset += 50 }
         var seen = Set(mine.map(\.id)); return mine + queued.filter { seen.insert($0.id).inserted }
     }
 
