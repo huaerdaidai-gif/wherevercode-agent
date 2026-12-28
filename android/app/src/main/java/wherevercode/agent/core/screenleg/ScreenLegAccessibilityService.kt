@@ -916,8 +916,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
             @Suppress("DEPRECATION")
             if (wm.setWifiEnabled(on)) {
-                val outcome = RadioToggleVerifier.awaitState(on) {
-                    wifiEnabled() }
+                val outcome = RadioToggleVerifier.awaitState(on,
+                    readState = { wifiEnabled() })
                 auditLog.add("wifi", on.toString(), outcome)
                 outcome
             } else {
@@ -955,8 +955,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             @Suppress("DEPRECATION")
             val ok = if (on) adapter.enable() else adapter.disable()
             if (ok) {
-                val outcome = RadioToggleVerifier.awaitState(on) {
-                    bluetoothEnabled() }
+                val outcome = RadioToggleVerifier.awaitState(on,
+                    readState = { bluetoothEnabled() })
                 auditLog.add("bluetooth", on.toString(), outcome)
                 outcome
             } else {
