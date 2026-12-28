@@ -69,6 +69,19 @@ class PlatformAgentCredentialStore(
         secrets.delete(webhookSecretRefFor(agentId))
     }
 
+    /** API 唤醒 key：每席位一个，只进 Keystore，记录里只存引用名。 */
+    fun saveWakeApiKey(agentId: String, key: String) {
+        require(key.isNotBlank()) { "API key 不能为空" }
+        secrets.put(wakeApiKeyRefFor(agentId), key)
+    }
+
+    fun loadWakeApiKey(agentId: String): String? =
+        secrets.get(wakeApiKeyRefFor(agentId))?.takeIf { it.isNotBlank() }
+
+    fun clearWakeApiKey(agentId: String) {
+        secrets.delete(wakeApiKeyRefFor(agentId))
+    }
+
     companion object {
         /** App 平台凭证的固定引用名（记录里不存它，见 AgentRecord.validate）。 */
         const val PLATFORM_TOKEN_REF: String = "platform-agent:platform-token"
@@ -76,6 +89,9 @@ class PlatformAgentCredentialStore(
         /** 某平台 Agent 的 webhook 签名密钥引用名。 */
         fun webhookSecretRefFor(agentId: String): String =
             "platform-agent:$agentId:webhook-secret"
+
+        fun wakeApiKeyRefFor(agentId: String): String =
+            "platform-agent:$agentId:wake-api-key"
 
         fun create(context: Context): PlatformAgentCredentialStore =
             PlatformAgentCredentialStore(

@@ -11,6 +11,90 @@ import Foundation
 import XCTest
 @testable import WhereverCodeAgent
 
+
+final class SeatWakeTests: XCTestCase {
+    private func apiRecord() -> AgentRecord {
+        var r = AgentRecord.platformAgent(agentId: "seat1", displayName: "Seat1", platformAgentId: "muse9", platformHost: "example.com")
+        r.access = .api
+        r.wakeMethod = .api
+        r.wakeApiUrl = "https://wake.example.com/hook"
+        r.wakeApiKeyRef = "platform-agent:seat1:wake-api-key"
+        return r
+    }
+
+    func testApiWakeBearerAndPayload() async {
+        var seenHeaders: [String: String] = [:]
+        var seenBody = ""
+        let result = await SeatWakeDispatcher.dispatch(record: apiRecord(), taskId: "task-1", title: "T", secret: "sk-test") { _, headers, body in
+            seenHeaders = headers
+            seenBody = String(data: body, encoding: .utf8) ?? ""
+            return 200
+        }
+        XCTAssertEqual(result, .ok(httpStatus: 200))
+        XCTAssertEqual(seenHeaders["Authorization"], "Bearer sk-test")
+        XCTAssertTrue(seenBody.contains("task-1"))
+        XCTAssertTrue(seenBody.contains("claim_via_connector"))
+        XCTAssertTrue(seenBody.contains("supervision_panel"))
+        XCTAssertFalse(seenBody.contains("sk-test"))
+    }
+
+    func testApiWakeWithoutKeyDoesNotSend() async {
+        var sent = false
+        let result = await SeatWakeDispatcher.dispatch(record: apiRecord(), taskId: "task-1", title: "T", secret: nil) { _, _, _ in
+            sent = true
+            return 200
+        }
+        XCTAssertFalse(sent)
+        if case .ok = result { XCTFail("无 key 不应成功") }
+    }
+
+    func testWebhookWakeSigned() async {
+        var r = AgentRecord.platformAgent(agentId: "seat1", displayName: "Seat1", platformAgentId: "muse9", platformHost: "example.com")
+        r.webhookUrl = "https://example.com/hook"
+        var seenHeaders: [String: String] = [:]
+        var seenBody = ""
+        let result = await SeatWakeDispatcher.dispatch(record: r, taskId: "task-2", title: "T", secret: "whsec") { _, headers, body in
+            seenHeaders = headers
+            seenBody = String(data: body, encoding: .utf8) ?? ""
+            return 202
+        }
+        XCTAssertEqual(result, .ok(httpStatus: 202))
+        XCTAssertTrue((seenHeaders["X-WhereverCode-Signature"] ?? "").hasPrefix("sha256="))
+        XCTAssertFalse(seenBody.contains("whsec"))
+    }
+
+    func testApiUrlRulesAndValidation() {
+        XCTAssertTrue(SeatWakeDispatcher.isAllowedApiUrl("https://a.example.com"))
+        XCTAssertTrue(SeatWakeDispatcher.isAllowedApiUrl("http://127.0.0.1:8080"))
+        XCTAssertTrue(SeatWakeDispatcher.isAllowedApiUrl("http://localhost:8080"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://a.example.com"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://localhost.attacker.example"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://127.0.0.1.attacker.example"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://localhost.evil"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("https:///wake"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("https://user@a.example.com"))
+        XCTAssertFalse(SeatWakeDispatcher.isAllowedApiUrl("http://user@localhost:8080"))
+        XCTAssertTrue(apiRecord().wakeValidationErrors().isEmpty)
+        var bad = apiRecord()
+        bad.wakeApiUrl = "http://a.example.com"
+        bad.wakeApiKeyRef = nil
+        XCTAssertEqual(bad.wakeValidationErrors().count, 2)
+    }
+
+    func testOldRecordDefaultsWebhook() throws {
+        // 老记录 JSON 没有 wake* 键：编码现记录后删掉这三个键再解码。
+        let data = try JSONEncoder().encode(apiRecord())
+        var obj = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        obj.removeValue(forKey: "wakeMethod")
+        obj.removeValue(forKey: "wakeApiUrl")
+        obj.removeValue(forKey: "wakeApiKeyRef")
+        let oldData = try JSONSerialization.data(withJSONObject: obj)
+        let r = try JSONDecoder().decode(AgentRecord.self, from: oldData)
+        XCTAssertEqual(r.effectiveWakeMethod, .webhook)
+        XCTAssertNil(r.wakeApiUrl)
+    }
+}
+
 final class DataLayerTests: XCTestCase {
 
     private func makeData() throws -> LocalData {
@@ -555,3 +639,7 @@ final class DmMiddleGptPresentationTests: XCTestCase {
         XCTAssertThrowsError(try store.load())
     }
 }
+
+// 87bb 双端同触 CI。
+
+// 87bb access API 平台席位校验。

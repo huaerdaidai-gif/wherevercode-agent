@@ -16,6 +16,8 @@ class PlatformSupervisorProvider(
     private val isLocalSource: Boolean = false,
     private val streamEndpoint: String = "",
     private val tokenProvider: () -> String? = { null },
+    /** 派单后按席位唤醒方式叫醒（webhook/API）；返回说明拼进结果，失败不回滚派单。 */
+    private val wakeAfterAssign: ((seatId: String, taskId: String) -> String?)? = null,
 
 ) : SupervisorDataProvider {
 
@@ -190,7 +192,15 @@ class PlatformSupervisorProvider(
         val args = SupervisorTaskActionPayload.buildReassignArgs(taskId, agentId, reason, expectedVersion)
         val result = transport.callTool(SupervisorTaskExecutionAction.REASSIGN.toolName, args)
         val newAssignee = result.optJSONObject("task")?.optString("assignee_name", "")?.ifBlank { agentId } ?: agentId
-        parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。")
+        if (!result.optBoolean("ok", false)) {
+            return@withContext parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "")
+        }
+        val wakeNote = try {
+            wakeAfterAssign?.invoke(agentId, taskId)
+        } catch (e: Exception) {
+            "唤醒失败：${e.message ?: e.javaClass.simpleName}（任务已转派）。"
+        }
+        parseActionResult(SupervisorTaskExecutionAction.REASSIGN, result, "任务已转派给 $newAssignee。" + (wakeNote?.let { " $it" } ?: ""))
     }
 
     private fun parseActionResult(
