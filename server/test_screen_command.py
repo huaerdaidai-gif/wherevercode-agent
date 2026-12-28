@@ -97,6 +97,25 @@ class ScreenCommandTest(unittest.TestCase):
         again = self.store.screen_command_claim(
             "app", instance_id="inst-c")["command"]
         self.assertEqual(again["command_id"], c["command_id"])
+    def test_display_aliases_map_to_screen_global(self):
+        cases = [("screen_rotate", {"direction": "landscape"},
+                  {"name": "rotate:landscape"}),
+                 ("screen_lock", {}, {"name": "lock"}),
+                 ("screen_wake", {}, {"name": "wake_screen"})]
+        for action, args, want_args in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", "inst-1")["command"]
+            self.assertEqual(claimed["action"], "screen_global", action)
+            self.assertEqual(claimed["args"], want_args, action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+    def test_rotate_requires_direction(self):
+        with self.assertRaises(pf.PlatformError):
+            self.store.screen_command_create(
+                "muse", "screen_rotate", {}, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
