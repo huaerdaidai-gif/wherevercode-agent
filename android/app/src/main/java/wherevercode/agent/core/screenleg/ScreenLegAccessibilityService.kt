@@ -757,6 +757,31 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
     }
 
+    /** Dispatch 2-10 synchronized swipe paths as one multi-touch gesture. */
+    fun multiSwipe(strokes: List<List<Float>>): String {
+        val dm = resources.displayMetrics
+        val flattened = strokes.flatten()
+        if (!CoordinateGate.validMultiSwipe(flattened, dm.widthPixels, dm.heightPixels)) {
+            return "REJECTED_BAD_COORDINATES"
+        }
+        if (!RawGlobalActionGate.gestureAllowed(
+                measuredForegroundPackage(), targetPackage, rawControlArmed())) {
+            auditLog.add("multi_swipe", "paths=${strokes.size}", "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        val gestureBuilder = GestureDescription.Builder()
+        strokes.forEach { points ->
+            val path = Path().apply {
+                moveTo(points[0], points[1])
+                lineTo(points[2], points[3])
+            }
+            gestureBuilder.addStroke(GestureDescription.StrokeDescription(path, 0, 300))
+        }
+        val ok = dispatchGesture(gestureBuilder.build(), null, null)
+        auditLog.add("multi_swipe", "paths=${strokes.size}", ok.toString())
+        return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+    }
+
     /** Set text on an editable element. Password fields are refused. */
     fun inputText(number: Int, text: String): String {
         val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
