@@ -13,7 +13,17 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import android.graphics.Bitmap
+import androidx.annotation.RequiresApi
+import android.os.Build
+import android.view.Display
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 
 /**
  * Screen-leg eyes/hand, GPT review round 2 fixes:
@@ -860,6 +870,122 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val ok = performGlobalAction(action)
         auditLog.add("global", name, ok.toString())
         return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
+    }
+
+    /**
+     * Locate visible text and return its coordinates. Accessibility
+     * labels first (exact, no screenshot, password text already
+     * stripped by collection); on-device OCR over an accessibility
+     * screenshot only when no label matches. Locate never clicks:
+     * acting on the coordinates still needs the raw-control gate.
+     */
+    fun locateText(query: String, exact: Boolean): OcrLocateOutcome {
+        if (query.isBlank()) {
+            return OcrLocateOutcome("none", emptyList(),
+                "screen_bad_args", "text 查询必填")
+        }
+        val labelBlocks = observe()?.elements.orEmpty().mapNotNull { e ->
+            val b = ScreenOcrMatcher.parseBounds(e.identity.bounds)
+                ?: return@mapNotNull null
+            OcrTextBlock(e.label, b[0], b[1], b[2], b[3])
+        }
+        val labelHits = ScreenOcrMatcher.find(query, labelBlocks, exact)
+        if (labelHits.isNotEmpty()) {
+            auditLog.add("ocr_locate", query, "accessibility:${labelHits.size}")
+            return OcrLocateOutcome("accessibility", labelHits)
+        }
+        if (Build.VERSION.SDK_INT < 30) {
+            return OcrLocateOutcome("accessibility", emptyList(),
+                "screen_ocr_not_found",
+                "无障碍标签未找到「$query」；OCR 截图需 Android 11+，当前 API ${Build.VERSION.SDK_INT}")
+        }
+        val bitmap = captureScreenshotBitmap() ?: return OcrLocateOutcome(
+            "ocr", emptyList(), "screen_ocr_capture_failed",
+            "无障碍截图失败（服务未授权截图或系统拒绝）")
+        try {
+            val blocks = recognizeText(bitmap) ?: return OcrLocateOutcome(
+                "ocr", emptyList(), "screen_ocr_failed", "OCR 识别失败或超时")
+            val hits = ScreenOcrMatcher.find(query, blocks, exact)
+            auditLog.add("ocr_locate", query, "ocr:${hits.size}")
+            if (hits.isEmpty()) {
+                return OcrLocateOutcome("ocr", emptyList(),
+                    "screen_ocr_not_found",
+                    "OCR 未找到「$query」（识别到 ${blocks.size} 个文本块）")
+            }
+            return OcrLocateOutcome("ocr", hits)
+        } finally {
+            bitmap.recycle()
+        }
+    }
+
+    /** Accessibility screenshot (API 30+); null on any refusal. */
+    @RequiresApi(30)
+    private fun captureScreenshotBitmap(): Bitmap? {
+        val latch = CountDownLatch(1)
+        var result: Bitmap? = null
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            takeScreenshot(Display.DEFAULT_DISPLAY, executor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val buffer = screenshot.hardwareBuffer
+                            val wrapped = Bitmap.wrapHardwareBuffer(
+                                buffer, screenshot.colorSpace)
+                            result = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                            wrapped?.recycle()
+                            buffer.close()
+                        } catch (_: Exception) {
+                            result = null
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                })
+            if (!latch.await(5, TimeUnit.SECONDS)) return null
+            return result
+        } catch (_: Exception) {
+            return null
+        } finally {
+            executor.shutdown()
+        }
+    }
+
+    /** On-device ML Kit Chinese text recognition; null on failure/timeout. */
+    private fun recognizeText(bitmap: Bitmap): List<OcrTextBlock>? {
+        val recognizer = TextRecognition.getClient(
+            ChineseTextRecognizerOptions.Builder().build())
+        val latch = CountDownLatch(1)
+        var blocks: List<OcrTextBlock>? = null
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            recognizer.process(InputImage.fromBitmap(bitmap, 0))
+                .addOnSuccessListener(executor) { text ->
+                    blocks = text.textBlocks.flatMap { block ->
+                        block.lines.flatMap { line ->
+                            line.elements.mapNotNull { element ->
+                                val box = element.boundingBox
+                                    ?: return@mapNotNull null
+                                OcrTextBlock(element.text, box.left, box.top,
+                                    box.right, box.bottom, element.confidence)
+                            }
+                        }
+                    }
+                    latch.countDown()
+                }
+                .addOnFailureListener(executor) { latch.countDown() }
+            if (!latch.await(8, TimeUnit.SECONDS)) return null
+            return blocks
+        } catch (_: Exception) {
+            return null
+        } finally {
+            executor.shutdown()
+            recognizer.close()
+        }
     }
 
     fun emergencyStopNow(): Int {
