@@ -15,6 +15,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -35,13 +36,13 @@ static void *echo_thread(void *arg) {
     }
     return NULL;
 }
-static volatile int b_hits;
+static _Atomic int b_hits;
 static void *echo_thread_b(void *arg) {
     int fd = *(int *)arg; char buf[256];
     for (;;) {
         struct sockaddr_in src = {0}; socklen_t sl = sizeof src;
         ssize_t n = recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr *)&src, &sl);
-        if (n > 0) { b_hits++; sendto(fd, "B!", 2, 0, (struct sockaddr *)&src, sl); }
+        if (n > 0) { atomic_fetch_add(&b_hits, 1); sendto(fd, "B!", 2, 0, (struct sockaddr *)&src, sl); }
     }
     return NULL;
 }
@@ -184,7 +185,7 @@ int main(void) {
     setenv("P3_SANDBOX_DNS", env2, 1);
     fd = udp_fd(2000);
     CHECK(sendto(fd, "swch", 4, 0, (struct sockaddr *)&dst, sizeof dst) == 4, "switch sendto");
-    CHECK(expect_reply53(fd, "B!") && b_hits == 1, "endpoint A->B switch redirect hits B");
+    CHECK(expect_reply53(fd, "B!") && atomic_load(&b_hits) == 1, "endpoint A->B switch redirect hits B");
     close(fd);
     unsetenv("P3_SANDBOX_DNS");
     fd = udp_fd(1000);
