@@ -23,7 +23,7 @@
     <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <!-- Bluetooth toggle/status (screen_bluetooth). Legacy pair capped
-         at API 30; BLUETOOTH_CONNECT is the API 31+ runtime grant --
+         at API 30; BLUETOOTH_CONNECT is the API 31+ runtime grant:
          without it the toggle falls back to system settings UI. -->
     <uses-permission android:name="android.permission.BLUETOOTH"
         android:maxSdkVersion="30" />
