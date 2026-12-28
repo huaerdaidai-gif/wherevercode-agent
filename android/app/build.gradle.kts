@@ -293,6 +293,8 @@ dependencies {
     implementation("com.github.mwiede:jsch:0.2.21")
     // 扫码配对：ZXing core 二维码解码（Camera2 取帧，本模块只用 core）。
     implementation("com.google.zxing:core:3.5.3")
+    // OCR 文字定位：ML Kit 中文文本识别（设备端，模型随包）。
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     // NOTE: no BouncyCastle dependency. DeviceKeys uses a pure-Kotlin
     // RFC 7748 X25519 ladder instead (minSdk 26; JCA "XDH" needs API 31+),
     // so the crypto works identically in JVM unit tests and on the phone.

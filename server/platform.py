@@ -9769,7 +9769,8 @@ class Store:
     _SCREEN_ACTIONS = frozenset((
         "screen_status", "screen_set_target", "screen_observe",
         "screen_click", "screen_swipe", "screen_input",
-        "screen_global", "screen_stop", "screen_reset"))
+        "screen_global", "screen_stop", "screen_reset",
+        "screen_ocr_locate"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -15451,8 +15452,9 @@ AGENT_TOOL_DEFS = [
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
                     "action: screen_status/screen_set_target/screen_observe/"
                     "screen_click/screen_swipe/screen_input/screen_global/"
-                    "screen_stop/screen_reset。args 与屏幕腿同名参数"
-                    "（click 用 element，global 用 name，set_target 用 package）。"
+                    "screen_stop/screen_reset/screen_ocr_locate。args 与屏幕腿同名参数"
+                    "（click 用 element，global 用 name，set_target 用 package，"
+                    "ocr_locate 用 text 查询、可选 exact）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),

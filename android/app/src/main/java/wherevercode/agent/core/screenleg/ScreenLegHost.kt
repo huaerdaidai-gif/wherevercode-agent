@@ -62,6 +62,32 @@ object ScreenLegHost {
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
                 "screen_global" -> JSONObject().put("outcome",
                     svc.globalAction(args.optString("name", args.optString("action", "back"))))
+                "screen_ocr_locate" -> {
+                    val query = args.optString("text",
+                        args.optString("query")).trim()
+                    if (query.isEmpty()) {
+                        return error("screen_bad_args", "text 查询必填")
+                    }
+                    val outcome = svc.locateText(query, args.optBoolean("exact", false))
+                    if (outcome.errorCode != null) {
+                        return error(outcome.errorCode,
+                            outcome.errorMessage ?: "OCR 定位失败")
+                    }
+                    val matches = JSONArray()
+                    outcome.matches.forEach { m ->
+                        matches.put(JSONObject()
+                            .put("text", m.text)
+                            .put("bounds", "${m.left},${m.top},${m.right},${m.bottom}")
+                            .put("center_x", m.centerX)
+                            .put("center_y", m.centerY)
+                            .put("confidence", m.confidence?.toDouble() ?: JSONObject.NULL))
+                    }
+                    JSONObject()
+                        .put("query", query)
+                        .put("source", outcome.source)
+                        .put("count", outcome.matches.size)
+                        .put("matches", matches)
+                }
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
