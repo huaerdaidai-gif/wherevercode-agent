@@ -82,6 +82,9 @@ class SandboxDnsTest {
                 assertEquals(0x34.toByte(), resp.data[1])
                 assertEquals(0x2a.toByte(), resp.data[resp.length - 1])
             }
+            // No waiting: the count must already be updated when
+            // the response is visible to the client. Polling here
+            // would mask a regression to increment-after-send.
             assertEquals(1, forwarder.forwardedCount.get())
         } finally {
             forwarder.stop()

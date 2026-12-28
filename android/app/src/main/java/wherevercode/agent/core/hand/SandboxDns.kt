@@ -266,9 +266,18 @@ class DnsForwarder(
                     if (resp.length >= 2 && query.size >= 2 &&
                         resp.data[0] == query[0] && resp.data[1] == query[1]
                     ) {
-                        listen.send(DatagramPacket(
-                            resp.data, resp.length, client))
+                        // Count before replying: a client that has
+                        // received the response must already observe
+                        // this forward in forwardedCount (incrementing
+                        // after send raced the receiver).
                         forwardedCount.incrementAndGet()
+                        try {
+                            listen.send(DatagramPacket(
+                                resp.data, resp.length, client))
+                        } catch (e: Exception) {
+                            forwardedCount.decrementAndGet()
+                            throw e
+                        }
                         return
                     }
                 }
