@@ -130,7 +130,9 @@ object ScreenLegHost {
                     if (args.has("steps")) args.optInt("steps") else null)
                 "screen_brightness" -> svc.brightnessControl(
                     args.optString("op", "get"),
-                    if (args.has("percent")) args.optInt("percent") else null)
+                    if (args.has("percent")) args.optInt("percent") else null,
+                    if (args.has("delta_percent"))
+                        args.optInt("delta_percent") else null)
                 // App management + radio toggles. Mutations are gated
                 // in the service (human arm; own package refused);
                 // outcomes that need the user on screen report
