@@ -9769,7 +9769,8 @@ class Store:
     _SCREEN_ACTIONS = frozenset((
         "screen_status", "screen_set_target", "screen_observe",
         "screen_click", "screen_swipe", "screen_input",
-        "screen_global", "screen_stop", "screen_reset"))
+        "screen_global", "screen_stop", "screen_reset",
+        "screen_volume", "screen_brightness"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
