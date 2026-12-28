@@ -4316,21 +4316,25 @@ class WebSeatEngine(
                 }
                 if (health == WebSeatSession.Health.OK) loggedInSeats.add(seat.seatId)
                 if (health == WebSeatSession.Health.HARD_LOGIN) loggedInSeats.remove(seat.seatId)
-                if (health != WebSeatSession.Health.OK) {
-                    statuses[seat.seatId] =
-                        if (health == WebSeatSession.Health.HARD_LOGIN) {
+                // SOFT proceeds to ask: after serial-recycle
+                // rebuild the page may still be loading past
+                // the 10 s health budget; ask NAV/READY waits
+                // and SEND/CONFIRM prove capability. Only
+                // hard states fail here without asking.
+                when (DirectDmPolicy.healthDecision(health)) {
+                    DirectDmPolicy.HealthDecision.ASK -> null
+                    DirectDmPolicy.HealthDecision.FAIL_LOGIN -> {
+                        statuses[seat.seatId] =
                             WebSeatStatus.NEEDS_LOGIN
-                        } else {
-                            WebSeatStatus.RESTING
-                        }
-                    notifyChanged()
-                    if (health == WebSeatSession.Health.HARD_LOGIN) {
+                        notifyChanged()
                         "发送失败：网页席位未登录，请在席位页登录后重试。"
-                    } else {
+                    }
+                    DirectDmPolicy.HealthDecision.FAIL_UNAVAILABLE -> {
+                        statuses[seat.seatId] =
+                            WebSeatStatus.RESTING
+                        notifyChanged()
                         "发送失败：网页席位暂时不可用，请稍后重试。"
                     }
-                } else {
-                    null
                 }
             },
             ask = {
