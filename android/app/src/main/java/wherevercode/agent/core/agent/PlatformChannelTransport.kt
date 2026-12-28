@@ -552,6 +552,46 @@ class PlatformChannelMcpTransport(
         }
     }
 
+    /** 真上传附件到频道共享存储（分片 begin/32KB/finish，与 iOS 同口径）：
+     * 服务端校验大小+sha256 后才返回 att:<id> 引用；同内容重试幂等去重。 */
+    fun uploadAttachment(channelId: String, fileName: String, data: ByteArray): String {
+        val sha = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(data).joinToString("") { "%02x".format(it) }
+        var result = toolsCall(
+            "agent_channel_attachment_upload",
+            JSONObject().apply {
+                put("channel_id", channelId); put("file_name", fileName)
+                put("total_size", data.size); put("sha256", sha)
+            },
+        )
+        result.optString("attachment_ref", "").takeIf { it.isNotBlank() }
+            ?.let { return it }
+        val uploadId = result.optString("upload_id", "")
+        require(uploadId.isNotBlank()) { "附件上传未返回会话" }
+        var offset = 0
+        while (offset < data.size) {
+            val end = minOf(offset + 32 * 1024, data.size)
+            result = toolsCall(
+                "agent_channel_attachment_upload",
+                JSONObject().apply {
+                    put("channel_id", channelId); put("upload_id", uploadId)
+                    put("offset", offset)
+                    put("chunk_base64", java.util.Base64.getEncoder().encodeToString(data.copyOfRange(offset, end)))
+                },
+            )
+            offset = end
+        }
+        result = toolsCall(
+            "agent_channel_attachment_upload",
+            JSONObject().apply {
+                put("channel_id", channelId); put("upload_id", uploadId)
+                put("finish", true)
+            },
+        )
+        return result.optString("attachment_ref", "")
+            .ifBlank { throw IllegalStateException("附件上传未返回引用") }
+    }
+
     /** 认领结果（平台侧原子仲裁，见 agent_channel_claim 系列工具）。 */
     data class ClaimResult(
         val state: String,

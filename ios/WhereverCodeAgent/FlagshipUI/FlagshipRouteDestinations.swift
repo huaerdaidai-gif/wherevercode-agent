@@ -1,6 +1,7 @@
 import CryptoKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 public struct FlagshipRouteDestinationView: View {
     public let route: FlagshipRoute
@@ -4916,6 +4917,7 @@ public struct ChannelDetailWorkspaceView: View {
     @State private var showAttachmentActionSheet = false
     @State private var showProjectFilePicker = false
     @State private var showCloudDrivePicker = false
+    @State private var showLocalFileImporter = false
     @State private var showLinkTaskPicker = false
     @State private var selectedAgentProfile: PlatformChannelMessage? = nil
     @State private var showChannelSettingsSheet = false
@@ -4948,6 +4950,8 @@ public struct ChannelDetailWorkspaceView: View {
         return "约 \(Int(delaySeconds) / 86400) 天后"
     }
     @State private var pendingAttachmentRef: String? = nil
+    @State private var localAttachmentData: Data? = nil
+    @State private var attachmentUploadFailed = false
     @State private var showAttachmentInput = false
     @State private var attachmentDraft = ""
     @State private var actionError: String? = nil
@@ -5122,6 +5126,45 @@ public struct ChannelDetailWorkspaceView: View {
             CloudDrivePickerSheet { selectedCloudFile in
                 selectedAttachment = selectedCloudFile
             }
+        }
+        .fileImporter(
+            isPresented: $showLocalFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            // Copy bytes out while security scope is held; upload to
+            // shared channel storage. pendingAttachmentRef is set
+            // ONLY after the server confirms (channel-19 blocker):
+            // a local file:// ref is not readable by other members.
+            // 读入内存前预检大小，拒绝 >8MB。
+            let declaredSize = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            guard declaredSize <= 8 * 1024 * 1024 else {
+                sendErrorMessage = "附件超过 8MB 上限，未发送。"
+                showSendErrorAlert = true
+                return
+            }
+            guard let data = try? Data(contentsOf: url), data.count <= 8 * 1024 * 1024 else {
+                sendErrorMessage = "附件读取失败，未发送。"
+                showSendErrorAlert = true
+                return
+            }
+            let size = ByteCountFormatter.string(
+                fromByteCount: Int64(data.count), countStyle: .file)
+            selectedAttachment = ChannelFile(
+                id: UUID().uuidString,
+                fileName: url.lastPathComponent,
+                fileSize: size,
+                fileType: url.pathExtension.isEmpty ? "file" : url.pathExtension,
+                uploaderName: "我",
+                sourceKind: "local",
+                ref: ""
+            )
+            localAttachmentData = data
+            attachmentUploadFailed = false
+            uploadLocalAttachment()
         }
         .sheet(isPresented: $showLinkTaskPicker) {
             LinkTaskPickerSheet(tasks: activeTasks) { linkedTask in
@@ -6190,12 +6233,19 @@ public struct ChannelDetailWorkspaceView: View {
                     Image(systemName: "paperclip")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
-                    Text("\(att.fileName) (\(att.fileSize))")
+                    Text(attachmentUploadFailed
+                         ? "\(att.fileName) 上传失败，点重试"
+                         : "\(att.fileName) (\(att.fileSize))")
+                        .onTapGesture {
+                            if attachmentUploadFailed { uploadLocalAttachment() }
+                        }
                         .font(.caption2)
                         .foregroundStyle(Color(red: 0.16, green: 0.15, blue: 0.14))
                     Spacer()
                     Button {
                         selectedAttachment = nil
+                        localAttachmentData = nil
+                        attachmentUploadFailed = false
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
@@ -6231,15 +6281,7 @@ public struct ChannelDetailWorkspaceView: View {
             // 单一「＋」展开入口：上传附件、从项目选择、从网盘选择、关联任务
             Menu {
                 Button {
-                    // 上传本地附件模拟
-                    selectedAttachment = ChannelFile(
-                        id: UUID().uuidString,
-                        fileName: "evidence_ios_v5.png",
-                        fileSize: "2.4 MB",
-                        fileType: "image",
-                        uploaderName: "我",
-                        sourceKind: "local"
-                    )
+                    showLocalFileImporter = true
                 } label: {
                     Label("上传附件", systemImage: "arrow.up.doc")
                 }
@@ -6616,9 +6658,39 @@ public struct ChannelDetailWorkspaceView: View {
         }
     }
 
+    private func uploadLocalAttachment() {
+        guard let att = selectedAttachment, let data = localAttachmentData,
+              let transport = appState.makeChannelTransport() else {
+            attachmentUploadFailed = true
+            return
+        }
+        let channelID = currentChannelId
+        Task {
+            do {
+                let ref = try await transport.uploadAttachment(
+                    channelID: channelID, fileName: att.fileName, data: data)
+                // 上传期间切了频道：引用属于原频道，不得挂到当前频道。
+                guard currentChannelId == channelID else { return }
+                pendingAttachmentRef = ref
+                attachmentUploadFailed = false
+            } catch {
+                attachmentUploadFailed = true
+                sendErrorMessage = "附件上传失败：\((error as? McpError)?.message ?? "网络错误")。点附件条可重试，未上传前不会随消息发出。"
+                showSendErrorAlert = true
+            }
+        }
+    }
+
     private func sendMessage() {
         let text = composerText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || selectedAttachment != nil else { return }
+        if localAttachmentData != nil && pendingAttachmentRef == nil {
+            sendErrorMessage = attachmentUploadFailed
+                ? "附件还没上传成功，点附件条重试后再发。"
+                : "附件上传中，等上传完成再发。"
+            showSendErrorAlert = true
+            return
+        }
 
         // 「作为任务发送」：打开创建表单确认，不直接发频道消息。
         if sendAsTask && !text.isEmpty {
@@ -6668,6 +6740,7 @@ public struct ChannelDetailWorkspaceView: View {
                 composerFocused = false
                 replyingTo = nil
                 selectedAttachment = nil
+                localAttachmentData = nil
                 pendingAttachmentRef = nil
             } catch {
                 // 同一键再试一次（首发超时但实际落帖时，平台按 key 去重）。
@@ -7981,11 +8054,19 @@ public struct ProjectFilePickerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            List(sampleProjectFiles) { file in
-                Button {
-                    onSelect(file)
-                    dismiss()
-                } label: {
+            Group {
+                if sampleProjectFiles.isEmpty {
+                    ContentUnavailableView(
+                        "暂无项目文件",
+                        systemImage: "folder",
+                        description: Text("项目文件数据源尚未接入；这里不会展示虚构文件。")
+                    )
+                } else {
+                    List(sampleProjectFiles) { file in
+                        Button {
+                            onSelect(file)
+                            dismiss()
+                        } label: {
                     HStack {
                         Image(systemName: "folder.fill")
                             .foregroundStyle(.blue)
@@ -7993,8 +8074,10 @@ public struct ProjectFilePickerSheet: View {
                             Text(file.fileName).font(.headline)
                             Text("\(file.fileSize) · \(file.associatedProjectName ?? "")").font(.caption).foregroundStyle(.secondary)
                         }
+                        }
                     }
                 }
+            }
             }
             .navigationTitle("从项目选择文件")
             .navigationBarTitleDisplayMode(.inline)
@@ -8015,11 +8098,19 @@ public struct CloudDrivePickerSheet: View {
 
     public var body: some View {
         NavigationStack {
-            List(sampleCloudFiles) { file in
-                Button {
-                    onSelect(file)
-                    dismiss()
-                } label: {
+            Group {
+                if sampleCloudFiles.isEmpty {
+                    ContentUnavailableView(
+                        "暂无网盘文件",
+                        systemImage: "cloud",
+                        description: Text("网盘数据源尚未接入；这里不会展示虚构文件。")
+                    )
+                } else {
+                    List(sampleCloudFiles) { file in
+                        Button {
+                            onSelect(file)
+                            dismiss()
+                        } label: {
                     HStack {
                         Image(systemName: "cloud.fill")
                             .foregroundStyle(Color(red: 0.82, green: 0.49, blue: 0.35))
@@ -8027,8 +8118,10 @@ public struct CloudDrivePickerSheet: View {
                             Text(file.fileName).font(.headline)
                             Text("\(file.fileSize) · 来源: \(file.uploaderName)").font(.caption).foregroundStyle(.secondary)
                         }
+                        }
                     }
                 }
+            }
             }
             .navigationTitle("从网盘选择文件")
             .navigationBarTitleDisplayMode(.inline)

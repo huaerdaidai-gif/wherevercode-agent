@@ -375,12 +375,12 @@ class MergedCoordinatorSeatTests(unittest.TestCase):
         self.assertEqual(alias["scopes"], ["agent"])
         self.assertEqual(alias["roles"], ["review"])
         self.assertEqual(alias["tool_profile"], "worker_review")
-        self.assertEqual(len(vp._worker_tool_names(alias)), 28)
+        self.assertEqual(len(vp._worker_tool_names(alias)), 30)
         service = vp.MCPService(self.store)
         listed = service.handle(
             {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}, alias)
         names = {t["name"] for t in listed["result"]["tools"]}
-        self.assertEqual(len(names), 28)
+        self.assertEqual(len(names), 30)
         self.assertNotIn("coordinator_dispatch", names)
         denied = service.handle(
             {"jsonrpc": "2.0", "id": 2, "method": "tools/call",

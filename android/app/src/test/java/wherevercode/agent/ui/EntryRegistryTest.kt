@@ -244,3 +244,4 @@ class EntryRegistryTest {
 }
 
 // control34 round3 same-SHA dual CI
+// channel parity fix: same-SHA dual-end CI

@@ -17,6 +17,7 @@
 //   `after_id` / `before_id` / `q` / `only_unread` / `mark_read`.
 // - `agent_channel_list`: no arguments.
 
+import CryptoKit
 import Foundation
 
 public struct ChannelTransport {
@@ -112,6 +113,45 @@ public struct ChannelTransport {
         if let message = result["message"] as? [String: Any],
            let id = message["id"] as? String { return id }
         return ""
+    }
+
+    /// Real shared attachment upload (channel-19): chunked begin /
+    /// 32KB pieces / finish; returns the att:<id> ref only after
+    /// the server verified size+sha256. Same content re-uploads
+    /// deduplicate server-side, so retry is idempotent.
+    public func uploadAttachment(channelID: String, fileName: String,
+                                 data: Data) async throws -> String {
+        let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }
+            .joined()
+        var result = try await client.callTool(
+            name: "agent_channel_attachment_upload",
+            arguments: ["channel_id": channelID, "file_name": fileName,
+                        "total_size": data.count, "sha256": sha])
+        if let ref = result["attachment_ref"] as? String, !ref.isEmpty {
+            return ref
+        }
+        guard let uploadID = result["upload_id"] as? String else {
+            throw McpError.transport("附件上传未返回会话。")
+        }
+        let chunk = 32 * 1024
+        var offset = 0
+        while offset < data.count {
+            let piece = data.subdata(in: offset..<min(offset + chunk, data.count))
+            result = try await client.callTool(
+                name: "agent_channel_attachment_upload",
+                arguments: ["channel_id": channelID, "upload_id": uploadID,
+                            "offset": offset,
+                            "chunk_base64": piece.base64EncodedString()])
+            offset += piece.count
+        }
+        result = try await client.callTool(
+            name: "agent_channel_attachment_upload",
+            arguments: ["channel_id": channelID, "upload_id": uploadID,
+                        "finish": true])
+        guard let ref = result["attachment_ref"] as? String, !ref.isEmpty else {
+            throw McpError.transport("附件上传未返回引用。")
+        }
+        return ref
     }
 
     /// Platform claim result (agent_channel_claim family): the

@@ -219,6 +219,7 @@ class TeamChannelController(
     private val onHistoryVisibleChange: (Boolean) -> Unit = {},
     private val onOpenAttachmentRef: (String) -> Unit = {},
     private val onRequestAttachmentRef: () -> Unit = {},
+    private val onRequestAttachmentUpload: () -> Unit = {},
     private val onSelectTopicThread: (rootMessageId: String?) -> Unit = {},
     /** 218 分段二切换（消息/文件/任务）。 */
     private val onSectionTabChange: (Int) -> Unit = {},
@@ -730,7 +731,7 @@ class TeamChannelController(
                             "关联任务" -> onShowLinkTasks("")
                             "从网盘选择" -> noticeLine.text = "从网盘选择：待开发。"
                             "从项目选择" -> noticeLine.text = "从项目选择：待开发。"
-                            "上传附件" -> onRequestAttachmentRef()
+                            "上传附件" -> onRequestAttachmentUpload()
                         }
                     }
                 }
@@ -2142,8 +2143,14 @@ class TeamChannelController(
             return
         }
         val token = text.substring(at + 1, caret)
-        val names = snapshot?.members?.map { it.displayName }
-            ?.filter { it.isNotBlank() }?.distinct().orEmpty()
+        val names = buildList {
+            // 本机 App 操作者具备 @所有人 权限；与 iOS 候选首项保持一致。
+            add("所有人")
+            addAll(
+                snapshot?.members?.map { it.displayName }
+                    ?.filter { it.isNotBlank() }?.distinct().orEmpty()
+            )
+        }
         val matches = mentionCandidateMatches(names, token)
         if (matches.isEmpty()) {
             mentionScroller.visibility = View.GONE
