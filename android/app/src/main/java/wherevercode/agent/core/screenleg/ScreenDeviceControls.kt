@@ -7,7 +7,7 @@ package wherevercode.agent.core.screenleg
  * argument contract without a device. Every rejection is explicit:
  * bad input never silently becomes a default action.
  */
-object ScreenDeviceControls {
+object ScreenDeviceControls { // shade/volume/brightness
 
     /** Streams the volume tool may address, by public name. */
     val VOLUME_STREAMS = setOf("music", "ring", "notification", "alarm", "call")

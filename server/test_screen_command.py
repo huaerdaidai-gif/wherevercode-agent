@@ -1,4 +1,4 @@
-"""P0 Native Tool Bridge command queue (incl. shade/volume/brightness)."""
+"""P0 Native Tool Bridge command queue (shade/volume/brightness included)."""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
