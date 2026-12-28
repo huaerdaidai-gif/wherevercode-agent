@@ -34,6 +34,27 @@ class ScreenCaptureLogicTest {
             true, ScreenCaptureLogic.MAX_BASE64_BYTES + 1L))
     }
 
+    @Test fun base64CapCountsEncodedBytes() {
+        // NO_WRAP encoding: 4 chars per 3 raw bytes, padding included.
+        assertEquals(0L, ScreenCaptureLogic.base64EncodedBytes(0))
+        assertEquals(4L, ScreenCaptureLogic.base64EncodedBytes(1))
+        assertEquals(4L, ScreenCaptureLogic.base64EncodedBytes(3))
+        assertEquals(8L, ScreenCaptureLogic.base64EncodedBytes(4))
+        // Largest raw size whose encoding still fits the 8 MiB cap:
+        // 6_291_456 raw -> exactly 8_388_608 encoded.
+        val maxRaw = ScreenCaptureLogic.MAX_BASE64_BYTES / 4L * 3L
+        assertEquals(ScreenCaptureLogic.MAX_BASE64_BYTES.toLong(),
+            ScreenCaptureLogic.base64EncodedBytes(maxRaw))
+        assertTrue(ScreenCaptureLogic.shouldIncludeBase64(true, maxRaw))
+        // One more raw byte pushes the encoding past the cap.
+        assertTrue(ScreenCaptureLogic.base64EncodedBytes(maxRaw + 1) >
+            ScreenCaptureLogic.MAX_BASE64_BYTES)
+        assertFalse(ScreenCaptureLogic.shouldIncludeBase64(true, maxRaw + 1))
+        // Regression: raw size equal to the cap encodes to ~10.7 MiB.
+        assertFalse(ScreenCaptureLogic.shouldIncludeBase64(
+            true, ScreenCaptureLogic.MAX_BASE64_BYTES.toLong()))
+    }
+
     @Test fun recordingName() {
         assertTrue(ScreenCaptureLogic.recordingFileName(0L)
             .matches(Regex("screen-\\d{8}-\\d{6}-\\d{3}\\.mp4")))
