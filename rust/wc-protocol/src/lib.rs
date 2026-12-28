@@ -44,9 +44,12 @@ impl MessageType {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// A protocol frame. Fields are private so the only construction paths
+/// (`Frame::new` and `Frame::decode`) both enforce `MAX_PAYLOAD`; there is
+/// no public way to build a frame whose payload exceeds the limit.
 pub struct Frame {
-    pub message_type: MessageType,
-    pub payload: Vec<u8>,
+    message_type: MessageType,
+    payload: Vec<u8>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +90,17 @@ impl Frame {
         Ok(Self { message_type, payload })
     }
 
+    pub fn message_type(&self) -> MessageType {
+        self.message_type
+    }
+
+    pub fn payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     pub fn encode(&self) -> Vec<u8> {
+        // Invariant from the private fields: payload.len() <= MAX_PAYLOAD.
+        debug_assert!(self.payload.len() <= MAX_PAYLOAD);
         let mut out = Vec::with_capacity(HEADER_LEN + self.payload.len() + CRC_LEN);
         out.extend_from_slice(&MAGIC);
         out.push(VERSION);

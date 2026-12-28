@@ -92,3 +92,24 @@ fn oversized_payload_rejected() {
         Err(Error::PayloadTooLarge(MAX_PAYLOAD + 1))
     );
 }
+
+#[test]
+fn accessors_expose_type_and_payload_read_only() {
+    let frame = Frame::new(MessageType::Progress, b"ping".to_vec()).unwrap();
+    assert_eq!(frame.message_type(), MessageType::Progress);
+    assert_eq!(frame.payload(), b"ping");
+}
+
+#[test]
+fn max_payload_boundary_accepted_and_oversized_unconstructible() {
+    // Exactly at the limit is accepted and encodes.
+    let frame = Frame::new(MessageType::Task, vec![0; MAX_PAYLOAD]).unwrap();
+    assert_eq!(frame.payload().len(), MAX_PAYLOAD);
+    assert_eq!(frame.encode().len(), 8 + MAX_PAYLOAD + 4);
+    // One byte over is rejected by the only public constructor; fields are
+    // private, so no struct-literal path can bypass this check.
+    assert_eq!(
+        Frame::new(MessageType::Task, vec![0; MAX_PAYLOAD + 1]),
+        Err(Error::PayloadTooLarge(MAX_PAYLOAD + 1))
+    );
+}
