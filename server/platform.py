@@ -9957,6 +9957,69 @@ class Store:
                 raise PlatformError("op 须为 observe/allow/deny/dismiss",
                                     400, "screen_bad_args")
             args = {"op": op}
+        if action in ("screen_volume", "screen_brightness"):
+            # Validate/normalize here, mirroring the Android contract
+            # (ScreenDeviceControls), so malformed percent/steps never
+            # reach the device to be swallowed by optInt defaults.
+            # Only provided keys are kept (op/stream lowercased), so
+            # existing well-formed callers see identical claimed args.
+            raw = args or {}
+            if not isinstance(raw, dict):
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            def _int_arg(key, lo, hi):
+                value = raw.get(key)
+                if not isinstance(value, int) \
+                        or isinstance(value, bool) \
+                        or not lo <= value <= hi:
+                    raise PlatformError(
+                        f"{key} 须为 {lo}..{hi} 整数", 400,
+                        "screen_bad_args")
+                return value
+            if action == "screen_volume":
+                if set(raw) - {"op", "stream", "percent", "steps"}:
+                    raise PlatformError("screen_volume 参数不合法", 400,
+                                        "screen_bad_args")
+                op = str(raw.get("op", "get")).strip().lower() or "get"
+                stream = str(raw.get("stream", "music")).strip().lower() \
+                    or "music"
+                if op not in ("get", "set", "up", "down", "mute",
+                              "unmute"):
+                    raise PlatformError(
+                        "op 须为 get/set/up/down/mute/unmute", 400,
+                        "screen_bad_args")
+                if stream not in ("music", "ring", "notification",
+                                  "alarm", "call"):
+                    raise PlatformError(
+                        "stream 须为 music/ring/notification/alarm/call",
+                        400, "screen_bad_args")
+                args = {}
+                if "op" in raw:
+                    args["op"] = op
+                if "stream" in raw:
+                    args["stream"] = stream
+                if op == "set" or "percent" in raw:
+                    args["percent"] = _int_arg("percent", 0, 100)
+                if "steps" in raw:
+                    args["steps"] = _int_arg("steps", 1, 20)
+            else:
+                if set(raw) - {"op", "percent", "delta_percent"}:
+                    raise PlatformError("screen_brightness 参数不合法",
+                                        400, "screen_bad_args")
+                op = str(raw.get("op", "get")).strip().lower() or "get"
+                if op not in ("get", "set", "up", "down", "auto_on",
+                              "auto_off"):
+                    raise PlatformError(
+                        "op 须为 get/set/up/down/auto_on/auto_off", 400,
+                        "screen_bad_args")
+                args = {}
+                if "op" in raw:
+                    args["op"] = op
+                if op == "set" or "percent" in raw:
+                    args["percent"] = _int_arg("percent", 0, 100)
+                if "delta_percent" in raw:
+                    args["delta_percent"] = _int_arg(
+                        "delta_percent", 1, 100)
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
@@ -15629,7 +15692,7 @@ AGENT_TOOL_DEFS = [
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
                     "notifications/quick_settings/dismiss_shade；volume "
                     "op=get/set/up/down/mute/unmute+stream/percent/steps；"
-                    "brightness op=get/set/auto_on/auto_off+percent；"
+                    "brightness op=get/set/up/down/auto_on/auto_off+percent/delta_percent；"
                     "app_kill_background/app_uninstall 用 package，"
                     "kill_background 只杀后台进程、不能停前台 App，"
                     "真强停走 Hand app_force_stop，wifi/bluetooth 用 "
