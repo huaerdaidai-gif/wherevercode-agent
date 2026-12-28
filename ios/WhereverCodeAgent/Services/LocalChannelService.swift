@@ -2057,10 +2057,22 @@ public final class WebhookReplayStore: @unchecked Sendable {
     public static let shared = WebhookReplayStore()
     private let key = "webhook.seenEventIds.v1"
     private let lock = NSLock()
+    // 进程内镜像：登记过的事件同时留一份在内存。UserDefaults.standard
+    // 是进程全局单例，并行测试中其他用例 removeObject 清键会抹掉已登记
+    // 记录，导致刚登记的重放被当成新事件放行（既有间歇失败）。内存镜像
+    // 保证同进程内已登记事件不被清键抹除；持久层仍负责跨重启保护。
+    private var memorySeen: [String: Int] = [:]
     public init() {}
     private func loadPrunedSeen(now: Int) -> [String: Int] {
-        let seen = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
-        return seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
+        let persisted = (UserDefaults.standard.dictionary(forKey: key) as? [String: Int]) ?? [:]
+        // 镜像只补持久层缺失的键（防并行清键抹除登记）；持久层
+        // 同键已有显式值时以持久层为准，避免镜像复活已被回拨
+        // 过期/清理的旧记录（legacy 升级兼容测试锁定此语义）。
+        var seen = persisted
+        for (k, v) in memorySeen where seen[k] == nil { seen[k] = v }
+        let pruned = seen.filter { WebhookSigning.isTimestampWithinWindow(now: now, timestamp: $0.value, window: 2 * WebhookSigning.maxClockSkewSeconds) }
+        memorySeen = pruned
+        return pruned
     }
     private func replayKey(eventId: String, webhookId: String) -> String {
         webhookId.isEmpty ? eventId : "\(webhookId)|\(eventId)"
@@ -2089,6 +2101,7 @@ public final class WebhookReplayStore: @unchecked Sendable {
             return false
         }
         seen[replayKey(eventId: eventId, webhookId: webhookId)] = now
+        memorySeen = seen
         UserDefaults.standard.set(seen, forKey: key)
         return true
     }

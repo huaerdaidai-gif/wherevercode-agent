@@ -473,6 +473,26 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertFalse(LocalChannelService.isOwnerSeatID("local-app-2"))
     }
 
+    func testControl34EventsAndUsageImplementedLikeAndroid() {
+        // 双端对齐（控制34项核查）：事件页与用量页双端均有真落点，
+        // iOS 注册表与能力表须与安卓同为已实现，不得标待开发/待适配。
+        let events = EntryRegistry.find("feature_events_notifications")
+        XCTAssertEqual(events?.title, "事件页 · 任务状态轨迹")
+        XCTAssertEqual(events?.status, .implemented)
+        XCTAssertNil(events?.todoMessage)
+        XCTAssertEqual(events?.routeId, "activity")
+        let usage = EntryRegistry.find("feature_usage_cost")
+        XCTAssertEqual(usage?.status, .implemented)
+        XCTAssertNil(usage?.todoMessage)
+        XCTAssertEqual(usage?.routeId, "usage")
+        XCTAssertEqual(EntryRegistry.validate(), [])
+        let caps = AppFlagshipCapabilities(appState: nil)
+        XCTAssertEqual(caps.status(for: "usage").state, .implementedUnverified)
+        XCTAssertEqual(caps.status(for: "activity").state, .implementedUnverified)
+        // 控制分组复核（2026-12-26）：本测试锁定事件页/用量页双端已实现口径，
+        // 与安卓 EntryRegistryTest 对应断言互为镜像，防止再次漂移为待开发。
+    }
+
     func testAlign1DirectMessageEntryImplemented() {
         let entry = EntryRegistry.find("feature_direct_message")
         XCTAssertEqual(entry?.status, .implemented)

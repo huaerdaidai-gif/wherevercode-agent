@@ -1,5 +1,8 @@
 package wherevercode.agent.ui
 
+// 双端对齐规矩：与 iOS EntryRegistry 同批变更须同 SHA 实跑 Android Compile/Lint 与 iOS 实质 CI；
+// 路径过滤按 push diff，单端变更会 skipped 另一端，不得以 Gate success 或父头 CI 替代。
+
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -89,7 +92,7 @@ class EntryRegistryTest {
         val suggestion = EntryRegistry.find("home_dev_app")!!
         assertEquals("开发一个 App", EntryRegistry.listSubtitle(suggestion))
         val usage = EntryRegistry.find("feature_usage_cost")!!
-        assertTrue(EntryRegistry.listSubtitle(usage).contains("待开发"))
+        assertFalse(EntryRegistry.listSubtitle(usage).contains("待开发"))
         EntryRegistry.ENTRIES.forEach { entry ->
             assertFalse(
                 "副标题不应再是英文 route id：${entry.id} -> ${EntryRegistry.listSubtitle(entry)}",
@@ -122,10 +125,20 @@ class EntryRegistryTest {
         assertEquals(Status.IMPLEMENTED, logs.status)
         assertEquals(EntryRegistry.TargetKind.DRAWER, logs.targetKind)
         assertEquals(DrawerController.ID_CONSOLE, logs.target)
-        // 用量与成本仍是待开发：大脑不返回用量，不编数字。
+        // 用量与成本已实现：本机引擎事件实数，不编 Token/费用数字。
         val usage = EntryRegistry.find("feature_usage_cost")!!
-        assertEquals(Status.TODO, usage.status)
-        assertTrue(usage.todoMessage!!.contains("待开发"))
+        assertEquals(Status.IMPLEMENTED, usage.status)
+        assertEquals(EntryRegistry.TargetKind.ACTION, usage.targetKind)
+        assertEquals("usage", usage.target)
+        assertEquals(EntryRegistry.RegistryAction.USAGE, EntryRegistry.resolveAction(usage.target))
+        assertEquals(null, usage.todoMessage)
+        // 事件页与 iOS 同为已实现，落控制台 LOGS 节。
+        val events = EntryRegistry.find("feature_events_notifications")!!
+        assertEquals("事件页 · 任务状态轨迹", events.title)
+        assertEquals(Status.IMPLEMENTED, events.status)
+        assertEquals(EntryRegistry.TargetKind.DRAWER, events.targetKind)
+        assertEquals(DrawerController.ID_CONSOLE, events.target)
+        assertEquals(null, events.todoMessage)
     }
 
     @Test
@@ -229,3 +242,5 @@ class EntryRegistryTest {
         assertEquals(null, EntryRegistry.resolveAction("unknown_action_id"))
     }
 }
+
+// control34 round3 same-SHA dual CI
