@@ -14701,13 +14701,13 @@ class MainActivity : AppCompatActivity() {
             hostPrefs.getString("relay_token", "").orEmpty().isBlank()) {
             autoFetchRelayConfig()
         }
-        // 错误全显：优先 HandDiagnostics 全文（含堆栈），进程重启后
-        // 内存为空时回落错误文件全文，不再截断 200 字。
-        val hostError = HandDiagnostics.lastError.ifBlank {
-            try {
-                java.io.File(filesDir, "hand-host-error.txt").readText()
-            } catch (_: Exception) { "" }
-        }
+        // 主机错误有界显示：优先 HandDiagnostics 内存错误，进程重启后
+        // 内存为空时回落错误文件；文件只读所需字节（不全读），显示
+        // 最多 300 字，截断时带省略标记（HostErrorText）。
+        val hostError = HostErrorText.display(
+            HandDiagnostics.lastError,
+            java.io.File(filesDir, "hand-host-error.txt"),
+        )
         val hostStatusFileText = try {
             java.io.File(filesDir, "hand-host-status.txt").readText()
         } catch (_: Exception) { "" }
@@ -14717,7 +14717,7 @@ class MainActivity : AppCompatActivity() {
                 " health=" + HandRuntime.health().name.lowercase() +
                 "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
                 (if (hostStatusFileText.isBlank()) "" else "\n" + hostStatusFileText) +
-                if (hostError.isBlank()) "" else "\n主机错误（全文）：" + hostError,
+                if (hostError.isBlank()) "" else "\n主机错误：" + hostError,
             11f, R.color.text_secondary,
         )
         box.addView(hostStatusView)
@@ -14728,17 +14728,17 @@ class MainActivity : AppCompatActivity() {
                 val st = try {
                     java.io.File(filesDir, "hand-host-status.txt").readText()
                 } catch (_: Exception) { "" }
-                val err = HandDiagnostics.lastError.ifBlank {
-                    try {
-                        java.io.File(filesDir, "hand-host-error.txt").readText()
-                    } catch (_: Exception) { "" }
-                }
+                // 刷新同样走有界读取：每 3 秒只读所需字节，不全读文件。
+                val err = HostErrorText.display(
+                    HandDiagnostics.lastError,
+                    java.io.File(filesDir, "hand-host-error.txt"),
+                )
                 hostStatusView.text =
                     "主机状态：" + HandDiagnostics.statusLine() +
                         " health=" + HandRuntime.health().name.lowercase() +
                         "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
                         (if (st.isBlank()) "" else "\n" + st) +
-                        if (err.isBlank()) "" else "\n主机错误（全文）：" + err
+                        if (err.isBlank()) "" else "\n主机错误：" + err
                 hostStatusView.postDelayed(this, 3000)
             }
         }, 3000)
@@ -15058,9 +15058,9 @@ class MainActivity : AppCompatActivity() {
             batteryIgnored = pm.isIgnoringBatteryOptimizations(packageName),
             hostEnabled = hostPrefs.getBoolean("enabled", false),
             relayAddr = hostPrefs.getString("relay_addr", "").orEmpty(),
-            hostError = try {
-                File(filesDir, "hand-host-error.txt").readText()
-            } catch (_: Exception) { "" },
+            hostError = HostErrorText.readBounded(
+                File(filesDir, "hand-host-error.txt"),
+            ),
             p3State = p3.optString("state", "absent"),
             p3Available = agent.optBoolean("available"),
             p3Error = p3.optString("error", agent.optString("acp_error", "")),
