@@ -564,8 +564,12 @@ class WebhookTransport:
 
 def _urllib_post(url: str, body: bytes, headers: dict, timeout: float) -> int:
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    import os as _os
+    _proxy = _os.environ.get("WAKE_HTTPS_PROXY", "http://127.0.0.1:18080")
+    _opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({"https": _proxy, "http": _proxy}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _opener.open(req, timeout=timeout) as resp:
             return int(resp.status)
     except urllib.error.HTTPError as exc:
         return int(exc.code)
