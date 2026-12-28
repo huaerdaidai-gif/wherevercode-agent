@@ -14717,7 +14717,7 @@ class MainActivity : AppCompatActivity() {
                 " health=" + HandRuntime.health().name.lowercase() +
                 "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
                 (if (hostStatusFileText.isBlank()) "" else "\n" + hostStatusFileText) +
-                if (hostError.isBlank()) "" else "\n主机错误（全文）：" + hostError,
+                if (hostError.isBlank()) "" else "\n主机错误：" + hostError.take(300),
             11f, R.color.text_secondary,
         )
         box.addView(hostStatusView)
@@ -14738,7 +14738,7 @@ class MainActivity : AppCompatActivity() {
                         " health=" + HandRuntime.health().name.lowercase() +
                         "\n主机中继：" + (if (relayAddr.isBlank()) "未配置（开启时自动取）" else relayAddr) +
                         (if (st.isBlank()) "" else "\n" + st) +
-                        if (err.isBlank()) "" else "\n主机错误（全文）：" + err
+                        if (err.isBlank()) "" else "\n主机错误：" + err.take(300)
                 hostStatusView.postDelayed(this, 3000)
             }
         }, 3000)
@@ -14889,14 +14889,14 @@ class MainActivity : AppCompatActivity() {
             }
         })
         box.addView(Button(this).apply {
-            text = "人工授权原始坐标控制（60秒）"
+            text = "全手机控制（常开）"
             setOnClickListener {
                 val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
                 if (svc == null) {
                     toast("屏幕腿未连接")
                 } else {
                     svc.armRawControlByHuman()
-                    toast("已人工授权原始坐标控制 60 秒")
+                    toast("已开启全手机控制")
                 }
             }
         })
