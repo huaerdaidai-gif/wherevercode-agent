@@ -35,6 +35,16 @@ static void *echo_thread(void *arg) {
     }
     return NULL;
 }
+static volatile int b_hits;
+static void *echo_thread_b(void *arg) {
+    int fd = *(int *)arg; char buf[256];
+    for (;;) {
+        struct sockaddr_in src = {0}; socklen_t sl = sizeof src;
+        ssize_t n = recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr *)&src, &sl);
+        if (n > 0) { b_hits++; sendto(fd, "B!", 2, 0, (struct sockaddr *)&src, sl); }
+    }
+    return NULL;
+}
 static struct sockaddr_in dst53(void) {
     struct sockaddr_in d = {0};
     d.sin_family = AF_INET;
@@ -169,12 +179,12 @@ int main(void) {
     ea2.sin_family = AF_INET; ea2.sin_addr.s_addr = htonl(0x7f000001);
     if (bind(efd2, (struct sockaddr *)&ea2, sizeof ea2)) { perror("bind2"); return 1; }
     socklen_t el2 = sizeof ea2; getsockname(efd2, (struct sockaddr *)&ea2, &el2);
-    pthread_t th2; pthread_create(&th2, NULL, echo_thread, &efd2);
+    pthread_t th2; pthread_create(&th2, NULL, echo_thread_b, &efd2);
     char env2[64]; snprintf(env2, sizeof env2, "127.0.0.1:%d", ntohs(ea2.sin_port));
     setenv("P3_SANDBOX_DNS", env2, 1);
     fd = udp_fd(2000);
     CHECK(sendto(fd, "swch", 4, 0, (struct sockaddr *)&dst, sizeof dst) == 4, "switch sendto");
-    CHECK(expect_reply53(fd, "swch"), "endpoint A->B switch redirect");
+    CHECK(expect_reply53(fd, "B!") && b_hits == 1, "endpoint A->B switch redirect hits B");
     close(fd);
     unsetenv("P3_SANDBOX_DNS");
     fd = udp_fd(1000);
