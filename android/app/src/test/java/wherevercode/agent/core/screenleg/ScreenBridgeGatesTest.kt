@@ -57,6 +57,15 @@ class ScreenBridgeGatesTest {
         assertFalse(CoordinateGate.validSwipe(listOf(1080f, 2400f, 0f, 0f), 1080, 2400))
         assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 2000f, 10f), 1080, 2400))
         assertFalse(CoordinateGate.validSwipe(listOf(0f, 0f, 10f, 9999f), 1080, 2400))
+        assertTrue(CoordinateGate.validMultiSwipe(
+            listOf(100f, 100f, 300f, 300f, 500f, 100f, 700f, 300f), 1080, 2400))
+        assertFalse(CoordinateGate.validMultiSwipe(listOf(100f, 100f, 300f, 300f), 1080, 2400))
+        assertFalse(CoordinateGate.validMultiSwipe(
+            listOf(100f, 100f, 1080f, 300f, 500f, 100f, 700f, 300f), 1080, 2400))
+        assertFalse(CoordinateGate.validMultiSwipe(
+            listOf(100f, 100f, Float.NaN, 300f, 500f, 100f, 700f, 300f), 1080, 2400))
+        val elevenPaths = List(11) { listOf(1f, 1f, 2f, 2f) }.flatten()
+        assertFalse(CoordinateGate.validMultiSwipe(elevenPaths, 1080, 2400))
     }
 
     @Test
