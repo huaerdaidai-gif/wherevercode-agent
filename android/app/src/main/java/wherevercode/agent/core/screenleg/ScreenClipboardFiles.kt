@@ -455,7 +455,7 @@ class ScreenFileOps(
                 if (restored) "目标换位失败，旧目标已恢复：$destPath"
                 else "目标换位失败且旧目标恢复失败，旧目标暂存于 ${backup?.name}")
         }
-        // Keep the old-destination backup until the source is gone: if
+        // Keep the old-destination backup until the source is gone; if
         // deleting src fails, roll the new dst back out and restore the
         // backup so a failed move never loses the old destination.
         val srcGone = try { deleteSource(src) } catch (_: Exception) { false }
