@@ -9865,7 +9865,8 @@ class Store:
         "screen_global", "screen_stop", "screen_reset",
         "screen_ocr_locate", "screen_volume", "screen_brightness",
         "screen_app_list", "screen_app_kill_background",
-        "screen_app_uninstall", "screen_wifi", "screen_bluetooth"))
+        "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
+        "screen_dialog"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -9932,6 +9933,12 @@ class Store:
                 raise PlatformError("limit 须为 1..500 整数", 400,
                                     "screen_bad_args")
             args = {"limit": limit}
+        if action == "screen_dialog":
+            op = str((args or {}).get("op", "observe")).strip().lower()
+            if op not in ("observe", "allow", "deny", "dismiss"):
+                raise PlatformError("op 须为 observe/allow/deny/dismiss",
+                                    400, "screen_bad_args")
+            args = {"op": op}
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
@@ -15599,7 +15606,9 @@ AGENT_TOOL_DEFS = [
                     "screen_stop/screen_reset/screen_volume/screen_brightness。global name 可用 notifications/quick_settings/dismiss_shade；volume op=get/set/up/down/mute/unmute+stream/percent/steps；brightness op=get/set/auto_on/auto_off+percent。args 与屏幕腿同名参数"
                     "screen_stop/screen_reset/screen_app_list/"
                      "screen_app_kill_background/"
-                     "screen_app_uninstall/screen_wifi/screen_bluetooth。"
+                     "screen_app_uninstall/screen_wifi/screen_bluetooth/"
+                     "screen_dialog（op=observe/allow/deny/dismiss，"
+                     "系统弹窗按钮识别与点击，点击需 App 内人工武装）。"
                      "args 与屏幕腿同名参数（app_kill_background/app_uninstall "
                      "用 package；kill_background 只杀后台进程、"
                      "不能停前台 App，真强停走 Hand app_force_stop，"

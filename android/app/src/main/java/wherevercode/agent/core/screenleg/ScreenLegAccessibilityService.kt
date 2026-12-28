@@ -1108,7 +1108,92 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
+
+    data class DialogButton(
+        val label: String,
+        val role: ScreenSystemDialog.Role,
+        val packageName: String,
+        val bounds: String,
+    )
+
+    /** System-dialog buttons currently on screen (permission/installer/
+     *  system windows only; app-internal dialogs stay on screen_observe).
+     *  Read-only: never clicks. */
+    fun dialogButtons(): List<DialogButton> =
+        dialogNodes().map { (info, _) -> info }
+
+    private fun dialogNodes(): List<Pair<DialogButton, AccessibilityNodeInfo>> {
+        val out = mutableListOf<Pair<DialogButton, AccessibilityNodeInfo>>()
+        val wins = try { windows } catch (_: Exception) { emptyList() }
+        for (win in wins) {
+            val root = win.root ?: continue
+            val pkg = root.packageName?.toString().orEmpty()
+            if (!ScreenSystemDialog.isSystemWindow(pkg, win.type)) continue
+            collectDialogButtons(root, pkg, 0,
+                SystemClock.elapsedRealtime() + COLLECT_BUDGET_MS,
+                intArrayOf(0), out)
+        }
+        return out.distinctBy { it.first.label + "|" + it.first.bounds }
+    }
+
+    private fun collectDialogButtons(
+        node: AccessibilityNodeInfo, pkg: String, depth: Int,
+        deadline: Long, visited: IntArray,
+        out: MutableList<Pair<DialogButton, AccessibilityNodeInfo>>,
+    ) {
+        if (++visited[0] > MAX_VISITED || depth > MAX_DEPTH) return
+        if (SystemClock.elapsedRealtime() > deadline) return
+        if (node.isVisibleToUser && node.isClickable && node.isEnabled &&
+            !node.isPassword) {
+            val label = labelOf(node)
+            val role = ScreenSystemDialog.classify(label)
+            if (role != ScreenSystemDialog.Role.UNKNOWN) {
+                val b = Rect().also { node.getBoundsInScreen(it) }
+                if (b.width() > 0 && b.height() > 0) {
+                    out += DialogButton(label, role, pkg,
+                        "${b.left},${b.top},${b.right},${b.bottom}") to node
+                }
+            }
+        }
+        for (i in 0 until node.childCount) {
+            if (visited[0] > MAX_VISITED) break
+            node.getChild(i)?.let {
+                collectDialogButtons(it, pkg, depth + 1, deadline, visited, out)
+            }
+        }
+    }
+
+    /** Click the unique system-dialog button for [role]. Fail-closed:
+     *  needs the human raw-control arm, refuses on zero/ambiguous
+     *  matches, never falls back to coordinates. */
+    fun dialogAction(role: ScreenSystemDialog.Role): String {
+        if (!rawControlArmed()) {
+            auditLog.add("dialog", role.name, "REJECTED_CONFIRMATION_REQUIRED")
+            return "REJECTED_CONFIRMATION_REQUIRED"
+        }
+        val matches = dialogNodes().filter { it.first.role == role }
+        if (matches.isEmpty()) {
+            auditLog.add("dialog", role.name, "REJECTED_NOT_FOUND")
+            return "REJECTED_NOT_FOUND"
+        }
+        if (matches.size > 1) {
+            auditLog.add("dialog", role.name,
+                "REJECTED_AMBIGUOUS:${matches.size}")
+            return "REJECTED_AMBIGUOUS"
+        }
+        val (info, node) = matches[0]
+        val ok = node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        auditLog.add("dialog", "${role.name}:${info.label}@${info.packageName}",
+            ok.toString())
+        return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
+    }
+
     fun globalAction(name: String): String {
+        if (name.lowercase().startsWith("dialog:")) {
+            val role = ScreenSystemDialog.parseOp(name.substringAfter(":"))
+                ?: return "REJECTED_BAD_ACTION"
+            return dialogAction(role)
+        }
         if (name.lowercase() in setOf("wake", "front", "wake_front")) return wakeToFront()
         if (name.lowercase() == "wake_screen") return wakeScreen()
         if (name.lowercase() == "lock" || name.lowercase() == "lock_screen") {

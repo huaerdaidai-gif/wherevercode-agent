@@ -55,7 +55,8 @@ object ScreenLegHost {
                         return error("screen_observe_empty",
                             "观察到 0 元素：${obs.diagnostics}")
                     }
-                    observationJson(obs)
+                    observationJson(obs).put("dialog_buttons",
+                        dialogButtonsJson(svc))
                 }
                 "screen_click" -> {
                     val number = args.optInt("element", -1)
@@ -152,6 +153,20 @@ object ScreenLegHost {
                 "screen_bluetooth" -> radioJson("bluetooth",
                     args.optString("state"), svc.bluetoothEnabled()) {
                     svc.setBluetooth(it) }
+                "screen_dialog" -> {
+                    val op = args.optString("op", "observe").trim().lowercase()
+                    if (op == "observe") {
+                        JSONObject().put("dialog_buttons",
+                            dialogButtonsJson(svc))
+                            .put("count", svc.dialogButtons().size)
+                    } else {
+                        val role = ScreenSystemDialog.parseOp(op)
+                            ?: return error("screen_bad_args",
+                                "op 须为 observe/allow/deny/dismiss")
+                        JSONObject().put("outcome", svc.dialogAction(role))
+                            .put("op", op)
+                    }
+                }
                 "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
                 "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
                 "screen_screenshot", "screen_capture" -> capture(action, svc) {
@@ -178,6 +193,20 @@ object ScreenLegHost {
         } catch (e: Exception) {
             error("screen_failed", "屏幕腿执行失败：${e.stackTraceToString()}")
         }
+    }
+
+
+    private fun dialogButtonsJson(
+        svc: ScreenLegAccessibilityService,
+    ): JSONArray {
+        val arr = JSONArray()
+        svc.dialogButtons().forEach { b ->
+            arr.put(JSONObject().put("label", b.label)
+                .put("role", b.role.name.lowercase())
+                .put("package", b.packageName)
+                .put("bounds", b.bounds))
+        }
+        return arr
     }
 
     private fun radioJson(
