@@ -813,10 +813,14 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Launcher apps (label to package), sorted, capped. Read-only;
-     *  uses the MAIN/LAUNCHER query, no QUERY_ALL_PACKAGES needed. */
+    /** Launcher apps (label to package), sorted, capped. Read-only.
+     *  Android 11+ package visibility: AndroidManifest declares
+     *  <queries> for exactly this MAIN/LAUNCHER intent (constants
+     *  in AppManageGate, shared so declaration and query cannot
+     *  drift); no QUERY_ALL_PACKAGES. */
     fun launcherApps(limit: Int = 200): List<Pair<String, String>> {
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val intent = Intent(AppManageGate.LAUNCHER_QUERY_ACTION)
+            .addCategory(AppManageGate.LAUNCHER_QUERY_CATEGORY)
         @Suppress("DEPRECATION")
         val resolved = packageManager.queryIntentActivities(intent, 0)
         return resolved.mapNotNull { ri ->
@@ -828,33 +832,57 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             .take(limit.coerceIn(1, 500))
     }
 
-    private fun isInstalled(pkg: String): Boolean = try {
-        @Suppress("DEPRECATION")
-        packageManager.getPackageInfo(pkg, 0); true
-    } catch (e: Exception) { false }
+    /**
+     * Existence check that survives API 30+ package-visibility
+     * filtering: getPackageInfo can throw for an installed
+     * package outside the declared <queries> scope, so fall
+     * back to the declared MAIN/LAUNCHER query scoped to the
+     * target package. Either signal proves installed; neither
+     * means not installed / not visible (never guessed).
+     */
+    private fun isInstalled(pkg: String): Boolean {
+        val direct = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(pkg, 0); true
+        } catch (e: Exception) { false }
+        if (direct) return true
+        val launcherVisible = try {
+            val intent = Intent(AppManageGate.LAUNCHER_QUERY_ACTION)
+                .addCategory(AppManageGate.LAUNCHER_QUERY_CATEGORY)
+                .setPackage(pkg)
+            @Suppress("DEPRECATION")
+            packageManager.queryIntentActivities(intent, 0).isNotEmpty()
+        } catch (e: Exception) { false }
+        return AppManageGate.packageVisible(direct, launcherVisible)
+    }
 
     /**
-     * Stop another app's background processes. Android gives a
-     * non-system app no force-stop API, so this is explicitly
-     * killBackgroundProcesses only -- outcome says so, never
-     * reported as a force-stop. Own package refused; other
-     * packages need a human arm (AppManageGate).
+     * Kill another app's BACKGROUND processes only
+     * (screen_app_kill_background). Android gives a non-system
+     * app no force-stop API, so this can never stop a foreground
+     * app and must not be called app_stop / force-stop: the
+     * Hand path app_force_stop (am force-stop) is the real
+     * force-stop. Outcome DONE_BACKGROUND_KILLED says exactly
+     * what happened. Own package refused; other packages need
+     * a human arm (AppManageGate).
      */
-    fun stopApp(pkg: String): String {
+    fun killBackgroundApp(pkg: String): String {
         if (!AppManageGate.validPackage(pkg)) return "REJECTED_BAD_ACTION"
         if (pkg == packageName) return "REJECTED_OWN_PACKAGE"
         if (!AppManageGate.appMutateAllowed(pkg, rawControlArmed())) {
-            auditLog.add("app_stop", pkg, "REJECTED_CONFIRMATION_REQUIRED")
+            auditLog.add("app_kill_background", pkg,
+                "REJECTED_CONFIRMATION_REQUIRED")
             return "REJECTED_CONFIRMATION_REQUIRED"
         }
         if (!isInstalled(pkg)) return "REJECTED_NOT_INSTALLED"
         return try {
             val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
             am.killBackgroundProcesses(pkg)
-            auditLog.add("app_stop", pkg, "DONE_BACKGROUND_KILLED")
-            "DONE_BACKGROUND_KILLED"
+            auditLog.add("app_kill_background", pkg,
+                AppManageGate.KILL_BACKGROUND_OUTCOME)
+            AppManageGate.KILL_BACKGROUND_OUTCOME
         } catch (e: Exception) {
-            auditLog.add("app_stop", pkg, e.message ?: "error")
+            auditLog.add("app_kill_background", pkg, e.message ?: "error")
             "REJECTED_PERFORM_FAILED"
         }
     }
