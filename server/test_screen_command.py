@@ -1,4 +1,7 @@
-"""P0 Native Tool Bridge command queue (shade/volume/brightness included)."""
+"""P0 Native Tool Bridge command queue (shade/volume/brightness included).
+
+Round-2 rework touch: same-head Android+Hand substantive CI.
+"""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
