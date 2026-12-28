@@ -30,6 +30,54 @@ object ScreenDeviceTools {
         return (level * 100 / scale).coerceIn(0, 100)
     }
 
+    data class TorchResult(val outcome: String, val cameraId: String?)
+    data class VibrateResult(val outcome: String, val durationMs: Long?)
+
+    /** Every exit path audits exactly once, including bad args and
+     *  unavailable hardware (review fc72df0c item 1). */
+    fun executeTorch(
+        state: String,
+        audit: (String, String, String) -> Unit,
+        findFlashCamera: () -> String?,
+        setTorch: (String, Boolean) -> Unit,
+    ): TorchResult {
+        fun done(outcome: String, cameraId: String? = null): TorchResult {
+            audit("torch", state, outcome); return TorchResult(outcome, cameraId)
+        }
+        val on = parseTorch(state) ?: return done("REJECTED_BAD_ARGS")
+        val cameraId = try { findFlashCamera() } catch (_: Exception) { null }
+            ?: return done("REJECTED_NO_FLASH_UNIT")
+        return try {
+            setTorch(cameraId, on); done("DONE", cameraId)
+        } catch (e: Exception) {
+            done("REJECTED_${e.javaClass.simpleName}", cameraId)
+        }
+    }
+
+    fun executeVibrate(
+        ms: Long?,
+        audit: (String, String, String) -> Unit,
+        hasVibrator: () -> Boolean,
+        vibrate: (Long) -> Unit,
+    ): VibrateResult {
+        fun done(outcome: String, duration: Long?): VibrateResult {
+            audit("vibrate", (duration ?: ms)?.toString() ?: "", outcome)
+            return VibrateResult(outcome, duration)
+        }
+        val duration = parseVibrateMs(ms) ?: return done("REJECTED_BAD_ARGS", null)
+        val present = try { hasVibrator() } catch (_: Exception) { false }
+        if (!present) return done("REJECTED_NO_VIBRATOR", duration)
+        return try {
+            vibrate(duration); done("DONE", duration)
+        } catch (e: Exception) {
+            done("REJECTED_${e.javaClass.simpleName}", duration)
+        }
+    }
+
+    /** One status section failing never hides the others. */
+    fun <T> readSection(read: () -> T): Result<T> =
+        try { Result.success(read()) } catch (e: Exception) { Result.failure(e) }
+
     /** Human-readable byte size, one decimal for KB and above. */
     fun formatBytes(bytes: Long): String {
         if (bytes < 0) return "unknown"

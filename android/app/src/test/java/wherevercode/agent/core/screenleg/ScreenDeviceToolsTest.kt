@@ -2,6 +2,7 @@ package wherevercode.agent.core.screenleg
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ScreenDeviceToolsTest {
@@ -24,6 +25,57 @@ class ScreenDeviceToolsTest {
         assertEquals(100, ScreenDeviceTools.batteryPercent(120, 100))
         assertNull(ScreenDeviceTools.batteryPercent(-1, 100))
         assertNull(ScreenDeviceTools.batteryPercent(50, 0))
+    }
+    @Test fun torchAuditsEveryPath() {
+        val audits = mutableListOf<Triple<String, String, String>>()
+        val audit = { a: String, d: String, o: String -> audits.add(Triple(a, d, o)) }
+        var setCalls = 0
+        assertEquals("REJECTED_BAD_ARGS", ScreenDeviceTools.executeTorch(
+            "toggle", audit, { "0" }, { _, _ -> setCalls++ }).outcome)
+        assertEquals("REJECTED_NO_FLASH_UNIT", ScreenDeviceTools.executeTorch(
+            "on", audit, { null }, { _, _ -> setCalls++ }).outcome)
+        assertEquals("REJECTED_NO_FLASH_UNIT", ScreenDeviceTools.executeTorch(
+            "on", audit, { throw RuntimeException("cam") },
+            { _, _ -> setCalls++ }).outcome)
+        assertEquals("REJECTED_IllegalStateException",
+            ScreenDeviceTools.executeTorch("on", audit, { "0" },
+                { _, _ -> throw IllegalStateException("busy") }).outcome)
+        val ok = ScreenDeviceTools.executeTorch("off", audit, { "1" },
+            { _, on -> setCalls++; assertEquals(false, on) })
+        assertEquals("DONE", ok.outcome); assertEquals("1", ok.cameraId)
+        assertEquals(1, setCalls)
+        assertEquals(5, audits.size)
+        assertTrue(audits.all { it.first == "torch" })
+        assertEquals(listOf("REJECTED_BAD_ARGS", "REJECTED_NO_FLASH_UNIT",
+            "REJECTED_NO_FLASH_UNIT", "REJECTED_IllegalStateException", "DONE"),
+            audits.map { it.third })
+    }
+    @Test fun vibrateAuditsEveryPath() {
+        val audits = mutableListOf<Triple<String, String, String>>()
+        val audit = { a: String, d: String, o: String -> audits.add(Triple(a, d, o)) }
+        var vibCalls = 0
+        assertEquals("REJECTED_BAD_ARGS", ScreenDeviceTools.executeVibrate(
+            0, audit, { true }, { vibCalls++ }).outcome)
+        assertEquals("REJECTED_NO_VIBRATOR", ScreenDeviceTools.executeVibrate(
+            100, audit, { false }, { vibCalls++ }).outcome)
+        assertEquals("REJECTED_NO_VIBRATOR", ScreenDeviceTools.executeVibrate(
+            100, audit, { throw RuntimeException("svc") },
+            { vibCalls++ }).outcome)
+        assertEquals("REJECTED_IllegalStateException",
+            ScreenDeviceTools.executeVibrate(100, audit, { true },
+                { throw IllegalStateException("denied") }).outcome)
+        val ok = ScreenDeviceTools.executeVibrate(null, audit, { true },
+            { ms -> vibCalls++; assertEquals(200L, ms) })
+        assertEquals("DONE", ok.outcome); assertEquals(200L, ok.durationMs)
+        assertEquals(1, vibCalls)
+        assertEquals(5, audits.size)
+        assertTrue(audits.all { it.first == "vibrate" })
+    }
+    @Test fun statusSectionFailureIsolated() {
+        val bad = ScreenDeviceTools.readSection<Int> {
+            throw RuntimeException("battery") }
+        val good = ScreenDeviceTools.readSection { 42 }
+        assertTrue(bad.isFailure); assertEquals(42, good.getOrNull())
     }
     @Test fun formatBytesUnits() {
         assertEquals("512 B", ScreenDeviceTools.formatBytes(512))

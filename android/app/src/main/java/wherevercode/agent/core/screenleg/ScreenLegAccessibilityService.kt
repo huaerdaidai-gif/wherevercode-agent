@@ -1419,29 +1419,27 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     /** Torch via CameraManager.setTorchMode (no runtime permission;
      *  needs a flash unit). Failure is explicit, never fake DONE. */
     fun torchControl(state: String): JSONObject {
-        val on = ScreenDeviceTools.parseTorch(state)
-            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val cm = getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            ?: return JSONObject().put("outcome", "REJECTED_UNAVAILABLE")
-        val cameraId = try {
-            cm.cameraIdList.firstOrNull { id ->
-                cm.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-            }
-        } catch (_: Exception) { null }
-            ?: return JSONObject().put("outcome", "REJECTED_NO_FLASH_UNIT")
-        val outcome = try {
-            cm.setTorchMode(cameraId, on); "DONE"
-        } catch (e: Exception) { "REJECTED_${e.javaClass.simpleName}" }
-        auditLog.add("torch", state, outcome)
-        return JSONObject().put("outcome", outcome)
-            .put("state", if (on) "on" else "off").put("camera_id", cameraId)
+        val result = ScreenDeviceTools.executeTorch(
+            state,
+            { a, d, o -> auditLog.add(a, d, o) },
+            {
+                cm?.cameraIdList?.firstOrNull { id ->
+                    cm.getCameraCharacteristics(id)
+                        .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+                }
+            },
+            { id, on -> cm!!.setTorchMode(id, on) },
+        )
+        val out = JSONObject().put("outcome", result.outcome)
+        result.cameraId?.let {
+            out.put("state", state.trim().lowercase()).put("camera_id", it)
+        }
+        return out
     }
 
     /** Vibrate once, bounded duration (VIBRATE normal permission). */
     fun vibrateControl(ms: Long?): JSONObject {
-        val duration = ScreenDeviceTools.parseVibrateMs(ms)
-            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val vibrator: Vibrator? =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 (getSystemService(Context.VIBRATOR_MANAGER_SERVICE)
@@ -1450,16 +1448,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
                 @Suppress("DEPRECATION")
                 getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
-        if (vibrator == null || !vibrator.hasVibrator()) {
-            auditLog.add("vibrate", duration.toString(), "REJECTED_NO_VIBRATOR")
-            return JSONObject().put("outcome", "REJECTED_NO_VIBRATOR")
-        }
-        val outcome = try {
-            vibrator.vibrate(VibrationEffect.createOneShot(
-                duration, VibrationEffect.DEFAULT_AMPLITUDE)); "DONE"
-        } catch (e: Exception) { "REJECTED_${e.javaClass.simpleName}" }
-        auditLog.add("vibrate", duration.toString(), outcome)
-        return JSONObject().put("outcome", outcome).put("duration_ms", duration)
+        val result = ScreenDeviceTools.executeVibrate(
+            ms,
+            { a, d, o -> auditLog.add(a, d, o) },
+            { vibrator?.hasVibrator() == true },
+            { duration ->
+                vibrator!!.vibrate(VibrationEffect.createOneShot(
+                    duration, VibrationEffect.DEFAULT_AMPLITUDE))
+            },
+        )
+        val out = JSONObject().put("outcome", result.outcome)
+        result.durationMs?.let { out.put("duration_ms", it) }
+        return out
     }
 
     /** Read-only device status: battery / network / storage /
