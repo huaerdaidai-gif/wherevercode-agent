@@ -15452,7 +15452,7 @@ AGENT_TOOL_DEFS = [
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
                     "action: screen_status/screen_set_target/screen_observe/"
                     "screen_click/screen_swipe/screen_input/screen_global/"
-                    "screen_stop/screen_reset。args 与屏幕腿同名参数"
+                    "screen_stop/screen_reset/screen_volume/screen_brightness。global name 可用 notifications/quick_settings/dismiss_shade；volume op=get/set/up/down/mute/unmute+stream/percent/steps；brightness op=get/set/auto_on/auto_off+percent。args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
