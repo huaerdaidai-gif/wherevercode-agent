@@ -55,6 +55,24 @@ class ScreenCaptureLogicTest {
             true, ScreenCaptureLogic.MAX_BASE64_BYTES.toLong()))
     }
 
+    @Test fun base64EncodedBytesOverflowSafe() {
+        assertEquals(0L, ScreenCaptureLogic.base64EncodedBytes(-1L))
+        assertEquals(0L, ScreenCaptureLogic.base64EncodedBytes(Long.MIN_VALUE))
+        assertFalse(ScreenCaptureLogic.shouldIncludeBase64(true, -1L))
+        assertEquals(Long.MAX_VALUE,
+            ScreenCaptureLogic.base64EncodedBytes(Long.MAX_VALUE))
+        assertEquals(Long.MAX_VALUE,
+            ScreenCaptureLogic.base64EncodedBytes(Long.MAX_VALUE - 1L))
+        assertEquals(Long.MAX_VALUE,
+            ScreenCaptureLogic.base64EncodedBytes(Long.MAX_VALUE - 2L))
+        assertFalse(ScreenCaptureLogic.shouldIncludeBase64(true, Long.MAX_VALUE))
+        assertFalse(ScreenCaptureLogic.shouldIncludeBase64(
+            true, Long.MAX_VALUE - 2L))
+        val boundary = (Long.MAX_VALUE / 4L) * 3L
+        assertTrue(ScreenCaptureLogic.base64EncodedBytes(boundary) > 0L)
+        assertFalse(ScreenCaptureLogic.shouldIncludeBase64(true, boundary))
+    }
+
     @Test fun recordingName() {
         assertTrue(ScreenCaptureLogic.recordingFileName(0L)
             .matches(Regex("screen-\\d{8}-\\d{6}-\\d{3}\\.mp4")))
