@@ -133,14 +133,14 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         if (::queue.isInitialized) queue.emergencyStop()
         confirmationGate.clear("interrupt")
-        rawControlArm.clear()
+        RawControlLifecycle.onInterrupt(rawControlArm)
         pendingIdentities.clear()
     }
 
     override fun onDestroy() {
         if (::queue.isInitialized) queue.emergencyStop()
         confirmationGate.clear("destroy")
-        rawControlArm.clear()
+        RawControlLifecycle.onDestroy(rawControlArm)
         pendingIdentities.clear()
         targetPackage = null
         if (instance === this) instance = null
@@ -863,7 +863,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
-        rawControlArm.clear()
+        RawControlLifecycle.onEmergencyStop(rawControlArm)
         confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
         auditLog.add("emergency_stop", "", cancelled.toString())

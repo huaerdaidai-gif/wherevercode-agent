@@ -146,12 +146,17 @@ class ScreenBridgeGatesTest {
         val arm = RawControlArmState()
         arm.armByHuman(1_000, Long.MAX_VALUE / 2)
         assertTrue(arm.isArmed(999_999_999))
-        arm.clear()
+        RawControlLifecycle.onInterrupt(arm)
         assertFalse(arm.isArmed(2_000))
         assertFalse(RawGlobalActionGate.launchAllowed("com.termux", arm.isArmed(2_000)))
         assertFalse(RawGlobalActionGate.gestureAllowed("com.termux", "com.termux", arm.isArmed(2_000)))
         arm.armByHuman(3_000, Long.MAX_VALUE / 2)
         assertTrue(arm.isArmed(4_000))
+        RawControlLifecycle.onEmergencyStop(arm)
+        assertFalse(arm.isArmed(4_000))
+        arm.armByHuman(5_000, Long.MAX_VALUE / 2)
+        RawControlLifecycle.onDestroy(arm)
+        assertFalse(arm.isArmed(6_000))
     }
 
     @Test

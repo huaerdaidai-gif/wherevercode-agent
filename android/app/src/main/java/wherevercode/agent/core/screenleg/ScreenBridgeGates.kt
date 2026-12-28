@@ -152,3 +152,9 @@ internal class RawControlArmState {
     fun isArmed(nowMs: Long): Boolean = nowMs < armedUntilMs
     fun clear() { armedUntilMs = 0 }
 }
+
+internal object RawControlLifecycle {
+    fun onInterrupt(arm: RawControlArmState) = arm.clear()
+    fun onDestroy(arm: RawControlArmState) = arm.clear()
+    fun onEmergencyStop(arm: RawControlArmState) = arm.clear()
+}
