@@ -354,6 +354,9 @@ object ScreenLegHost {
                     is ScreenDeviceToggles2.RawArgs.FontScale ->
                         svc.fontScaleControl(a.op, a.scale)
                 }
+        }
+    }
+
     /** Strict JSON number: strings/booleans/null never coerce. */
     private fun argKeys(args: JSONObject): Set<String> {
         val keys = mutableSetOf<String>()
