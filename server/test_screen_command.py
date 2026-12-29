@@ -480,23 +480,6 @@ class ScreenCommandTest(unittest.TestCase):
               "duration_ms": 100, "scale": 0.5, "span_px": 300}),
         ] + [("screen_key", {"op": op}, {"op": op}) for op in
              ("enter", "backspace", "tab", "delete", "space")]
-    def test_notification_actions_allowed_and_normalized(self):
-        cases = [
-            ("screen_notification_list", {}, {}),
-            ("screen_notification_list", {"limit": 100},
-             {"limit": 100}),
-            ("screen_notification_action",
-             {"op": " Click ", "key": " 0|com.a|1|null|1000 ",
-              "confirm": True},
-             {"op": "click", "confirm": True,
-              "key": "0|com.a|1|null|1000"}),
-            ("screen_notification_action",
-             {"op": "dismiss", "key": "k1"},
-             {"op": "dismiss", "confirm": False, "key": "k1"}),
-            ("screen_notification_action",
-             {"op": "dismiss_all", "confirm": True},
-             {"op": "dismiss_all", "confirm": True}),
-        ]
         for action, args, want in cases:
             r = self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)
@@ -646,11 +629,48 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_keep_awake",
              {"op": "status", "minutes": 30}),
             ("screen_keep_awake", {"minutes": 30}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+    def test_notification_actions_allowed_and_normalized(self):
+        cases = [
+            ("screen_notification_list", {}, {}),
+            ("screen_notification_list", {"limit": 100},
+             {"limit": 100}),
+            ("screen_notification_action",
+             {"op": " Click ", "key": " 0|com.a|1|null|1000 ",
+              "confirm": True},
+             {"op": "click", "confirm": True,
+              "key": "0|com.a|1|null|1000"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1"},
+             {"op": "dismiss", "confirm": False, "key": "k1"}),
+            ("screen_notification_action",
+             {"op": "dismiss_all", "confirm": True},
+             {"op": "dismiss_all", "confirm": True}),
+        ]
+        for action, args, want in cases:
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", f"{action} {args}")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
         for action in ("screen_notification_list",
                        "screen_notification_action"):
             with self.assertRaises(pf.PlatformError):
                 self.store.screen_command_create(
                     "muse1", action, {}, wait_seconds=0)
+
     def test_notification_bad_args_rejected(self):
         cases = [
             ("screen_notification_list", {"limit": 0}),
