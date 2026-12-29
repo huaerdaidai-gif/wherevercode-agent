@@ -9872,7 +9872,9 @@ class Store:
         "screen_file_delete", "screen_file_move",
         "screen_file_share",
         "screen_dialog", "screen_airplane_mode", "screen_dnd",
-        "screen_dialog",
+        "screen_location", "screen_hotspot", "screen_nfc",
+        "screen_auto_rotate", "screen_screen_timeout",
+        "screen_font_scale",
         "screen_torch", "screen_vibrate", "screen_device_status",
         "screen_screenshot", "screen_capture",
         "screen_record_start", "screen_record_stop",
@@ -9965,6 +9967,108 @@ class Store:
                     "mode 仅在 state=on 时可用", 400,
                     "screen_bad_args")
             args = {"state": state, "mode": mode}
+        # Second-wave device toggles (ScreenDeviceToggles2):
+        # validate/normalize here mirroring the device contract.
+        # location/hotspot/nfc/auto_rotate use state=on/off/status
+        # (same tokens as wifi); turning location/hotspot ON is a
+        # dangerous item and the device additionally requires
+        # confirm=true, so confirm is validated as a strict bool
+        # and passed through. screen_screen_timeout seconds are
+        # clamped on device to 15..1800; screen_font_scale scale
+        # is clamped on device to 0.85..1.30. Unknown keys and
+        # get-with-value are rejected, never silently ignored.
+        # iOS is NOT_IMPLEMENTED for all six (no public API, no
+        # screen leg); the device reports system limits as
+        # PENDING_USER_CONFIRM / REJECTED_PERMISSION_REQUIRED.
+        if action in ("screen_location", "screen_hotspot",
+                      "screen_nfc", "screen_auto_rotate",
+                      "screen_screen_timeout", "screen_font_scale"):
+            raw = {} if args is None else (
+                args if isinstance(args, dict) else None)
+            if raw is None:
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            if action in ("screen_location", "screen_hotspot",
+                          "screen_nfc", "screen_auto_rotate"):
+                allowed = {"state", "confirm"} if action in (
+                    "screen_location", "screen_hotspot") else {"state"}
+                if set(raw) - allowed:
+                    raise PlatformError(f"{action} 参数不合法", 400,
+                                        "screen_bad_args")
+                if not isinstance(raw.get("state", "status"), str):
+                    raise PlatformError("state 须为字符串", 400,
+                                        "screen_bad_args")
+                state = raw.get("state", "status").strip().lower()
+                if state not in ("on", "off", "status", "enable",
+                                 "disable", "enabled", "disabled",
+                                 "true", "false", "1", "0"):
+                    raise PlatformError("state 须为 on/off/status",
+                                        400, "screen_bad_args")
+                args = {"state": state}
+                if action in ("screen_location", "screen_hotspot"):
+                    confirm = raw.get("confirm", False)
+                    if not isinstance(confirm, bool):
+                        raise PlatformError("confirm 须为布尔", 400,
+                                            "screen_bad_args")
+                    args["confirm"] = confirm
+            elif action == "screen_screen_timeout":
+                if set(raw) - {"op", "seconds"}:
+                    raise PlatformError(
+                        "screen_screen_timeout 参数不合法", 400,
+                        "screen_bad_args")
+                if not isinstance(raw.get("op", "get"), str):
+                    raise PlatformError("op 须为字符串", 400,
+                                        "screen_bad_args")
+                op = raw.get("op", "get").strip().lower() or "get"
+                if op not in ("get", "set"):
+                    raise PlatformError("op 须为 get/set", 400,
+                                        "screen_bad_args")
+                if op == "get":
+                    if "seconds" in raw:
+                        raise PlatformError(
+                            "op=get 不带 seconds", 400,
+                            "screen_bad_args")
+                    args = {"op": "get"}
+                else:
+                    seconds = raw.get("seconds")
+                    if not isinstance(seconds, int) \
+                            or isinstance(seconds, bool) \
+                            or not 1 <= seconds <= 86400:
+                        raise PlatformError(
+                            "seconds 须为 1..86400 整数"
+                            "（设备钳制到 15..1800）", 400,
+                            "screen_bad_args")
+                    args = {"op": "set", "seconds": seconds}
+            else:  # screen_font_scale
+                if set(raw) - {"op", "scale"}:
+                    raise PlatformError(
+                        "screen_font_scale 参数不合法", 400,
+                        "screen_bad_args")
+                if not isinstance(raw.get("op", "get"), str):
+                    raise PlatformError("op 须为字符串", 400,
+                                        "screen_bad_args")
+                op = raw.get("op", "get").strip().lower() or "get"
+                if op not in ("get", "set"):
+                    raise PlatformError("op 须为 get/set", 400,
+                                        "screen_bad_args")
+                if op == "get":
+                    if "scale" in raw:
+                        raise PlatformError(
+                            "op=get 不带 scale", 400,
+                            "screen_bad_args")
+                    args = {"op": "get"}
+                else:
+                    scale = raw.get("scale")
+                    if not isinstance(scale, (int, float)) \
+                            or isinstance(scale, bool) \
+                            or scale != scale \
+                            or scale in (float("inf"), float("-inf")) \
+                            or not 0.5 <= scale <= 2.0:
+                        raise PlatformError(
+                            "scale 须为 0.5..2.0 数值"
+                            "（设备钳制到 0.85..1.30）", 400,
+                            "screen_bad_args")
+                    args = {"op": "set", "scale": scale}
         if action == "screen_torch":
             state = str((args or {}).get("state", "")).strip().lower()
             if state not in ("on", "off"):
@@ -15766,6 +15870,9 @@ AGENT_TOOL_DEFS = [
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
                     "screen_file_delete/screen_file_move/screen_file_share/"
                     "screen_dialog/screen_airplane_mode/screen_dnd/"
+                    "screen_location/screen_hotspot/screen_nfc/"
+                    "screen_auto_rotate/screen_screen_timeout/"
+                    "screen_font_scale/"
                     "screen_torch/screen_vibrate/screen_device_status/"
                     "screen_screenshot/screen_record_start/"
                     "screen_record_stop/screen_capture_status/"
@@ -15790,6 +15897,16 @@ AGENT_TOOL_DEFS = [
                     "内容需 confirm=true，share 打开系统分享面板由机主选目标；"
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
                     "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
+                    "location/hotspot/nfc/auto_rotate 用 state=on/off/status，"
+                    "location/hotspot 开启另需 confirm=true，系统限制回 "
+                    "PENDING_USER_CONFIRM 并打开对应系统设置（hotspot 无公开"
+                    "API、状态可能为 null，NFC 无硬件回 REJECTED_NO_ADAPTER）；"
+                    "screen_timeout 用 op=get/set+seconds(1..86400，设备钳制"
+                    "15..1800)；font_scale 用 op=get/set+scale(0.5..2.0，设备"
+                    "钳制 0.85..1.30)；auto_rotate/timeout/font_scale 需 "
+                    "WRITE_SETTINGS 授权，未授权回 "
+                    "REJECTED_PERMISSION_REQUIRED 并打开授权引导；以上六项"
+                    "变更均需 App 内人工武装，iOS NOT_IMPLEMENTED；"
                     "device_status 只读电量/网络/存储/亮度；"
                     "screenshot 用 max_dimension(320..2560)；"
                     "record_start 用 max_dimension/fps(5..30)/"

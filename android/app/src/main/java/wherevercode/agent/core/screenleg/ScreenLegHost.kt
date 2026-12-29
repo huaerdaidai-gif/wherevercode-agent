@@ -14,7 +14,12 @@ import org.json.JSONObject
  * and screen_wifi/screen_bluetooth (state=on/off/status).
  * Phone toggles screen_airplane_mode/screen_dnd
  * (state=on/off/status, DND mode=priority/none/alarms) live in
- * ScreenPhoneToggles; system limits report explicitly.
+ * ScreenPhoneToggles; second-wave device toggles
+ * screen_location/screen_hotspot/screen_nfc/screen_auto_rotate
+ * (state=on/off/status; location/hotspot ON needs confirm=true),
+ * screen_screen_timeout and screen_font_scale (op=get/set,
+ * clamped) live in ScreenDeviceToggles2. System limits report
+ * explicitly; iOS is NOT_IMPLEMENTED for all of them.
  * Clipboard/file actions live in ScreenClipboardFiles.
  */
 object ScreenLegHost {
@@ -36,6 +41,8 @@ object ScreenLegHost {
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("phone_toggle_actions",
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
+                .put("device_toggle_actions",
+                    JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -167,6 +174,8 @@ object ScreenLegHost {
                     args.optString("state"))
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
+                in ScreenDeviceToggles2.ACTIONS ->
+                    deviceToggleDispatch(svc, action, args)
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
@@ -215,6 +224,53 @@ object ScreenLegHost {
         }
     }
 
+
+
+    /** Second-wave device toggles: strict raw-JSON type check
+     *  before dispatch (no optInt/optDouble/optBoolean/optString
+     *  coercion). Illegal types are uniformly rejected and
+     *  audited; the service is never called with coerced args. */
+    private fun deviceToggleDispatch(
+        svc: ScreenLegAccessibilityService,
+        action: String,
+        args: JSONObject,
+    ): JSONObject {
+        val raw = mutableMapOf<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = args.get(key)
+            raw[key] = if (value === JSONObject.NULL) null else value
+        }
+        return when (val parsed =
+            ScreenDeviceToggles2.parseRawArgs(action, raw)) {
+            is ScreenDeviceToggles2.RawParse.Invalid -> {
+                svc.auditLog.add(action, "invalid:" + parsed.field,
+                    "REJECTED_BAD_ARGS")
+                JSONObject()
+                    .put("outcome", "REJECTED_BAD_ARGS")
+                    .put("error", "screen_bad_args")
+                    .put("message",
+                        action + " 参数类型不合法：" + parsed.field)
+            }
+            is ScreenDeviceToggles2.RawParse.Valid ->
+                when (val a = parsed.args) {
+                    is ScreenDeviceToggles2.RawArgs.Toggle ->
+                        when (action) {
+                            "screen_location" ->
+                                svc.locationControl(a.state, a.confirm)
+                            "screen_hotspot" ->
+                                svc.hotspotControl(a.state, a.confirm)
+                            "screen_nfc" -> svc.nfcControl(a.state)
+                            else -> svc.autoRotateControl(a.state)
+                        }
+                    is ScreenDeviceToggles2.RawArgs.Timeout ->
+                        svc.screenTimeoutControl(a.op, a.seconds)
+                    is ScreenDeviceToggles2.RawArgs.FontScale ->
+                        svc.fontScaleControl(a.op, a.scale)
+                }
+        }
+    }
 
     private fun dialogButtonsJson(
         svc: ScreenLegAccessibilityService,
