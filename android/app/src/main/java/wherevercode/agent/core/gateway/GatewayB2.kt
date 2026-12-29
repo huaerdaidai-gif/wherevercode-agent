@@ -528,31 +528,75 @@ data class GatewayB2Diagnostics(
     val localProxyError: String? = null,
     /** 内核最近输出尾行（已脱敏），诊断透出真实错误。 */
     val coreOutput: List<String> = emptyList(),
+    /** 当前节点存在但校验不过的原因；非空时不得误报「未配置」。 */
+    val nodeValidationError: String? = null,
+    /** 订阅链接是否已设置（只报有无，链接含令牌永不展示）。 */
+    val subscriptionConfigured: Boolean = false,
+    val subscriptionNodeCount: Int = 0,
+    val subscriptionUpdatedAtMs: Long = 0,
+    val subscriptionError: String? = null,
 ) {
-    fun lines(): List<String> = listOf(
+    fun lines(): List<String> {
+        val readiness = when {
+            !enabled && (proxyPort != null || proxyApplied) ->
+                "状态不一致：开关关但代理/覆盖仍在（残留），不得报已关净"
+            !enabled -> "网关关：不经网关（诊断仅试算）"
+            proxyPort == null -> "未就绪 fail-closed：开关开但本地代理未启动"
+            !proxyApplied -> "未就绪 fail-closed：代理覆盖未设置成功"
+            !nodeConfigured -> "未就绪 fail-closed：无可用节点，节点路由拒绝"
+            !coreReady -> "未就绪 fail-closed：本地内核未就绪，节点路由拒绝"
+            else -> "形态一就绪（代理+覆盖+节点+内核）；出口未实测"
+        }
+        val subscription = when {
+            !subscriptionConfigured && subscriptionNodeCount == 0 ->
+                "订阅：未设置（无订阅节点）"
+            !subscriptionConfigured ->
+                "订阅：链接未设置，已存节点 $subscriptionNodeCount 个"
+            subscriptionNodeCount == 0 ->
+                "订阅：已设置，未导入到节点（更新=" +
+                    "${if (subscriptionUpdatedAtMs > 0) subscriptionUpdatedAtMs.toString() else "从未"}）"
+            else ->
+                "订阅：已设置，节点 $subscriptionNodeCount 个，更新=" +
+                    "${if (subscriptionUpdatedAtMs > 0) subscriptionUpdatedAtMs.toString() else "从未"}"
+        } + (subscriptionError?.let { "；订阅最近错误：$it" } ?: "")
+        val localProxy = when {
+            localHttpPort != null && localSocksPort != null ->
+                "Termux/沙箱本地代理：HTTP 127.0.0.1:$localHttpPort / " +
+                    "SOCKS5 127.0.0.1:$localSocksPort（仅回环、无凭证，" +
+                    "同机其他 App 亦可达；关网关即关闭）" +
+                    (localProxyError?.let { "；$it" } ?: "")
+            localHttpPort != null || localSocksPort != null ->
+                "Termux/沙箱本地代理：半开不一致 HTTP=" +
+                    "${localHttpPort?.let { "127.0.0.1:$it" } ?: "未启动"} " +
+                    "SOCKS5=${localSocksPort?.let { "127.0.0.1:$it" } ?: "未启动"}" +
+                    (localProxyError?.let { "；$it" } ?: "")
+            else ->
+                "Termux/沙箱本地代理：未启动（固定端口 HTTP " +
+                    "${GatewayLocalProxy.HTTP_PORT} / SOCKS5 " +
+                    "${GatewayLocalProxy.SOCKS_PORT}，网关开后监听）" +
+                    (localProxyError?.let { "；$it" } ?: "")
+        }
+        return listOf(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
+        "就绪判定：$readiness",
+        subscription,
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
-            "节点：${if (nodeConfigured) "已手填 ${nodeType ?: ""}（Keystore 加密存）" else "未配置"}；本地内核：$coreState",
+            "节点：${when {
+                nodeConfigured -> "已配置 ${nodeType ?: ""}（加密存）"
+                nodeValidationError != null -> "已存但无效：$nodeValidationError"
+                else -> "未配置"
+            }}；本地内核：$coreState",
         "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",
         "命中规则：${lastRule ?: "-"}",
         "规则集：${ruleSummary ?: "-"}",
         "计数 CONNECT=$connectCount node=$nodeCount direct=$directCount reject=$rejectCount",
-        if (localHttpPort != null && localSocksPort != null) {
-            "Termux/沙箱本地代理：HTTP 127.0.0.1:$localHttpPort / " +
-                "SOCKS5 127.0.0.1:$localSocksPort（仅回环、无凭证，" +
-                "同机其他 App 亦可达；关网关即关闭）" +
-                (localProxyError?.let { "；$it" } ?: "")
-        } else {
-            "Termux/沙箱本地代理：未启动（固定端口 HTTP " +
-                "${GatewayLocalProxy.HTTP_PORT} / SOCKS5 " +
-                "${GatewayLocalProxy.SOCKS_PORT}，网关开后监听）" +
-                (localProxyError?.let { "；$it" } ?: "")
-        },
+        localProxy,
         "出口 IP：${exitIp ?: "未实测（NOT_RUN，真实节点未验）"}",
         "最近错误：${GatewayCoreError.display(lastError)}",
         "内核最近输出（最近 ${coreOutput.takeLast(5).size} 行）：" +
             (coreOutput.takeLast(5).joinToString(" | ").ifEmpty { "-" }),
-    )
+        )
+    }
 }
 
 /** 故障事件：建连开始时捕获的原节点 id + generation，过期事件由协调器拒绝。 */
