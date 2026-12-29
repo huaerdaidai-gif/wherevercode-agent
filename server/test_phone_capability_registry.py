@@ -108,9 +108,15 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
         self.assertIn("NOT_IMPLEMENTED", doc)
         self.assertIn("半成品", doc)
 
+    def _queue_count(self, store):
+        return store._conn.execute(
+            "SELECT COUNT(*) FROM screen_commands").fetchone()[0]
+
     def test_ios_target_rejected_explicitly(self):
+        # Declared iOS / unknown platform: rejected before queueing.
         with tempfile.TemporaryDirectory() as tmp:
             store = pf.Store(os.path.join(tmp, "v5.db"))
+            store.seat_register("app", "inst-a", platform="android")
             for action in ("screen_observe", "screen_file_list",
                            "wake_front", "screen_lock"):
                 with self.assertRaises(pf.PlatformError) as ctx:
@@ -123,6 +129,104 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
                 store.screen_command_create(
                     "muse", "screen_observe", {}, wait_seconds=0,
                     target_platform="windows")
+            self.assertEqual(self._queue_count(store), 0)
+
+    def test_ios_registration_rejects_all_actions_undeclared(self):
+        # Trusted registration says iOS: omitting target_platform,
+        # passing an empty value, or forging "android" must not queue
+        # any of the 54 canonical actions or the 4 aliases (the
+        # screen_file_* subset included).
+        with tempfile.TemporaryDirectory() as tmp:
+            store = pf.Store(os.path.join(tmp, "v5.db"))
+            store.seat_register("app", "inst-ios", platform="ios")
+            for action in list(pf.SCREEN_ACTIONS) + \
+                    list(pf.SCREEN_ACTION_ALIASES):
+                with self.assertRaises(pf.PlatformError) as ctx:
+                    store.screen_command_create(
+                        "muse", action, {}, wait_seconds=0)
+                self.assertEqual(ctx.exception.code,
+                                 "screen_not_implemented_ios", action)
+            for declared in ("", "android"):
+                for action in ("screen_observe", "screen_file_list",
+                               "screen_file_share", "wake_front",
+                               "screen_rotate", "screen_lock",
+                               "screen_wake"):
+                    args = ({"direction": "portrait"}
+                            if action == "screen_rotate" else {})
+                    with self.assertRaises(pf.PlatformError) as ctx:
+                        store.screen_command_create(
+                            "muse", action, args, wait_seconds=0,
+                            target_platform=declared)
+                    self.assertEqual(ctx.exception.code,
+                                     "screen_not_implemented_ios",
+                                     (declared, action))
+            self.assertEqual(self._queue_count(store), 0)
+
+    def test_unconfirmed_platform_fails_closed(self):
+        # No registration, empty platform, or only a stale Android
+        # registration: platform cannot be confirmed, so nothing
+        # queues -- an omitted declaration is not Android.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = pf.Store(os.path.join(tmp, "v5.db"))
+            for declared in (None, "", "android"):
+                with self.assertRaises(pf.PlatformError) as ctx:
+                    store.screen_command_create(
+                        "muse", "screen_observe", {}, wait_seconds=0,
+                        target_platform=declared)
+                self.assertEqual(ctx.exception.code,
+                                 "screen_platform_unconfirmed")
+            store.seat_register("app", "inst-x", platform="")
+            with self.assertRaises(pf.PlatformError) as ctx:
+                store.screen_command_create(
+                    "muse", "screen_observe", {}, wait_seconds=0)
+            self.assertEqual(ctx.exception.code,
+                             "screen_platform_unconfirmed")
+            store.seat_register("app", "inst-x", platform="android")
+            store._conn.execute(
+                "UPDATE seat_instances SET last_seen=last_seen-3600"
+                " WHERE agent_id='app'")
+            store._conn.commit()
+            with self.assertRaises(pf.PlatformError) as ctx:
+                store.screen_command_create(
+                    "muse", "screen_observe", {}, wait_seconds=0)
+            self.assertEqual(ctx.exception.code,
+                             "screen_platform_unconfirmed")
+            self.assertEqual(self._queue_count(store), 0)
+
+    def test_mixed_fresh_ios_and_android_rejected(self):
+        # Both platforms fresh under one device seat: the claim
+        # target is ambiguous, so queueing is refused.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = pf.Store(os.path.join(tmp, "v5.db"))
+            store.seat_register("app", "inst-a", platform="android")
+            store.seat_register("app", "inst-ios", platform="ios")
+            with self.assertRaises(pf.PlatformError) as ctx:
+                store.screen_command_create(
+                    "muse", "screen_observe", {}, wait_seconds=0)
+            self.assertEqual(ctx.exception.code,
+                             "screen_not_implemented_ios")
+            self.assertEqual(self._queue_count(store), 0)
+
+    def test_android_registration_queues_as_before(self):
+        # Android path unchanged: fresh Android registration queues
+        # with or without a declaration; a stale iOS row does not
+        # block it.
+        with tempfile.TemporaryDirectory() as tmp:
+            store = pf.Store(os.path.join(tmp, "v5.db"))
+            store.seat_register("app", "inst-old-ios", platform="ios")
+            store._conn.execute(
+                "UPDATE seat_instances SET last_seen=last_seen-3600"
+                " WHERE instance_id='inst-old-ios'")
+            store._conn.commit()
+            store.seat_register("app", "inst-a", platform="android")
+            r1 = store.screen_command_create(
+                "muse", "screen_observe", {}, wait_seconds=0)
+            self.assertEqual(r1["state"], "queued")
+            r2 = store.screen_command_create(
+                "muse", "screen_file_list", {}, wait_seconds=0,
+                target_platform="android")
+            self.assertEqual(r2["state"], "queued")
+            self.assertEqual(self._queue_count(store), 2)
 
 
 if __name__ == "__main__":
