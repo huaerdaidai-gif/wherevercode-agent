@@ -1340,6 +1340,7 @@ final class GatewayB2Tests: XCTestCase {
             kernelAvailable: true, kernelUnavailableReason: "")
             .joined(separator: "\n")
         XCTAssertTrue(lines.contains("判定=fail-closed"))
+        XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
         XCTAssertTrue(lines.contains("代理配置未设置成功"))
     }
 

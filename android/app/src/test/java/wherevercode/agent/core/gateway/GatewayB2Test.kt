@@ -190,6 +190,7 @@ class GatewayB2Test {
         assertTrue(invalid.contains("未导入到节点"))
         assertTrue(invalid.contains("订阅最近错误：订阅拉取 HTTP 500"))
         assertTrue(invalid.contains("未就绪 fail-closed"))
+        assertTrue(invalid.contains("出口 IP：未实测（NOT_RUN"))
         val half = GatewayB2Diagnostics(
             enabled = true, localHttpPort = 18080,
         ).lines().joinToString("\n")
