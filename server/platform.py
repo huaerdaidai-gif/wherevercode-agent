@@ -16318,9 +16318,12 @@ AGENT_TOOL_DEFS = [
                     + "（wake_front→name=wake_front，screen_rotate 须 "
                     "direction，screen_lock→name=lock，"
                     "screen_wake→name=wake_screen）。"
-                    "iOS 目标全部 NOT_IMPLEMENTED：传 "
-                    "target_platform=ios 服务端显式拒绝"
-                    "（screen_not_implemented_ios），不排队不造结果；"
+                    "iOS 目标全部 NOT_IMPLEMENTED：平台以目标设备席位"
+                    "新鲜登记（seat_instances）为准，登记为 iOS 或无"
+                    "新鲜 Android 登记时服务端入队前显式拒绝"
+                    "（screen_not_implemented_ios / "
+                    "screen_platform_unconfirmed），省略或伪造 "
+                    "target_platform 不能绕过，不排队不造结果；"
                     "screen_file_* 在 iOS 仅有沙盒内 ScreenFileOps "
                     "半成品逻辑、无命令桥不可下发。统一清单见 "
                     + SCREEN_CAPABILITY_DOC + "。开关类 state=on/off/status"
@@ -16419,7 +16422,7 @@ AGENT_TOOL_DEFS = [
          "action": _string("屏幕腿操作名", 60),
          "args": {"type": "object", "description": "操作参数"},
          "device_seat_id": _string("目标设备席位 app/local-app（可选，默认 app）", 60),
-         "target_platform": _string("目标平台 android/ios（可选；ios 全部 NOT_IMPLEMENTED 显式拒绝）", 20),
+         "target_platform": _string("目标平台声明 android/ios（可选；仅声明不作依据，平台以目标设备新鲜登记为准，iOS/未确认入队前拒绝）", 20),
          "idempotency_key": _string("防重发编号（可选）", 120),
          "wait_seconds": _integer("同步等待结果秒数（可选，默认 25，上限 55）")},
         ["action"])},
