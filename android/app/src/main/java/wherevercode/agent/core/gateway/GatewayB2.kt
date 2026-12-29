@@ -543,6 +543,8 @@ data class GatewayB2Diagnostics(
             !enabled -> "网关关：不经网关（诊断仅试算）"
             proxyPort == null -> "未就绪 fail-closed：开关开但本地代理未启动"
             !proxyApplied -> "未就绪 fail-closed：代理覆盖未设置成功"
+            nodeValidationError != null ->
+                "未就绪 fail-closed：节点已存但无效（$nodeValidationError），节点路由拒绝"
             !nodeConfigured -> "未就绪 fail-closed：无可用节点，节点路由拒绝"
             !coreReady -> "未就绪 fail-closed：本地内核未就绪，节点路由拒绝"
             else -> "形态一就绪（代理+覆盖+节点+内核）；出口未实测"
@@ -582,8 +584,8 @@ data class GatewayB2Diagnostics(
         subscription,
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
             "节点：${when {
-                nodeConfigured -> "已配置 ${nodeType ?: ""}（加密存）"
                 nodeValidationError != null -> "已存但无效：$nodeValidationError"
+                nodeConfigured -> "已配置 ${nodeType ?: ""}（加密存）"
                 else -> "未配置"
             }}；本地内核：$coreState",
         "最近域名走向：${lastHost ?: "-"} -> ${lastRoute?.name ?: "-"}",

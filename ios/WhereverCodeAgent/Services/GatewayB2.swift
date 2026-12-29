@@ -1842,7 +1842,11 @@ public enum GatewayB2DiagnosticReport {
                 kernelAvailable: kernelAvailable,
                 selectedNodeName: state.subscription.activeNode()?.name) {
             case .directAllowed:
-                lines.append("判定=网关关，不经网关（以上仅路由试算）")
+                // 本分支在 state.enabled 时到达：direct/bypass 按规则
+                // 直连，不得误报网关关；关网关已在上方单独判定。
+                lines.append(state.enabled
+                    ? "判定=网关开，该目标按规则直连/绕过（不经节点）"
+                    : "判定=网关关，不经网关（以上仅路由试算）")
             case .failClosed(let reason):
                 lines.append("判定=fail-closed：\(reason)")
             case .viaProxy(let port):

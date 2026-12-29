@@ -196,6 +196,16 @@ class GatewayB2Test {
         ).lines().joinToString("\n")
         assertTrue(half.contains("半开不一致"))
         assertTrue(half.contains("出口 IP：未实测（NOT_RUN"))
+        // 节点对象存在但校验失败、其余条件齐全：不得报形态一就绪。
+        val invalidConfigured = GatewayB2Diagnostics(
+            enabled = true, proxyPort = 18080, proxyApplied = true,
+            nodeConfigured = true, nodeType = "anytls",
+            coreReady = true,
+            nodeValidationError = "节点 port 无效",
+        ).lines().joinToString("\n")
+        assertTrue(invalidConfigured.contains("已存但无效：节点 port 无效"))
+        assertTrue(invalidConfigured.contains("未就绪 fail-closed"))
+        assertFalse(invalidConfigured.contains("形态一就绪"))
     }
 
     private fun connectViaProxy(port: Int, credential: GatewayCallerCredential?,

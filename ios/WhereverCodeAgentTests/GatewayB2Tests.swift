@@ -1344,6 +1344,23 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertTrue(lines.contains("代理配置未设置成功"))
     }
 
+    func testDiagnosticReportEnabledBypassNotReportedOff() {
+        var state = GatewayB2State()
+        state.enabled = true
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = true
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "localhost", state: state, snapshot: snap,
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("网关开关=开"))
+        XCTAssertTrue(lines.contains("路由=BYPASS"))
+        XCTAssertFalse(lines.contains("网关关"))
+        XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
+    }
+
     func testDiagnosticReportNodeNeedsKernelSocks() {
         var state = GatewayB2State()
         state.enabled = true
