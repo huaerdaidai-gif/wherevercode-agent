@@ -7432,9 +7432,9 @@ class MainActivity : AppCompatActivity() {
                         val shown = tasks.filter { taskCenterFilter.matchesPlatform(it.status) }
                         // 陈旧单不沉底：队列/待审批最旧优先（无时间戳排后），历史最新优先；与 iOS 同口径。
                         val filtered = if (taskCenterFilter == TaskCenterFilter.HISTORY) {
-                            shown.sortedByDescending { it.updatedAtEpochSeconds }
+                            shown.sortedByDescending { it.sortAtEpochSeconds }
                         } else {
-                            shown.sortedBy { if (it.updatedAtEpochSeconds > 0) it.updatedAtEpochSeconds else Long.MAX_VALUE }
+                            shown.sortedBy { if (it.sortAtEpochSeconds > 0) it.sortAtEpochSeconds else Long.MAX_VALUE }
                         }
                         if (filtered.isEmpty()) {
                             taskList.addView(hint(if (tasks.isEmpty()) "当前没有分配给你的平台任务。" else "当前筛选下暂无平台任务。"))

@@ -44,6 +44,21 @@ class PlatformTasksDialogTest {
         val noTime = PlatformTaskSummary.from(JSONObject("""{"task_id":"platform-10","state":"approved"}"""))!!
         assertEquals(0L, noTime.updatedAtEpochSeconds)
         assertEquals("待合", TaskCenterFilter.staleLabel(noTime.status, noTime.updatedAtEpochSeconds, 1800003600L))
+        // 旧 created_at + 缺失 updated_at：创建时间不能证明最后推进，
+        // 不得标陈旧；created_at 只作排序兜底。approved 仍始终标待合。
+        val oldCreatedOnly = PlatformTaskSummary.from(
+            JSONObject("""{"task_id":"platform-11","state":"queued","created_at":1799000000}"""),
+        )!!
+        assertEquals(0L, oldCreatedOnly.updatedAtEpochSeconds)
+        assertEquals(1799000000L, oldCreatedOnly.createdAtEpochSeconds)
+        assertEquals(1799000000L, oldCreatedOnly.sortAtEpochSeconds)
+        org.junit.Assert.assertNull(
+            TaskCenterFilter.staleLabel(oldCreatedOnly.status, oldCreatedOnly.updatedAtEpochSeconds, 1800000000L))
+        val oldCreatedApproved = PlatformTaskSummary.from(
+            JSONObject("""{"task_id":"platform-12","state":"approved","created_at":1799000000}"""),
+        )!!
+        assertEquals("待合", TaskCenterFilter.staleLabel(
+            oldCreatedApproved.status, oldCreatedApproved.updatedAtEpochSeconds, 1800000000L))
     }
 
     @Test

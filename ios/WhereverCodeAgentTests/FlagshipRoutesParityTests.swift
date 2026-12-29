@@ -262,6 +262,21 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: nil, now: now), "待合")
         XCTAssertNil(TaskStaleLabel.label(status: "claimed", updatedAt: now - 3 * 86400, now: now))
         XCTAssertNil(TaskStaleLabel.label(status: "queued", updatedAt: now - 3600, now: now))
+        // 旧 created_at + 缺失 updated_at：创建时间不能证明最后推进，
+        // 不得标陈旧；created_at 只作排序兜底。approved 仍始终标待合。
+        let oldCreatedOnly = AgentTask.from(dict: [
+            "task_id": "platform-11", "state": "queued", "created_at": now - 3 * 86400,
+        ])
+        XCTAssertNil(oldCreatedOnly?.updatedAt)
+        XCTAssertEqual(oldCreatedOnly?.createdAt, now - 3 * 86400)
+        XCTAssertEqual(oldCreatedOnly?.sortAt, now - 3 * 86400)
+        XCTAssertNil(TaskStaleLabel.label(status: "queued", updatedAt: oldCreatedOnly?.updatedAt, now: now))
+        let oldCreatedApproved = AgentTask.from(dict: [
+            "task_id": "platform-12", "state": "approved", "created_at": now - 3 * 86400,
+        ])
+        XCTAssertEqual(
+            TaskStaleLabel.label(status: "approved", updatedAt: oldCreatedApproved?.updatedAt, now: now),
+            "待合")
     }
 
     func test270DefaultConversationClearsRecordsNotDelete() throws {

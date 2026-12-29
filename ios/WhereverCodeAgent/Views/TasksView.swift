@@ -187,8 +187,8 @@ struct TasksView: View {
     private var filteredPlatformTasks: [AgentTask] {
         let shown = tasks.filter { filter.matchesPlatform(status: $0.status) }
         // 陈旧单不沉底：队列/待审批最旧优先（无时间戳排后），历史最新优先。
-        if filter == .history { return shown.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) } }
-        return shown.sorted { ($0.updatedAt ?? .greatestFiniteMagnitude) < ($1.updatedAt ?? .greatestFiniteMagnitude) }
+        if filter == .history { return shown.sorted { ($0.sortAt ?? 0) > ($1.sortAt ?? 0) } }
+        return shown.sorted { ($0.sortAt ?? .greatestFiniteMagnitude) < ($1.sortAt ?? .greatestFiniteMagnitude) }
     }
     @State private var localTasks: [LocalTask] = []
     @State private var localError: String?

@@ -465,8 +465,13 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
     public let version: Int?
     public let worktreePath: String?
     public let isolationStatus: String?
-    /// 服务端 updated_at（epoch 秒）；陈旧时长标识用，缺失为 nil 不猜。
+    /// 服务端 updated_at（epoch 秒）；陈旧时长标识用，缺失为 nil 不猜，
+    /// 绝不回退 created_at（创建时间不能证明最后推进时间）。
     public let updatedAt: Double?
+    /// 服务端 created_at（epoch 秒）；仅作排序兜底，不参与陈旧判断。
+    public let createdAt: Double?
+    /// 排序时间：真实 updated_at 优先，缺失才用 created_at 兜底。
+    public var sortAt: Double? { updatedAt ?? createdAt }
 
     public init(
         id: String,
@@ -476,7 +481,8 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
         version: Int? = nil,
         worktreePath: String? = nil,
         isolationStatus: String? = nil,
-        updatedAt: Double? = nil
+        updatedAt: Double? = nil,
+        createdAt: Double? = nil
     ) {
         self.id = id
         self.title = title
@@ -486,6 +492,7 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
         self.worktreePath = worktreePath
         self.isolationStatus = isolationStatus
         self.updatedAt = updatedAt
+        self.createdAt = createdAt
     }
 
     public var displayTitle: String { title.isEmpty ? id : title }
@@ -508,7 +515,8 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
             version: version,
             worktreePath: stringField(dict, keys: ["worktree_path", "worktreePath", "worktree"]),
             isolationStatus: isolationStatus,
-            updatedAt: (dict["updated_at"] as? NSNumber)?.doubleValue ?? (dict["created_at"] as? NSNumber)?.doubleValue
+            updatedAt: (dict["updated_at"] as? NSNumber)?.doubleValue,
+            createdAt: (dict["created_at"] as? NSNumber)?.doubleValue
         )
     }
 
