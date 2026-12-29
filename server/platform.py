@@ -9945,6 +9945,8 @@ class Store:
         "screen_ocr_locate", "screen_volume", "screen_brightness",
         "screen_app_list", "screen_app_kill_background",
         "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
+        "screen_app_info", "screen_app_clear_cache",
+        "screen_app_open_settings",
         "screen_clipboard_get", "screen_clipboard_set",
         "screen_file_list", "screen_file_read",
         "screen_file_write", "screen_file_mkdir",
@@ -10009,6 +10011,76 @@ class Store:
                 raise PlatformError("package 须为合法包名", 400,
                                     "screen_bad_args")
             args = {"package": pkg}
+        # Global actions: whitelist the name here so an unknown
+        # name never reaches the device. Mirrors the App-side
+        # globalAction contract (navigation/shade names, the
+        # power_menu/split_screen/take_screenshot/
+        # accessibility_button set, and the launch:/tap:/swipe:/
+        # rotate:/dialog: prefixed forms). The App still enforces
+        # human-arm tiering and reports unsupported system/API
+        # explicitly; the server never fakes a result.
+        if action == "screen_global":
+            raw = args if isinstance(args, dict) else {}
+            name = raw.get("name", raw.get("action", ""))
+            if not isinstance(name, str) or set(raw) - {"name", "action"} or len(raw) > 1:
+                raise PlatformError("screen_global 参数不合法", 400,
+                                    "screen_bad_args")
+            name = name.strip()
+            _GLOBAL_NAMES = (
+                "back", "home", "recents", "notifications",
+                "notification_shade", "quick_settings",
+                "dismiss_shade", "close_shade", "wake", "front",
+                "wake_front", "wake_screen", "lock", "lock_screen",
+                "power_menu", "split_screen", "take_screenshot",
+                "accessibility_button")
+            _GLOBAL_PREFIXES = (
+                "launch:", "tap:", "swipe:", "rotate:", "dialog:")
+            lowered = name.lower()
+            if lowered in _GLOBAL_NAMES:
+                args = {"name": lowered}
+            elif lowered.startswith(_GLOBAL_PREFIXES) and \
+                    name.split(":", 1)[1].strip():
+                args = {"name": name}
+            else:
+                raise PlatformError(
+                    "screen_global name 不在白名单", 400,
+                    "screen_bad_args")
+        # App detail / clear-cache / open-settings: package (and
+        # clear-cache confirm/mode) validated here; the App-side
+        # ScreenGlobalApp gates still enforce human arm, confirm
+        # and own-package refusal. Clear cache/data can only open
+        # the system app-details page (PENDING_USER_CONFIRM) -- a
+        # non-system app cannot clear another app's cache/data.
+        if action in ("screen_app_info", "screen_app_clear_cache",
+                      "screen_app_open_settings"):
+            raw = args if isinstance(args, dict) else {}
+            pkg = raw.get("package", "")
+            if not isinstance(pkg, str):
+                raise PlatformError("package 须为字符串", 400,
+                                    "screen_bad_args")
+            pkg = pkg.strip()
+            if not re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+                    pkg) or len(pkg) > 200:
+                raise PlatformError("package 须为合法包名", 400,
+                                    "screen_bad_args")
+            if action == "screen_app_clear_cache":
+                confirm = raw.get("confirm", False)
+                if not isinstance(confirm, bool):
+                    raise PlatformError("confirm 须为布尔", 400,
+                                        "screen_bad_args")
+                mode = raw.get("mode", "cache")
+                if not isinstance(mode, str):
+                    raise PlatformError("mode 须为字符串", 400,
+                                        "screen_bad_args")
+                mode = mode.strip().lower()
+                if mode not in ("cache", "data", "storage"):
+                    raise PlatformError("mode 须为 cache/data", 400,
+                                        "screen_bad_args")
+                args = {"package": pkg, "confirm": confirm,
+                        "mode": "data" if mode == "storage" else mode}
+            else:
+                args = {"package": pkg}
         if action in ("screen_wifi", "screen_bluetooth"):
             state = str((args or {}).get("state", "status")).strip().lower()
             if state not in ("on", "off", "status", "enable", "disable",
@@ -16046,7 +16118,9 @@ AGENT_TOOL_DEFS = [
                     "screen_global/"
                     "screen_stop/screen_reset/screen_ocr_locate/screen_volume/"
                     "screen_brightness/screen_app_list/screen_app_kill_background/"
-                    "screen_app_uninstall/screen_wifi/screen_bluetooth/"
+                    "screen_app_uninstall/screen_app_info/"
+                    "screen_app_clear_cache/screen_app_open_settings/"
+                    "screen_wifi/screen_bluetooth/"
                     "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
                     "screen_file_delete/screen_file_move/screen_file_share/"
@@ -16062,10 +16136,24 @@ AGENT_TOOL_DEFS = [
                     "args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
-                    "notifications/quick_settings/dismiss_shade；volume "
+                    "notifications/quick_settings/dismiss_shade/"
+                    "power_menu/split_screen/take_screenshot/"
+                    "accessibility_button（后四者需人工武装或自家App前台，"
+                    "系统不支持/版本过低显式 REJECTED_UNSUPPORTED_*，"
+                    "不假报成功）；volume "
                     "op=get/set/up/down/mute/unmute+stream/percent/steps；"
                     "brightness op=get/set/up/down/auto_on/auto_off+percent/delta_percent；"
-                    "app_kill_background/app_uninstall 用 package，"
+                    "app_kill_background/app_uninstall/app_info/"
+                    "app_clear_cache/app_open_settings 用 package，"
+                    "app_info 只读回版本/安装时间/权限摘要/存储"
+                    "（存储需用户授予使用情况访问，否则显式不可得），"
+                    "app_clear_cache 须 confirm=true+人工武装、自家包拒绝，"
+                    "且非系统应用清不了别家缓存/数据，只打开系统应用详情页"
+                    "回 PENDING_USER_CONFIRM 由机主点存储清理，"
+                    "mode=cache/data 均如此不假装已清，"
+                    "app_open_settings 打开系统应用详情页，"
+                    "以上全局/应用详情动作 iOS 无屏幕腿 NOT_IMPLEMENTED"
+                    "如实报错不造结果；"
                     "kill_background 只杀后台进程、不能停前台 App，"
                     "真强停走 Hand app_force_stop，wifi/bluetooth 用 "
                     "state=on/off/status，app_list 用 limit，变更需 App 内"

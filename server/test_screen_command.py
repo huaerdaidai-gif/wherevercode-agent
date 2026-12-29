@@ -484,6 +484,44 @@ class ScreenCommandTest(unittest.TestCase):
             r = self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)
             self.assertEqual(r["state"], "queued", f"{action} {args}")
+    def test_global_app_actions_allowed_and_sanitized(self):
+        cases = [
+            ("screen_global", {"name": "power_menu"},
+             {"name": "power_menu"}),
+            ("screen_global", {"name": " Split_Screen "},
+             {"name": "split_screen"}),
+            ("screen_global", {"name": "take_screenshot"},
+             {"name": "take_screenshot"}),
+            ("screen_global", {"name": "accessibility_button"},
+             {"name": "accessibility_button"}),
+            # Pre-existing global names/prefixes still pass.
+            ("screen_global", {"name": "back"}, {"name": "back"}),
+            ("screen_global", {"name": "launch:com.termux"},
+             {"name": "launch:com.termux"}),
+            ("screen_global", {"name": "tap:10,20"},
+             {"name": "tap:10,20"}),
+            ("screen_app_info", {"package": "com.termux", "junk": 1},
+             {"package": "com.termux"}),
+            ("screen_app_open_settings", {"package": "com.termux"},
+             {"package": "com.termux"}),
+            ("screen_app_clear_cache",
+             {"package": "com.termux", "confirm": True},
+             {"package": "com.termux", "confirm": True,
+              "mode": "cache"}),
+            ("screen_app_clear_cache",
+             {"package": "com.termux", "confirm": True,
+              "mode": "storage"},
+             {"package": "com.termux", "confirm": True,
+              "mode": "data"}),
+            # No confirm is queued as confirm=false; the device
+            # gate refuses it (REJECTED_CONFIRMATION_REQUIRED).
+            ("screen_app_clear_cache", {"package": "com.termux"},
+             {"package": "com.termux", "confirm": False,
+              "mode": "cache"}),
+        ]
+        for action, args, want in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
             claimed = self.store.screen_command_claim(
                 "app", instance_id="inst-1")["command"]
             self.assertEqual(claimed["action"], action)
@@ -555,6 +593,34 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_key", {"op": "escape"}),
             ("screen_key", {"op": 13}),
             ("screen_key", {"op": "enter", "text": "x"}),
+        for action in ("screen_app_info", "screen_app_clear_cache",
+                       "screen_app_open_settings"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {"package": "com.termux"},
+                    wait_seconds=0)
+    def test_global_app_bad_args_rejected(self):
+        cases = [
+            ("screen_global", {"name": "power"}),
+            ("screen_global", {"name": "screenshot"}),
+            ("screen_global", {"name": "rm_rf"}),
+            ("screen_global", {"name": ""}),
+            ("screen_global", {}),
+            ("screen_global", {"name": "launch:"}),
+            ("screen_global", {"name": 123}),
+            ("screen_app_info", {"package": "termux"}),
+            ("screen_app_info", {}),
+            ("screen_app_open_settings",
+             {"package": "com.termux;rm -rf"}),
+            ("screen_app_clear_cache", {"package": "termux",
+                                        "confirm": True}),
+            ("screen_app_clear_cache", {"package": "com.termux",
+                                        "confirm": "yes"}),
+            ("screen_app_clear_cache", {"package": "com.termux",
+                                        "confirm": 1}),
+            ("screen_app_clear_cache", {"package": "com.termux",
+                                        "confirm": True,
+                                        "mode": "everything"}),
         ]
         for action, args in cases:
             with self.assertRaises(pf.PlatformError,
