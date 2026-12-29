@@ -359,6 +359,86 @@ class ScreenCommandTest(unittest.TestCase):
                                    msg=f"{action} {args}"):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)
+    def test_device_toggles2_allowed_and_normalized(self):
+        cases = [
+            ("screen_location", {"state": "on", "confirm": True},
+             {"state": "on", "confirm": True}),
+            ("screen_location", {}, {"state": "status",
+                                     "confirm": False}),
+            ("screen_hotspot", {"state": " OFF "},
+             {"state": "off", "confirm": False}),
+            ("screen_nfc", {"state": "on"}, {"state": "on"}),
+            ("screen_auto_rotate", {}, {"state": "status"}),
+            ("screen_screen_timeout", {"op": "set", "seconds": 5},
+             {"op": "set", "seconds": 5}),
+            ("screen_screen_timeout", {"op": "set", "seconds": 7200},
+             {"op": "set", "seconds": 7200}),
+            ("screen_screen_timeout", {}, {"op": "get"}),
+            ("screen_font_scale", {"op": "set", "scale": 1.15},
+             {"op": "set", "scale": 1.15}),
+            ("screen_font_scale", {"op": "set", "scale": 2},
+             {"op": "set", "scale": 2}),
+            ("screen_font_scale", {"op": "get"}, {"op": "get"}),
+        ]
+        for action, args, want_args in cases:
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", f"{action} {args}")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want_args,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_location", "screen_hotspot",
+                       "screen_nfc", "screen_auto_rotate",
+                       "screen_screen_timeout", "screen_font_scale"):
+            with self.assertRaises(pf.PlatformError, msg=action):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_device_toggles2_bad_args_rejected(self):
+        cases = [
+            ("screen_location", {"state": "toggle"}),
+            ("screen_location", {"state": "on", "confirm": "yes"}),
+            ("screen_location", {"state": "on", "confirm": 1}),
+            ("screen_hotspot", {"state": "on", "mode": "x"}),
+            ("screen_nfc", {"state": "on", "confirm": True}),
+            ("screen_auto_rotate", {"state": "flip"}),
+            ("screen_location", ["state", "on"]),
+            ("screen_screen_timeout", {"op": "toggle", "seconds": 60}),
+            ("screen_screen_timeout", {"op": "set"}),
+            ("screen_screen_timeout", {"op": "set", "seconds": 0}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": 86401}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": True}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": "60"}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": 60.0}),
+            ("screen_screen_timeout", {"op": "get", "seconds": 60}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": 60, "extra": 1}),
+            ("screen_font_scale", {"op": "set"}),
+            ("screen_font_scale", {"op": "set", "scale": 0.4}),
+            ("screen_font_scale", {"op": "set", "scale": 2.1}),
+            ("screen_font_scale", {"op": "set", "scale": True}),
+            ("screen_font_scale", {"op": "set", "scale": "1.15"}),
+            ("screen_font_scale",
+             {"op": "set", "scale": float("nan")}),
+            ("screen_font_scale",
+             {"op": "set", "scale": float("inf")}),
+            ("screen_font_scale", {"op": "get", "scale": 1.0}),
+            ("screen_font_scale", {"op": "auto", "scale": 1.0}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.

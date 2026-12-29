@@ -14,7 +14,12 @@ import org.json.JSONObject
  * and screen_wifi/screen_bluetooth (state=on/off/status).
  * Phone toggles screen_airplane_mode/screen_dnd
  * (state=on/off/status, DND mode=priority/none/alarms) live in
- * ScreenPhoneToggles; system limits report explicitly.
+ * ScreenPhoneToggles; second-wave device toggles
+ * screen_location/screen_hotspot/screen_nfc/screen_auto_rotate
+ * (state=on/off/status; location/hotspot ON needs confirm=true),
+ * screen_screen_timeout and screen_font_scale (op=get/set,
+ * clamped) live in ScreenDeviceToggles2. System limits report
+ * explicitly; iOS is NOT_IMPLEMENTED for all of them.
  * Clipboard/file actions live in ScreenClipboardFiles.
  */
 object ScreenLegHost {
@@ -36,6 +41,8 @@ object ScreenLegHost {
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("phone_toggle_actions",
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
+                .put("device_toggle_actions",
+                    JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -167,6 +174,23 @@ object ScreenLegHost {
                     args.optString("state"))
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
+                "screen_location" -> svc.locationControl(
+                    args.optString("state"),
+                    args.optBoolean("confirm", false))
+                "screen_hotspot" -> svc.hotspotControl(
+                    args.optString("state"),
+                    args.optBoolean("confirm", false))
+                "screen_nfc" -> svc.nfcControl(args.optString("state"))
+                "screen_auto_rotate" -> svc.autoRotateControl(
+                    args.optString("state"))
+                "screen_screen_timeout" -> svc.screenTimeoutControl(
+                    args.optString("op", "get"),
+                    if (args.has("seconds"))
+                        args.optInt("seconds") else null)
+                "screen_font_scale" -> svc.fontScaleControl(
+                    args.optString("op", "get"),
+                    if (args.has("scale"))
+                        args.optDouble("scale") else null)
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
