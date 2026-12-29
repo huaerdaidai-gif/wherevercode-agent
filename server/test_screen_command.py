@@ -7,6 +7,9 @@ class ScreenCommandTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = pf.Store(os.path.join(self.tmp.name, "v5.db"))
+        # Trusted platform gate: queueing requires a fresh Android
+        # registration for the device seat.
+        self.store.seat_register("app", "inst-1", platform="android")
     def tearDown(self): self.tmp.cleanup()
     def test_roundtrip(self):
         out = {}
