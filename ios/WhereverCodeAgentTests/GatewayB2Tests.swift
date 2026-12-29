@@ -1310,4 +1310,124 @@ final class GatewayB2Tests: XCTestCase {
             data: Data("first".utf8), account: "a", backend: backend)
         XCTAssertEqual(box.stored, Data("first".utf8))
     }
+
+    func testDiagnosticReportTruthfulWhenOffAndUnset() {
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: GatewayB2State(),
+            snapshot: GatewayB2Runtime.Snapshot(),
+            kernelAvailable: false,
+            kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("订阅=未设置（无订阅节点）"))
+        XCTAssertTrue(lines.contains("判定=网关关，不经网关"))
+        XCTAssertFalse(lines.contains("可执行：是"))
+        XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
+        XCTAssertTrue(lines.contains("TUN=iOS 无 TUN"))
+        XCTAssertTrue(lines.contains("本地代理=未启动"))
+        XCTAssertTrue(lines.contains("内核 SOCKS=未就绪"))
+        XCTAssertTrue(lines.contains("当前节点=未选"))
+    }
+
+    func testDiagnosticReportFailClosedWhenProxyNotApplied() {
+        var state = GatewayB2State()
+        state.enabled = true
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = false
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("判定=fail-closed"))
+        XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
+        XCTAssertTrue(lines.contains("代理配置未设置成功"))
+    }
+
+    func testDiagnosticReportEnabledBypassNotReportedOff() {
+        var state = GatewayB2State()
+        state.enabled = true
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = true
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "localhost", state: state, snapshot: snap,
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("网关开关=开"))
+        XCTAssertTrue(lines.contains("路由=BYPASS"))
+        XCTAssertFalse(lines.contains("网关关"))
+        XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
+    }
+
+    func testDiagnosticReportReverseMismatchNotReportedOff() {
+        // 界面/持久化关、运行时仍开：双向一致性检查先行，
+        // 不得报网关关/不经网关假绿。
+        let state = GatewayB2State()
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = true
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("判定=状态不一致：开关关但运行时仍启用"))
+        XCTAssertFalse(lines.contains("判定=网关关，不经网关"))
+        // 关但代理残留同样状态不一致。
+        var residual = GatewayB2Runtime.Snapshot()
+        residual.enabled = false
+        residual.proxyPort = 18080
+        residual.proxyApplied = true
+        let residualLines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: state, snapshot: residual,
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(residualLines.contains("判定=状态不一致：开关关但代理/覆盖仍在"))
+        XCTAssertFalse(residualLines.contains("判定=网关关，不经网关"))
+        // 反向：state 开、运行时未开，同样状态不一致 fail-closed。
+        var stateOn = GatewayB2State()
+        stateOn.enabled = true
+        let onOff = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: stateOn,
+            snapshot: GatewayB2Runtime.Snapshot(),
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(onOff.contains("判定=状态不一致：开关开但运行时未启用"))
+        XCTAssertTrue(onOff.contains("fail-closed"))
+        XCTAssertFalse(onOff.contains("判定=网关关，不经网关"))
+    }
+
+    func testDiagnosticReportNodeNeedsKernelSocks() {
+        var state = GatewayB2State()
+        state.enabled = true
+        state.subscription = GatewayB2SubscriptionState(
+            url: "https://example.com/sub",
+            nodes: [GatewayB2SubscriptionNode(
+                name: "JP-01",
+                config: GatewayB2NodeConfig(
+                    server: "jp.example.com", port: 8443,
+                    sni: "jp.example.com",
+                    type: .anyTLS, password: "x"))],
+            manualName: "JP-01")
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = true
+        snap.kernelSocksPort = nil
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "chatgpt.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("订阅=已设置，节点=1"))
+        XCTAssertTrue(lines.contains("内核 SOCKS 未就绪"))
+        snap.kernelSocksPort = 11082
+        let ready = GatewayB2DiagnosticReport.lines(
+            host: "chatgpt.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(ready.contains("经本地代理"))
+        XCTAssertTrue(ready.contains("出口未实测"))
+    }
 }
