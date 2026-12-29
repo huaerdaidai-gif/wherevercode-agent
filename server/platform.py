@@ -305,6 +305,55 @@ STATE_LABELS = {
     DONE: "完成", CANCELLED: "已取消", NEEDS_DECISION: "等你决定",
     APPROVED: "审查通过",
 }
+# Unfinished states the supervision surface must surface first
+# (1bf6013f): with plain newest-first paging, stale queued/reviewing
+# tasks fell off every supervision page behind newer approved/
+# cancelled rows while the activity counts still reported them.
+SUPERVISION_OPEN_STATES = (QUEUED, CLAIMED, BLOCKED, NEEDS_DECISION,
+                           REVIEWING, DISPATCHED, SUBMITTED)
+
+
+def _supervision_open_sql(column):
+    marks = ",".join("'%s'" % state for state in SUPERVISION_OPEN_STATES)
+    return "%s IN (%s)" % (column, marks)
+
+
+def _supervision_order_sql(prefix=""):
+    """Supervision task ordering: unfinished first, stalest first
+    inside the open group (so a long-queued task can never be paged
+    out by newer open work either), then finished newest-first.
+    The signed updated_at folds both directions into one ascending
+    key, which the cursor predicate below mirrors exactly."""
+    state = prefix + "state"
+    updated = prefix + "updated_at"
+    task_id = prefix + "task_id"
+    open_sql = _supervision_open_sql(state)
+    return (" ORDER BY CASE WHEN %s THEN 0 ELSE 1 END,"
+            " CASE WHEN %s THEN %s ELSE -%s END, %s"
+            % (open_sql, open_sql, updated, updated, task_id))
+
+
+def _supervision_cursor_sql(prefix=""):
+    """Strictly-after predicate for _supervision_order_sql. Bind
+    (cursor_group, cursor_group, cursor_signed, cursor_signed,
+    cursor_task_id)."""
+    state = prefix + "state"
+    updated = prefix + "updated_at"
+    task_id = prefix + "task_id"
+    open_sql = _supervision_open_sql(state)
+    group = "CASE WHEN %s THEN 0 ELSE 1 END" % open_sql
+    signed = "CASE WHEN %s THEN %s ELSE -%s END" % (open_sql, updated, updated)
+    return (" AND (%s > ? OR (%s = ? AND (%s > ?"
+            " OR (%s = ? AND %s > ?))))"
+            % (group, group, signed, signed, task_id))
+
+
+def _supervision_cursor_values(state, updated_at, task_id):
+    group = 0 if state in SUPERVISION_OPEN_STATES else 1
+    signed = updated_at if group == 0 else -updated_at
+    return [group, group, signed, signed, task_id]
+
+
 TASK_KINDS = ("work", "review", "pack")
 ROLES = ("dev", "review", "pack")
 
@@ -4565,7 +4614,7 @@ class Store:
 
     def for_owner(self, project_id=None, limit=50, offset=0, kind="work",
                   parent_id=None, state=None, assignee_id=None,
-                  after_task_id=None):
+                  after_task_id=None, supervision_order=False):
         """Task listing behind list_tasks. kind defaults to "work" (the
         historical behaviour every existing caller relies on); pass
         kind=None for all kinds, or "review"/"pack" plus the optional
@@ -4573,7 +4622,13 @@ class Store:
         review children of a work task (task b87764d6: coordinators
         could not locate other seats' review children at all, because
         this query hard-filtered kind='work' and list_my_tasks only
-        ever shows the caller's own queue)."""
+        ever shows the caller's own queue).
+
+        supervision_order=True is the supervision_snapshot listing
+        only (1bf6013f): unfinished tasks first, stalest first, so
+        stale queued/reviewing work cannot be paged out behind newer
+        approved/cancelled rows. The default keeps the historical
+        newest-first list_tasks ordering and cursor contract."""
         self.expire_leases()
         query = "SELECT * FROM tasks WHERE 1=1"
         values = []
@@ -4613,11 +4668,20 @@ class Store:
                         and crow["assignee_id"] != assignee_id):
                 raise PlatformError("续页游标不在当前列表范围内", 400,
                               "invalid_cursor")
-            query += (" AND (updated_at < ?"
-                      " OR (updated_at = ? AND task_id < ?))")
-            values += [crow["updated_at"], crow["updated_at"],
-                       crow["task_id"]]
-        query += " ORDER BY updated_at DESC, task_id DESC LIMIT ? OFFSET ?"
+            if supervision_order:
+                query += _supervision_cursor_sql()
+                values += _supervision_cursor_values(
+                    crow["state"], crow["updated_at"], crow["task_id"])
+            else:
+                query += (" AND (updated_at < ?"
+                          " OR (updated_at = ? AND task_id < ?))")
+                values += [crow["updated_at"], crow["updated_at"],
+                           crow["task_id"]]
+        if supervision_order:
+            query += _supervision_order_sql()
+        else:
+            query += " ORDER BY updated_at DESC, task_id DESC"
+        query += " LIMIT ? OFFSET ?"
         values += [max(1, min(int(limit), 200)), max(0, int(offset))]
         rows = self._conn.execute(query, values).fetchall()
         return self._with_effective_channel([dict(r) for r in rows])
@@ -4863,7 +4927,8 @@ class Store:
     def coordinator_visible_tasks(self, agent_id, project_id=None,
                                   kind="work", parent_id=None, state=None,
                                   assignee_id=None, limit=None, offset=0,
-                                  after_task_id=None):
+                                  after_task_id=None,
+                                  supervision_order=False):
         """Coordinator listing (b87764d6 r2/r3): the authorization
         filter runs IN SQL before any LIMIT, so a page can never be
         emptied by post-filtering and tasks past row 200 can never be
@@ -4877,7 +4942,11 @@ class Store:
         section, which is the read's linearization point: a revoke
         lands either entirely before it (the read sees no grant) or
         entirely after it (the read completes on the pre-revoke
-        grants), never torn between the two."""
+        grants), never torn between the two.
+
+        supervision_order=True (supervision_snapshot only, 1bf6013f)
+        lists unfinished tasks first, stalest first, matching the
+        owner listing; the default ordering is unchanged."""
         with self._lock:
             where = self._visible_where(agent_id, project_id)
             if where is None:
@@ -4906,18 +4975,26 @@ class Store:
                 # Reuse the listing's own FROM/WHERE (ACL clauses +
                 # filters, placeholders already aligned with values)
                 # and pin it to the cursor row.
-                cquery = "SELECT t.updated_at, t.task_id" \
+                cquery = "SELECT t.updated_at, t.task_id, t.state" \
                     + query[len("SELECT t.*"):] + " AND t.task_id=?"
                 cvalues = list(values) + [after_task_id]
                 crow = self._conn.execute(cquery, cvalues).fetchone()
                 if crow is None:
                     raise PlatformError("续页游标不在当前列表范围内", 400,
                                   "invalid_cursor")
-                query += (" AND (t.updated_at < ?"
-                          " OR (t.updated_at = ? AND t.task_id < ?))")
-                values += [crow["updated_at"], crow["updated_at"],
-                           crow["task_id"]]
-            query += " ORDER BY t.updated_at DESC, t.task_id DESC"
+                if supervision_order:
+                    query += _supervision_cursor_sql("t.")
+                    values += _supervision_cursor_values(
+                        crow["state"], crow["updated_at"], crow["task_id"])
+                else:
+                    query += (" AND (t.updated_at < ?"
+                              " OR (t.updated_at = ? AND t.task_id < ?))")
+                    values += [crow["updated_at"], crow["updated_at"],
+                               crow["task_id"]]
+            if supervision_order:
+                query += _supervision_order_sql("t.")
+            else:
+                query += " ORDER BY t.updated_at DESC, t.task_id DESC"
             if limit is not None:
                 query += " LIMIT ? OFFSET ?"
                 values.extend([int(limit), int(offset)])
@@ -18979,7 +19056,8 @@ class MCPService:
                 if "owner" in agent["scopes"]:
                     projects = None
                     task_rows = s.for_owner(wanted, limit=201,
-                                            offset=task_offset)
+                                            offset=task_offset,
+                                            supervision_order=True)
                     events = s.events_after(after_seq, ev_limit,
                                             [wanted] if wanted else None)
                     inst_rows = s.seat_instances_for(
@@ -19001,7 +19079,8 @@ class MCPService:
                         raw_last_seq = after_seq
                     else:
                         task_rows = s.coordinator_visible_tasks(
-                            agent_id, wanted, limit=201, offset=task_offset)
+                            agent_id, wanted, limit=201, offset=task_offset,
+                            supervision_order=True)
                         events = s.coordinator_events_after(
                             agent_id, wanted, after_seq, ev_limit)
                         raw_last_seq = events[-1]["seq"] if events \
