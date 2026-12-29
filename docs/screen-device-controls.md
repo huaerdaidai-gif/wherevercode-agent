@@ -38,7 +38,7 @@ integer percent/steps/delta_percent ranges, bool/string rejection,
 unknown-key rejection) before queueing, mirroring the Android
 contract, so malformed values never reach the device.
 
-iOS: NOT implemented. iOS has no accessibility screen leg and no
+iOS: `NOT_IMPLEMENTED`. iOS has no accessibility screen leg and no
 public API for another app to open the notification shade / quick
 settings or set system volume/brightness; this is an honest platform
 gap, not a hidden stub. Real-device verification NOT_RUN.

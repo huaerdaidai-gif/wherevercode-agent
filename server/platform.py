@@ -9981,7 +9981,50 @@ class Store:
         if agent_id not in ("muse", "owner"):
             raise PlatformError("只有协调者席位可下发屏幕命令", 403,
                                 "screen_dispatch_forbidden")
+        def _bad(msg="参数不合法"):
+            raise PlatformError(msg, 400, "screen_bad_args")
+        def _raw():
+            if args is None:
+                return {}
+            if not isinstance(args, dict):
+                _bad("args 须为对象")
+            return args
+        def _keys(raw, allowed):
+            if set(raw) - allowed:
+                _bad("未知参数: " + ",".join(
+                    sorted(str(k) for k in set(raw) - allowed)))
+        def _str(raw, key, default=None, max_len=4000):
+            if key not in raw:
+                return default
+            value = raw[key]
+            if not isinstance(value, str) or len(value) > max_len:
+                _bad(f"{key} 须为字符串")
+            return value
+        def _bool(raw, key, default=False):
+            if key not in raw:
+                return default
+            if not isinstance(raw[key], bool):
+                _bad(f"{key} 须为布尔")
+            return raw[key]
+        def _int(raw, key, lo, hi, default=None):
+            if key not in raw:
+                return default
+            value = raw[key]
+            if not isinstance(value, int) or isinstance(value, bool) \
+                    or not lo <= value <= hi:
+                _bad(f"{key} 须为 {lo}..{hi} 整数")
+            return value
+        def _pkg(raw, key="package", allow_blank=False):
+            pkg = _str(raw, key, "", 200).strip()
+            if allow_blank and not pkg:
+                return pkg
+            if not re.fullmatch(
+                    r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
+                    pkg):
+                _bad("package 须为合法包名")
+            return pkg
         if action == "wake_front":
+            _keys(_raw(), set())
             action, args = "screen_global", {"name": "wake_front"}
         # Display actions ride the same screen_global channel; the
         # App-side ScreenDisplayGate enforces fail-closed tiering
@@ -9994,11 +10037,16 @@ class Store:
         }
         if action in _DISPLAY_ALIASES:
             _prefix, _arg_key = _DISPLAY_ALIASES[action]
-            _extra = (args or {}).get(_arg_key) if _arg_key else None
-            if _arg_key and not str(_extra or "").strip():
-                raise PlatformError("screen_rotate 需要 direction 参数", 400,
-                                    "screen_bad_args")
-            _name = _prefix + str(_extra).strip() if _arg_key else _prefix
+            _draw = _raw()
+            _keys(_draw, {_arg_key} if _arg_key else set())
+            _extra = _str(_draw, _arg_key, "", 40).strip().lower() \
+                if _arg_key else None
+            if _arg_key and _extra not in (
+                    "portrait", "0", "landscape", "1",
+                    "reverse_portrait", "reverse-portrait", "2",
+                    "reverse_landscape", "reverse-landscape", "3"):
+                _bad("screen_rotate direction 不合法")
+            _name = _prefix + _extra if _arg_key else _prefix
             action, args = "screen_global", {"name": _name}
         # App management + radio toggles: validate args here so a
         # malformed package/state never reaches the device. The
@@ -10007,13 +10055,9 @@ class Store:
         # need the user report PENDING_USER_CONFIRM from the device.
         if action in ("screen_app_kill_background",
                       "screen_app_uninstall"):
-            pkg = str((args or {}).get("package", "")).strip()
-            if not re.fullmatch(
-                    r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
-                    pkg) or len(pkg) > 200:
-                raise PlatformError("package 须为合法包名", 400,
-                                    "screen_bad_args")
-            args = {"package": pkg}
+            _kraw = _raw()
+            _keys(_kraw, {"package"})
+            args = {"package": _pkg(_kraw)}
         # Global actions: whitelist the name here so an unknown
         # name never reaches the device. Mirrors the App-side
         # globalAction contract (navigation/shade names, the
@@ -10023,7 +10067,7 @@ class Store:
         # human-arm tiering and reports unsupported system/API
         # explicitly; the server never fakes a result.
         if action == "screen_global":
-            raw = args if isinstance(args, dict) else {}
+            raw = _raw()
             name = raw.get("name", raw.get("action", ""))
             if not isinstance(name, str) or set(raw) - {"name", "action"} or len(raw) > 1:
                 raise PlatformError("screen_global 参数不合法", 400,
@@ -10056,7 +10100,7 @@ class Store:
         # non-system app cannot clear another app's cache/data.
         if action in ("screen_app_info", "screen_app_clear_cache",
                       "screen_app_open_settings"):
-            raw = args if isinstance(args, dict) else {}
+            raw = _raw()
             # Exact key set per action: unknown keys are rejected
             # here, never silently dropped before queueing
             # (mirrors the device-side argKeysValid contract).
@@ -10096,7 +10140,8 @@ class Store:
             else:
                 args = {"package": pkg}
         if action in ("screen_wifi", "screen_bluetooth"):
-            state = str((args or {}).get("state", "status")).strip().lower()
+            _wraw = _raw(); _keys(_wraw, {"state"})
+            state = _str(_wraw, "state", "status", 20).strip().lower()
             if state not in ("on", "off", "status", "enable", "disable",
                              "enabled", "disabled", "true", "false",
                              "1", "0"):
@@ -10104,7 +10149,8 @@ class Store:
                                     "screen_bad_args")
             args = {"state": state}
         if action == "screen_airplane_mode":
-            state = str((args or {}).get("state", "status")).strip().lower()
+            _araw = _raw(); _keys(_araw, {"state"})
+            state = _str(_araw, "state", "status", 20).strip().lower()
             if state not in ("on", "off", "status", "enable", "disable",
                              "enabled", "disabled", "true", "false",
                              "1", "0"):
@@ -10112,8 +10158,9 @@ class Store:
                                     "screen_bad_args")
             args = {"state": state}
         if action == "screen_dnd":
-            state = str((args or {}).get("state", "status")).strip().lower()
-            mode = str((args or {}).get("mode", "")).strip().lower()
+            _draw2 = _raw(); _keys(_draw2, {"state", "mode"})
+            state = _str(_draw2, "state", "status", 20).strip().lower()
+            mode = _str(_draw2, "mode", "", 20).strip().lower()
             if state not in ("on", "off", "status", "enable", "disable",
                              "enabled", "disabled", "true", "false",
                              "1", "0"):
@@ -10240,10 +10287,7 @@ class Store:
             # and non-string op are rejected here and on device,
             # never swallowed by defaults. minutes only with
             # op=on, 1..240, rejected (not clamped) out of range.
-            raw = args or {}
-            if not isinstance(raw, dict):
-                raise PlatformError("args 须为对象", 400,
-                                    "screen_bad_args")
+            raw = _raw()
             allowed = {"op"} if action == "screen_media" \
                 else {"op", "minutes"}
             if set(raw) - allowed:
@@ -10289,8 +10333,8 @@ class Store:
             # user-granted notification access; without it the
             # App reports REJECTED_PERMISSION_REQUIRED with
             # settings guidance (never a fake empty list).
-            raw = args if isinstance(args, dict) else None
-            if raw is None or set(raw) - {"limit"}:
+            raw = _raw()
+            if set(raw) - {"limit"}:
                 raise PlatformError(
                     "screen_notification_list 参数不合法", 400,
                     "screen_bad_args")
@@ -10311,8 +10355,8 @@ class Store:
             # dismiss_all; click/dismiss_all need confirm=true
             # here and a human arm on the device. Reject rather
             # than silently ignore a stray key/confirm.
-            raw = args if isinstance(args, dict) else None
-            if raw is None or set(raw) - {"op", "key", "confirm"}:
+            raw = _raw()
+            if set(raw) - {"op", "key", "confirm"}:
                 raise PlatformError(
                     "screen_notification_action 参数不合法", 400,
                     "screen_bad_args")
@@ -10351,27 +10395,31 @@ class Store:
             if op != "dismiss_all":
                 args["key"] = key
         if action == "screen_torch":
-            state = str((args or {}).get("state", "")).strip().lower()
+            _traw = _raw(); _keys(_traw, {"state"})
+            state = _str(_traw, "state", "", 20).strip().lower()
             if state not in ("on", "off"):
                 raise PlatformError("state 须为 on/off", 400,
                                     "screen_bad_args")
             args = {"state": state}
         if action == "screen_vibrate":
-            ms = (args or {}).get("duration_ms", 200)
+            _vraw = _raw(); _keys(_vraw, {"duration_ms"})
+            ms = _vraw.get("duration_ms", 200)
             if not isinstance(ms, int) or isinstance(ms, bool) \
                     or not 1 <= ms <= 10000:
                 raise PlatformError("duration_ms 须为 1..10000 整数", 400,
                                     "screen_bad_args")
             args = {"duration_ms": ms}
         if action == "screen_app_list":
-            limit = (args or {}).get("limit", 200)
+            _lraw = _raw(); _keys(_lraw, {"limit"})
+            limit = _lraw.get("limit", 200)
             if not isinstance(limit, int) or isinstance(limit, bool) \
                     or not 1 <= limit <= 500:
                 raise PlatformError("limit 须为 1..500 整数", 400,
                                     "screen_bad_args")
             args = {"limit": limit}
         if action == "screen_dialog":
-            op = str((args or {}).get("op", "observe")).strip().lower()
+            _graw = _raw(); _keys(_graw, {"op"})
+            op = _str(_graw, "op", "observe", 20).strip().lower()
             if op not in ("observe", "allow", "deny", "dismiss"):
                 raise PlatformError("op 须为 observe/allow/deny/dismiss",
                                     400, "screen_bad_args")
@@ -10384,7 +10432,10 @@ class Store:
         # recording file. Ranges mirror ScreenCaptureLogic.
         if action in ("screen_screenshot", "screen_capture",
                       "screen_record_start"):
-            raw = args if isinstance(args, dict) else {}
+            raw = _raw()
+            _keys(raw, {"max_dimension", "fps", "max_duration_ms"}
+                  if action == "screen_record_start"
+                  else {"max_dimension"})
             clean = {}
             specs = [("max_dimension", 1280, 320, 2560)]
             if action == "screen_record_start":
@@ -10400,7 +10451,7 @@ class Store:
                 clean[key] = value
             args = clean
         if action == "screen_record_stop":
-            raw = args if isinstance(args, dict) else {}
+            raw = _raw(); _keys(raw, {"include_base64"})
             include = raw.get("include_base64", False)
             if not isinstance(include, bool):
                 raise PlatformError("include_base64 须为布尔", 400,
@@ -10408,6 +10459,7 @@ class Store:
             args = {"include_base64": include}
         if action in ("screen_capture_status",
                       "screen_capture_release"):
+            _keys(_raw(), set())
             args = {}
         if action in ("screen_volume", "screen_brightness"):
             # Validate/normalize here, mirroring the Android contract
@@ -10415,10 +10467,7 @@ class Store:
             # reach the device to be swallowed by optInt defaults.
             # Only provided keys are kept (op/stream lowercased), so
             # existing well-formed callers see identical claimed args.
-            raw = args or {}
-            if not isinstance(raw, dict):
-                raise PlatformError("args 须为对象", 400,
-                                    "screen_bad_args")
+            raw = _raw()
             def _int_arg(key, lo, hi):
                 value = raw.get(key)
                 if not isinstance(value, int) \
@@ -10432,8 +10481,8 @@ class Store:
                 if set(raw) - {"op", "stream", "percent", "steps"}:
                     raise PlatformError("screen_volume 参数不合法", 400,
                                         "screen_bad_args")
-                op = str(raw.get("op", "get")).strip().lower() or "get"
-                stream = str(raw.get("stream", "music")).strip().lower() \
+                op = _str(raw, "op", "get", 20).strip().lower() or "get"
+                stream = _str(raw, "stream", "music", 20).strip().lower() \
                     or "music"
                 if op not in ("get", "set", "up", "down", "mute",
                               "unmute"):
@@ -10458,7 +10507,7 @@ class Store:
                 if set(raw) - {"op", "percent", "delta_percent"}:
                     raise PlatformError("screen_brightness 参数不合法",
                                         400, "screen_bad_args")
-                op = str(raw.get("op", "get")).strip().lower() or "get"
+                op = _str(raw, "op", "get", 20).strip().lower() or "get"
                 if op not in ("get", "set", "up", "down", "auto_on",
                               "auto_off"):
                     raise PlatformError(
@@ -10483,10 +10532,7 @@ class Store:
         # being merely out of range; non-integer durations reject.
         if action in ("screen_multi_swipe", "screen_gesture",
                       "screen_key"):
-            raw = args if isinstance(args, dict) else None
-            if raw is None:
-                raise PlatformError("args 须为对象", 400,
-                                    "screen_bad_args")
+            raw = _raw()
             def _bad(msg):
                 raise PlatformError(msg, 400, "screen_bad_args")
             def _coord(value, name):
@@ -10572,6 +10618,117 @@ class Store:
                     clean["scale"] = scale
                     clean["span_px"] = span
                 args = clean
+
+        # Strict sweep: every remaining action validates exact keys
+        # and raw JSON types here; nothing queues with unknown keys,
+        # coerced types or unbounded text/path values. Mirrors the
+        # Android ScreenLegHost/ScreenClipboardFiles pre-validation.
+        if action in ("screen_status", "screen_observe",
+                      "screen_stop", "screen_reset",
+                      "screen_device_status",
+                      "screen_clipboard_get"):
+            _keys(_raw(), set())
+            args = {}
+        elif action == "screen_set_target":
+            _sraw = _raw(); _keys(_sraw, {"package"})
+            args = {"package": _pkg(_sraw, allow_blank=True)} \
+                if "package" in _sraw else {}
+        elif action == "screen_click":
+            _craw = _raw(); _keys(_craw, {"element"})
+            args = {"element": _int(_craw, "element", 1, 500)}
+            if args["element"] is None:
+                _bad("element 编号必填")
+        elif action == "screen_swipe":
+            _sraw = _raw(); _keys(_sraw, {"element", "direction"})
+            element = _int(_sraw, "element", 1, 500)
+            if element is None:
+                _bad("element 编号必填")
+            direction = _str(_sraw, "direction", "up", 20) \
+                .strip().lower()
+            if direction not in ("up", "down", "left", "right"):
+                _bad("direction 须为 up/down/left/right")
+            args = {"element": element, "direction": direction}
+        elif action == "screen_input":
+            _iraw = _raw(); _keys(_iraw, {"element", "text"})
+            element = _int(_iraw, "element", 1, 500)
+            if element is None or "text" not in _iraw:
+                _bad("element/text 必填")
+            args = {"element": element,
+                    "text": _str(_iraw, "text", "", 4000)}
+        elif action == "screen_ocr_locate":
+            _oraw = _raw(); _keys(_oraw, {"text", "query", "exact"})
+            if ("text" in _oraw) == ("query" in _oraw):
+                _bad("text/query 恰填一个")
+            query = _str(_oraw, "text" if "text" in _oraw else "query",
+                         "", 200).strip()
+            if not query:
+                _bad("text 查询必填")
+            args = {"text": query}
+            if "exact" in _oraw:
+                args["exact"] = _bool(_oraw, "exact")
+        elif action == "screen_clipboard_set":
+            _craw = _raw(); _keys(_craw, {"text"})
+            if "text" not in _craw:
+                _bad("text 必填（可为空字符串清空）")
+            args = {"text": _str(_craw, "text", "", 30000)}
+        elif action in ("screen_file_list", "screen_file_read",
+                        "screen_file_write", "screen_file_mkdir",
+                        "screen_file_delete", "screen_file_move",
+                        "screen_file_share"):
+            _fraw = _raw()
+            _fkeys = {
+                "screen_file_list": {"root", "path", "limit"},
+                "screen_file_read": {"root", "path", "offset", "limit"},
+                "screen_file_write": {"root", "path", "content_base64",
+                                      "append", "create_dirs", "confirm"},
+                "screen_file_mkdir": {"root", "path"},
+                "screen_file_delete": {"root", "path", "recursive",
+                                       "confirm"},
+                "screen_file_move": {"root", "path", "dest_path",
+                                     "overwrite", "confirm"},
+                "screen_file_share": {"root", "path", "confirm"},
+            }[action]
+            _keys(_fraw, _fkeys)
+            def _path(key, required=True):
+                value = _str(_fraw, key, "", 1024)
+                if (required and not value.strip()) or any(
+                        ord(ch) < 32 or ord(ch) == 127 for ch in value):
+                    _bad(f"{key} 不合法")
+                return value
+            root = _str(_fraw, "root", "app", 20).strip().lower() or "app"
+            if root not in ("app", "shared"):
+                _bad("root 只许 app/shared")
+            clean = {"root": root,
+                     "path": _path("path",
+                                   required=action != "screen_file_list")}
+            if action == "screen_file_list" and "limit" in _fraw:
+                clean["limit"] = _int(_fraw, "limit", 1, 200)
+            if action == "screen_file_read":
+                if "offset" in _fraw:
+                    clean["offset"] = _int(
+                        _fraw, "offset", 0, 2 ** 63 - 1)
+                if "limit" in _fraw:
+                    clean["limit"] = _int(_fraw, "limit", 1, 32768)
+            if action == "screen_file_write":
+                if "content_base64" not in _fraw:
+                    _bad("content_base64 必填")
+                clean["content_base64"] = _str(
+                    _fraw, "content_base64", "", 8192)
+                for _bk in ("append", "create_dirs", "confirm"):
+                    if _bk in _fraw:
+                        clean[_bk] = _bool(_fraw, _bk)
+            if action == "screen_file_delete":
+                for _bk in ("recursive", "confirm"):
+                    if _bk in _fraw:
+                        clean[_bk] = _bool(_fraw, _bk)
+            if action == "screen_file_move":
+                clean["dest_path"] = _path("dest_path")
+                for _bk in ("overwrite", "confirm"):
+                    if _bk in _fraw:
+                        clean[_bk] = _bool(_fraw, _bk)
+            if action == "screen_file_share" and "confirm" in _fraw:
+                clean["confirm"] = _bool(_fraw, "confirm")
+            args = clean
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
@@ -10579,7 +10736,7 @@ class Store:
             raise PlatformError("不支持的屏幕腿操作", 400,
                                 "screen_unknown_action")
         if not isinstance(args, dict):
-            args = {}
+            _bad("args 须为对象")
         args_json = json.dumps(args, ensure_ascii=False)
         if len(args_json) > 8000:
             raise PlatformError("args 过大", 400, "screen_bad_args")
