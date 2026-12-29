@@ -409,7 +409,7 @@ class ScreenBridgeGatesTest {
         arm.onElementApproved()
         assertTrue(arm.isArmed(62_000))
         assertEquals(1, events.size)
-        // Emergency stop is the switch's off: every raw surface rejects.
+        // Emergency stop also disarms: every raw surface rejects.
         RawControlLifecycle.onEmergencyStop(arm)
         assertFalse(arm.isAlwaysOn())
         assertAllRawRejected(arm, 63_000)
@@ -418,6 +418,40 @@ class ScreenBridgeGatesTest {
                 Triple("raw_control_arm", "human_always_on", "armed"),
                 Triple("raw_control_disarm", "emergency_stop", "disarmed")),
             events)
+    }
+
+    @Test
+    fun humanSwitchOffDisarmsImmediatelyWithAudit() {
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        arm.armAlwaysOnByHuman(1_000)
+        assertTrue(arm.isAlwaysOn())
+        // Element approval neither extends, clears, nor re-audits.
+        arm.onElementApproved()
+        assertTrue(arm.isArmed(2_000))
+        assertEquals(1, events.size)
+        // Switch OFF: direct clear, every raw surface rejects, and
+        // the transition is audited exactly once.
+        arm.disarmByHumanSwitch()
+        assertFalse(arm.isAlwaysOn())
+        assertAllRawRejected(arm, 3_000)
+        assertEquals(
+            listOf(
+                Triple("raw_control_arm", "human_always_on", "armed"),
+                Triple("raw_control_disarm", "human_switch_off",
+                    "disarmed")),
+            events)
+        // OFF again while disarmed: no-op, no extra audit; element
+        // approval cannot resurrect the arm.
+        arm.disarmByHumanSwitch()
+        arm.onElementApproved()
+        assertAllRawRejected(arm, 4_000)
+        assertEquals(2, events.size)
+        // Re-ON after OFF works and emergency stop still disarms.
+        arm.armAlwaysOnByHuman(5_000)
+        assertTrue(arm.isArmed(6_000))
+        RawControlLifecycle.onEmergencyStop(arm)
+        assertAllRawRejected(arm, 7_000)
     }
 
     @Test
