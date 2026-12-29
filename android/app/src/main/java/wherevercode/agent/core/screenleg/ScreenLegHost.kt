@@ -174,42 +174,8 @@ object ScreenLegHost {
                     args.optString("state"))
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
-                in ScreenDeviceToggles2.ACTIONS -> {
-                    // Strict device-side type check on the RAW JSON
-                    // values: opt* coercion would silently accept
-                    // seconds="60" / confirm="true" / scale="1.15",
-                    // so wrong types reject here, independently of
-                    // the server validator, and are audited.
-                    val raw = mutableMapOf<String, Any?>()
-                    val keys = args.keys()
-                    while (keys.hasNext()) {
-                        val key = keys.next()
-                        val value = args.opt(key)
-                        raw[key] = if (value === JSONObject.NULL)
-                            null else value
-                    }
-                    val parsed = ScreenDeviceToggles2
-                        .parseRawArgs(action, raw)
-                    if (parsed == null) {
-                        svc.auditLog.add(action, "",
-                            "REJECTED_BAD_ARGS")
-                        JSONObject()
-                            .put("outcome", "REJECTED_BAD_ARGS")
-                    } else when (action) {
-                        "screen_location" -> svc.locationControl(
-                            parsed.state, parsed.confirm)
-                        "screen_hotspot" -> svc.hotspotControl(
-                            parsed.state, parsed.confirm)
-                        "screen_nfc" -> svc.nfcControl(parsed.state)
-                        "screen_auto_rotate" ->
-                            svc.autoRotateControl(parsed.state)
-                        "screen_screen_timeout" ->
-                            svc.screenTimeoutControl(
-                                parsed.op, parsed.seconds)
-                        else -> svc.fontScaleControl(
-                            parsed.op, parsed.scale)
-                    }
-                }
+                in ScreenDeviceToggles2.ACTIONS ->
+                    deviceToggleDispatch(svc, action, args)
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
@@ -258,6 +224,53 @@ object ScreenLegHost {
         }
     }
 
+
+
+    /** Second-wave device toggles: strict raw-JSON type check
+     *  before dispatch (no optInt/optDouble/optBoolean/optString
+     *  coercion). Illegal types are uniformly rejected and
+     *  audited; the service is never called with coerced args. */
+    private fun deviceToggleDispatch(
+        svc: ScreenLegAccessibilityService,
+        action: String,
+        args: JSONObject,
+    ): JSONObject {
+        val raw = mutableMapOf<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = args.get(key)
+            raw[key] = if (value === JSONObject.NULL) null else value
+        }
+        return when (val parsed =
+            ScreenDeviceToggles2.parseRawArgs(action, raw)) {
+            is ScreenDeviceToggles2.RawParse.Invalid -> {
+                svc.auditLog.add(action, "invalid:" + parsed.field,
+                    "REJECTED_BAD_ARGS")
+                JSONObject()
+                    .put("outcome", "REJECTED_BAD_ARGS")
+                    .put("error", "screen_bad_args")
+                    .put("message",
+                        action + " 参数类型不合法：" + parsed.field)
+            }
+            is ScreenDeviceToggles2.RawParse.Valid ->
+                when (val a = parsed.args) {
+                    is ScreenDeviceToggles2.RawArgs.Toggle ->
+                        when (action) {
+                            "screen_location" ->
+                                svc.locationControl(a.state, a.confirm)
+                            "screen_hotspot" ->
+                                svc.hotspotControl(a.state, a.confirm)
+                            "screen_nfc" -> svc.nfcControl(a.state)
+                            else -> svc.autoRotateControl(a.state)
+                        }
+                    is ScreenDeviceToggles2.RawArgs.Timeout ->
+                        svc.screenTimeoutControl(a.op, a.seconds)
+                    is ScreenDeviceToggles2.RawArgs.FontScale ->
+                        svc.fontScaleControl(a.op, a.scale)
+                }
+        }
+    }
 
     private fun dialogButtonsJson(
         svc: ScreenLegAccessibilityService,

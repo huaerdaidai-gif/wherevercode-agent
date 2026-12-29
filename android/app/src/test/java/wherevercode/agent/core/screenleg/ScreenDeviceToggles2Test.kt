@@ -392,49 +392,96 @@ class ScreenDeviceToggles2Test {
         assertEquals("REJECTED_WRITE_FAILED", out.outcome)
     }
 
-    @Test fun rawArgsStrictDeviceSideTypes() {
-        fun parse(action: String, raw: Map<String, Any?>) =
-            ScreenDeviceToggles2.parseRawArgs(action, raw)
-        // Valid shapes pass with values intact.
+    // ---- strict raw-JSON dispatch parsing (review round) ----
+    // Illegal JSON types must be rejected, never coerced:
+    // strings posing as numbers/booleans, non-string state/op,
+    // JSON null, unknown keys, get-with-value.
+
+    private fun invalidField(action: String, raw: Map<String, Any?>): String {
+        val parsed = ScreenDeviceToggles2.parseRawArgs(action, raw)
+        assertTrue("$action $raw -> $parsed",
+            parsed is ScreenDeviceToggles2.RawParse.Invalid)
+        return (parsed as ScreenDeviceToggles2.RawParse.Invalid).field
+    }
+
+    @Test fun rawArgsValidTyped() {
         assertEquals(
-            ScreenDeviceToggles2.RawArgs(
-                state = "on", confirm = true),
-            parse("screen_location",
+            ScreenDeviceToggles2.RawParse.Valid(
+                ScreenDeviceToggles2.RawArgs.Toggle("on", true)),
+            ScreenDeviceToggles2.parseRawArgs("screen_location",
                 mapOf("state" to "on", "confirm" to true)))
-        assertEquals(60, parse("screen_screen_timeout",
-            mapOf("op" to "set", "seconds" to 60))?.seconds)
-        assertEquals(60, parse("screen_screen_timeout",
-            mapOf("op" to "set", "seconds" to 60L))?.seconds)
-        assertEquals(1.15, parse("screen_font_scale",
-            mapOf("op" to "set", "scale" to 1.15))?.scale)
-        assertEquals(1.0, parse("screen_font_scale",
-            mapOf("op" to "set", "scale" to 1))?.scale)
-        // String numbers / string confirm: opt* would coerce
-        // these; the device entry must reject them itself.
-        assertNull(parse("screen_screen_timeout",
+        assertEquals(
+            ScreenDeviceToggles2.RawParse.Valid(
+                ScreenDeviceToggles2.RawArgs.Toggle("", false)),
+            ScreenDeviceToggles2.parseRawArgs("screen_nfc", emptyMap()))
+        assertEquals(
+            ScreenDeviceToggles2.RawParse.Valid(
+                ScreenDeviceToggles2.RawArgs.Timeout("set", 60)),
+            ScreenDeviceToggles2.parseRawArgs("screen_screen_timeout",
+                mapOf("op" to "set", "seconds" to 60)))
+        assertEquals(
+            ScreenDeviceToggles2.RawParse.Valid(
+                ScreenDeviceToggles2.RawArgs.Timeout("set", 60)),
+            ScreenDeviceToggles2.parseRawArgs("screen_screen_timeout",
+                mapOf("op" to "set", "seconds" to 60L)))
+        assertEquals(
+            ScreenDeviceToggles2.RawParse.Valid(
+                ScreenDeviceToggles2.RawArgs.FontScale("set", 1.15)),
+            ScreenDeviceToggles2.parseRawArgs("screen_font_scale",
+                mapOf("op" to "set", "scale" to 1.15)))
+        assertEquals(
+            ScreenDeviceToggles2.RawParse.Valid(
+                ScreenDeviceToggles2.RawArgs.FontScale("get", null)),
+            ScreenDeviceToggles2.parseRawArgs("screen_font_scale",
+                mapOf("op" to "get")))
+    }
+
+    @Test fun rawArgsRejectStringNumbersAndBooleans() {
+        assertEquals("seconds", invalidField("screen_screen_timeout",
             mapOf("op" to "set", "seconds" to "60")))
-        assertNull(parse("screen_font_scale",
+        assertEquals("scale", invalidField("screen_font_scale",
             mapOf("op" to "set", "scale" to "1.15")))
-        assertNull(parse("screen_location",
+        assertEquals("confirm", invalidField("screen_location",
             mapOf("state" to "on", "confirm" to "true")))
-        // Boolean masquerading as a number, fractional seconds.
-        assertNull(parse("screen_screen_timeout",
+        assertEquals("confirm", invalidField("screen_hotspot",
+            mapOf("state" to "on", "confirm" to 1)))
+        assertEquals("seconds", invalidField("screen_screen_timeout",
             mapOf("op" to "set", "seconds" to true)))
-        assertNull(parse("screen_font_scale",
-            mapOf("op" to "set", "scale" to true)))
-        assertNull(parse("screen_screen_timeout",
+        assertEquals("seconds", invalidField("screen_screen_timeout",
             mapOf("op" to "set", "seconds" to 60.0)))
-        assertNull(parse("screen_font_scale",
-            mapOf("op" to "set", "scale" to Double.NaN)))
-        // Non-string state/op, nulls, unknown keys, wrong action.
-        assertNull(parse("screen_nfc", mapOf("state" to 1)))
-        assertNull(parse("screen_screen_timeout",
-            mapOf("op" to true, "seconds" to 60)))
-        assertNull(parse("screen_nfc",
+        assertEquals("scale", invalidField("screen_font_scale",
+            mapOf("op" to "set", "scale" to true)))
+    }
+
+    @Test fun rawArgsRejectNonStringStateOpAndNull() {
+        assertEquals("state", invalidField("screen_nfc",
+            mapOf("state" to 1)))
+        assertEquals("state", invalidField("screen_location",
+            mapOf("state" to true, "confirm" to true)))
+        assertEquals("state", invalidField("screen_auto_rotate",
             mapOf<String, Any?>("state" to null)))
-        assertNull(parse("screen_nfc",
+        assertEquals("op", invalidField("screen_screen_timeout",
+            mapOf("op" to 1, "seconds" to 60)))
+        assertEquals("op", invalidField("screen_font_scale",
+            mapOf<String, Any?>("op" to null, "scale" to 1.0)))
+        assertEquals("confirm", invalidField("screen_location",
+            mapOf<String, Any?>("state" to "on", "confirm" to null)))
+        assertEquals("seconds", invalidField("screen_screen_timeout",
+            mapOf<String, Any?>("op" to "set", "seconds" to null)))
+    }
+
+    @Test fun rawArgsRejectUnknownKeysAndGetWithValue() {
+        assertEquals("confirm", invalidField("screen_nfc",
             mapOf("state" to "on", "confirm" to true)))
-        assertNull(parse("screen_wifi",
+        assertEquals("extra", invalidField("screen_screen_timeout",
+            mapOf("op" to "set", "seconds" to 60, "extra" to 1)))
+        assertEquals("seconds", invalidField("screen_screen_timeout",
+            mapOf("op" to "get", "seconds" to 60)))
+        assertEquals("scale", invalidField("screen_font_scale",
+            mapOf("op" to "get", "scale" to 1.0)))
+        assertEquals("seconds", invalidField("screen_screen_timeout",
+            mapOf("op" to "set")))
+        assertEquals("action", invalidField("screen_wifi",
             mapOf("state" to "on")))
     }
 }

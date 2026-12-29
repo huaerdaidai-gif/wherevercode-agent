@@ -433,6 +433,11 @@ class ScreenCommandTest(unittest.TestCase):
              {"op": "set", "scale": float("inf")}),
             ("screen_font_scale", {"op": "get", "scale": 1.0}),
             ("screen_font_scale", {"op": "auto", "scale": 1.0}),
+            ("screen_location", {"state": 1, "confirm": True}),
+            ("screen_nfc", {"state": True}),
+            ("screen_auto_rotate", {"state": None}),
+            ("screen_screen_timeout", {"op": 1, "seconds": 60}),
+            ("screen_font_scale", {"op": None, "scale": 1.0}),
         ]
         for action, args in cases:
             with self.assertRaises(pf.PlatformError,

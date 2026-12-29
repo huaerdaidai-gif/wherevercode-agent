@@ -9995,7 +9995,10 @@ class Store:
                 if set(raw) - allowed:
                     raise PlatformError(f"{action} 参数不合法", 400,
                                         "screen_bad_args")
-                state = str(raw.get("state", "status")).strip().lower()
+                if not isinstance(raw.get("state", "status"), str):
+                    raise PlatformError("state 须为字符串", 400,
+                                        "screen_bad_args")
+                state = raw.get("state", "status").strip().lower()
                 if state not in ("on", "off", "status", "enable",
                                  "disable", "enabled", "disabled",
                                  "true", "false", "1", "0"):
@@ -10013,7 +10016,10 @@ class Store:
                     raise PlatformError(
                         "screen_screen_timeout 参数不合法", 400,
                         "screen_bad_args")
-                op = str(raw.get("op", "get")).strip().lower() or "get"
+                if not isinstance(raw.get("op", "get"), str):
+                    raise PlatformError("op 须为字符串", 400,
+                                        "screen_bad_args")
+                op = raw.get("op", "get").strip().lower() or "get"
                 if op not in ("get", "set"):
                     raise PlatformError("op 须为 get/set", 400,
                                         "screen_bad_args")
@@ -10038,7 +10044,10 @@ class Store:
                     raise PlatformError(
                         "screen_font_scale 参数不合法", 400,
                         "screen_bad_args")
-                op = str(raw.get("op", "get")).strip().lower() or "get"
+                if not isinstance(raw.get("op", "get"), str):
+                    raise PlatformError("op 须为字符串", 400,
+                                        "screen_bad_args")
+                op = raw.get("op", "get").strip().lower() or "get"
                 if op not in ("get", "set"):
                     raise PlatformError("op 须为 get/set", 400,
                                         "screen_bad_args")
