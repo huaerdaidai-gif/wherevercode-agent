@@ -187,7 +187,7 @@ MACHINE_OWNER_CANONICAL_ID = "app"
 MACHINE_OWNER_DISPLAY_NAME = "机主"
 
 # --- phone capability registry (single source of truth) ------------------
-# The 54 canonical screen actions. Android dispatch
+# The 56 canonical screen actions. Android dispatch
 # (core/screenleg), the agent_screen_command MCP description below and
 # docs/phone-capability-registry-20261229.md must all match this tuple
 # exactly; server/test_phone_capability_registry.py enforces it.
@@ -195,6 +195,7 @@ SCREEN_ACTIONS = (
     "screen_status", "screen_set_target", "screen_observe",
     "screen_click", "screen_swipe", "screen_input",
     "screen_multi_swipe", "screen_gesture", "screen_key",
+    "screen_text_action", "screen_ime",
     "screen_global", "screen_stop", "screen_reset",
     "screen_ocr_locate", "screen_volume", "screen_brightness",
     "screen_app_list", "screen_app_kill_background", "screen_app_uninstall",
@@ -16434,7 +16435,7 @@ AGENT_TOOL_DEFS = [
     {"name": "agent_screen_command",
      "description": "P0 屏幕腿内部桥：把屏幕命令下发到机主 App，App 内部直调"
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
-                    "action（54 个规范动作）: "
+                    "action（56 个规范动作）: "
                     + "/".join(SCREEN_ACTIONS)
                     + "。别名（非规范动作，下发即归一到 screen_global）: "
                     + "/".join(SCREEN_ACTION_ALIASES)
