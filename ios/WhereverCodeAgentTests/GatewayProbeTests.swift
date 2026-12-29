@@ -62,6 +62,13 @@ final class GatewayProbeTests: XCTestCase {
     }
 
 
+    func testRuntimeSnapshotLocalProxyDefaultsNil() {
+        let snap = GatewayB2Runtime.Snapshot()
+        XCTAssertNil(snap.localHttpPort)
+        XCTAssertNil(snap.localSocksPort)
+        XCTAssertNil(snap.localProxyError)
+    }
+
     func testLocalProxyPortsAlignAndroid() {
         XCTAssertEqual(GatewayLocalProxy.httpPort, 18080)
         XCTAssertEqual(GatewayLocalProxy.socksPort, 18081)
