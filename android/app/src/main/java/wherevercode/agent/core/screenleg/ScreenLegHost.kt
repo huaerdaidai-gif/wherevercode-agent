@@ -14,7 +14,12 @@ import org.json.JSONObject
  * and screen_wifi/screen_bluetooth (state=on/off/status).
  * Phone toggles screen_airplane_mode/screen_dnd
  * (state=on/off/status, DND mode=priority/none/alarms) live in
- * ScreenPhoneToggles; system limits report explicitly.
+ * ScreenPhoneToggles; second-wave device toggles
+ * screen_location/screen_hotspot/screen_nfc/screen_auto_rotate
+ * (state=on/off/status; location/hotspot ON needs confirm=true),
+ * screen_screen_timeout and screen_font_scale (op=get/set,
+ * clamped) live in ScreenDeviceToggles2. System limits report
+ * explicitly; iOS is NOT_IMPLEMENTED for all of them.
  * Clipboard/file actions live in ScreenClipboardFiles.
  * Notification list/click/dismiss live in ScreenNotifications
  * and need the user-granted notification access on top of this
@@ -22,6 +27,13 @@ import org.json.JSONObject
  * with settings guidance, never a fake empty list. iOS has no
  * equivalent: NOT_IMPLEMENTED there (no public API to list,
  * click or dismiss other apps' notifications).
+ * Gesture/key actions (screen_multi_swipe, screen_gesture
+ * long_press/double_tap/drag/pinch, screen_key
+ * enter/backspace/tab/delete/space) live in ScreenGestures;
+ * Android only, iOS NOT_IMPLEMENTED.
+ * Media/keep-awake screen_media/screen_keep_awake live in
+ * ScreenMediaAwake; DONE for media only means the key was
+ * dispatched, keep-awake is CPU-only (not screen-on).
  */
 object ScreenLegHost {
 
@@ -46,6 +58,12 @@ object ScreenLegHost {
                     JSONArray(ScreenNotifications.ACTIONS.sorted()))
                 .put("notification_listener_connected",
                     ScreenNotificationListenerService.instance != null)
+                .put("device_toggle_actions",
+                    JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
+                .put("gesture_actions",
+                    JSONArray(ScreenGestures.ACTIONS.sorted()))
+                .put("media_awake_actions",
+                    JSONArray(ScreenMediaAwake.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -88,8 +106,19 @@ object ScreenLegHost {
                 "screen_swipe" -> JSONObject().put("outcome",
                     svc.swipeElement(args.optInt("element", -1), args.optString("direction", "up")))
                 "screen_multi_swipe" -> {
+                    if (!ScreenGestures.argKeysValid(
+                            action, null, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_multi_swipe 参数不合法")
+                    }
                     val jsonStrokes = args.optJSONArray("strokes")
                         ?: return error("screen_bad_args", "strokes 必须是轨迹数组")
+                    if (jsonStrokes.length() !in
+                        ScreenGestures.MULTI_MIN_STROKES..
+                        ScreenGestures.MULTI_MAX_STROKES) {
+                        return error("screen_bad_args",
+                            "strokes 须为 2-10 条轨迹")
+                    }
                     val strokes = mutableListOf<List<Float>>()
                     for (i in 0 until jsonStrokes.length()) {
                         val stroke = jsonStrokes.optJSONArray(i)
@@ -97,14 +126,82 @@ object ScreenLegHost {
                         if (stroke.length() != 4) {
                             return error("screen_bad_args", "每条轨迹必须是四个坐标")
                         }
-                        strokes += listOf(
-                            stroke.optDouble(0, Double.NaN).toFloat(),
-                            stroke.optDouble(1, Double.NaN).toFloat(),
-                            stroke.optDouble(2, Double.NaN).toFloat(),
-                            stroke.optDouble(3, Double.NaN).toFloat(),
-                        )
+                        val points = (0 until 4).map { j ->
+                            strictNumber(stroke.opt(j))
+                                ?: return error("screen_bad_args",
+                                    "轨迹坐标必须是有限数字")
+                        }
+                        strokes += points.map { it.toFloat() }
                     }
-                    JSONObject().put("outcome", svc.multiSwipe(strokes))
+                    val duration = optionalDuration(args)
+                        ?: return error("screen_bad_args",
+                            "duration_ms 必须是整数")
+                    JSONObject().put("outcome",
+                        svc.multiSwipe(strokes, duration.value))
+                        .put("duration_ms",
+                            ScreenGestures.clampMultiDuration(
+                                duration.value))
+                }
+                "screen_gesture" -> {
+                    val op = ScreenGestures.parseGestureOp(
+                        args.opt("op") as? String ?: "")
+                        ?: return error("screen_bad_args",
+                            "op 须为 long_press/double_tap/drag/pinch")
+                    if (!ScreenGestures.argKeysValid(
+                            action, op, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_gesture 参数不合法")
+                    }
+                    val x = requiredNumber(args, "x")
+                        ?: return error("screen_bad_args", "x 必须是有限数字")
+                    val y = requiredNumber(args, "y")
+                        ?: return error("screen_bad_args", "y 必须是有限数字")
+                    val duration = optionalDuration(args)
+                        ?: return error("screen_bad_args",
+                            "duration_ms 必须是整数")
+                    val req = when (op) {
+                        ScreenGestures.GestureOp.DRAG -> {
+                            val x2 = requiredNumber(args, "x2")
+                                ?: return error("screen_bad_args",
+                                    "x2 必须是有限数字")
+                            val y2 = requiredNumber(args, "y2")
+                                ?: return error("screen_bad_args",
+                                    "y2 必须是有限数字")
+                            ScreenGestures.GestureRequest(
+                                op, x, y, x2 = x2, y2 = y2,
+                                durationMs = duration.value)
+                        }
+                        ScreenGestures.GestureOp.PINCH -> {
+                            val scale = requiredNumber(args, "scale")
+                                ?: return error("screen_bad_args",
+                                    "scale 必须是有限数字")
+                            val span = optionalNumber(args, "span_px")
+                                ?: return error("screen_bad_args",
+                                    "span_px 必须是有限数字")
+                            ScreenGestures.GestureRequest(
+                                op, x, y, durationMs = duration.value,
+                                scale = scale, spanPx = span.value)
+                        }
+                        else -> ScreenGestures.GestureRequest(
+                            op, x, y, durationMs = duration.value)
+                    }
+                    val (outcome, usedDuration) = svc.screenGesture(req)
+                    JSONObject().put("outcome", outcome)
+                        .put("op", ScreenGestures.gestureOpName(op))
+                        .put("duration_ms", usedDuration ?: JSONObject.NULL)
+                }
+                "screen_key" -> {
+                    if (!ScreenGestures.argKeysValid(
+                            action, null, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_key 参数不合法")
+                    }
+                    val op = ScreenGestures.parseKeyOp(
+                        args.opt("op") as? String ?: "")
+                        ?: return error("screen_bad_args",
+                            "op 须为 enter/backspace/tab/delete/space")
+                    JSONObject().put("outcome", svc.screenKey(op))
+                        .put("op", ScreenGestures.keyOpName(op))
                 }
                 "screen_input" -> JSONObject().put("outcome",
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
@@ -213,6 +310,10 @@ object ScreenLegHost {
                             rawConfirm as? Boolean ?: false)
                     }
                 }
+                in ScreenDeviceToggles2.ACTIONS ->
+                    deviceToggleDispatch(svc, action, args)
+                "screen_media" -> mediaJson(svc, args)
+                "screen_keep_awake" -> keepAwakeJson(svc, args)
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
@@ -262,11 +363,147 @@ object ScreenLegHost {
     }
 
 
+
+    /** Second-wave device toggles: strict raw-JSON type check
+     *  before dispatch (no optInt/optDouble/optBoolean/optString
+     *  coercion). Illegal types are uniformly rejected and
+     *  audited; the service is never called with coerced args. */
+    private fun deviceToggleDispatch(
+        svc: ScreenLegAccessibilityService,
+        action: String,
+        args: JSONObject,
+    ): JSONObject {
+        val raw = mutableMapOf<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = args.get(key)
+            raw[key] = if (value === JSONObject.NULL) null else value
+        }
+        return when (val parsed =
+            ScreenDeviceToggles2.parseRawArgs(action, raw)) {
+            is ScreenDeviceToggles2.RawParse.Invalid -> {
+                svc.auditLog.add(action, "invalid:" + parsed.field,
+                    "REJECTED_BAD_ARGS")
+                JSONObject()
+                    .put("outcome", "REJECTED_BAD_ARGS")
+                    .put("error", "screen_bad_args")
+                    .put("message",
+                        action + " 参数类型不合法：" + parsed.field)
+            }
+            is ScreenDeviceToggles2.RawParse.Valid ->
+                when (val a = parsed.args) {
+                    is ScreenDeviceToggles2.RawArgs.Toggle ->
+                        when (action) {
+                            "screen_location" ->
+                                svc.locationControl(a.state, a.confirm)
+                            "screen_hotspot" ->
+                                svc.hotspotControl(a.state, a.confirm)
+                            "screen_nfc" -> svc.nfcControl(a.state)
+                            else -> svc.autoRotateControl(a.state)
+                        }
+                    is ScreenDeviceToggles2.RawArgs.Timeout ->
+                        svc.screenTimeoutControl(a.op, a.seconds)
+                    is ScreenDeviceToggles2.RawArgs.FontScale ->
+                        svc.fontScaleControl(a.op, a.scale)
+                }
+        }
+    }
+
+    /** Strict JSON number: strings/booleans/null never coerce. */
     private fun argKeys(args: JSONObject): Set<String> {
         val keys = mutableSetOf<String>()
         val it = args.keys()
         while (it.hasNext()) keys += it.next()
         return keys
+    }
+
+    private fun strictNumber(value: Any?): Double? =
+        (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
+
+    private fun requiredNumber(args: JSONObject, name: String): Double? =
+        if (args.has(name)) strictNumber(args.opt(name)) else null
+
+    /** Box so "absent" (value=null) differs from "invalid" (box=null). */
+    private class OptionalValue<T>(val value: T?)
+
+    private fun optionalNumber(
+        args: JSONObject, name: String,
+    ): OptionalValue<Double>? = when {
+        !args.has(name) || args.isNull(name) -> OptionalValue(null)
+        else -> strictNumber(args.opt(name))?.let { OptionalValue(it) }
+    }
+
+    private fun optionalDuration(
+        args: JSONObject,
+    ): OptionalValue<Long>? = when {
+        !args.has("duration_ms") || args.isNull("duration_ms") ->
+            OptionalValue(null)
+        else -> {
+            val raw = args.opt("duration_ms") as? Number
+            val value = raw?.toDouble()
+            if (value == null || !value.isFinite() ||
+                value != Math.floor(value) ||
+                value < Long.MIN_VALUE.toDouble() ||
+                value > Long.MAX_VALUE.toDouble()) null
+            else OptionalValue(value.toLong())
+        }
+    }
+
+    // Unknown keys / non-string op / non-integer minutes are
+    // rejected device-side too (server mirrors this contract);
+    // optString/optInt defaults must never swallow bad args.
+    private fun mediaJson(
+        svc: ScreenLegAccessibilityService,
+        args: JSONObject,
+    ): JSONObject {
+        val keys = args.keys().asSequence().toSet()
+        if (!keys.all { it == "op" }) {
+            return error("screen_bad_args",
+                "screen_media 参数不合法")
+        }
+        val op = if (args.has("op")) {
+            args.get("op") as? String
+                ?: return error("screen_bad_args", "op 须为字符串")
+        } else {
+            "status"
+        }
+        return svc.mediaControl(op)
+    }
+
+    private fun keepAwakeJson(
+        svc: ScreenLegAccessibilityService,
+        args: JSONObject,
+    ): JSONObject {
+        val keys = args.keys().asSequence().toSet()
+        if (!keys.all { it == "op" || it == "minutes" }) {
+            return error("screen_bad_args",
+                "screen_keep_awake 参数不合法")
+        }
+        val op = if (args.has("op")) {
+            args.get("op") as? String
+                ?: return error("screen_bad_args", "op 须为字符串")
+        } else {
+            "status"
+        }
+        val minutes: Int? = if (args.has("minutes")) {
+            when (val value = args.get("minutes")) {
+                is Int -> value
+                is Long ->
+                    if (value in Int.MIN_VALUE.toLong()..
+                        Int.MAX_VALUE.toLong()) {
+                        value.toInt()
+                    } else {
+                        return error("screen_bad_args",
+                            "minutes 须为 1..240 整数")
+                    }
+                else -> return error("screen_bad_args",
+                    "minutes 须为 1..240 整数")
+            }
+        } else {
+            null
+        }
+        return svc.keepAwakeControl(op, minutes)
     }
 
     private fun dialogButtonsJson(

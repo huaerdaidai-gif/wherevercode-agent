@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- WAKE_LOCK: foreground-service liveness plus
+         screen_keep_awake (PARTIAL_WAKE_LOCK, CPU only, timed
+         auto-release; does not keep the screen on). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Screen rotation (screen_global rotate:<direction>): writes
@@ -57,6 +60,9 @@
          Settings (ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
          without this declaration it can never be granted. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- screen_nfc: read NFC adapter state; toggling is system-only
+         and falls back to NFC settings (PENDING_USER_CONFIRM). -->
+    <uses-permission android:name="android.permission.NFC" />
 
     <!-- Android 11+ (API 30+) package visibility: screen_app_list
          queries MAIN/LAUNCHER activities and stop/uninstall check

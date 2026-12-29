@@ -123,6 +123,7 @@ from collections import OrderedDict
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -305,6 +306,55 @@ STATE_LABELS = {
     DONE: "完成", CANCELLED: "已取消", NEEDS_DECISION: "等你决定",
     APPROVED: "审查通过",
 }
+# Unfinished states the supervision surface must surface first
+# (1bf6013f): with plain newest-first paging, stale queued/reviewing
+# tasks fell off every supervision page behind newer approved/
+# cancelled rows while the activity counts still reported them.
+SUPERVISION_OPEN_STATES = (QUEUED, CLAIMED, BLOCKED, NEEDS_DECISION,
+                           REVIEWING, DISPATCHED, SUBMITTED)
+
+
+def _supervision_open_sql(column):
+    marks = ",".join("'%s'" % state for state in SUPERVISION_OPEN_STATES)
+    return "%s IN (%s)" % (column, marks)
+
+
+def _supervision_order_sql(prefix=""):
+    """Supervision task ordering: unfinished first, stalest first
+    inside the open group (so a long-queued task can never be paged
+    out by newer open work either), then finished newest-first.
+    The signed updated_at folds both directions into one ascending
+    key, which the cursor predicate below mirrors exactly."""
+    state = prefix + "state"
+    updated = prefix + "updated_at"
+    task_id = prefix + "task_id"
+    open_sql = _supervision_open_sql(state)
+    return (" ORDER BY CASE WHEN %s THEN 0 ELSE 1 END,"
+            " CASE WHEN %s THEN %s ELSE -%s END, %s"
+            % (open_sql, open_sql, updated, updated, task_id))
+
+
+def _supervision_cursor_sql(prefix=""):
+    """Strictly-after predicate for _supervision_order_sql. Bind
+    (cursor_group, cursor_group, cursor_signed, cursor_signed,
+    cursor_task_id)."""
+    state = prefix + "state"
+    updated = prefix + "updated_at"
+    task_id = prefix + "task_id"
+    open_sql = _supervision_open_sql(state)
+    group = "CASE WHEN %s THEN 0 ELSE 1 END" % open_sql
+    signed = "CASE WHEN %s THEN %s ELSE -%s END" % (open_sql, updated, updated)
+    return (" AND (%s > ? OR (%s = ? AND (%s > ?"
+            " OR (%s = ? AND %s > ?))))"
+            % (group, group, signed, signed, task_id))
+
+
+def _supervision_cursor_values(state, updated_at, task_id):
+    group = 0 if state in SUPERVISION_OPEN_STATES else 1
+    signed = updated_at if group == 0 else -updated_at
+    return [group, group, signed, signed, task_id]
+
+
 TASK_KINDS = ("work", "review", "pack")
 ROLES = ("dev", "review", "pack")
 
@@ -4565,7 +4615,7 @@ class Store:
 
     def for_owner(self, project_id=None, limit=50, offset=0, kind="work",
                   parent_id=None, state=None, assignee_id=None,
-                  after_task_id=None):
+                  after_task_id=None, supervision_order=False):
         """Task listing behind list_tasks. kind defaults to "work" (the
         historical behaviour every existing caller relies on); pass
         kind=None for all kinds, or "review"/"pack" plus the optional
@@ -4573,7 +4623,13 @@ class Store:
         review children of a work task (task b87764d6: coordinators
         could not locate other seats' review children at all, because
         this query hard-filtered kind='work' and list_my_tasks only
-        ever shows the caller's own queue)."""
+        ever shows the caller's own queue).
+
+        supervision_order=True is the supervision_snapshot listing
+        only (1bf6013f): unfinished tasks first, stalest first, so
+        stale queued/reviewing work cannot be paged out behind newer
+        approved/cancelled rows. The default keeps the historical
+        newest-first list_tasks ordering and cursor contract."""
         self.expire_leases()
         query = "SELECT * FROM tasks WHERE 1=1"
         values = []
@@ -4613,11 +4669,20 @@ class Store:
                         and crow["assignee_id"] != assignee_id):
                 raise PlatformError("续页游标不在当前列表范围内", 400,
                               "invalid_cursor")
-            query += (" AND (updated_at < ?"
-                      " OR (updated_at = ? AND task_id < ?))")
-            values += [crow["updated_at"], crow["updated_at"],
-                       crow["task_id"]]
-        query += " ORDER BY updated_at DESC, task_id DESC LIMIT ? OFFSET ?"
+            if supervision_order:
+                query += _supervision_cursor_sql()
+                values += _supervision_cursor_values(
+                    crow["state"], crow["updated_at"], crow["task_id"])
+            else:
+                query += (" AND (updated_at < ?"
+                          " OR (updated_at = ? AND task_id < ?))")
+                values += [crow["updated_at"], crow["updated_at"],
+                           crow["task_id"]]
+        if supervision_order:
+            query += _supervision_order_sql()
+        else:
+            query += " ORDER BY updated_at DESC, task_id DESC"
+        query += " LIMIT ? OFFSET ?"
         values += [max(1, min(int(limit), 200)), max(0, int(offset))]
         rows = self._conn.execute(query, values).fetchall()
         return self._with_effective_channel([dict(r) for r in rows])
@@ -4863,7 +4928,8 @@ class Store:
     def coordinator_visible_tasks(self, agent_id, project_id=None,
                                   kind="work", parent_id=None, state=None,
                                   assignee_id=None, limit=None, offset=0,
-                                  after_task_id=None):
+                                  after_task_id=None,
+                                  supervision_order=False):
         """Coordinator listing (b87764d6 r2/r3): the authorization
         filter runs IN SQL before any LIMIT, so a page can never be
         emptied by post-filtering and tasks past row 200 can never be
@@ -4877,7 +4943,11 @@ class Store:
         section, which is the read's linearization point: a revoke
         lands either entirely before it (the read sees no grant) or
         entirely after it (the read completes on the pre-revoke
-        grants), never torn between the two."""
+        grants), never torn between the two.
+
+        supervision_order=True (supervision_snapshot only, 1bf6013f)
+        lists unfinished tasks first, stalest first, matching the
+        owner listing; the default ordering is unchanged."""
         with self._lock:
             where = self._visible_where(agent_id, project_id)
             if where is None:
@@ -4906,18 +4976,26 @@ class Store:
                 # Reuse the listing's own FROM/WHERE (ACL clauses +
                 # filters, placeholders already aligned with values)
                 # and pin it to the cursor row.
-                cquery = "SELECT t.updated_at, t.task_id" \
+                cquery = "SELECT t.updated_at, t.task_id, t.state" \
                     + query[len("SELECT t.*"):] + " AND t.task_id=?"
                 cvalues = list(values) + [after_task_id]
                 crow = self._conn.execute(cquery, cvalues).fetchone()
                 if crow is None:
                     raise PlatformError("续页游标不在当前列表范围内", 400,
                                   "invalid_cursor")
-                query += (" AND (t.updated_at < ?"
-                          " OR (t.updated_at = ? AND t.task_id < ?))")
-                values += [crow["updated_at"], crow["updated_at"],
-                           crow["task_id"]]
-            query += " ORDER BY t.updated_at DESC, t.task_id DESC"
+                if supervision_order:
+                    query += _supervision_cursor_sql("t.")
+                    values += _supervision_cursor_values(
+                        crow["state"], crow["updated_at"], crow["task_id"])
+                else:
+                    query += (" AND (t.updated_at < ?"
+                              " OR (t.updated_at = ? AND t.task_id < ?))")
+                    values += [crow["updated_at"], crow["updated_at"],
+                               crow["task_id"]]
+            if supervision_order:
+                query += _supervision_order_sql("t.")
+            else:
+                query += " ORDER BY t.updated_at DESC, t.task_id DESC"
             if limit is not None:
                 query += " LIMIT ? OFFSET ?"
                 values.extend([int(limit), int(offset)])
@@ -9862,6 +9940,7 @@ class Store:
     _SCREEN_ACTIONS = frozenset((
         "screen_status", "screen_set_target", "screen_observe",
         "screen_click", "screen_swipe", "screen_input",
+        "screen_multi_swipe", "screen_gesture", "screen_key",
         "screen_global", "screen_stop", "screen_reset",
         "screen_ocr_locate", "screen_volume", "screen_brightness",
         "screen_app_list", "screen_app_kill_background",
@@ -9874,6 +9953,10 @@ class Store:
         "screen_dialog", "screen_airplane_mode", "screen_dnd",
         "screen_notification_list", "screen_notification_action",
         "screen_dialog",
+        "screen_location", "screen_hotspot", "screen_nfc",
+        "screen_auto_rotate", "screen_screen_timeout",
+        "screen_font_scale",
+        "screen_media", "screen_keep_awake",
         "screen_torch", "screen_vibrate", "screen_device_status",
         "screen_screenshot", "screen_capture",
         "screen_record_start", "screen_record_stop",
@@ -10033,6 +10116,157 @@ class Store:
             args = {"op": op, "confirm": confirm}
             if op != "dismiss_all":
                 args["key"] = key
+        # Second-wave device toggles (ScreenDeviceToggles2):
+        # validate/normalize here mirroring the device contract.
+        # location/hotspot/nfc/auto_rotate use state=on/off/status
+        # (same tokens as wifi); turning location/hotspot ON is a
+        # dangerous item and the device additionally requires
+        # confirm=true, so confirm is validated as a strict bool
+        # and passed through. screen_screen_timeout seconds are
+        # clamped on device to 15..1800; screen_font_scale scale
+        # is clamped on device to 0.85..1.30. Unknown keys and
+        # get-with-value are rejected, never silently ignored.
+        # iOS is NOT_IMPLEMENTED for all six (no public API, no
+        # screen leg); the device reports system limits as
+        # PENDING_USER_CONFIRM / REJECTED_PERMISSION_REQUIRED.
+        if action in ("screen_location", "screen_hotspot",
+                      "screen_nfc", "screen_auto_rotate",
+                      "screen_screen_timeout", "screen_font_scale"):
+            raw = {} if args is None else (
+                args if isinstance(args, dict) else None)
+            if raw is None:
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            if action in ("screen_location", "screen_hotspot",
+                          "screen_nfc", "screen_auto_rotate"):
+                allowed = {"state", "confirm"} if action in (
+                    "screen_location", "screen_hotspot") else {"state"}
+                if set(raw) - allowed:
+                    raise PlatformError(f"{action} 参数不合法", 400,
+                                        "screen_bad_args")
+                if not isinstance(raw.get("state", "status"), str):
+                    raise PlatformError("state 须为字符串", 400,
+                                        "screen_bad_args")
+                state = raw.get("state", "status").strip().lower()
+                if state not in ("on", "off", "status", "enable",
+                                 "disable", "enabled", "disabled",
+                                 "true", "false", "1", "0"):
+                    raise PlatformError("state 须为 on/off/status",
+                                        400, "screen_bad_args")
+                args = {"state": state}
+                if action in ("screen_location", "screen_hotspot"):
+                    confirm = raw.get("confirm", False)
+                    if not isinstance(confirm, bool):
+                        raise PlatformError("confirm 须为布尔", 400,
+                                            "screen_bad_args")
+                    args["confirm"] = confirm
+            elif action == "screen_screen_timeout":
+                if set(raw) - {"op", "seconds"}:
+                    raise PlatformError(
+                        "screen_screen_timeout 参数不合法", 400,
+                        "screen_bad_args")
+                if not isinstance(raw.get("op", "get"), str):
+                    raise PlatformError("op 须为字符串", 400,
+                                        "screen_bad_args")
+                op = raw.get("op", "get").strip().lower() or "get"
+                if op not in ("get", "set"):
+                    raise PlatformError("op 须为 get/set", 400,
+                                        "screen_bad_args")
+                if op == "get":
+                    if "seconds" in raw:
+                        raise PlatformError(
+                            "op=get 不带 seconds", 400,
+                            "screen_bad_args")
+                    args = {"op": "get"}
+                else:
+                    seconds = raw.get("seconds")
+                    if not isinstance(seconds, int) \
+                            or isinstance(seconds, bool) \
+                            or not 1 <= seconds <= 86400:
+                        raise PlatformError(
+                            "seconds 须为 1..86400 整数"
+                            "（设备钳制到 15..1800）", 400,
+                            "screen_bad_args")
+                    args = {"op": "set", "seconds": seconds}
+            else:  # screen_font_scale
+                if set(raw) - {"op", "scale"}:
+                    raise PlatformError(
+                        "screen_font_scale 参数不合法", 400,
+                        "screen_bad_args")
+                if not isinstance(raw.get("op", "get"), str):
+                    raise PlatformError("op 须为字符串", 400,
+                                        "screen_bad_args")
+                op = raw.get("op", "get").strip().lower() or "get"
+                if op not in ("get", "set"):
+                    raise PlatformError("op 须为 get/set", 400,
+                                        "screen_bad_args")
+                if op == "get":
+                    if "scale" in raw:
+                        raise PlatformError(
+                            "op=get 不带 scale", 400,
+                            "screen_bad_args")
+                    args = {"op": "get"}
+                else:
+                    scale = raw.get("scale")
+                    if not isinstance(scale, (int, float)) \
+                            or isinstance(scale, bool) \
+                            or scale != scale \
+                            or scale in (float("inf"), float("-inf")) \
+                            or not 0.5 <= scale <= 2.0:
+                        raise PlatformError(
+                            "scale 须为 0.5..2.0 数值"
+                            "（设备钳制到 0.85..1.30）", 400,
+                            "screen_bad_args")
+                    args = {"op": "set", "scale": scale}
+        if action in ("screen_media", "screen_keep_awake"):
+            # Media / keep-awake: strict contract mirroring
+            # ScreenMediaAwake -- unknown op/key, non-object args
+            # and non-string op are rejected here and on device,
+            # never swallowed by defaults. minutes only with
+            # op=on, 1..240, rejected (not clamped) out of range.
+            raw = args or {}
+            if not isinstance(raw, dict):
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            allowed = {"op"} if action == "screen_media" \
+                else {"op", "minutes"}
+            if set(raw) - allowed:
+                raise PlatformError(f"{action} 参数不合法", 400,
+                                    "screen_bad_args")
+            op = raw.get("op", "status")
+            if not isinstance(op, str):
+                raise PlatformError("op 须为字符串", 400,
+                                    "screen_bad_args")
+            op = op.strip().lower() or "status"
+            if action == "screen_media":
+                if op not in ("status", "play", "pause",
+                              "play_pause", "next", "previous",
+                              "stop", "fast_forward", "rewind"):
+                    raise PlatformError(
+                        "op 须为 status/play/pause/play_pause/next/"
+                        "previous/stop/fast_forward/rewind", 400,
+                        "screen_bad_args")
+                args = {"op": op}
+            else:
+                if op not in ("status", "on", "off"):
+                    raise PlatformError(
+                        "op 须为 status/on/off", 400,
+                        "screen_bad_args")
+                if op == "on":
+                    minutes = raw.get("minutes", 30)
+                    if not isinstance(minutes, int) \
+                            or isinstance(minutes, bool) \
+                            or not 1 <= minutes <= 240:
+                        raise PlatformError(
+                            "minutes 须为 1..240 整数", 400,
+                            "screen_bad_args")
+                    args = {"op": op, "minutes": minutes}
+                else:
+                    if "minutes" in raw:
+                        raise PlatformError(
+                            "minutes 仅在 op=on 时可用", 400,
+                            "screen_bad_args")
+                    args = {"op": op}
         if action == "screen_torch":
             state = str((args or {}).get("state", "")).strip().lower()
             if state not in ("on", "off"):
@@ -10155,6 +10389,106 @@ class Store:
                 if "delta_percent" in raw:
                     args["delta_percent"] = _int_arg(
                         "delta_percent", 1, 100)
+        # Gesture/key actions (Android only; iOS NOT_IMPLEMENTED --
+        # no accessibility gesture injection for other Apps).
+        # Validate + sanitize here so malformed coordinates never
+        # reach the device; the App revalidates against the real
+        # display and owns the raw-control arm / target-match /
+        # emergency-stop / irreversible-confirmation gates, exactly
+        # like coordinate tap/swipe. Durations are clamped to the
+        # same ranges ScreenGestures clamps to, never rejected for
+        # being merely out of range; non-integer durations reject.
+        if action in ("screen_multi_swipe", "screen_gesture",
+                      "screen_key"):
+            raw = args if isinstance(args, dict) else None
+            if raw is None:
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            def _bad(msg):
+                raise PlatformError(msg, 400, "screen_bad_args")
+            def _coord(value, name):
+                if isinstance(value, bool) or not isinstance(
+                        value, (int, float)) \
+                        or not math.isfinite(value) \
+                        or not 0 <= value <= 10000:
+                    _bad(f"{name} 须为 0..10000 有限坐标")
+                return value
+            def _duration(default, lo, hi):
+                if "duration_ms" not in raw:
+                    return default
+                value = raw["duration_ms"]
+                if isinstance(value, bool) or not isinstance(value, int):
+                    _bad("duration_ms 须为整数")
+                return max(lo, min(hi, value))
+            if action == "screen_multi_swipe":
+                if set(raw) - {"strokes", "duration_ms"}:
+                    _bad("screen_multi_swipe 参数不合法")
+                strokes = raw.get("strokes")
+                if not isinstance(strokes, list) \
+                        or not 2 <= len(strokes) <= 10:
+                    _bad("strokes 须为 2-10 条轨迹")
+                clean_strokes = []
+                for stroke in strokes:
+                    if not isinstance(stroke, (list, tuple)) \
+                            or len(stroke) != 4:
+                        _bad("每条轨迹必须是四个坐标")
+                    clean_strokes.append(
+                        [_coord(v, "strokes") for v in stroke])
+                args = {"strokes": clean_strokes,
+                        "duration_ms": _duration(300, 50, 3000)}
+            elif action == "screen_key":
+                if set(raw) - {"op"}:
+                    _bad("screen_key 参数不合法")
+                op = raw.get("op")
+                op = op.strip().lower() if isinstance(op, str) else ""
+                if op not in ("enter", "backspace", "tab",
+                              "delete", "space"):
+                    _bad("op 须为 enter/backspace/tab/delete/space")
+                args = {"op": op}
+            else:
+                op = raw.get("op")
+                op = op.strip().lower() if isinstance(op, str) else ""
+                specs = {
+                    "long_press": ({"op", "x", "y", "duration_ms"},
+                                   600, 400, 3000),
+                    "double_tap": ({"op", "x", "y", "duration_ms"},
+                                   120, 50, 500),
+                    "drag": ({"op", "x", "y", "x2", "y2",
+                              "duration_ms"}, 600, 100, 5000),
+                    "pinch": ({"op", "x", "y", "scale", "span_px",
+                               "duration_ms"}, 500, 100, 3000),
+                }
+                if op not in specs:
+                    _bad("op 须为 long_press/double_tap/drag/pinch")
+                allowed, default, lo, hi = specs[op]
+                if set(raw) - allowed:
+                    _bad("screen_gesture 参数不合法")
+                clean = {"op": op,
+                         "x": _coord(raw.get("x"), "x"),
+                         "y": _coord(raw.get("y"), "y"),
+                         "duration_ms": _duration(default, lo, hi)}
+                if op == "drag":
+                    clean["x2"] = _coord(raw.get("x2"), "x2")
+                    clean["y2"] = _coord(raw.get("y2"), "y2")
+                    if clean["x2"] == clean["x"] \
+                            and clean["y2"] == clean["y"]:
+                        _bad("drag 起终点不能相同")
+                if op == "pinch":
+                    scale = raw.get("scale")
+                    if isinstance(scale, bool) or not isinstance(
+                            scale, (int, float)) \
+                            or not math.isfinite(scale) \
+                            or not 0.1 <= scale <= 10 or scale == 1:
+                        _bad("scale 须为 0.1..10 且不为 1")
+                    span = raw.get("span_px", 200)
+                    if isinstance(span, bool) or not isinstance(
+                            span, (int, float)) \
+                            or not math.isfinite(span) \
+                            or not 40 <= span <= 4000:
+                        _bad("span_px 须为 40..4000")
+                    clean["scale"] = scale
+                    clean["span_px"] = span
+                args = clean
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
@@ -15826,7 +16160,9 @@ AGENT_TOOL_DEFS = [
      "description": "P0 屏幕腿内部桥：把屏幕命令下发到机主 App，App 内部直调"
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
                     "action: screen_status/screen_set_target/screen_observe/"
-                    "screen_click/screen_swipe/screen_input/screen_global/"
+                    "screen_click/screen_swipe/screen_input/"
+                    "screen_multi_swipe/screen_gesture/screen_key/"
+                    "screen_global/"
                     "screen_stop/screen_reset/screen_ocr_locate/screen_volume/"
                     "screen_brightness/screen_app_list/screen_app_kill_background/"
                     "screen_app_uninstall/screen_wifi/screen_bluetooth/"
@@ -15836,6 +16172,10 @@ AGENT_TOOL_DEFS = [
                     "screen_dialog/screen_airplane_mode/screen_dnd/"
                     "screen_notification_list/"
                     "screen_notification_action/"
+                    "screen_location/screen_hotspot/screen_nfc/"
+                    "screen_auto_rotate/screen_screen_timeout/"
+                    "screen_font_scale/"
+                    "screen_media/screen_keep_awake/"
                     "screen_torch/screen_vibrate/screen_device_status/"
                     "screen_screenshot/screen_record_start/"
                     "screen_record_stop/screen_capture_status/"
@@ -15872,7 +16212,26 @@ AGENT_TOOL_DEFS = [
                     "不可清除/无点击动作/找不到分别如实报错；"
                     "iOS 无公开 API 读/点/清其他 App 通知，"
                     "NOT_IMPLEMENTED，不伪造结果；"
+                    "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮；"
+                    "media 用 op=status/play/pause/play_pause/next/"
+                    "previous/stop/fast_forward/rewind，DONE 只表示"
+                    "媒体键已派发不保证播放器响应，status 只回"
+                    "music_active 不编造曲目；keep_awake 用 "
+                    "op=status/on/off，on 可带 minutes(1..240,默认30)，"
+                    "PARTIAL_WAKE_LOCK 只保 CPU 不保屏幕常亮，"
+                    "到期自动释放、screen_stop 急停释放；"
+                    "media/keep_awake 变更需人工武装，iOS NOT_IMPLEMENTED"
                     "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
+                    "location/hotspot/nfc/auto_rotate 用 state=on/off/status，"
+                    "location/hotspot 开启另需 confirm=true，系统限制回 "
+                    "PENDING_USER_CONFIRM 并打开对应系统设置（hotspot 无公开"
+                    "API、状态可能为 null，NFC 无硬件回 REJECTED_NO_ADAPTER）；"
+                    "screen_timeout 用 op=get/set+seconds(1..86400，设备钳制"
+                    "15..1800)；font_scale 用 op=get/set+scale(0.5..2.0，设备"
+                    "钳制 0.85..1.30)；auto_rotate/timeout/font_scale 需 "
+                    "WRITE_SETTINGS 授权，未授权回 "
+                    "REJECTED_PERMISSION_REQUIRED 并打开授权引导；以上六项"
+                    "变更均需 App 内人工武装，iOS NOT_IMPLEMENTED；"
                     "device_status 只读电量/网络/存储/亮度；"
                     "screenshot 用 max_dimension(320..2560)；"
                     "record_start 用 max_dimension/fps(5..30)/"
@@ -15883,6 +16242,24 @@ AGENT_TOOL_DEFS = [
                     "capture_release 查/释放录屏授权（Android "
                     "MediaProjection 系统授权+前台通知，iOS 无屏幕腿"
                     "如实报错不造文件）。"
+                    "如实报错不造文件）；"
+                    "识别与点击，点击需 App 内人工武装）；"
+                    "multi_swipe 用 strokes=[[x1,y1,x2,y2],...]（2-10 条，"
+                    "坐标有限、设备端按真实屏幕复验）+可选 duration_ms"
+                    "（钳制 50..3000）；gesture 用 op=long_press/"
+                    "double_tap/drag/pinch + x/y 像素坐标，drag 另 x2/y2，"
+                    "pinch 另 scale(0.1..10 且≠1)+可选 span_px(40..4000)，"
+                    "duration_ms 按 op 钳制（long_press 保持 400..3000、"
+                    "double_tap 间隔 50..500、drag 移动 100..5000、"
+                    "pinch 100..3000）；key 用 op=enter/backspace/tab/"
+                    "delete/space，作用于目标窗口焦点字段（密码字段"
+                    "一律拒绝，单行 enter 走 IME 动作）；multi_swipe/"
+                    "gesture/key 与坐标 tap/swipe 同门控：实测前台须与"
+                    "目标包一致、非自家 App 需 App 内人工武装、急停清"
+                    "武装、不可逆确认待决时拒绝，不绕确认门。"
+                    "multi_swipe/gesture/key 仅 Android，iOS "
+                    "NOT_IMPLEMENTED（无跨 App 手势注入），下发 iOS "
+                    "席位如实无执行端、不伪造结果。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),
@@ -18944,7 +19321,8 @@ class MCPService:
                 if "owner" in agent["scopes"]:
                     projects = None
                     task_rows = s.for_owner(wanted, limit=201,
-                                            offset=task_offset)
+                                            offset=task_offset,
+                                            supervision_order=True)
                     events = s.events_after(after_seq, ev_limit,
                                             [wanted] if wanted else None)
                     inst_rows = s.seat_instances_for(
@@ -18966,7 +19344,8 @@ class MCPService:
                         raw_last_seq = after_seq
                     else:
                         task_rows = s.coordinator_visible_tasks(
-                            agent_id, wanted, limit=201, offset=task_offset)
+                            agent_id, wanted, limit=201, offset=task_offset,
+                            supervision_order=True)
                         events = s.coordinator_events_after(
                             agent_id, wanted, after_seq, ev_limit)
                         raw_last_seq = events[-1]["seq"] if events \
