@@ -1,4 +1,4 @@
-"""P0 Native Tool Bridge command queue (shade/volume/brightness and clipboard/file actions included)."""
+"""P0 Native Tool Bridge command queue (shade/volume/brightness, clipboard/file and gesture/key actions included)."""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
@@ -381,6 +381,43 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_font_scale", {"op": "get"}, {"op": "get"}),
         ]
         for action, args, want_args in cases:
+
+    def test_gesture_key_actions_allowed_and_normalized(self):
+        cases = [
+            ("screen_multi_swipe",
+             {"strokes": [[100, 100, 100, 500], [300, 100, 300, 500]]},
+             {"strokes": [[100, 100, 100, 500], [300, 100, 300, 500]],
+              "duration_ms": 300}),
+            # Durations clamp, they do not reject.
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, 1]] * 10, "duration_ms": 99999},
+             {"strokes": [[0, 0, 1, 1]] * 10, "duration_ms": 3000}),
+            ("screen_gesture",
+             {"op": " Long_Press ", "x": 100, "y": 200,
+              "duration_ms": 10},
+             {"op": "long_press", "x": 100, "y": 200,
+              "duration_ms": 400}),
+            ("screen_gesture",
+             {"op": "double_tap", "x": 100.5, "y": 200},
+             {"op": "double_tap", "x": 100.5, "y": 200,
+              "duration_ms": 120}),
+            ("screen_gesture",
+             {"op": "drag", "x": 100, "y": 200, "x2": 500,
+              "y2": 900, "duration_ms": 99999},
+             {"op": "drag", "x": 100, "y": 200, "x2": 500,
+              "y2": 900, "duration_ms": 5000}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 540, "y": 1200, "scale": 2},
+             {"op": "pinch", "x": 540, "y": 1200,
+              "duration_ms": 500, "scale": 2, "span_px": 200}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 540, "y": 1200, "scale": 0.5,
+              "span_px": 300, "duration_ms": 1},
+             {"op": "pinch", "x": 540, "y": 1200,
+              "duration_ms": 100, "scale": 0.5, "span_px": 300}),
+        ] + [("screen_key", {"op": op}, {"op": op}) for op in
+             ("enter", "backspace", "tab", "delete", "space")]
+        for action, args, want in cases:
             r = self.store.screen_command_create(
                 "muse", action, args, wait_seconds=0)
             self.assertEqual(r["state"], "queued", f"{action} {args}")
@@ -389,6 +426,7 @@ class ScreenCommandTest(unittest.TestCase):
             self.assertEqual(claimed["action"], action)
             self.assertEqual(claimed["args"], want_args,
                              f"{action} {args}")
+            self.assertEqual(claimed["args"], want, f"{action} {args}")
             self.store.screen_command_result(
                 "app", claimed["command_id"], {"outcome": "DONE"},
                 instance_id="inst-1")
@@ -438,6 +476,69 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_auto_rotate", {"state": None}),
             ("screen_screen_timeout", {"op": 1, "seconds": 60}),
             ("screen_font_scale", {"op": None, "scale": 1.0}),
+        for action in ("screen_multi_swipe", "screen_gesture",
+                       "screen_key"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_gesture_key_bad_args_rejected(self):
+        nan, inf = float("nan"), float("inf")
+        cases = [
+            ("screen_multi_swipe", {}),
+            ("screen_multi_swipe", {"strokes": [[0, 0, 1, 1]]}),
+            ("screen_multi_swipe", {"strokes": [[0, 0, 1, 1]] * 11}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, nan], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, inf], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[-1, 0, 1, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 10001, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [["0", 0, 1, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[True, 0, 1, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, 1]] * 2, "duration_ms": "300"}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, 1]] * 2, "evil": 1}),
+            ("screen_gesture", {"op": "tap", "x": 1, "y": 1}),
+            ("screen_gesture", {"op": 123, "x": 1, "y": 1}),
+            ("screen_gesture", {"op": "long_press", "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": nan, "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": -1, "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": "100", "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": True, "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": 1, "y": 1, "x2": 2}),
+            ("screen_gesture",
+             {"op": "long_press", "x": 1, "y": 1,
+              "duration_ms": 600.0}),
+            ("screen_gesture", {"op": "drag", "x": 1, "y": 1}),
+            ("screen_gesture",
+             {"op": "drag", "x": 1, "y": 1, "x2": 1, "y2": 1}),
+            ("screen_gesture", {"op": "pinch", "x": 1, "y": 1}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": 1}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": 0.05}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": inf}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": 2,
+              "span_px": 10}),
+            ("screen_gesture", "long_press"),
+            ("screen_key", {}),
+            ("screen_key", {"op": "escape"}),
+            ("screen_key", {"op": 13}),
+            ("screen_key", {"op": "enter", "text": "x"}),
         ]
         for action, args in cases:
             with self.assertRaises(pf.PlatformError,

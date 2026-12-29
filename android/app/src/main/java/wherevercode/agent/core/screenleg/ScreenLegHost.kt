@@ -21,6 +21,10 @@ import org.json.JSONObject
  * clamped) live in ScreenDeviceToggles2. System limits report
  * explicitly; iOS is NOT_IMPLEMENTED for all of them.
  * Clipboard/file actions live in ScreenClipboardFiles.
+ * Gesture/key actions (screen_multi_swipe, screen_gesture
+ * long_press/double_tap/drag/pinch, screen_key
+ * enter/backspace/tab/delete/space) live in ScreenGestures;
+ * Android only, iOS NOT_IMPLEMENTED.
  */
 object ScreenLegHost {
 
@@ -43,6 +47,8 @@ object ScreenLegHost {
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
                 .put("device_toggle_actions",
                     JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
+                .put("gesture_actions",
+                    JSONArray(ScreenGestures.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -85,8 +91,19 @@ object ScreenLegHost {
                 "screen_swipe" -> JSONObject().put("outcome",
                     svc.swipeElement(args.optInt("element", -1), args.optString("direction", "up")))
                 "screen_multi_swipe" -> {
+                    if (!ScreenGestures.argKeysValid(
+                            action, null, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_multi_swipe 参数不合法")
+                    }
                     val jsonStrokes = args.optJSONArray("strokes")
                         ?: return error("screen_bad_args", "strokes 必须是轨迹数组")
+                    if (jsonStrokes.length() !in
+                        ScreenGestures.MULTI_MIN_STROKES..
+                        ScreenGestures.MULTI_MAX_STROKES) {
+                        return error("screen_bad_args",
+                            "strokes 须为 2-10 条轨迹")
+                    }
                     val strokes = mutableListOf<List<Float>>()
                     for (i in 0 until jsonStrokes.length()) {
                         val stroke = jsonStrokes.optJSONArray(i)
@@ -94,14 +111,82 @@ object ScreenLegHost {
                         if (stroke.length() != 4) {
                             return error("screen_bad_args", "每条轨迹必须是四个坐标")
                         }
-                        strokes += listOf(
-                            stroke.optDouble(0, Double.NaN).toFloat(),
-                            stroke.optDouble(1, Double.NaN).toFloat(),
-                            stroke.optDouble(2, Double.NaN).toFloat(),
-                            stroke.optDouble(3, Double.NaN).toFloat(),
-                        )
+                        val points = (0 until 4).map { j ->
+                            strictNumber(stroke.opt(j))
+                                ?: return error("screen_bad_args",
+                                    "轨迹坐标必须是有限数字")
+                        }
+                        strokes += points.map { it.toFloat() }
                     }
-                    JSONObject().put("outcome", svc.multiSwipe(strokes))
+                    val duration = optionalDuration(args)
+                        ?: return error("screen_bad_args",
+                            "duration_ms 必须是整数")
+                    JSONObject().put("outcome",
+                        svc.multiSwipe(strokes, duration.value))
+                        .put("duration_ms",
+                            ScreenGestures.clampMultiDuration(
+                                duration.value))
+                }
+                "screen_gesture" -> {
+                    val op = ScreenGestures.parseGestureOp(
+                        args.opt("op") as? String ?: "")
+                        ?: return error("screen_bad_args",
+                            "op 须为 long_press/double_tap/drag/pinch")
+                    if (!ScreenGestures.argKeysValid(
+                            action, op, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_gesture 参数不合法")
+                    }
+                    val x = requiredNumber(args, "x")
+                        ?: return error("screen_bad_args", "x 必须是有限数字")
+                    val y = requiredNumber(args, "y")
+                        ?: return error("screen_bad_args", "y 必须是有限数字")
+                    val duration = optionalDuration(args)
+                        ?: return error("screen_bad_args",
+                            "duration_ms 必须是整数")
+                    val req = when (op) {
+                        ScreenGestures.GestureOp.DRAG -> {
+                            val x2 = requiredNumber(args, "x2")
+                                ?: return error("screen_bad_args",
+                                    "x2 必须是有限数字")
+                            val y2 = requiredNumber(args, "y2")
+                                ?: return error("screen_bad_args",
+                                    "y2 必须是有限数字")
+                            ScreenGestures.GestureRequest(
+                                op, x, y, x2 = x2, y2 = y2,
+                                durationMs = duration.value)
+                        }
+                        ScreenGestures.GestureOp.PINCH -> {
+                            val scale = requiredNumber(args, "scale")
+                                ?: return error("screen_bad_args",
+                                    "scale 必须是有限数字")
+                            val span = optionalNumber(args, "span_px")
+                                ?: return error("screen_bad_args",
+                                    "span_px 必须是有限数字")
+                            ScreenGestures.GestureRequest(
+                                op, x, y, durationMs = duration.value,
+                                scale = scale, spanPx = span.value)
+                        }
+                        else -> ScreenGestures.GestureRequest(
+                            op, x, y, durationMs = duration.value)
+                    }
+                    val (outcome, usedDuration) = svc.screenGesture(req)
+                    JSONObject().put("outcome", outcome)
+                        .put("op", ScreenGestures.gestureOpName(op))
+                        .put("duration_ms", usedDuration ?: JSONObject.NULL)
+                }
+                "screen_key" -> {
+                    if (!ScreenGestures.argKeysValid(
+                            action, null, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_key 参数不合法")
+                    }
+                    val op = ScreenGestures.parseKeyOp(
+                        args.opt("op") as? String ?: "")
+                        ?: return error("screen_bad_args",
+                            "op 须为 enter/backspace/tab/delete/space")
+                    JSONObject().put("outcome", svc.screenKey(op))
+                        .put("op", ScreenGestures.keyOpName(op))
                 }
                 "screen_input" -> JSONObject().put("outcome",
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
@@ -269,6 +354,43 @@ object ScreenLegHost {
                     is ScreenDeviceToggles2.RawArgs.FontScale ->
                         svc.fontScaleControl(a.op, a.scale)
                 }
+    /** Strict JSON number: strings/booleans/null never coerce. */
+    private fun argKeys(args: JSONObject): Set<String> {
+        val keys = mutableSetOf<String>()
+        val it = args.keys()
+        while (it.hasNext()) keys += it.next()
+        return keys
+    }
+
+    private fun strictNumber(value: Any?): Double? =
+        (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
+
+    private fun requiredNumber(args: JSONObject, name: String): Double? =
+        if (args.has(name)) strictNumber(args.opt(name)) else null
+
+    /** Box so "absent" (value=null) differs from "invalid" (box=null). */
+    private class OptionalValue<T>(val value: T?)
+
+    private fun optionalNumber(
+        args: JSONObject, name: String,
+    ): OptionalValue<Double>? = when {
+        !args.has(name) || args.isNull(name) -> OptionalValue(null)
+        else -> strictNumber(args.opt(name))?.let { OptionalValue(it) }
+    }
+
+    private fun optionalDuration(
+        args: JSONObject,
+    ): OptionalValue<Long>? = when {
+        !args.has("duration_ms") || args.isNull("duration_ms") ->
+            OptionalValue(null)
+        else -> {
+            val raw = args.opt("duration_ms") as? Number
+            val value = raw?.toDouble()
+            if (value == null || !value.isFinite() ||
+                value != Math.floor(value) ||
+                value < Long.MIN_VALUE.toDouble() ||
+                value > Long.MAX_VALUE.toDouble()) null
+            else OptionalValue(value.toLong())
         }
     }
 
