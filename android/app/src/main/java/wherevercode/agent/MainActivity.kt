@@ -45,6 +45,7 @@ import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.ActivityResultLauncher
@@ -14888,18 +14889,50 @@ class MainActivity : AppCompatActivity() {
                     "已拒绝" else "没有待确认动作")
             }
         })
-        box.addView(Button(this).apply {
-            text = "人工授权原始坐标控制（常开）"
-            setOnClickListener {
-                val svc = wherevercode.agent.core.screenleg.ScreenLegAccessibilityService.instance
+        // Raw-coordinate always-on is a visible two-state switch:
+        // ON arms (human only), OFF directly disarms + audits via
+        // the service; state is read back from the service and
+        // re-synced every 3s so emergency stop / reconnect show
+        // as OFF without reopening the page.
+        var rawArmSyncing = false
+        val rawArmSwitch = Switch(this).apply {
+            text = "原始坐标控制常开授权（ON/OFF）"
+            isChecked = wherevercode.agent.core.screenleg
+                .ScreenLegAccessibilityService.instance
+                ?.rawControlAlwaysOn() == true
+            setOnCheckedChangeListener { _, checked ->
+                if (rawArmSyncing) return@setOnCheckedChangeListener
+                val svc = wherevercode.agent.core.screenleg
+                    .ScreenLegAccessibilityService.instance
                 if (svc == null) {
+                    rawArmSyncing = true
+                    isChecked = false
+                    rawArmSyncing = false
                     toast("屏幕腿未连接")
-                } else {
+                } else if (checked) {
                     svc.armRawControlByHuman()
-                    toast("已人工授权原始坐标控制（常开，急停解除）")
+                    toast("原始坐标控制常开授权：ON（关开关或急停解除）")
+                } else {
+                    svc.disarmRawControlByHuman()
+                    toast("原始坐标控制常开授权：OFF（已解除并审计）")
                 }
             }
-        })
+        }
+        box.addView(rawArmSwitch)
+        rawArmSwitch.postDelayed(object : Runnable {
+            override fun run() {
+                if (!rawArmSwitch.isAttachedToWindow) return
+                val armed = wherevercode.agent.core.screenleg
+                    .ScreenLegAccessibilityService.instance
+                    ?.rawControlAlwaysOn() == true
+                if (rawArmSwitch.isChecked != armed) {
+                    rawArmSyncing = true
+                    rawArmSwitch.isChecked = armed
+                    rawArmSyncing = false
+                }
+                rawArmSwitch.postDelayed(this, 3000)
+            }
+        }, 3000)
         box.addView(Button(this).apply {
             text = "屏幕腿急停"
             setOnClickListener {
