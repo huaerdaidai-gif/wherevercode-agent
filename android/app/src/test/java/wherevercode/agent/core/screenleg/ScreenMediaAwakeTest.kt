@@ -326,4 +326,16 @@ class ScreenMediaAwakeTest {
         assertEquals(false, status.held)
         assertEquals(0L, status.remainingSeconds)
     }
+
+    @Test fun mediaDoneDoesNotClaimPlayerResponded() {
+        // Player ignores the key: state stays put, outcome is
+        // still DONE (dispatched) with the honest read-back.
+        val fake = FakeMedia(musicActive = false)
+        val out = ScreenMediaAwake.executeMedia(
+            ScreenMediaAwake.parseMedia("play")!!,
+            humanArmed = true, fake)
+        assertEquals("DONE", out.outcome)
+        assertEquals(false, out.musicActiveBefore)
+        assertEquals(false, out.musicActiveAfter)
+    }
 }

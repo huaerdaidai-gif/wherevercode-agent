@@ -372,6 +372,8 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_media", {"op": "fast_forward"},
              {"op": "fast_forward"}),
             ("screen_media", {"op": "rewind"}, {"op": "rewind"}),
+            ("screen_media", {"op": "stop"}, {"op": "stop"}),
+            ("screen_media", {"op": "pause"}, {"op": "pause"}),
             ("screen_keep_awake", {}, {"op": "status"}),
             ("screen_keep_awake", {"op": "on"},
              {"op": "on", "minutes": 30}),
@@ -379,6 +381,8 @@ class ScreenCommandTest(unittest.TestCase):
              {"op": "on", "minutes": 1}),
             ("screen_keep_awake", {"op": "on", "minutes": 240},
              {"op": "on", "minutes": 240}),
+            ("screen_keep_awake", {"op": "on", "minutes": 15},
+             {"op": "on", "minutes": 15}),
             ("screen_keep_awake", {"op": "off"}, {"op": "off"}),
         ]
         for action, args, want in cases:
