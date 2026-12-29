@@ -14896,7 +14896,7 @@ class MainActivity : AppCompatActivity() {
                     toast("屏幕腿未连接")
                 } else {
                     svc.armRawControlByHuman()
-                    toast("已人工授权原始坐标控制 60 秒")
+                    toast("已人工授权原始坐标控制（常开，急停解除）")
                 }
             }
         })

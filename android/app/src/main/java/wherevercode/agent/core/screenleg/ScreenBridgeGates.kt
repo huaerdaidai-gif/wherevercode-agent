@@ -149,15 +149,80 @@ internal object RawGlobalActionGate {
  * human entry arms it; approving a single element confirmation must
  * never arm raw control (review 2d762558) -- there is deliberately no
  * arm call on the element-approval path.
+ *
+ * Two human modes: a finite TTL window (armByHuman, auto-disarms at
+ * expiry) and the diagnostics-page always-on switch
+ * (armAlwaysOnByHuman, still armed past 60s until emergency stop /
+ * interrupt / destroy / service reconnect clears it). State is
+ * in-memory only -- never persisted -- so process death or a fresh
+ * service instance starts disarmed. Every arm/disarm transition is
+ * audited exactly once through [audit]; element approval neither
+ * arms, extends, clears, nor audits.
  */
-internal class RawControlArmState {
-    @Volatile private var armedUntilMs: Long = 0
-    fun armByHuman(nowMs: Long, ttlMs: Long) { armedUntilMs = nowMs + ttlMs }
+internal class RawControlArmState(
+    private val audit: (action: String, detail: String, outcome: String) -> Unit =
+        { _, _, _ -> },
+) {
+    private val lock = Any()
+    private var alwaysOn = false
+    private var armedUntilMs: Long = 0
+
+    fun armByHuman(nowMs: Long, ttlMs: Long) {
+        synchronized(lock) {
+            alwaysOn = false
+            armedUntilMs = when {
+                ttlMs <= 0 -> nowMs
+                ttlMs > Long.MAX_VALUE - nowMs -> Long.MAX_VALUE
+                else -> nowMs + ttlMs
+            }
+        }
+        audit("raw_control_arm", "human", "armed_ttl_ms=$ttlMs")
+    }
+
+    /** Diagnostics-page always-on switch: no TTL expiry; only an
+     *  explicit clear (emergency stop is the switch's off) disarms. */
+    fun armAlwaysOnByHuman(nowMs: Long) {
+        synchronized(lock) {
+            alwaysOn = true
+            armedUntilMs = 0
+        }
+        audit("raw_control_arm", "human_always_on", "armed")
+    }
+
     /** Called by approvePending (element approval path): deliberately
      *  does NOT arm raw control. Regression-tested directly. */
     fun onElementApproved() { /* no-op by design, review 2d762558 */ }
-    fun isArmed(nowMs: Long): Boolean = nowMs < armedUntilMs
-    fun clear() { armedUntilMs = 0 }
+
+    fun isArmed(nowMs: Long): Boolean {
+        var expired = false
+        val armed = synchronized(lock) {
+            when {
+                alwaysOn -> true
+                armedUntilMs > 0 && nowMs >= armedUntilMs -> {
+                    armedUntilMs = 0
+                    expired = true
+                    false
+                }
+                else -> nowMs < armedUntilMs
+            }
+        }
+        // Finite window timed out: auto-disarm, audited once (the
+        // state is already reset, so later polls cannot re-audit).
+        if (expired) audit("raw_control_disarm", "expired", "disarmed")
+        return armed
+    }
+
+    fun isAlwaysOn(): Boolean = synchronized(lock) { alwaysOn }
+
+    fun clear(reason: String = "clear") {
+        val wasArmed = synchronized(lock) {
+            val was = alwaysOn || armedUntilMs > 0
+            alwaysOn = false
+            armedUntilMs = 0
+            was
+        }
+        if (wasArmed) audit("raw_control_disarm", reason, "disarmed")
+    }
 }
 
 /**
@@ -267,9 +332,15 @@ internal object RadioToggleVerifier {
 }
 
 internal object RawControlLifecycle {
-    fun onInterrupt(arm: RawControlArmState) = arm.clear()
-    fun onDestroy(arm: RawControlArmState) = arm.clear()
-    fun onEmergencyStop(arm: RawControlArmState) = arm.clear()
+    fun onInterrupt(arm: RawControlArmState) = arm.clear("interrupt")
+    fun onDestroy(arm: RawControlArmState) = arm.clear("destroy")
+    fun onEmergencyStop(arm: RawControlArmState) =
+        arm.clear("emergency_stop")
+    /** Service (re)connect -- including same-process reconnect after
+     *  the accessibility service was toggled -- must not resurrect a
+     *  previous arm; a human must re-arm from the diagnostics page. */
+    fun onServiceConnected(arm: RawControlArmState) =
+        arm.clear("service_connected")
 }
 
 /**
