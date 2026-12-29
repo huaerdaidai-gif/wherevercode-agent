@@ -189,7 +189,10 @@ fun GatewayB2Screen(
     var probeHost by remember { mutableStateOf("") }
     var probeResult by remember { mutableStateOf("") }
 
-    fun refreshDiag() { diag = GatewayB2Runtime.diagnostics().lines() }
+    fun refreshDiag() {
+        diag = GatewayB2Runtime.diagnostics().lines() +
+            GatewayTunRuntime.diagnosticsLines()
+    }
 
     // 规则接线（B）：开关/自定义规则经 updateRuleSettings 落盘，
     // 代理每次连接读 store 生效，不重启；报错行不导入并明说。
@@ -764,19 +767,20 @@ fun GatewayB2Screen(
                 GatewayUiSection.DIAGNOSTICS -> {
                     Button(onClick = { refreshDiag() }) { Text("刷新诊断") }
                     diag.forEach { Text(it) }
-                    Text("命中规则试算（自定义规则最高优先）")
+                    Text("命中规则试算（按已保存生效规则，含开关；未保存编辑不计）")
                     OutlinedTextField(
                         probeHost, { probeHost = it },
                         label = { Text("域名或 IP") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Button(onClick = {
-                        val rules = GatewayUiCustomRules
-                            .parse(uiState.customRulesText).rules
                         probeResult = if (probeHost.isBlank()) {
                             "请输入域名或 IP"
                         } else {
-                            GatewayRouteExplain.explain(probeHost, rules).line()
+                            GatewayRouteExplain.explain(
+                                probeHost,
+                                GatewayB2Store.loadRuleSettings(context),
+                            ).line()
                         }
                     }) { Text("试算命中规则") }
                     if (probeResult.isNotEmpty()) Text(probeResult)
