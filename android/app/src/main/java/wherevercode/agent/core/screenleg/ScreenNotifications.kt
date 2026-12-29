@@ -182,10 +182,12 @@ object ScreenNotifications {
         fun entries(): List<RawEntry>?
         /** Send the notification's content intent. */
         fun click(key: String): Boolean
-        /** cancelNotification(key); effect verified by caller. */
+        /** cancelNotification(key); effect verified by caller.
+         *  dismiss_all also goes through here, one clearable
+         *  key at a time -- cancelAllNotifications() is never
+         *  used, so non-clearable notifications are never
+         *  passed to a cancel API. */
         fun dismiss(key: String): Boolean
-        /** cancelAllNotifications(); effect verified by caller. */
-        fun dismissAll(): Boolean
         /** Open notification-access settings; true if launched. */
         fun launchListenerSettings(): Boolean
     }
@@ -318,13 +320,21 @@ object ScreenNotifications {
                     accessGranted = accessGranted)
             }
             Op.DISMISS_ALL -> {
-                val clearable = raw.count { it.clearable }
-                if (clearable == 0) {
+                // Only clearable keys are cancelled, one by one;
+                // non-clearable notifications are never passed
+                // to a cancel API (no cancelAllNotifications()).
+                val targets = raw.filter { it.clearable }
+                    .map { it.key }
+                if (targets.isEmpty()) {
                     return ActionOutcome("DONE_ALREADY", op,
                         accessGranted = accessGranted)
                 }
-                val accepted = try { backend.dismissAll() }
-                    catch (_: Exception) { false }
+                var accepted = true
+                for (targetKey in targets) {
+                    val ok = try { backend.dismiss(targetKey) }
+                        catch (_: Exception) { false }
+                    if (!ok) accepted = false
+                }
                 if (!accepted) {
                     return ActionOutcome("REJECTED_PERFORM_FAILED", op,
                         accessGranted = accessGranted)
@@ -333,12 +343,14 @@ object ScreenNotifications {
                     true, timeoutMs = verifyTimeoutMs,
                     readState = {
                         try {
-                            backend.entries()
-                                ?.none { it.clearable }
+                            val remaining = backend.entries()
+                                ?.map { it.key }?.toSet()
+                            remaining?.none { it in targets }
                         } catch (_: Exception) { null }
                     })
                 ActionOutcome(verified, op,
-                    affected = if (verified == "DONE") clearable else 0,
+                    affected = if (verified == "DONE")
+                        targets.size else 0,
                     accessGranted = accessGranted)
             }
         }
@@ -419,11 +431,6 @@ class ScreenNotificationListenerService :
 
     fun dismissNotification(key: String): Boolean {
         cancelNotification(key)
-        return true
-    }
-
-    fun dismissAllNotifications(): Boolean {
-        cancelAllNotifications()
         return true
     }
 

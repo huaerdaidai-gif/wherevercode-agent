@@ -1340,9 +1340,6 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             override fun dismiss(key: String): Boolean =
                 ScreenNotificationListenerService.instance
                     ?.dismissNotification(key) ?: false
-            override fun dismissAll(): Boolean =
-                ScreenNotificationListenerService.instance
-                    ?.dismissAllNotifications() ?: false
             override fun launchListenerSettings(): Boolean = try {
                 startActivity(Intent(
                     ScreenNotifications.LISTENER_SETTINGS_ACTION)

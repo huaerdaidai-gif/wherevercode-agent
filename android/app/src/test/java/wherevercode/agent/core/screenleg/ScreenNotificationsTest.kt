@@ -25,11 +25,9 @@ class ScreenNotificationsTest {
     ) : ScreenNotifications.Backend {
         var clicks = mutableListOf<String>()
         var dismissals = mutableListOf<String>()
-        var dismissAllCalls = 0
         var launches = 0
         var clickResult = true
         var dismissRemoves = true
-        var dismissAllRemoves = true
         override fun entries() = entries?.toList()
         override fun click(key: String): Boolean {
             clicks += key
@@ -38,13 +36,6 @@ class ScreenNotificationsTest {
         override fun dismiss(key: String): Boolean {
             dismissals += key
             if (dismissRemoves) entries?.removeAll { it.key == key }
-            return true
-        }
-        override fun dismissAll(): Boolean {
-            dismissAllCalls++
-            if (dismissAllRemoves) {
-                entries?.removeAll { it.clearable }
-            }
             return true
         }
         override fun launchListenerSettings(): Boolean {
@@ -238,7 +229,7 @@ class ScreenNotificationsTest {
         assertEquals("REJECTED_CONFIRMATION_REQUIRED",
             ScreenNotifications.executeAction(
                 "dismiss_all", "", true, false, true, fake).outcome)
-        assertEquals(0, fake.dismissAllCalls)
+        assertTrue(fake.dismissals.isEmpty())
         val done = ScreenNotifications.executeAction(
             "dismiss_all", "", true, true, true, fake,
             verifyTimeoutMs = 0)
@@ -246,13 +237,28 @@ class ScreenNotificationsTest {
         // Only the two clearable ones count; the sticky
         // foreground-service notification remains, honestly.
         assertEquals(2, done.affected)
+        // Only clearable keys were cancelled, one by one; the
+        // non-clearable k2 was never passed to a cancel API.
+        assertEquals(listOf("k1", "k3"), fake.dismissals)
         assertEquals(listOf("k2"), fake.entries!!.map { it.key })
         // Nothing clearable left: DONE_ALREADY, no second call.
         val again = ScreenNotifications.executeAction(
             "dismiss_all", "", true, true, true, fake,
             verifyTimeoutMs = 0)
         assertEquals("DONE_ALREADY", again.outcome)
-        assertEquals(1, fake.dismissAllCalls)
+        assertEquals(listOf("k1", "k3"), fake.dismissals)
+        // Mixed set where cancellation does not take effect:
+        // only clearable keys are attempted and the result is
+        // never reported DONE.
+        val lagging = FakeBackend(mutableListOf(
+            raw("a1"), raw("a2", clearable = false), raw("a3")))
+        lagging.dismissRemoves = false
+        val pending = ScreenNotifications.executeAction(
+            "dismiss_all", "", true, true, true, lagging,
+            verifyTimeoutMs = 0)
+        assertEquals("PENDING_STATE_UNCONFIRMED", pending.outcome)
+        assertEquals(0, pending.affected)
+        assertEquals(listOf("a1", "a3"), lagging.dismissals)
     }
 
     @Test fun actionWithoutGrantLaunchesGuidance() {
