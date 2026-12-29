@@ -152,8 +152,9 @@ internal object RawGlobalActionGate {
  *
  * Two human modes: a finite TTL window (armByHuman, auto-disarms at
  * expiry) and the diagnostics-page always-on switch
- * (armAlwaysOnByHuman, still armed past 60s until emergency stop /
- * interrupt / destroy / service reconnect clears it). State is
+ * (armAlwaysOnByHuman, still armed past 60s until the switch is
+ * turned OFF (disarmByHumanSwitch) or emergency stop / interrupt /
+ * destroy / service reconnect clears it). State is
  * in-memory only -- never persisted -- so process death or a fresh
  * service instance starts disarmed. Every arm/disarm transition is
  * audited exactly once through [audit]; element approval neither
@@ -179,8 +180,10 @@ internal class RawControlArmState(
         audit("raw_control_arm", "human", "armed_ttl_ms=$ttlMs")
     }
 
-    /** Diagnostics-page always-on switch: no TTL expiry; only an
-     *  explicit clear (emergency stop is the switch's off) disarms. */
+    /** Diagnostics-page always-on switch ON: no TTL expiry; the
+     *  switch's OFF (disarmByHumanSwitch) or an explicit lifecycle
+     *  clear (emergency stop / interrupt / destroy / reconnect)
+     *  disarms. */
     fun armAlwaysOnByHuman(nowMs: Long) {
         synchronized(lock) {
             alwaysOn = true
@@ -188,6 +191,11 @@ internal class RawControlArmState(
         }
         audit("raw_control_arm", "human_always_on", "armed")
     }
+
+    /** Diagnostics-page switch OFF: directly clears any arm and
+     *  audits the transition once (reason human_switch_off); a
+     *  no-op with no audit when already disarmed. */
+    fun disarmByHumanSwitch() = clear("human_switch_off")
 
     /** Called by approvePending (element approval path): deliberately
      *  does NOT arm raw control. Regression-tested directly. */
