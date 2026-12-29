@@ -2,6 +2,11 @@ package wherevercode.agent.core.screenleg
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.app.usage.StorageStatsManager
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
+import android.os.Process
+import android.os.storage.StorageManager
 import android.bluetooth.BluetoothAdapter
 import android.net.Uri
 import android.net.wifi.WifiManager
@@ -1187,6 +1192,158 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Read-only package detail (screen_app_info): label, version,
+     * install/update times, SDK levels, permission summary and --
+     * only when the user granted usage access -- storage sizes.
+     * No arm (read-only, own package allowed). Package-visibility
+     * limits are explicit: a launcher-visible package whose full
+     * PackageInfo is filtered out returns a partial record saying
+     * so, never invented fields. Semantics/gates in ScreenGlobalApp.
+     */
+    fun appInfo(pkg: String): JSONObject {
+        if (!AppManageGate.validPackage(pkg)) {
+            return JSONObject().put("outcome", "REJECTED_BAD_ACTION")
+                .put("package", pkg)
+        }
+        @Suppress("DEPRECATION")
+        val info = try {
+            packageManager.getPackageInfo(
+                pkg, PackageManager.GET_PERMISSIONS)
+        } catch (e: Exception) { null }
+        if (info == null) {
+            if (!isInstalled(pkg)) {
+                auditLog.add("app_info", pkg, "REJECTED_NOT_INSTALLED")
+                return JSONObject()
+                    .put("outcome", "REJECTED_NOT_INSTALLED")
+                    .put("package", pkg)
+            }
+            auditLog.add("app_info", pkg, "DONE_PARTIAL_VISIBILITY")
+            return JSONObject().put("outcome", "DONE_PARTIAL_VISIBILITY")
+                .put("package", pkg)
+                .put("visibility_limited", true)
+                .put("note", "包在启动器查询中可见，但完整 PackageInfo " +
+                    "被 Android 11+ 包可见性过滤，版本/权限/存储不可得")
+        }
+        val appInfo = info.applicationInfo
+        val requested = info.requestedPermissions?.toList() ?: emptyList()
+        val flags = info.requestedPermissionsFlags
+        val grantedFlags = requested.indices.map { i ->
+            val f = flags?.getOrElse(i) { 0 } ?: 0
+            f and android.content.pm.PackageInfo
+                .REQUESTED_PERMISSION_GRANTED != 0
+        }
+        val perms = ScreenGlobalApp.summarizePermissions(
+            requested, grantedFlags)
+        val grantedArr = org.json.JSONArray()
+        perms.granted.forEach { grantedArr.put(it) }
+        val result = JSONObject()
+            .put("outcome", "DONE")
+            .put("package", pkg)
+            .put("label", appInfo?.let {
+                try { it.loadLabel(packageManager).toString() }
+                catch (e: Exception) { null }
+            } ?: JSONObject.NULL)
+            .put("version_name", info.versionName ?: JSONObject.NULL)
+            .put("version_code", versionCodeOf(info))
+            .put("first_install_time_ms", info.firstInstallTime)
+            .put("last_update_time_ms", info.lastUpdateTime)
+            .put("target_sdk", appInfo?.targetSdkVersion ?: JSONObject.NULL)
+            .put("min_sdk", appInfo?.minSdkVersion ?: JSONObject.NULL)
+            .put("enabled", appInfo?.enabled ?: JSONObject.NULL)
+            .put("system_app", appInfo?.let {
+                it.flags and ApplicationInfo.FLAG_SYSTEM != 0
+            } ?: JSONObject.NULL)
+            .put("installer_package", installerPackage(pkg)
+                ?: JSONObject.NULL)
+            .put("permissions_requested_count", perms.requestedCount)
+            .put("permissions_granted_count", perms.grantedCount)
+            .put("permissions_granted", grantedArr)
+            .put("permissions_granted_truncated", perms.grantedTruncated)
+        // Storage sizes need user-granted usage access
+        // (PACKAGE_USAGE_STATS appop); without it queryStats throws
+        // SecurityException and storage stays explicitly unavailable.
+        try {
+            val statsManager = getSystemService(
+                STORAGE_STATS_SERVICE) as StorageStatsManager
+            val stats = statsManager.queryStatsForPackage(
+                StorageManager.UUID_DEFAULT, pkg, Process.myUserHandle())
+            result.put("storage", JSONObject()
+                .put("app_bytes", stats.appBytes)
+                .put("data_bytes", stats.dataBytes)
+                .put("cache_bytes", stats.cacheBytes)
+                .put("total_bytes",
+                    stats.appBytes + stats.dataBytes + stats.cacheBytes))
+        } catch (e: Exception) {
+            result.put("storage", JSONObject.NULL)
+                .put("storage_unavailable_reason",
+                    "存储大小需用户在系统设置授予使用情况访问" +
+                        "（PACKAGE_USAGE_STATS）：${e.message ?: e}")
+        }
+        auditLog.add("app_info", pkg, "DONE")
+        return result
+    }
+
+    @Suppress("DEPRECATION")
+    private fun versionCodeOf(
+        info: android.content.pm.PackageInfo,
+    ): Long =
+        if (Build.VERSION.SDK_INT >= 28) info.longVersionCode
+        else info.versionCode.toLong()
+
+    private fun installerPackage(pkg: String): String? = try {
+        if (Build.VERSION.SDK_INT >= 30) {
+            packageManager.getInstallSourceInfo(pkg).installingPackageName
+        } else {
+            @Suppress("DEPRECATION")
+            packageManager.getInstallerPackageName(pkg)
+        }
+    } catch (e: Exception) { null }
+
+    private fun appSettingsBackend() =
+        object : ScreenGlobalApp.AppSettingsBackend {
+            override fun isInstalled(pkg: String): Boolean =
+                this@ScreenLegAccessibilityService.isInstalled(pkg)
+            override fun openAppDetailsSettings(pkg: String): Boolean =
+                try {
+                    startActivity(Intent(
+                        ScreenGlobalApp.APP_DETAILS_SETTINGS_ACTION,
+                        Uri.parse("package:$pkg"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    true
+                } catch (e: Exception) { false }
+        }
+
+    /**
+     * screen_app_clear_cache: confirm + human arm, own package
+     * refused. A non-system app cannot clear another app's cache/
+     * data, so this only opens the system app-details page and
+     * reports PENDING_USER_CONFIRM -- never a fake cleared DONE.
+     */
+    fun clearAppCache(pkg: String, mode: String, confirm: Boolean):
+            ScreenGlobalApp.AppActionOutcome {
+        val parsedMode = ScreenGlobalApp.parseClearMode(mode)
+            ?: return ScreenGlobalApp.AppActionOutcome(
+                "REJECTED_BAD_ACTION", pkg,
+                ScreenGlobalApp.clearSemantics("cache"))
+        val outcome = ScreenGlobalApp.executeClearCache(
+            pkg, parsedMode, confirm, rawControlArmed(), packageName,
+            appSettingsBackend())
+        auditLog.add("app_clear_cache", "$pkg mode=$parsedMode",
+            outcome.outcome)
+        return outcome
+    }
+
+    /** screen_app_open_settings: system app-details page. */
+    fun openAppSettings(pkg: String):
+            ScreenGlobalApp.AppActionOutcome {
+        val outcome = ScreenGlobalApp.executeOpenSettings(
+            pkg, measuredForegroundPackage(), rawControlArmed(),
+            packageName, appSettingsBackend())
+        auditLog.add("app_open_settings", pkg, outcome.outcome)
+        return outcome
+    }
+
     fun wifiEnabled(): Boolean? = try {
         (applicationContext.getSystemService(WIFI_SERVICE) as WifiManager)
             .isWifiEnabled
@@ -2072,6 +2229,25 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             val ok = dispatchGesture(gesture, null, null)
             auditLog.add("swipe_coord", name, ok.toString())
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+        }
+        // power_menu/split_screen/take_screenshot/
+        // accessibility_button: device-global, human arm unless our
+        // own App is measured in the foreground; system refusal /
+        // old API are explicit rejections (ScreenGlobalApp).
+        val globalName = ScreenGlobalApp.parseGlobalName(name)
+        if (globalName != null) {
+            val outcome = ScreenGlobalApp.executeGlobal(
+                globalName,
+                ScreenGlobalApp.deviceGlobalAllowed(
+                    measuredForegroundPackage(), packageName,
+                    rawControlArmed()),
+                object : ScreenGlobalApp.GlobalBackend {
+                    override val sdkInt: Int = Build.VERSION.SDK_INT
+                    override fun perform(actionConstant: Int): Boolean =
+                        performGlobalAction(actionConstant)
+                })
+            auditLog.add("global", globalName, outcome.outcome)
+            return outcome.outcome
         }
         val action = when (name.lowercase()) {
             "back" -> GLOBAL_ACTION_BACK

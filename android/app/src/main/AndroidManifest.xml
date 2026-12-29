@@ -60,6 +60,11 @@
          Settings (ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
          without this declaration it can never be granted. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- screen_app_info storage sizes: StorageStatsManager needs
+         user-granted usage access; without this declaration the
+         appop can never be granted. Ungranted = storage reported
+         unavailable with reason, never invented. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
     <!-- screen_nfc: read NFC adapter state; toggling is system-only
          and falls back to NFC settings (PENDING_USER_CONFIRM). -->
     <uses-permission android:name="android.permission.NFC" />

@@ -21,6 +21,11 @@ import org.json.JSONObject
  * clamped) live in ScreenDeviceToggles2. System limits report
  * explicitly; iOS is NOT_IMPLEMENTED for all of them.
  * Clipboard/file actions live in ScreenClipboardFiles.
+ * Global power_menu/split_screen/take_screenshot/
+ * accessibility_button plus screen_app_info (read-only),
+ * screen_app_clear_cache (confirm + settings redirect only,
+ * PENDING_USER_CONFIRM, never a fake cleared DONE) and
+ * screen_app_open_settings live in ScreenGlobalApp.
  * Gesture/key actions (screen_multi_swipe, screen_gesture
  * long_press/double_tap/drag/pinch, screen_key
  * enter/backspace/tab/delete/space) live in ScreenGestures;
@@ -54,6 +59,10 @@ object ScreenLegHost {
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("phone_toggle_actions",
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
+                .put("global_app_actions",
+                    JSONArray(ScreenGlobalApp.ACTIONS.sorted()))
+                .put("global_action_names",
+                    JSONArray(ScreenGlobalApp.GLOBAL_NAMES.sorted()))
                 .put("device_toggle_actions",
                     JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
                 .put("gesture_actions",
@@ -207,9 +216,24 @@ object ScreenLegHost {
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
                 // name: back/home/recents, launch:<pkg>, tap:x,y,
                 // swipe:x1,y1,x2,y2, rotate:<direction>, lock,
-                // wake_screen (see ScreenLegAccessibilityService.globalAction)
-                "screen_global" -> JSONObject().put("outcome",
-                    svc.globalAction(args.optString("name", args.optString("action", "back"))))
+                // wake_screen, notifications/quick_settings/
+                // dismiss_shade, power_menu/split_screen/
+                // take_screenshot/accessibility_button (armed unless
+                // own App foreground; unsupported system/API is an
+                // explicit rejection, see ScreenGlobalApp)
+                "screen_global" -> {
+                    val rawName = args.opt("name")
+                        ?: args.opt("action")
+                    if (!ScreenGlobalApp.argKeysValid(
+                            action, argKeys(args)) ||
+                        rawName !is String) {
+                        error("screen_bad_args",
+                            "screen_global 参数不合法")
+                    } else {
+                        JSONObject().put("outcome",
+                            svc.globalAction(rawName))
+                    }
+                }
                 "screen_ocr_locate" -> {
                     val query = args.optString("text",
                         args.optString("query")).trim()
@@ -265,6 +289,56 @@ object ScreenLegHost {
                 }
                 "screen_app_uninstall" -> JSONObject().put("outcome",
                     svc.uninstallApp(args.optString("package").trim()))
+                "screen_app_info" -> {
+                    val rawPkg = args.opt("package")
+                    if (!ScreenGlobalApp.argKeysValid(
+                            action, argKeys(args)) ||
+                        rawPkg !is String) {
+                        error("screen_bad_args",
+                            "screen_app_info 参数不合法")
+                    } else svc.appInfo(rawPkg.trim())
+                }
+                "screen_app_clear_cache" -> {
+                    val rawPkg = args.opt("package")
+                    val rawMode = args.opt("mode")
+                    val rawConfirm = args.opt("confirm")
+                    if (!ScreenGlobalApp.argKeysValid(
+                            action, argKeys(args)) ||
+                        rawPkg !is String ||
+                        (rawMode != null && rawMode !is String) ||
+                        (rawConfirm != null &&
+                            rawConfirm !is Boolean)) {
+                        error("screen_bad_args",
+                            "screen_app_clear_cache 参数不合法")
+                    } else {
+                        val mode = rawMode as? String ?: "cache"
+                        val r = svc.clearAppCache(rawPkg.trim(), mode,
+                            rawConfirm as? Boolean ?: false)
+                        JSONObject().put("outcome", r.outcome)
+                            .put("package", r.packageName)
+                            .put("mode",
+                                ScreenGlobalApp.parseClearMode(mode)
+                                    ?: mode)
+                            .put("semantics", r.semantics)
+                            .put("needs_confirmation",
+                                r.outcome ==
+                                    "REJECTED_CONFIRMATION_REQUIRED")
+                    }
+                }
+                "screen_app_open_settings" -> {
+                    val rawPkg = args.opt("package")
+                    if (!ScreenGlobalApp.argKeysValid(
+                            action, argKeys(args)) ||
+                        rawPkg !is String) {
+                        error("screen_bad_args",
+                            "screen_app_open_settings 参数不合法")
+                    } else {
+                    val r = svc.openAppSettings(rawPkg.trim())
+                    JSONObject().put("outcome", r.outcome)
+                        .put("package", r.packageName)
+                        .put("semantics", r.semantics)
+                    }
+                }
                 "screen_wifi" -> radioJson("wifi", args.optString("state"),
                     svc.wifiEnabled()) { svc.setWifi(it) }
                 "screen_bluetooth" -> radioJson("bluetooth",
