@@ -56,14 +56,36 @@ struct ScreenFileOps {
     private let fm = FileManager.default
     /// Injectable for tests: throws when symlink state is unknown.
     let symlinkCheck: (URL) throws -> Bool
+    /// Injectable for tests: throws when a directory cannot be
+    /// enumerated. Callers must fail closed, never treat a failed
+    /// enumeration as an empty directory.
+    let directoryLister: (URL) throws -> [String]
+    /// Injectable for tests: throws when file size cannot be
+    /// confirmed. Callers must fail closed, never default to 0.
+    let fileSize: (URL) throws -> Int64
 
     init(root: URL,
          symlinkCheck: @escaping (URL) throws -> Bool = { url in
              try url.resourceValues(
                  forKeys: [.isSymbolicLinkKey]).isSymbolicLink ?? false
+         },
+         directoryLister: @escaping (URL) throws -> [String] = { url in
+             try FileManager.default.contentsOfDirectory(atPath: url.path)
+         },
+         fileSize: @escaping (URL) throws -> Int64 = { url in
+             let attrs = try FileManager.default.attributesOfItem(
+                 atPath: url.path)
+             guard let size = attrs[.size] as? NSNumber else {
+                 throw ScreenFileError(
+                     code: "file_permission_denied",
+                     message: "无法确认文件大小：\(url.lastPathComponent)")
+             }
+             return size.int64Value
          }) {
         self.root = root.standardizedFileURL
         self.symlinkCheck = symlinkCheck
+        self.directoryLister = directoryLister
+        self.fileSize = fileSize
     }
 
     /// App-sandbox root (Documents). No shared root on iOS.
@@ -177,7 +199,7 @@ struct ScreenFileOps {
                 name: url.lastPathComponent,
                 path: rel(url),
                 isDir: isDirectory,
-                size: isDirectory ? nil : Int64(values?.fileSize ?? 0))
+                size: isDirectory ? nil : values?.fileSize.map(Int64.init))
         }
         return .success((entries: entries, total: sorted.count))
     }
@@ -199,8 +221,14 @@ struct ScreenFileOps {
             return .failure(ScreenFileError(
                 code: "screen_bad_args", message: "offset 不许为负"))
         }
-        let size = (try? fm.attributesOfItem(atPath: file.path)[.size]
-            as? NSNumber)?.int64Value ?? 0
+        let size: Int64
+        do {
+            size = try fileSize(file)
+        } catch {
+            return .failure(ScreenFileError(
+                code: "file_permission_denied",
+                message: "无法确认文件大小，拒绝读取：\(path)"))
+        }
         if offset >= size {
             return .success((data: Data(), size: size, eof: true))
         }
@@ -266,9 +294,13 @@ struct ScreenFileOps {
                 code: "file_permission_denied",
                 message: "写入失败（权限？）：\(path)"))
         }
-        let size = (try? fm.attributesOfItem(atPath: file.path)[.size]
-            as? NSNumber)?.int64Value ?? 0
-        return .success(size)
+        do {
+            return .success(try fileSize(file))
+        } catch {
+            return .failure(ScreenFileError(
+                code: "file_permission_denied",
+                message: "写入后无法确认文件大小：\(path)"))
+        }
     }
 
     func mkdir(_ path: String) -> Result<String, ScreenFileError> {
@@ -326,8 +358,14 @@ struct ScreenFileOps {
                     message: "目标已存在，覆盖需 overwrite=true 并 confirm=true：\(to)"))
             }
             if dstIsDir.boolValue {
-                let children = (try? fm.contentsOfDirectory(
-                    atPath: dst.path)) ?? []
+                let children: [String]
+                do {
+                    children = try directoryLister(dst)
+                } catch {
+                    return .failure(ScreenFileError(
+                        code: "file_permission_denied",
+                        message: "无法确认目标目录是否为空，拒绝覆盖：\(to)"))
+                }
                 guard children.isEmpty else {
                     return .failure(ScreenFileError(
                         code: "file_not_empty",
@@ -363,10 +401,16 @@ struct ScreenFileOps {
         }
         var isDir: ObjCBool = false
         _ = fm.fileExists(atPath: target.path, isDirectory: &isDir)
-        if isDir.boolValue {
-            let children = (try? fm.contentsOfDirectory(
-                atPath: target.path)) ?? []
-            if !children.isEmpty && !recursive {
+        if isDir.boolValue && !recursive {
+            let children: [String]
+            do {
+                children = try directoryLister(target)
+            } catch {
+                return .failure(ScreenFileError(
+                    code: "file_permission_denied",
+                    message: "无法确认目录是否为空，拒绝删除：\(path)"))
+            }
+            if !children.isEmpty {
                 return .failure(ScreenFileError(
                     code: "file_not_empty",
                     message: "目录非空，确认后带 recursive=true：\(path)"))
@@ -399,8 +443,14 @@ struct ScreenFileOps {
                 code: "file_is_dir",
                 message: "分享只许单个文件，不许目录：\(path)"))
         }
-        let size = (try? fm.attributesOfItem(atPath: file.path)[.size]
-            as? NSNumber)?.int64Value ?? 0
+        let size: Int64
+        do {
+            size = try fileSize(file)
+        } catch {
+            return .failure(ScreenFileError(
+                code: "file_permission_denied",
+                message: "无法确认文件大小，拒绝分享：\(path)"))
+        }
         if size > Self.maxShareBytes {
             return .failure(ScreenFileError(
                 code: "file_too_large_for_share",

@@ -172,4 +172,47 @@ final class ScreenFileOpsTests: XCTestCase {
         // Nonexistent path cannot be a symlink: still resolvable.
         XCTAssertNotNil(blind.resolve("new/file.txt"))
     }
+
+    func testMoveAndDeleteFailClosedWhenEnumerationThrows() throws {
+        let (root, ops) = try makeOps()
+        _ = ops.write("src.txt", bytes: Data("s".utf8),
+                      append: false, createDirs: false)
+        guard case .success = ops.mkdir("dst") else {
+            return XCTFail("mkdir dst failed")
+        }
+        _ = ops.write("dst/keep.txt", bytes: Data("k".utf8),
+                      append: false, createDirs: false)
+        struct ListFailed: Error {}
+        let blind = ScreenFileOps(
+            root: root,
+            directoryLister: { _ in throw ListFailed() })
+        if case .failure(let error) = blind.move(
+            "src.txt", to: "dst", overwrite: true) {
+            XCTAssertEqual(error.code, "file_permission_denied")
+        } else { XCTFail("move must fail when enumeration throws") }
+        XCTAssertTrue(ops.exists("src.txt"))
+        XCTAssertTrue(ops.exists("dst/keep.txt"))
+        if case .failure(let error) = blind.delete(
+            "dst", recursive: false) {
+            XCTAssertEqual(error.code, "file_permission_denied")
+        } else { XCTFail("delete must fail when enumeration throws") }
+        XCTAssertTrue(ops.exists("dst/keep.txt"))
+    }
+
+    func testReadAndShareFailClosedWhenSizeThrows() throws {
+        let (root, ops) = try makeOps()
+        _ = ops.write("a.txt", bytes: Data("hi".utf8),
+                      append: false, createDirs: false)
+        struct SizeFailed: Error {}
+        let blind = ScreenFileOps(
+            root: root,
+            fileSize: { _ in throw SizeFailed() })
+        if case .failure(let error) = blind.read(
+            "a.txt", offset: 0, limit: 10) {
+            XCTAssertEqual(error.code, "file_permission_denied")
+        } else { XCTFail("read must fail when size throws") }
+        if case .failure(let error) = blind.shareTarget("a.txt") {
+            XCTAssertEqual(error.code, "file_permission_denied")
+        } else { XCTFail("shareTarget must fail when size throws") }
+    }
 }
