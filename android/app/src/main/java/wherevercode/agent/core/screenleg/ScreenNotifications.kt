@@ -227,6 +227,14 @@ object ScreenNotifications {
         accessGranted: Boolean,
         backend: Backend,
     ): ListOutcome {
+        // Revoked grant refuses up front, even if a stale
+        // listener instance could still answer entries().
+        if (!accessGranted) {
+            val launched = try { backend.launchListenerSettings() }
+                catch (_: Exception) { false }
+            return ListOutcome("REJECTED_PERMISSION_REQUIRED",
+                accessGranted = false, guidanceLaunched = launched)
+        }
         if (limit != null && limit !in 1..MAX_LIMIT) {
             return ListOutcome("REJECTED_BAD_ARGS",
                 accessGranted = accessGranted)
@@ -260,6 +268,15 @@ object ScreenNotifications {
         backend: Backend,
         verifyTimeoutMs: Long = 2_000L,
     ): ActionOutcome {
+        // Revoked grant refuses up front, even if a stale
+        // listener instance could still click/dismiss.
+        if (!accessGranted) {
+            val launched = try { backend.launchListenerSettings() }
+                catch (_: Exception) { false }
+            return ActionOutcome("REJECTED_PERMISSION_REQUIRED",
+                parseOp(opRaw), accessGranted = false,
+                guidanceLaunched = launched)
+        }
         val op = parseOp(opRaw)
             ?: return ActionOutcome("REJECTED_BAD_ARGS", null,
                 accessGranted = accessGranted)

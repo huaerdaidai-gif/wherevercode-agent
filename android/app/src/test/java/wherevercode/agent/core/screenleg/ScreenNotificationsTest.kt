@@ -261,6 +261,25 @@ class ScreenNotificationsTest {
         assertEquals(listOf("a1", "a3"), lagging.dismissals)
     }
 
+    @Test fun revokedGrantRefusesBeforeTouchingBackend() {
+        // Stale listener: entries non-empty and operable, but
+        // the user grant is gone -- nothing may leak or run.
+        val fake = FakeBackend(mutableListOf(raw("k1")))
+        val list = ScreenNotifications.executeList(
+            null, accessGranted = false, backend = fake)
+        assertEquals("REJECTED_PERMISSION_REQUIRED", list.outcome)
+        assertTrue(list.entries.isEmpty())
+        assertEquals(0, list.total)
+        val act = ScreenNotifications.executeAction(
+            "dismiss_all", "", true, true,
+            accessGranted = false, backend = fake)
+        assertEquals("REJECTED_PERMISSION_REQUIRED", act.outcome)
+        assertTrue(fake.clicks.isEmpty())
+        assertTrue(fake.dismissals.isEmpty())
+        assertEquals(2, fake.launches)
+        assertEquals(listOf("k1"), fake.entries!!.map { it.key })
+    }
+
     @Test fun actionWithoutGrantLaunchesGuidance() {
         val fake = FakeBackend(entries = null)
         val out = ScreenNotifications.executeAction(
