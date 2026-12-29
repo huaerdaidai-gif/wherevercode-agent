@@ -1471,8 +1471,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      * Execution semantics live in
      * ScreenDeviceControls.executeBrightness (fake-backend tested).
      */
-    fun brightnessControl(op: String, percent: Int?): JSONObject {
-        val req = ScreenDeviceControls.parseBrightness(op, percent)
+    fun brightnessControl(
+        op: String, percent: Int?, deltaPercent: Int? = null,
+    ): JSONObject {
+        val req = ScreenDeviceControls.parseBrightness(op, percent, deltaPercent)
             ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val resolver = contentResolver
         val backend = object : ScreenDeviceControls.BrightnessBackend {
