@@ -116,6 +116,8 @@
 			DA000000000000000000F50F,
 			1C0DE00000000000000000A5,
 			DA000000000000000000F717,
+			DA000000000000000000F7B2,
+			DA000000000000000000F7B6,
 			A3F100000000000000000007,
 			DA0000000000000000000C05,
 			DA000000000000000000A541,
@@ -142,6 +144,10 @@
 		DA000000000000000000F603 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeatEngine.swift; sourceTree = "<group>"; };
 		DA000000000000000000F720 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebSeatDiagnostics.swift; sourceTree = "<group>"; };
 		DA000000000000000000F7A0 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopbackProbe.swift; sourceTree = "<group>"; };
+		DA000000000000000000F7B0 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCapabilityParity.swift; sourceTree = "<group>"; };
+		DA000000000000000000F7B2 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCapabilityParityTests.swift; sourceTree = "<group>"; };
+		DA000000000000000000F7B4 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenFileOps.swift; sourceTree = "<group>"; };
+		DA000000000000000000F7B6 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenFileOpsTests.swift; sourceTree = "<group>"; };
 		DA000000000000000000F731 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GptSeatScripts.swift; sourceTree = "<group>"; };
 		DA000000000000000000F733 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DoubaoSeatScripts.swift; sourceTree = "<group>"; };
 		DA000000000000000000F735 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GeminiSeatScripts.swift; sourceTree = "<group>"; };
@@ -285,6 +291,8 @@
 			DA000000000000000000F604,
 			DA000000000000000000F721,
 			DA000000000000000000F7A1,
+			DA000000000000000000F7B1,
+			DA000000000000000000F7B5,
 			DA000000000000000000F732,
 			DA000000000000000000F734,
 			DA000000000000000000F736,
@@ -440,6 +448,8 @@
 			A3F100000000000000000008,
 				1C0DE00000000000000000A6,
 			DA000000000000000000F718,
+			DA000000000000000000F7B3,
+			DA000000000000000000F7B7,
 			A1B2C3D4E5F6000000000002,
 			D4C100000000000000000004,
 			A1B2C3D4E5F6000000000042,
@@ -503,6 +513,8 @@
 			DA000000000000000000F603,
 			DA000000000000000000F720,
 			DA000000000000000000F7A0,
+			DA000000000000000000F7B0,
+			DA000000000000000000F7B4,
 			DA000000000000000000F731,
 			DA000000000000000000F733,
 			DA000000000000000000F735,
@@ -533,6 +545,10 @@
 		DA000000000000000000F604 = {isa = PBXBuildFile; fileRef = DA000000000000000000F603; };
 		DA000000000000000000F721 = {isa = PBXBuildFile; fileRef = DA000000000000000000F720; };
 		DA000000000000000000F7A1 = {isa = PBXBuildFile; fileRef = DA000000000000000000F7A0; };
+		DA000000000000000000F7B1 = {isa = PBXBuildFile; fileRef = DA000000000000000000F7B0; };
+		DA000000000000000000F7B3 = {isa = PBXBuildFile; fileRef = DA000000000000000000F7B2; };
+		DA000000000000000000F7B5 = {isa = PBXBuildFile; fileRef = DA000000000000000000F7B4; };
+		DA000000000000000000F7B7 = {isa = PBXBuildFile; fileRef = DA000000000000000000F7B6; };
 		DA000000000000000000F732 = {isa = PBXBuildFile; fileRef = DA000000000000000000F731; };
 		DA000000000000000000F734 = {isa = PBXBuildFile; fileRef = DA000000000000000000F733; };
 		DA000000000000000000F736 = {isa = PBXBuildFile; fileRef = DA000000000000000000F735; };
