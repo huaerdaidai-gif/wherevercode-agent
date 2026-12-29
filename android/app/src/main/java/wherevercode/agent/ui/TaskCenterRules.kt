@@ -34,14 +34,18 @@ object TaskCenterRules {
     /** 待审批态（任务侧）：review 待审核。工具审批待决单独计数。 */
     fun isPendingState(state: String): Boolean = state == "review"
 
-    fun localTasks(tasks: List<TaskRecord>, filter: Filter): List<TaskRecord> =
-        tasks.filter { task ->
+    fun localTasks(tasks: List<TaskRecord>, filter: Filter): List<TaskRecord> {
+        val shown = tasks.filter { task ->
             when (filter) {
                 Filter.QUEUE -> isQueueState(task.state)
                 Filter.PENDING -> isPendingState(task.state)
                 Filter.HISTORY -> task.state in HISTORY_STATES
             }
         }
+        // 陈旧单不沉底：队列/待审批最旧优先，历史最新优先。
+        return if (filter == Filter.HISTORY) shown.sortedByDescending { it.updatedAt }
+        else shown.sortedBy { it.updatedAt }
+    }
 
     /** 本地待审批总数 = 工具审批待决（0/1）+ review 任务数。 */
     fun localPendingCount(tasks: List<TaskRecord>, hasPendingApproval: Boolean): Int =
