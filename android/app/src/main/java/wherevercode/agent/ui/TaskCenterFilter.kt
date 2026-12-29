@@ -24,8 +24,26 @@ enum class TaskCenterFilter(val label: String) {
 
     fun matchesPlatform(status: String): Boolean = when (this) {
         ALL -> true
-        PENDING_APPROVAL -> status in setOf("needs_decision", "reviewing", "blocked")
+        // approved = 已批准未合 main（待合），归待审批突出，不埋历史。
+        PENDING_APPROVAL -> status in setOf("needs_decision", "reviewing", "blocked", "approved")
         QUEUE -> status in setOf("queued", "claimed", "working", "in_progress")
-        HISTORY -> status in setOf("completed", "done", "approved", "failed", "cancelled")
+        HISTORY -> status in setOf("completed", "done", "failed", "cancelled")
+    }
+
+    companion object {
+        /** 陈旧阈值：queued/reviewing/needs_decision/approved 超 24h 未推进。 */
+        const val STALE_AFTER_SECONDS: Long = 24 * 60 * 60
+
+        fun isStalePlatform(status: String, updatedAtEpochSeconds: Long, nowEpochSeconds: Long): Boolean =
+            status in setOf("queued", "reviewing", "needs_decision", "approved") &&
+                updatedAtEpochSeconds > 0 && nowEpochSeconds - updatedAtEpochSeconds > STALE_AFTER_SECONDS
+
+        /** 陈旧标识文案；非陈旧返回 null。approved 额外标待合。 */
+        fun staleLabel(status: String, updatedAtEpochSeconds: Long, nowEpochSeconds: Long): String? {
+            if (!isStalePlatform(status, updatedAtEpochSeconds, nowEpochSeconds)) return null
+            val days = (nowEpochSeconds - updatedAtEpochSeconds) / 86400
+            val age = if (days >= 1) "陈旧 ${days}天" else "陈旧超24h"
+            return if (status == "approved") "待合 · $age" else age
+        }
     }
 }
