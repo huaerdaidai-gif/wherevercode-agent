@@ -1386,6 +1386,17 @@ final class GatewayB2Tests: XCTestCase {
             .joined(separator: "\n")
         XCTAssertTrue(residualLines.contains("判定=状态不一致：开关关但代理/覆盖仍在"))
         XCTAssertFalse(residualLines.contains("判定=网关关，不经网关"))
+        // 反向：state 开、运行时未开，同样状态不一致 fail-closed。
+        var stateOn = GatewayB2State()
+        stateOn.enabled = true
+        let onOff = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: stateOn,
+            snapshot: GatewayB2Runtime.Snapshot(),
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(onOff.contains("判定=状态不一致：开关开但运行时未启用"))
+        XCTAssertTrue(onOff.contains("fail-closed"))
+        XCTAssertFalse(onOff.contains("判定=网关关，不经网关"))
     }
 
     func testDiagnosticReportNodeNeedsKernelSocks() {
