@@ -192,6 +192,7 @@ class GatewayB2Test {
             enabled = true, localHttpPort = 18080,
         ).lines().joinToString("\n")
         assertTrue(half.contains("半开不一致"))
+        assertTrue(half.contains("出口 IP：未实测（NOT_RUN"))
     }
 
     private fun connectViaProxy(port: Int, credential: GatewayCallerCredential?,
