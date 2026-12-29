@@ -1361,30 +1361,31 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
     }
 
-    func testDiagnosticReportStateMismatchBothDirections() {
-        // state 关、运行时仍开：状态不一致，不得报不经网关。
-        var snapOn = GatewayB2Runtime.Snapshot()
-        snapOn.enabled = true
-        snapOn.proxyPort = 18080
-        snapOn.proxyApplied = true
-        let offOn = GatewayB2DiagnosticReport.lines(
-            host: "www.doubao.com", state: GatewayB2State(), snapshot: snapOn,
+    func testDiagnosticReportReverseMismatchNotReportedOff() {
+        // 界面/持久化关、运行时仍开：双向一致性检查先行，
+        // 不得报网关关/不经网关假绿。
+        let state = GatewayB2State()
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = true
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("判定=状态不一致：开关关但运行时仍启用"))
+        XCTAssertFalse(lines.contains("判定=网关关，不经网关"))
+        // 关但代理残留同样状态不一致。
+        var residual = GatewayB2Runtime.Snapshot()
+        residual.enabled = false
+        residual.proxyPort = 18080
+        residual.proxyApplied = true
+        let residualLines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: state, snapshot: residual,
             kernelAvailable: false, kernelUnavailableReason: "内核缺失")
             .joined(separator: "\n")
-        XCTAssertTrue(offOn.contains("判定=状态不一致"))
-        XCTAssertTrue(offOn.contains("fail-closed"))
-        XCTAssertFalse(offOn.contains("网关关，不经网关"))
-        // state 开、运行时未开：同样状态不一致 fail-closed。
-        var stateOn = GatewayB2State()
-        stateOn.enabled = true
-        let onOff = GatewayB2DiagnosticReport.lines(
-            host: "www.doubao.com", state: stateOn,
-            snapshot: GatewayB2Runtime.Snapshot(),
-            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
-            .joined(separator: "\n")
-        XCTAssertTrue(onOff.contains("判定=状态不一致"))
-        XCTAssertTrue(onOff.contains("fail-closed"))
-        XCTAssertFalse(onOff.contains("网关关，不经网关"))
+        XCTAssertTrue(residualLines.contains("判定=状态不一致：开关关但代理/覆盖仍在"))
+        XCTAssertFalse(residualLines.contains("判定=网关关，不经网关"))
     }
 
     func testDiagnosticReportNodeNeedsKernelSocks() {
