@@ -9872,6 +9872,7 @@ class Store:
         "screen_file_delete", "screen_file_move",
         "screen_file_share",
         "screen_dialog", "screen_airplane_mode", "screen_dnd",
+        "screen_media", "screen_keep_awake",
         "screen_dialog",
         "screen_torch", "screen_vibrate", "screen_device_status",
         "screen_screenshot", "screen_capture",
@@ -9965,6 +9966,55 @@ class Store:
                     "mode 仅在 state=on 时可用", 400,
                     "screen_bad_args")
             args = {"state": state, "mode": mode}
+        if action in ("screen_media", "screen_keep_awake"):
+            # Media / keep-awake: strict contract mirroring
+            # ScreenMediaAwake -- unknown op/key, non-object args
+            # and non-string op are rejected here and on device,
+            # never swallowed by defaults. minutes only with
+            # op=on, 1..240, rejected (not clamped) out of range.
+            raw = args or {}
+            if not isinstance(raw, dict):
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            allowed = {"op"} if action == "screen_media" \
+                else {"op", "minutes"}
+            if set(raw) - allowed:
+                raise PlatformError(f"{action} 参数不合法", 400,
+                                    "screen_bad_args")
+            op = raw.get("op", "status")
+            if not isinstance(op, str):
+                raise PlatformError("op 须为字符串", 400,
+                                    "screen_bad_args")
+            op = op.strip().lower() or "status"
+            if action == "screen_media":
+                if op not in ("status", "play", "pause",
+                              "play_pause", "next", "previous",
+                              "stop", "fast_forward", "rewind"):
+                    raise PlatformError(
+                        "op 须为 status/play/pause/play_pause/next/"
+                        "previous/stop/fast_forward/rewind", 400,
+                        "screen_bad_args")
+                args = {"op": op}
+            else:
+                if op not in ("status", "on", "off"):
+                    raise PlatformError(
+                        "op 须为 status/on/off", 400,
+                        "screen_bad_args")
+                if op == "on":
+                    minutes = raw.get("minutes", 30)
+                    if not isinstance(minutes, int) \
+                            or isinstance(minutes, bool) \
+                            or not 1 <= minutes <= 240:
+                        raise PlatformError(
+                            "minutes 须为 1..240 整数", 400,
+                            "screen_bad_args")
+                    args = {"op": op, "minutes": minutes}
+                else:
+                    if "minutes" in raw:
+                        raise PlatformError(
+                            "minutes 仅在 op=on 时可用", 400,
+                            "screen_bad_args")
+                    args = {"op": op}
         if action == "screen_torch":
             state = str((args or {}).get("state", "")).strip().lower()
             if state not in ("on", "off"):
@@ -15766,6 +15816,7 @@ AGENT_TOOL_DEFS = [
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
                     "screen_file_delete/screen_file_move/screen_file_share/"
                     "screen_dialog/screen_airplane_mode/screen_dnd/"
+                    "screen_media/screen_keep_awake/"
                     "screen_torch/screen_vibrate/screen_device_status/"
                     "screen_screenshot/screen_record_start/"
                     "screen_record_stop/screen_capture_status/"
@@ -15788,7 +15839,15 @@ AGENT_TOOL_DEFS = [
                     "delete 非空目录须 recursive，move 用 dest_path/overwrite，"
                     "share/delete 恒需 confirm=true、move/write 覆盖已有"
                     "内容需 confirm=true，share 打开系统分享面板由机主选目标；"
-                    "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
+                    "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮；"
+                    "media 用 op=status/play/pause/play_pause/next/"
+                    "previous/stop/fast_forward/rewind，DONE 只表示"
+                    "媒体键已派发不保证播放器响应，status 只回"
+                    "music_active 不编造曲目；keep_awake 用 "
+                    "op=status/on/off，on 可带 minutes(1..240,默认30)，"
+                    "PARTIAL_WAKE_LOCK 只保 CPU 不保屏幕常亮，"
+                    "到期自动释放、screen_stop 急停释放；"
+                    "media/keep_awake 变更需人工武装，iOS NOT_IMPLEMENTED"
                     "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
                     "device_status 只读电量/网络/存储/亮度；"
                     "screenshot 用 max_dimension(320..2560)；"
