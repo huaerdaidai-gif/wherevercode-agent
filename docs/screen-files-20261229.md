@@ -29,7 +29,7 @@ path，绝对路径 / `..` / symlink（内链外链）逃逸一律拒绝；读
 
 iOS 无 screen 命令桥、无 shared 存储根，只有 App 沙箱。
 `ios/WhereverCodeAgent/Services/ScreenFileOps.swift` 落同逻辑
-（路径围栏、 caps、确认门、share 校验计划），但尚未接平台下发，
+（路径围栏 fail-closed、list/read 分片 bounded/write/mkdir/move/delete、caps、确认门、share 校验计划），但尚未接平台下发，
 share 呈现（UIActivityViewController）未接，不宣称 iOS 已通。
 
 ## 验证

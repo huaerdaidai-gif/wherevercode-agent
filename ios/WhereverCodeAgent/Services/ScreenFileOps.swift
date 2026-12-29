@@ -54,9 +54,16 @@ struct ScreenFileOps {
 
     let root: URL
     private let fm = FileManager.default
+    /// Injectable for tests: throws when symlink state is unknown.
+    let symlinkCheck: (URL) throws -> Bool
 
-    init(root: URL) {
+    init(root: URL,
+         symlinkCheck: @escaping (URL) throws -> Bool = { url in
+             try url.resourceValues(
+                 forKeys: [.isSymbolicLinkKey]).isSymbolicLink ?? false
+         }) {
         self.root = root.standardizedFileURL
+        self.symlinkCheck = symlinkCheck
     }
 
     /// App-sandbox root (Documents). No shared root on iOS.
@@ -89,10 +96,18 @@ struct ScreenFileOps {
         var url = root
         for part in parts {
             url.appendPathComponent(part)
-            if let isLink = try? url.resourceValues(
-                forKeys: [.isSymbolicLinkKey]).isSymbolicLink,
-               isLink == true {
-                return nil
+            do {
+                if try symlinkCheck(url) { return nil }
+            } catch {
+                // Fail closed: an existing component whose symlink
+                // state cannot be confirmed is refused, never
+                // treated as a plain file/dir. A component that
+                // does not exist yet cannot be a symlink.
+                if fm.fileExists(atPath: url.path)
+                    || (try? fm.destinationOfSymbolicLink(
+                        atPath: url.path)) != nil {
+                    return nil
+                }
             }
         }
         let rootPath = root.path
@@ -184,20 +199,26 @@ struct ScreenFileOps {
             return .failure(ScreenFileError(
                 code: "screen_bad_args", message: "offset 不许为负"))
         }
-        guard let all = try? Data(contentsOf: file) else {
-            return .failure(ScreenFileError(
-                code: "file_permission_denied",
-                message: "读取失败（权限？）：\(path)"))
-        }
-        let size = Int64(all.count)
+        let size = (try? fm.attributesOfItem(atPath: file.path)[.size]
+            as? NSNumber)?.int64Value ?? 0
         if offset >= size {
             return .success((data: Data(), size: size, eof: true))
         }
         let cap = min(max(limit, 1), Self.maxReadBytes)
-        let start = Int(offset)
-        let end = min(start + cap, all.count)
-        return .success((data: all.subdata(in: start..<end),
-                         size: size, eof: Int64(end) >= size))
+        // Bounded read only: seek + read at most `cap` bytes, never
+        // load the whole file into memory.
+        do {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64(offset))
+            let data = try handle.read(upToCount: cap) ?? Data()
+            return .success((data: data, size: size,
+                             eof: offset + Int64(data.count) >= size))
+        } catch {
+            return .failure(ScreenFileError(
+                code: "file_permission_denied",
+                message: "读取失败（权限？）：\(path)"))
+        }
     }
 
     func write(_ path: String, bytes: Data, append: Bool,
@@ -248,6 +269,85 @@ struct ScreenFileOps {
         let size = (try? fm.attributesOfItem(atPath: file.path)[.size]
             as? NSNumber)?.int64Value ?? 0
         return .success(size)
+    }
+
+    func mkdir(_ path: String) -> Result<String, ScreenFileError> {
+        guard let dir = resolve(path), dir.path != root.path else {
+            return .failure(badPath())
+        }
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: dir.path, isDirectory: &isDir) {
+            if isDir.boolValue { return .success(rel(dir)) }
+            return .failure(ScreenFileError(
+                code: "file_exists", message: "已存在且不是目录：\(path)"))
+        }
+        do {
+            try fm.createDirectory(at: dir,
+                                   withIntermediateDirectories: true)
+        } catch {
+            return .failure(ScreenFileError(
+                code: "file_permission_denied",
+                message: "建目录失败：\(path)"))
+        }
+        // Re-fence after creation: intermediates we just made must
+        // still resolve inside root (no symlink swapped in).
+        guard resolve(path) != nil else { return .failure(badPath()) }
+        return .success(rel(dir))
+    }
+
+    func move(_ from: String, to: String, overwrite: Bool)
+        -> Result<String, ScreenFileError> {
+        guard let src = resolve(from), src.path != root.path,
+              let dst = resolve(to), dst.path != root.path else {
+            return .failure(badPath())
+        }
+        guard fm.fileExists(atPath: src.path) else {
+            return .failure(ScreenFileError(
+                code: "file_not_found", message: "不存在：\(from)"))
+        }
+        if dst.path == src.path || dst.path.hasPrefix(src.path + "/") {
+            return .failure(ScreenFileError(
+                code: "file_bad_path",
+                message: "目标不能是源本身或源的子路径：\(to)"))
+        }
+        let parent = dst.deletingLastPathComponent()
+        var parentIsDir: ObjCBool = false
+        guard fm.fileExists(atPath: parent.path,
+                            isDirectory: &parentIsDir),
+              parentIsDir.boolValue else {
+            return .failure(ScreenFileError(
+                code: "file_not_found", message: "目标父目录不存在：\(to)"))
+        }
+        var dstIsDir: ObjCBool = false
+        if fm.fileExists(atPath: dst.path, isDirectory: &dstIsDir) {
+            guard overwrite else {
+                return .failure(ScreenFileError(
+                    code: "file_exists",
+                    message: "目标已存在，覆盖需 overwrite=true 并 confirm=true：\(to)"))
+            }
+            if dstIsDir.boolValue {
+                let children = (try? fm.contentsOfDirectory(
+                    atPath: dst.path)) ?? []
+                guard children.isEmpty else {
+                    return .failure(ScreenFileError(
+                        code: "file_not_empty",
+                        message: "目标是非空目录，不覆盖：\(to)"))
+                }
+            }
+            do { try fm.removeItem(at: dst) } catch {
+                return .failure(ScreenFileError(
+                    code: "file_permission_denied",
+                    message: "覆盖前删除目标失败：\(to)"))
+            }
+        }
+        do {
+            try fm.moveItem(at: src, to: dst)
+        } catch {
+            return .failure(ScreenFileError(
+                code: "file_permission_denied",
+                message: "移动失败：\(from) -> \(to)"))
+        }
+        return .success(rel(dst))
     }
 
     func delete(_ path: String, recursive: Bool)

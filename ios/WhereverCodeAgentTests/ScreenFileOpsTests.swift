@@ -85,4 +85,91 @@ final class ScreenFileOpsTests: XCTestCase {
             return XCTFail("recursive delete failed")
         }
     }
+
+    func testMkdirAndMoveSemantics() throws {
+        let (_, ops) = try makeOps()
+        guard case .success = ops.mkdir("a/b") else {
+            return XCTFail("mkdir failed")
+        }
+        guard case .success = ops.mkdir("a/b") else {
+            return XCTFail("mkdir existing dir must be idempotent")
+        }
+        _ = ops.write("a/b/x.txt", bytes: Data("x".utf8),
+                      append: false, createDirs: false)
+        if case .failure(let error) = ops.mkdir("a/b/x.txt") {
+            XCTAssertEqual(error.code, "file_exists")
+        } else { XCTFail("mkdir over file must fail") }
+        if case .failure(let error) = ops.mkdir("../escape") {
+            XCTAssertEqual(error.code, "file_bad_path")
+        } else { XCTFail("mkdir escape must fail") }
+        _ = ops.write("a/y.txt", bytes: Data("y".utf8),
+                      append: false, createDirs: false)
+        if case .failure(let error) = ops.move(
+            "a/b/x.txt", to: "a/y.txt", overwrite: false) {
+            XCTAssertEqual(error.code, "file_exists")
+        } else { XCTFail("move without overwrite must fail") }
+        guard case .success = ops.move(
+            "a/b/x.txt", to: "a/y.txt", overwrite: true) else {
+            return XCTFail("move overwrite failed")
+        }
+        XCTAssertFalse(ops.exists("a/b/x.txt"))
+        guard case .success(let read) = ops.read(
+            "a/y.txt", offset: 0, limit: 10) else {
+            return XCTFail("read moved failed")
+        }
+        XCTAssertEqual(read.data, Data("x".utf8))
+        if case .failure(let error) = ops.move(
+            "a", to: "a/inner", overwrite: false) {
+            XCTAssertEqual(error.code, "file_bad_path")
+        } else { XCTFail("move into own subtree must fail") }
+        if case .failure(let error) = ops.move(
+            "a/y.txt", to: "nope/z.txt", overwrite: false) {
+            XCTAssertEqual(error.code, "file_not_found")
+        } else { XCTFail("move to missing parent must fail") }
+        if case .failure(let error) = ops.move(
+            "missing.txt", to: "a/z.txt", overwrite: false) {
+            XCTAssertEqual(error.code, "file_not_found")
+        } else { XCTFail("move missing source must fail") }
+    }
+
+    func testBoundedReadLargeFileOffsets() throws {
+        let (root, ops) = try makeOps()
+        let big = root.appendingPathComponent("big.bin")
+        let payload = Data(repeating: 0x61, count: 200_000)
+        try payload.write(to: big)
+        guard case .success(let tail) = ops.read(
+            "big.bin", offset: 199_990, limit: 32768) else {
+            return XCTFail("tail read failed")
+        }
+        XCTAssertEqual(tail.data.count, 10)
+        XCTAssertEqual(tail.size, 200_000)
+        XCTAssertTrue(tail.eof)
+        guard case .success(let capped) = ops.read(
+            "big.bin", offset: 0, limit: 1_000_000) else {
+            return XCTFail("capped read failed")
+        }
+        XCTAssertEqual(capped.data.count, ScreenFileOps.maxReadBytes)
+        XCTAssertFalse(capped.eof)
+        guard case .success(let beyond) = ops.read(
+            "big.bin", offset: 200_000, limit: 10) else {
+            return XCTFail("beyond read failed")
+        }
+        XCTAssertTrue(beyond.data.isEmpty)
+        XCTAssertTrue(beyond.eof)
+        if case .failure(let error) = ops.read(
+            "big.bin", offset: -1, limit: 10) {
+            XCTAssertEqual(error.code, "screen_bad_args")
+        } else { XCTFail("negative offset must fail") }
+    }
+
+    func testResolveFailsClosedWhenSymlinkCheckThrows() throws {
+        let (root, ops) = try makeOps()
+        _ = ops.write("real.txt", bytes: Data("x".utf8),
+                      append: false, createDirs: false)
+        struct CheckFailed: Error {}
+        let blind = ScreenFileOps(root: root) { _ in throw CheckFailed() }
+        XCTAssertNil(blind.resolve("real.txt"))
+        // Nonexistent path cannot be a symlink: still resolvable.
+        XCTAssertNotNil(blind.resolve("new/file.txt"))
+    }
 }
