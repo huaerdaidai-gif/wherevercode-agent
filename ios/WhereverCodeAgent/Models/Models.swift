@@ -465,6 +465,8 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
     public let version: Int?
     public let worktreePath: String?
     public let isolationStatus: String?
+    /// 服务端 updated_at（epoch 秒）；陈旧时长标识用，缺失为 nil 不猜。
+    public let updatedAt: Double?
 
     public init(
         id: String,
@@ -473,7 +475,8 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
         status: String = "",
         version: Int? = nil,
         worktreePath: String? = nil,
-        isolationStatus: String? = nil
+        isolationStatus: String? = nil,
+        updatedAt: Double? = nil
     ) {
         self.id = id
         self.title = title
@@ -482,6 +485,7 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
         self.version = version
         self.worktreePath = worktreePath
         self.isolationStatus = isolationStatus
+        self.updatedAt = updatedAt
     }
 
     public var displayTitle: String { title.isEmpty ? id : title }
@@ -503,7 +507,8 @@ public struct AgentTask: Identifiable, Equatable, Hashable, Codable, Sendable {
             status: stringField(dict, keys: ["status", "state"]) ?? "",
             version: version,
             worktreePath: stringField(dict, keys: ["worktree_path", "worktreePath", "worktree"]),
-            isolationStatus: isolationStatus
+            isolationStatus: isolationStatus,
+            updatedAt: (dict["updated_at"] as? NSNumber)?.doubleValue ?? (dict["created_at"] as? NSNumber)?.doubleValue
         )
     }
 
