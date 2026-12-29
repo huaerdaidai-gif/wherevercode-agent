@@ -74,6 +74,28 @@ object ScreenNotifications {
             else -> false
         }
 
+    /**
+     * Device-side limit parsing: (valid, limit). Absent field
+     * is (true, null) = use default; a present field must be
+     * a JSON integer inside Int range -- a Long beyond
+     * Int.MAX_VALUE / below Int.MIN_VALUE, a string, a
+     * double, a boolean or JSON null is (false, null) and
+     * must be REJECTED_BAD_ARGS, never silently defaulted.
+     * The 1..MAX_LIMIT range check itself lives in
+     * [executeList].
+     */
+    fun parseLimitArg(raw: Any?): Pair<Boolean, Int?> = when (raw) {
+        null -> true to null
+        is Int -> true to raw
+        is Long -> if (raw in Int.MIN_VALUE.toLong()..
+                Int.MAX_VALUE.toLong()) {
+            true to raw.toInt()
+        } else {
+            false to null
+        }
+        else -> false to null
+    }
+
     fun parseOp(op: String): Op? = when (op.trim().lowercase()) {
         "click" -> Op.CLICK
         "dismiss" -> Op.DISMISS
