@@ -352,6 +352,45 @@ internal object RawControlLifecycle {
 }
 
 /**
+ * Service-entry controller for raw-control human arming (review
+ * round 3): ScreenLegAccessibilityService owns exactly one entry
+ * wrapping its RawControlArmState and delegates every human
+ * arm/disarm and the onServiceConnected clear through it, so the
+ * production wiring is MainActivity switch -> service explicit
+ * always-on methods -> this entry -> RawControlArmState. No
+ * Android types here, so that wiring (not just the state helper)
+ * is unit-testable with a fake clock. Element approval has no
+ * method on this entry and cannot arm, extend, or clear.
+ */
+internal class RawControlServiceEntry(
+    private val arm: RawControlArmState,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    companion object {
+        /** Legacy finite human-arm window; NOT the always-on switch. */
+        const val FINITE_ARM_TTL_MS = 60_000L
+    }
+
+    /** Diagnostics-page switch ON: always-on, no TTL expiry. */
+    fun armAlwaysOnByHuman() = arm.armAlwaysOnByHuman(nowMs())
+
+    /** Diagnostics-page switch OFF: immediate clear + audit once. */
+    fun disarmByHumanSwitch() = arm.disarmByHumanSwitch()
+
+    /** Legacy finite entry: arms for FINITE_ARM_TTL_MS only and
+     *  auto-expires; it must never be wired to the ON switch. */
+    fun armFiniteByHuman() = arm.armByHuman(nowMs(), FINITE_ARM_TTL_MS)
+
+    /** Exact call the service onServiceConnected override makes:
+     *  same-process reconnect clears any previous arm. */
+    fun onServiceConnected() = RawControlLifecycle.onServiceConnected(arm)
+
+    fun isAlwaysOn(): Boolean = arm.isAlwaysOn()
+
+    fun isArmed(): Boolean = arm.isArmed(nowMs())
+}
+
+/**
  * Display-action gate for screen rotation, screen lock and wake.
  * Rotation and lock change device-global state (they bypass element
  * identity just like raw gestures), so they follow the same
