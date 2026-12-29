@@ -191,6 +191,8 @@ data class PlatformTaskSummary(
     val version: Int? = null,
     val worktreePath: String? = null,
     val isolationStatus: String? = null,
+    /** 服务端 updated_at（epoch 秒）；陈旧时长标识用，缺失为 0 不猜。 */
+    val updatedAtEpochSeconds: Long = 0,
 ) {
     val displayTitle: String get() = title.ifBlank { id }
     fun worktreePathLabel(): String = worktreePath?.trim()?.takeIf(String::isNotEmpty) ?: "未提供"
@@ -213,6 +215,8 @@ data class PlatformTaskSummary(
                 version = json.opt("version").toIntOrNull(),
                 worktreePath = json.firstString("worktree_path", "worktreePath", "worktree"),
                 isolationStatus = isolation,
+                updatedAtEpochSeconds = (json.opt("updated_at") as? Number)?.toLong()
+                    ?: (json.opt("created_at") as? Number)?.toLong() ?: 0,
             )
         }
     }

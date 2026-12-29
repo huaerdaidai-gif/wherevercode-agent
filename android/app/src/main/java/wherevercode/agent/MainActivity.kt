@@ -7390,6 +7390,13 @@ class MainActivity : AppCompatActivity() {
         )
         top.addView(stateChip(task.status.ifBlank { "unknown" }))
         card.addView(top)
+        // approved 待合始终可见（未超 24h 也标），超 24h 叠陈旧；与 iOS 同口径。
+        TaskCenterFilter.staleLabel(task.status, task.updatedAtEpochSeconds, System.currentTimeMillis() / 1000)
+            ?.let { label ->
+                card.addView(UiKit.text(this, label, 11f, R.color.warning).apply {
+                    setPadding(0, dp(4), 0, 0)
+                })
+            }
         card.addView(UiKit.text(this, task.id, 10f, R.color.text_tertiary, mono = true))
         if (task.goal.isNotBlank()) {
             card.addView(UiKit.text(this, task.goal.take(180), 11f, R.color.text_secondary).apply {
@@ -7422,7 +7429,13 @@ class MainActivity : AppCompatActivity() {
                     taskList.removeAllViews()
                     platformResult.onSuccess { (tasks, queuedComplete) ->
                         if (!queuedComplete) taskList.addView(hint("排队任务加载不完整，以下列表可能缺排队单，点刷新重试。"))
-                        val filtered = tasks.filter { taskCenterFilter.matchesPlatform(it.status) }
+                        val shown = tasks.filter { taskCenterFilter.matchesPlatform(it.status) }
+                        // 陈旧单不沉底：队列/待审批最旧优先（无时间戳排后），历史最新优先；与 iOS 同口径。
+                        val filtered = if (taskCenterFilter == TaskCenterFilter.HISTORY) {
+                            shown.sortedByDescending { it.updatedAtEpochSeconds }
+                        } else {
+                            shown.sortedBy { if (it.updatedAtEpochSeconds > 0) it.updatedAtEpochSeconds else Long.MAX_VALUE }
+                        }
                         if (filtered.isEmpty()) {
                             taskList.addView(hint(if (tasks.isEmpty()) "当前没有分配给你的平台任务。" else "当前筛选下暂无平台任务。"))
                         } else {

@@ -38,9 +38,14 @@ enum class TaskCenterFilter(val label: String) {
             status in setOf("queued", "reviewing", "needs_decision", "approved") &&
                 updatedAtEpochSeconds > 0 && nowEpochSeconds - updatedAtEpochSeconds > STALE_AFTER_SECONDS
 
-        /** 陈旧标识文案；非陈旧返回 null。approved 额外标待合。 */
+        /**
+         * 标识文案：approved 待合状态始终可见（未超 24h、无时间戳也标待合），
+         * 超 24h 再叠陈旧；其余状态仅陈旧时返回文案，否则 null。
+         */
         fun staleLabel(status: String, updatedAtEpochSeconds: Long, nowEpochSeconds: Long): String? {
-            if (!isStalePlatform(status, updatedAtEpochSeconds, nowEpochSeconds)) return null
+            if (!isStalePlatform(status, updatedAtEpochSeconds, nowEpochSeconds)) {
+                return if (status == "approved") "待合" else null
+            }
             val days = (nowEpochSeconds - updatedAtEpochSeconds) / 86400
             val age = if (days >= 1) "陈旧 ${days}天" else "陈旧超24h"
             return if (status == "approved") "待合 · $age" else age

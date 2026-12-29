@@ -42,6 +42,10 @@ class TaskCenterFilterTest {
         assertFalse(TaskCenterFilter.isStalePlatform("queued", 0, now))
         org.junit.Assert.assertEquals("陈旧 3天", TaskCenterFilter.staleLabel("queued", old, now))
         org.junit.Assert.assertEquals("待合 · 陈旧 3天", TaskCenterFilter.staleLabel("approved", old, now))
+        // approved 待合始终可见：新近、无时间戳也标待合，不等超 24h。
+        org.junit.Assert.assertEquals("待合", TaskCenterFilter.staleLabel("approved", now - 3600, now))
+        org.junit.Assert.assertEquals("待合", TaskCenterFilter.staleLabel("approved", 0, now))
+        org.junit.Assert.assertNull(TaskCenterFilter.staleLabel("queued", now - 3600, now))
         org.junit.Assert.assertNull(TaskCenterFilter.staleLabel("completed", old, now))
     }
 }

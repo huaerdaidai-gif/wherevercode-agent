@@ -257,6 +257,9 @@ final class FlagshipRoutesParityTests: XCTestCase {
         let now = 1_800_000_000.0
         XCTAssertEqual(TaskStaleLabel.label(status: "queued", updatedAt: now - 3 * 86400, now: now), "陈旧 3天")
         XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: now - 3 * 86400, now: now), "待合 · 陈旧 3天")
+        // approved 待合始终可见：新近、无时间戳也标待合，不等超 24h。
+        XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: now - 3600, now: now), "待合")
+        XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: nil, now: now), "待合")
         XCTAssertNil(TaskStaleLabel.label(status: "claimed", updatedAt: now - 3 * 86400, now: now))
         XCTAssertNil(TaskStaleLabel.label(status: "queued", updatedAt: now - 3600, now: now))
     }

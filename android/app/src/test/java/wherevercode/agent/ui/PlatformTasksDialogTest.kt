@@ -34,6 +34,19 @@ class PlatformTasksDialogTest {
     }
 
     @Test
+    fun `platform task updated_at is parsed for stale and pending-merge labels`() {
+        val task = PlatformTaskSummary.from(
+            JSONObject("""{"task_id":"platform-9","state":"approved","updated_at":1800000000}"""),
+        )!!
+        assertEquals(1800000000L, task.updatedAtEpochSeconds)
+        // 新近 approved 也标待合，不等超 24h。
+        assertEquals("待合", TaskCenterFilter.staleLabel(task.status, task.updatedAtEpochSeconds, 1800003600L))
+        val noTime = PlatformTaskSummary.from(JSONObject("""{"task_id":"platform-10","state":"approved"}"""))!!
+        assertEquals(0L, noTime.updatedAtEpochSeconds)
+        assertEquals("待合", TaskCenterFilter.staleLabel(noTime.status, noTime.updatedAtEpochSeconds, 1800003600L))
+    }
+
+    @Test
     fun `pending approvals use WhereverCode state filter and bounded list`() {
         val args = PlatformTaskQueryArguments.pendingApprovals()
         assertEquals("needs_decision", args.getString("state"))
