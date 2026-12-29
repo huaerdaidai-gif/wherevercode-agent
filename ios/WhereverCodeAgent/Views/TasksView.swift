@@ -79,6 +79,9 @@ struct TaskRow: View {
                     .background(Color.secondary.opacity(0.15))
                     .clipShape(Capsule())
             }
+            if let stale = TaskStaleLabel.label(status: task.status, updatedAt: task.updatedAt, now: Date().timeIntervalSince1970) {
+                Text(stale).font(.caption).foregroundStyle(.orange)
+            }
             Text(task.id)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -134,9 +137,10 @@ enum TaskCenterFilter: String, CaseIterable, Identifiable {
     func matchesPlatform(status: String) -> Bool {
         switch self {
         case .all: return true
-        case .pendingApproval: return ["needs_decision", "reviewing", "blocked"].contains(status)
+        // approved = 已批准未合 main（待合），归待审批突出，不埋历史。
+        case .pendingApproval: return ["needs_decision", "reviewing", "blocked", "approved"].contains(status)
         case .queue: return ["queued", "claimed", "working", "in_progress"].contains(status)
-        case .history: return ["completed", "done", "approved", "failed", "cancelled"].contains(status)
+        case .history: return ["completed", "done", "failed", "cancelled"].contains(status)
         }
     }
 }
@@ -160,7 +164,12 @@ struct TasksView: View {
     @State private var filter: TaskCenterFilter = .all
     private var pendingApprovals: Bool { filter == .pendingApproval }
     private var filteredLocalTasks: [LocalTask] { localTasks.filter { filter.matchesLocal(state: $0.state) } }
-    private var filteredPlatformTasks: [AgentTask] { tasks.filter { filter.matchesPlatform(status: $0.status) } }
+    private var filteredPlatformTasks: [AgentTask] {
+        let shown = tasks.filter { filter.matchesPlatform(status: $0.status) }
+        // 陈旧单不沉底：队列/待审批最旧优先（无时间戳排后），历史最新优先。
+        if filter == .history { return shown.sorted { ($0.updatedAt ?? 0) > ($1.updatedAt ?? 0) } }
+        return shown.sorted { ($0.updatedAt ?? .greatestFiniteMagnitude) < ($1.updatedAt ?? .greatestFiniteMagnitude) }
+    }
     @State private var localTasks: [LocalTask] = []
     @State private var localError: String?
     @State private var tasks: [AgentTask] = []
