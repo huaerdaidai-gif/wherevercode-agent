@@ -1310,9 +1310,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val out = keepAwakeController.execute(
             req, rawControlArmed())
-        auditLog.add("keep_awake",
-            out.op + (out.minutes?.let { ":$it" } ?: ""),
-            out.outcome)
+        auditLog.add("keep_awake", out.op, out.outcome)
         return JSONObject()
             .put("outcome", out.outcome)
             .put("op", out.op)
