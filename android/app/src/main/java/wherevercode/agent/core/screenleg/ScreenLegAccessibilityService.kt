@@ -112,23 +112,40 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         auditLog.add(action, detail, outcome)
     }
 
-    /** Dedicated diagnostics-page human entry ONLY. Element approval
-     *  (approvePending) must never call this (review 2d762558). */
-    fun armRawControlByHuman() {
-        rawControlArm.armAlwaysOnByHuman(System.currentTimeMillis())
+    // Sole service entry for human raw-control arming; the
+    // MainActivity switch and onServiceConnected delegate through
+    // it so the wiring is unit-tested at entry level.
+    private val rawControlEntry = RawControlServiceEntry(rawControlArm)
+
+    /** Diagnostics-page always-on switch ON (human only; element
+     *  approval must never call this, review 2d762558): arms
+     *  always-on with no TTL via armAlwaysOnByHuman. */
+    fun armRawControlAlwaysOnByHuman() {
+        rawControlEntry.armAlwaysOnByHuman()
     }
 
-    /** Diagnostics-page switch OFF: direct clear + audit, no need
-     *  to route through emergency stop. */
+    /** Diagnostics-page always-on switch OFF: immediate clear via
+     *  disarmByHumanSwitch, audited once; no emergency-stop route. */
+    fun disarmRawControlAlwaysOnByHumanSwitch() {
+        rawControlEntry.disarmByHumanSwitch()
+    }
+
+    /** Legacy finite human entry ONLY: 60s TTL window that
+     *  auto-expires. Kept with its original semantics and NOT
+     *  wired to the always-on switch (review round 3). */
+    fun armRawControlByHuman() {
+        rawControlEntry.armFiniteByHuman()
+    }
+
+    /** Legacy disarm companion: direct clear + audit once. */
     fun disarmRawControlByHuman() {
-        rawControlArm.disarmByHumanSwitch()
+        rawControlEntry.disarmByHumanSwitch()
     }
 
     /** Current switch state for the diagnostics page ON/OFF UI. */
-    fun rawControlAlwaysOn(): Boolean = rawControlArm.isAlwaysOn()
+    fun rawControlAlwaysOn(): Boolean = rawControlEntry.isAlwaysOn()
 
-    private fun rawControlArmed(): Boolean =
-        rawControlArm.isArmed(System.currentTimeMillis())
+    private fun rawControlArmed(): Boolean = rawControlEntry.isArmed()
 
     private fun measuredForegroundPackage(): String? =
         try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
@@ -144,8 +161,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
 
     override fun onServiceConnected() {
-        // No arm residual across (re)connect: a human re-arms.
-        RawControlLifecycle.onServiceConnected(rawControlArm)
+        // Real lifecycle callback -> service entry -> lifecycle
+        // clear: no arm residual across (re)connect, a human
+        // must re-arm from the diagnostics page.
+        rawControlEntry.onServiceConnected()
         pendingIdentities.clear()
         queue = ScreenLegActionQueue(ScreenLegJournal(File(filesDir, "screen-leg-journal.log")))
         instance = this
