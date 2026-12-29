@@ -12,6 +12,7 @@ import android.os.SystemClock
 import android.content.Intent
 import android.os.PowerManager
 import android.media.AudioManager
+import android.view.KeyEvent
 import android.content.Context
 import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
@@ -1230,6 +1231,100 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return json
     }
 
+    /**
+     * Media control (screen_media). Status reads only
+     * AudioManager.isMusicActive (no media-session permission,
+     * no invented track info); control ops dispatch a media
+     * KeyEvent DOWN+UP pair and DONE only means dispatched,
+     * never that a player obeyed. Human arm required for
+     * control ops. Semantics in ScreenMediaAwake (fake-tested).
+     */
+    fun mediaControl(op: String): JSONObject {
+        val req = ScreenMediaAwake.parseMedia(op)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val am = getSystemService(Context.AUDIO_SERVICE)
+            as? AudioManager
+        val backend = object : ScreenMediaAwake.MediaBackend {
+            override fun isMusicActive(): Boolean? =
+                am?.isMusicActive
+            override fun dispatchKey(keyCode: Int, down: Boolean) {
+                val manager = am
+                    ?: throw IllegalStateException("no AudioManager")
+                manager.dispatchMediaKeyEvent(KeyEvent(
+                    if (down) KeyEvent.ACTION_DOWN
+                    else KeyEvent.ACTION_UP, keyCode))
+            }
+        }
+        val out = ScreenMediaAwake.executeMedia(
+            req, rawControlArmed(), backend)
+        auditLog.add("media", out.op, out.outcome)
+        return JSONObject()
+            .put("outcome", out.outcome)
+            .put("op", out.op)
+            .put("key_code", out.keyCode ?: JSONObject.NULL)
+            .put("music_active_before",
+                out.musicActiveBefore ?: JSONObject.NULL)
+            .put("music_active",
+                out.musicActiveAfter ?: JSONObject.NULL)
+            .put("semantics", ScreenMediaAwake.MEDIA_SEMANTICS)
+    }
+
+    // screen_keep_awake lock + deadline controller. The lock is
+    // timeout-acquired (auto-release at deadline); screen_stop
+    // emergency-releases it via emergencyStopNow.
+    private var keepAwakeLock: PowerManager.WakeLock? = null
+    private val keepAwakeController =
+        ScreenMediaAwake.KeepAwakeController(
+            object : ScreenMediaAwake.WakeBackend {
+                override fun isHeld(): Boolean =
+                    keepAwakeLock?.isHeld == true
+                override fun acquire(timeoutMs: Long) {
+                    val pm = getSystemService(Context.POWER_SERVICE)
+                        as? PowerManager
+                        ?: throw IllegalStateException(
+                            "no PowerManager")
+                    val lock = keepAwakeLock ?: pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "wherevercode:screen-keep-awake").also {
+                        it.setReferenceCounted(false)
+                        keepAwakeLock = it
+                    }
+                    lock.acquire(timeoutMs)
+                }
+                override fun release() {
+                    keepAwakeLock?.let {
+                        if (it.isHeld) it.release()
+                    }
+                }
+            },
+            SystemClock::elapsedRealtime)
+
+    /**
+     * Keep-awake (screen_keep_awake): PARTIAL_WAKE_LOCK keeps
+     * the CPU awake only, not the screen. Human arm required
+     * for on/off; repeat on refreshes the deadline; off reads
+     * back isHeld. Semantics in ScreenMediaAwake.
+     */
+    fun keepAwakeControl(op: String, minutes: Int?): JSONObject {
+        val req = ScreenMediaAwake.parseKeepAwake(op, minutes)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val out = keepAwakeController.execute(
+            req, rawControlArmed())
+        auditLog.add("keep_awake",
+            out.op + (out.minutes?.let { ":$it" } ?: ""),
+            out.outcome)
+        return JSONObject()
+            .put("outcome", out.outcome)
+            .put("op", out.op)
+            .put("held", out.held ?: JSONObject.NULL)
+            .put("remaining_seconds",
+                out.remainingSeconds ?: JSONObject.NULL)
+            .put("minutes", out.minutes ?: JSONObject.NULL)
+            .put("refreshed", out.refreshed)
+            .put("semantics",
+                ScreenMediaAwake.KEEP_AWAKE_SEMANTICS)
+    }
+
     data class DialogButton(
         val label: String,
         val role: ScreenSystemDialog.Role,
@@ -1754,6 +1849,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
+        // screen_stop must also drop the keep-awake wake lock.
+        if (keepAwakeController.emergencyRelease()) {
+            auditLog.add("keep_awake", "emergency_stop", "released")
+        }
         RawControlLifecycle.onEmergencyStop(rawControlArm)
         confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
