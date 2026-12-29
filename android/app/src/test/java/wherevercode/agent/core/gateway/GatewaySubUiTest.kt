@@ -232,6 +232,48 @@ class GatewaySubUiTest {
         assertNull(GatewayUiCustomRules.match("doubao.com.evil.example", rules))
     }
 
+    @Test
+    fun routeExplainUsesSavedRuleTogglesAndBypassFirst() {
+        // 广告开关开：诊断须与运行时一致报 REJECT，不得只算自定义。
+        val ad = GatewayRouteExplain.explain(
+            "pagead2.googlesyndication.com",
+            GatewayRuleSettings(adBlock = true),
+        )
+        assertEquals(GatewayUiRuleAction.REJECT, ad.action)
+        assertTrue(ad.ruleText.startsWith("builtin:ad-block"))
+        // 国内直连关：国内域名走 NODE；开：DIRECT。
+        assertEquals(
+            GatewayUiRuleAction.NODE,
+            GatewayRouteExplain.explain(
+                "www.baidu.com", GatewayRuleSettings(cnDirect = false),
+            ).action,
+        )
+        assertEquals(
+            GatewayUiRuleAction.DIRECT,
+            GatewayRouteExplain.explain(
+                "www.baidu.com", GatewayRuleSettings(cnDirect = true),
+            ).action,
+        )
+        // 国外节点关：已知国外域名按用户选择直连。
+        assertEquals(
+            GatewayUiRuleAction.DIRECT,
+            GatewayRouteExplain.explain(
+                "chatgpt.com", GatewayRuleSettings(foreignNode = false),
+            ).action,
+        )
+        // bypass 先行：自定义 REJECT 不得劫持本机。
+        val bypass = GatewayRouteExplain.explain(
+            "localhost",
+            GatewayRuleSettings(
+                customRules = GatewayRules.parseImport(
+                    "DOMAIN,localhost,REJECT",
+                ).rules,
+            ),
+        )
+        assertEquals(GatewayUiRuleAction.DIRECT, bypass.action)
+        assertTrue(bypass.ruleText.startsWith("builtin:bypass"))
+    }
+
     private fun anyTls(password: String) = GatewayNodeConfig(
         server = "jp.example.com", port = 443, sni = "jp.example.com",
         type = GatewayNodeType.ANYTLS, password = password, tlsVerify = false,

@@ -1780,6 +1780,107 @@ public enum GatewayB2RoutePolicy {
     }
 }
 
+
+/// 真诊断报告（纯逻辑）：路由试算必须连同开关/代理/内核/订阅
+/// 真实状态一起报；关网关或代理未应用时不得报「可执行」假绿。
+public enum GatewayB2DiagnosticReport {
+    public static func lines(
+        host: String,
+        state: GatewayB2State,
+        snapshot: GatewayB2Runtime.Snapshot,
+        kernelAvailable: Bool,
+        kernelUnavailableReason: String
+    ) -> [String] {
+        let trimmed = host.trimmingCharacters(in: .whitespaces)
+        let decision = GatewayB2RoutePolicy.resolve(
+            host: trimmed, userRules: state.userRules,
+            adBlockEnabled: state.adBlockEnabled,
+            kernelAvailable: kernelAvailable,
+            selectedNodeName: state.subscription.activeNode()?.name)
+        var lines: [String] = []
+        lines.append("host=\(trimmed.isEmpty ? "(空)" : trimmed)")
+        lines.append("网关开关=\(state.enabled ? "开" : "关（默认）")")
+        let sub = state.subscription
+        if sub.url.trimmingCharacters(in: .whitespaces).isEmpty
+            && sub.nodes.isEmpty {
+            lines.append("订阅=未设置（无订阅节点）")
+        } else {
+            lines.append(
+                "订阅=\(sub.url.isEmpty ? "链接未设置" : "已设置")"
+                    + "，节点=\(sub.nodes.count)"
+                    + "，更新=\(sub.lastUpdatedAtMs > 0 ? String(sub.lastUpdatedAtMs) : "从未")")
+        }
+        if let error = sub.lastError, !error.isEmpty {
+            lines.append("订阅最近错误=\(error)")
+        }
+        lines.append(
+            "本地代理=\(snapshot.proxyPort.map { "127.0.0.1:\($0)" } ?? "未启动")"
+                + "，proxyConfigurations 已应用=\(snapshot.proxyApplied)")
+        lines.append(
+            "内核可用=\(kernelAvailable ? "是" : "否")"
+                + "，内核 SOCKS=\(snapshot.kernelSocksPort.map(String.init) ?? "未就绪")")
+        if !kernelAvailable {
+            lines.append("内核状态=\(kernelUnavailableReason)")
+        }
+        lines.append("当前节点=\(state.subscription.activeNode()?.name ?? "未选")")
+        lines.append("路由=\(decision.route.rawValue)")
+        if let hit = decision.hitRule {
+            lines.append("命中规则=\(hit.clashLine)（source=\(hit.source)）")
+        } else {
+            lines.append("命中规则=无（走默认判定）")
+        }
+        if snapshot.enabled != state.enabled {
+            // 双向失配先于开/关分支：界面关但运行时仍开（停机竞态）
+            // 不得报不经网关；界面开但运行时未启用同样 fail-closed。
+            lines.append(state.enabled
+                ? "判定=状态不一致：开关开但运行时未启用，fail-closed"
+                : "判定=状态不一致：开关关但运行时仍启用，fail-closed")
+        } else if !state.enabled
+            && (snapshot.proxyPort != nil || snapshot.proxyApplied) {
+            lines.append(
+                "判定=状态不一致：开关关但代理/覆盖仍在（残留），fail-closed")
+        } else if !state.enabled {
+            lines.append("判定=网关关，不经网关（以上仅路由试算）")
+        } else {
+            switch GatewayB2LoadGate.decision(
+                enabled: state.enabled,
+                proxyPort: snapshot.proxyPort,
+                proxyApplied: snapshot.proxyApplied,
+                route: decision.route,
+                kernelAvailable: kernelAvailable,
+                selectedNodeName: state.subscription.activeNode()?.name) {
+            case .directAllowed:
+                // 本分支在 state.enabled 时到达：direct/bypass 按规则
+                // 直连，不得误报网关关；关网关已在上方单独判定。
+                lines.append(state.enabled
+                    ? "判定=网关开，该目标按规则直连/绕过（不经节点）"
+                    : "判定=网关关，不经网关（以上仅路由试算）")
+            case .failClosed(let reason):
+                lines.append("判定=fail-closed：\(reason)")
+            case .viaProxy(let port):
+                if decision.route == .node
+                    && snapshot.kernelSocksPort == nil {
+                    lines.append(
+                        "判定=fail-closed：内核 SOCKS 未就绪，"
+                            + "节点路由拒绝（不直连兜底）")
+                } else if let reason = decision.failClosedReason {
+                    lines.append("判定=fail-closed：\(reason)")
+                } else {
+                    lines.append(
+                        "判定=经本地代理 127.0.0.1:\(port) 执行"
+                            + "（出口未实测）")
+                }
+            }
+        }
+        if let error = snapshot.lastError, !error.isEmpty {
+            lines.append("运行时最近错误=\(error)")
+        }
+        lines.append("出口 IP=未实测（NOT_RUN，真实节点未验）")
+        lines.append("TUN=iOS 无 TUN（形态一 App 内网关）")
+        return lines
+    }
+}
+
 // MARK: - 出站内核接口（集成点；当前实现 = 缺失，fail-closed）
 
 public enum GatewayB2KernelError: Error, Equatable, Sendable {

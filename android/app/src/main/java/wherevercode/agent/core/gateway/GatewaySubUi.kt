@@ -327,31 +327,50 @@ data class GatewayUiMatchedRule(
 
 object GatewayRouteExplain {
     /**
-     * 命中解释（诊断用）：自定义规则最高优先，其次现有 B2 内置
-     * （私网/平台绕过、豆包字节系直连），其余走节点。
-     * B 规则集整合后运行时命中以 B 引擎为准，此处不冒充其结果。
+     * 命中解释（诊断用）：与运行时同一判定
+     * [GatewayB2RoutePolicy.decideWithHit]，含已保存规则开关
+     * （国内/国外/广告）与 bypass 先行；诊断不得另算一套假命中。
      */
     fun explain(
         host: String,
-        customRules: List<GatewayUiCustomRule>,
+        settings: GatewayRuleSettings,
     ): GatewayUiMatchedRule {
-        val h = host.trim().lowercase().removeSuffix(".")
-        GatewayUiCustomRules.match(h, customRules)?.let {
-            return GatewayUiMatchedRule(h, it.action, "自定义规则（最高优先）", it.toClashLine())
+        val h = GatewayRules.normalizeHost(host)
+        val (route, hit) = GatewayB2RoutePolicy.decideWithHit(h, settings)
+        val action = when (route) {
+            GatewayRoute.BYPASS, GatewayRoute.DOUBAO_DIRECT,
+            GatewayRoute.DIRECT -> GatewayUiRuleAction.DIRECT
+            GatewayRoute.NODE -> GatewayUiRuleAction.NODE
+            GatewayRoute.REJECT -> GatewayUiRuleAction.REJECT
         }
-        return when (GatewayB2RoutePolicy.decide(h)) {
-            GatewayRoute.BYPASS ->
-                GatewayUiMatchedRule(h, GatewayUiRuleAction.DIRECT, "内置绕过", "私网/回环/平台直连")
-            GatewayRoute.DOUBAO_DIRECT ->
-                GatewayUiMatchedRule(h, GatewayUiRuleAction.DIRECT, "内置直连", "豆包/字节系直连")
-            GatewayRoute.NODE ->
-                GatewayUiMatchedRule(h, GatewayUiRuleAction.NODE, "内置默认", "其余走节点（不直连兜底）")
-            GatewayRoute.DIRECT ->
-                GatewayUiMatchedRule(h, GatewayUiRuleAction.DIRECT, "规则集直连", "国内/规则集直连")
-            GatewayRoute.REJECT ->
-                GatewayUiMatchedRule(h, GatewayUiRuleAction.REJECT, "规则集拒绝", "广告/拒绝规则")
+        val source = when {
+            hit.startsWith("custom:") -> "自定义规则（最高优先）"
+            hit.startsWith("builtin:bypass") -> "内置绕过"
+            hit.startsWith("builtin:bytedance-direct") -> "内置直连"
+            hit.startsWith("builtin:ad-block") -> "广告拦截"
+            hit.startsWith("builtin:cn-direct") -> "国内直连规则"
+            hit.startsWith("builtin:foreign-node") -> "国外节点规则"
+            else -> "内置默认"
         }
+        return GatewayUiMatchedRule(h, action, source, hit)
     }
+
+    /** 兼容旧调用：UI 规则转运行时规则后同口径判定（默认开关）。 */
+    fun explain(
+        host: String,
+        customRules: List<GatewayUiCustomRule>,
+    ): GatewayUiMatchedRule = explain(
+        host,
+        GatewayRuleSettings(
+            customRules = customRules.map { rule ->
+                GatewayCustomRule(
+                    type = GatewayRuleType.valueOf(rule.kind.name),
+                    value = rule.value,
+                    action = GatewayRuleAction.valueOf(rule.action.name),
+                )
+            },
+        ),
+    )
 }
 
 /** 节点切换记录（自动/手动/故障切换/保存重启都留痕，封顶防无限增长）。 */

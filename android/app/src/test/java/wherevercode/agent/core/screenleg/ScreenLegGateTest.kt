@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.json.JSONObject
 import org.junit.Test
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -530,7 +531,10 @@ class ScreenLegGateTest {
         )
         coordinator.abandon(pending.id)
         assertTrue(result.terminal)
-        assertTrue(result.message.contains("boom"))
+        // Audit/error surface carries exception class only, never
+        // the message/stack trace (strict sweep redaction).
+        assertTrue(result.message.contains("RuntimeException"))
+        assertFalse(result.message.contains("boom"))
         assertEquals(1, injections.get())
         // Uncertain result: queue UNKNOWN and frozen, approval finished.
         assertEquals(ActionState.UNKNOWN, queue.stateOf(requestId))
@@ -919,5 +923,42 @@ class ScreenLegGateTest {
             ScreenLegEpochPolicy.postVerify(true, true))
         assertEquals(ClickOutcome.CLICKED_UNCONFIRMED,
             ScreenLegEpochPolicy.postVerify(true, false))
+    }
+
+    @Test
+    fun `host strict args reject coercion before service`() {
+        // Bad args are refused at the host boundary even with no
+        // accessibility service connected; opt* coercion is gone.
+        val bad = listOf(
+            "screen_status" to "{\"junk\":1}",
+            "screen_observe" to "{\"junk\":1}",
+            "screen_click" to "{\"element\":\"1\"}",
+            "screen_click" to "{\"element\":1.9}",
+            "screen_swipe" to
+                "{\"element\":1,\"direction\":\"diagonal\"}",
+            "screen_input" to "{\"element\":1,\"text\":5}",
+            "screen_ocr_locate" to
+                "{\"text\":\"a\",\"exact\":\"true\"}",
+            "screen_volume" to "{\"op\":true}",
+            "screen_brightness" to "{\"percent\":\"50\"}",
+            "screen_app_list" to "{\"limit\":10,\"junk\":1}",
+            "screen_app_uninstall" to "{\"package\":true}",
+            "screen_wifi" to "{\"state\":true}",
+            "screen_dnd" to "{\"state\":\"on\",\"mode\":1}",
+            "screen_torch" to "{\"state\":\"toggle\"}",
+            "screen_vibrate" to "{\"duration_ms\":\"100\"}",
+            "screen_dialog" to "{\"op\":true}",
+            "screen_stop" to "{\"junk\":1}",
+            "screen_screenshot" to "{\"junk\":1}",
+            "screen_record_stop" to
+                "{\"include_base64\":\"true\"}",
+            "screen_capture_release" to "{\"junk\":1}",
+            "screen_device_status" to "{\"junk\":1}",
+        )
+        for ((action, json) in bad) {
+            val out = ScreenLegHost.handle(action, JSONObject(json))
+            assertEquals("$action $json", "screen_bad_args",
+                out.optString("error"))
+        }
     }
 }

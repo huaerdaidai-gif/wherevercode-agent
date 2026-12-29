@@ -28,11 +28,22 @@ import org.json.JSONObject
  * screen_app_open_settings live in ScreenGlobalApp.
  * Gesture/key actions (screen_multi_swipe, screen_gesture
  * long_press/double_tap/drag/pinch, screen_key
- * enter/backspace/tab/delete/space) live in ScreenGestures;
- * Android only, iOS NOT_IMPLEMENTED.
+ * enter/backspace/tab/delete/space/cursor_left/cursor_right/
+ * line_home/line_end/select_all/paste/copy/cut/dpad_*) live in
+ * ScreenGestures; screen_input modes set/append/
+ * insert_at_cursor/clear (clear needs confirm=true),
+ * screen_text_action paste/copy/cut/select_all and screen_ime
+ * status/show/hide live in ScreenInputSystem. Strict argument
+ * types here: no optInt/optString coercion swallows bad args, and
+ * audit never records input text. Android only, iOS
+ * NOT_IMPLEMENTED.
  * Media/keep-awake screen_media/screen_keep_awake live in
  * ScreenMediaAwake; DONE for media only means the key was
  * dispatched, keep-awake is CPU-only (not screen-on).
+ * Read-only device state is screen_device_status (optional
+ * strict sections array; battery/network/radios/storage/memory/
+ * cpu/screen/foreground/apps/brightness, location opt-in and
+ * permission-gated with coordinates redacted; iOS NOT_IMPLEMENTED).
  * Notification list/click/dismiss live in ScreenNotifications
  * and need the user-granted notification access on top of this
  * service; without it they report REJECTED_PERMISSION_REQUIRED
@@ -43,6 +54,16 @@ import org.json.JSONObject
 object ScreenLegHost {
 
     fun handle(action: String, args: JSONObject): JSONObject {
+        // Strict sweep: exact keys + raw JSON types for every action
+        // that used to coerce via optInt/optString/optBoolean (a
+        // string "true" must never pass a confirm gate, "1"/1.9
+        // never become an element number). Already-strict actions
+        // (gestures/global/app-info/device-toggles2/media/
+        // notifications) keep their own validators; clipboard/file
+        // validate inside ScreenClipboardFiles. Mirrors server.
+        if (!strictArgsValid(action, args)) {
+            return error("screen_bad_args", "$action 参数不合法")
+        }
         val svc = ScreenLegAccessibilityService.instance
         if (action == "screen_status") {
             return JSONObject()
@@ -67,10 +88,18 @@ object ScreenLegHost {
                     JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
                 .put("gesture_actions",
                     JSONArray(ScreenGestures.ACTIONS.sorted()))
+                .put("input_actions",
+                    JSONArray(ScreenInputSystem.ACTIONS.sorted()))
+                .put("input_modes", JSONArray(listOf(
+                    "set", "append", "insert_at_cursor", "clear")))
+                .put("ime_ops", JSONArray(listOf(
+                    "status", "show", "hide")))
                 .put("media_awake_actions",
                     JSONArray(ScreenMediaAwake.ACTIONS.sorted()))
                 .put("notification_actions",
                     JSONArray(ScreenNotifications.ACTIONS.sorted()))
+                .put("device_status_sections",
+                    JSONArray(ScreenDeviceTools.STATUS_SECTIONS))
                 .put("notification_listener_connected",
                     ScreenNotificationListenerService.instance != null)
                 .put("audit", auditJson(svc))
@@ -208,19 +237,95 @@ object ScreenLegHost {
                     val op = ScreenGestures.parseKeyOp(
                         args.opt("op") as? String ?: "")
                         ?: return error("screen_bad_args",
-                            "op 须为 enter/backspace/tab/delete/space")
+                            "op 须为 enter/backspace/tab/delete/space/" +
+                                "cursor_left/cursor_right/line_home/" +
+                                "line_end/select_all/paste/copy/cut/" +
+                                "dpad_up/dpad_down/dpad_left/" +
+                                "dpad_right/dpad_center")
                     JSONObject().put("outcome", svc.screenKey(op))
                         .put("op", ScreenGestures.keyOpName(op))
                 }
-                "screen_input" -> JSONObject().put("outcome",
-                    svc.inputText(args.optInt("element", -1), args.optString("text")))
+                "screen_input" -> {
+                    // Strict types: element must be a JSON integer,
+                    // text/mode strings, confirm a bool, no unknown
+                    // keys. optInt/optString coercion must never
+                    // turn bad args into a field write.
+                    val rawElement = args.opt("element")
+                    val element = when (rawElement) {
+                        is Int -> rawElement
+                        is Long -> rawElement.takeIf {
+                            it in 1..Int.MAX_VALUE.toLong()
+                        }?.toInt()
+                        else -> null
+                    }
+                    val rawText = args.opt("text")
+                    val rawMode = args.opt("mode")
+                    val rawConfirm = args.opt("confirm")
+                    val mode = ScreenInputSystem.parseInputMode(
+                        rawMode as? String ?: "")
+                    if (!ScreenInputSystem.inputArgKeysValid(
+                            argKeys(args)) ||
+                        element == null || element < 1 ||
+                        (rawText != null && rawText !is String) ||
+                        (rawMode != null && rawMode !is String) ||
+                        (rawConfirm != null &&
+                            rawConfirm !is Boolean) ||
+                        mode == null ||
+                        (mode != ScreenInputSystem.InputMode.CLEAR &&
+                            rawText !is String)) {
+                        svc.auditLog.add("input", "invalid",
+                            "REJECTED_BAD_ARGS")
+                        error("screen_bad_args",
+                            "screen_input 参数不合法：element 整数、" +
+                                "text 字符串、mode=set/append/" +
+                                "insert_at_cursor/clear、" +
+                                "confirm 布尔")
+                    } else {
+                        JSONObject().put("outcome", svc.inputText(
+                            element, rawText as? String ?: "", mode,
+                            rawConfirm as? Boolean ?: false))
+                            .put("mode",
+                                ScreenInputSystem.inputModeName(mode))
+                    }
+                }
+                "screen_text_action" -> {
+                    val op = ScreenInputSystem.parseTextAction(
+                        args.opt("op") as? String ?: "")
+                    if (!ScreenInputSystem.textActionArgKeysValid(
+                            argKeys(args)) || op == null) {
+                        error("screen_bad_args",
+                            "op 须为 paste/copy/cut/select_all")
+                    } else {
+                        JSONObject().put("outcome", svc.textAction(op))
+                            .put("op",
+                                ScreenInputSystem.textActionName(op))
+                    }
+                }
+                "screen_ime" -> {
+                    val rawOp = args.opt("op")
+                    val op = ScreenInputSystem.parseImeOp(
+                        rawOp as? String ?: "")
+                    if (!ScreenInputSystem.imeArgKeysValid(
+                            argKeys(args)) ||
+                        (rawOp != null && rawOp !is String) ||
+                        op == null) {
+                        error("screen_bad_args",
+                            "op 须为 status/show/hide")
+                    } else {
+                        svc.imeControl(op)
+                    }
+                }
                 // name: back/home/recents, launch:<pkg>, tap:x,y,
                 // swipe:x1,y1,x2,y2, rotate:<direction>, lock,
                 // wake_screen, notifications/quick_settings/
                 // dismiss_shade, power_menu/split_screen/
-                // take_screenshot/accessibility_button (armed unless
-                // own App foreground; unsupported system/API is an
-                // explicit rejection, see ScreenGlobalApp)
+                // take_screenshot/accessibility_button/
+                // accessibility_button_chooser/
+                // accessibility_shortcut/accessibility_all_apps/
+                // dpad_* (one arm tier: armed unless own App
+                // foreground, wake excepted as recovery;
+                // unsupported system/API is an explicit
+                // rejection, see ScreenGlobalApp)
                 "screen_global" -> {
                     val rawName = args.opt("name")
                         ?: args.opt("action")
@@ -391,7 +496,27 @@ object ScreenLegHost {
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
-                "screen_device_status" -> svc.deviceStatus()
+                "screen_device_status" -> {
+                    // Strict read-only contract: only an optional
+                    // sections array; unknown keys, non-array,
+                    // empty/duplicate/unknown/non-string sections
+                    // reject explicitly (mirrors the server).
+                    val rawSections = args.opt("sections")
+                    val parsed = if (rawSections == null) {
+                        if (argKeys(args).isEmpty())
+                            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS
+                        else null
+                    } else if (rawSections is JSONArray &&
+                        argKeys(args) == setOf("sections")) {
+                        ScreenDeviceTools.parseStatusSections(
+                            (0 until rawSections.length()).map {
+                                rawSections.opt(it) })
+                    } else null
+                    if (parsed == null) {
+                        JSONObject().put("outcome",
+                            "REJECTED_BAD_ARGS")
+                    } else svc.deviceStatus(parsed)
+                }
                 in ScreenClipboardFiles.ACTIONS -> ScreenClipboardFiles.handle(
                     svc, action, args) { a, d, o -> svc.auditLog.add(a, d, o) }
                 "screen_dialog" -> {
@@ -432,11 +557,143 @@ object ScreenLegHost {
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
             }
         } catch (e: Exception) {
-            error("screen_failed", "屏幕腿执行失败：${e.stackTraceToString()}")
+            error("screen_failed", "屏幕腿执行失败：${e.javaClass.simpleName}")
         }
     }
 
 
+
+
+    private fun strictArgsValid(action: String, args: JSONObject): Boolean {
+        val keys = argKeys(args)
+        fun keysOk(vararg allowed: String) = keys.all { it in allowed }
+        fun strOk(key: String, max: Int = 4000): Boolean =
+            !args.has(key) || (args.opt(key) is String &&
+                (args.opt(key) as String).length <= max)
+        fun intOk(key: String, lo: Long, hi: Long): Boolean {
+            if (!args.has(key)) return true
+            val v = when (val raw = args.opt(key)) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> return false
+            }
+            return v in lo..hi
+        }
+        fun boolOk(key: String) =
+            !args.has(key) || args.opt(key) is Boolean
+        fun tokenOk(key: String, vararg tokens: String): Boolean {
+            if (!args.has(key)) return true
+            val v = args.opt(key) as? String ?: return false
+            return v.trim().lowercase() in tokens
+        }
+        fun pkgOk(): Boolean {
+            if (!args.has("package")) return false
+            val v = args.opt("package") as? String ?: return false
+            return v.trim().matches(
+                Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) &&
+                v.trim().length <= 200
+        }
+        val stateTokens = arrayOf("on", "off", "status", "enable",
+            "disable", "enabled", "disabled", "true", "false", "1", "0")
+        return when (action) {
+            "screen_status", "screen_observe", "screen_stop",
+            "screen_reset",
+            "screen_capture_status", "screen_capture_release" ->
+                keys.isEmpty()
+            "screen_set_target" -> keysOk("package") &&
+                (!args.has("package") ||
+                    ((args.opt("package") as? String)?.trim()
+                        ?.let { it.isEmpty() || pkgOk() } == true))
+            "screen_click" -> keysOk("element") &&
+                args.has("element") && intOk("element", 1, 500)
+            "screen_swipe" -> keysOk("element", "direction") &&
+                args.has("element") && intOk("element", 1, 500) &&
+                tokenOk("direction", "up", "down", "left", "right")
+            "screen_input" -> keysOk("element", "text", "mode",
+                "confirm") && args.has("element") &&
+                intOk("element", 1, Int.MAX_VALUE.toLong()) &&
+                strOk("text") &&
+                tokenOk("mode", "", "set", "append", "insert",
+                    "insert_at_cursor", "clear") &&
+                boolOk("confirm")
+            "screen_device_status" -> keysOk("sections") &&
+                run {
+                    if (!args.has("sections")) true else {
+                        val arr = args.optJSONArray("sections")
+                        val names = if (arr == null) null else
+                            (0 until arr.length()).map {
+                                arr.opt(it) as? String
+                            }
+                        arr != null && arr.length() > 0 &&
+                            names != null &&
+                            names.all { it != null } &&
+                            names.map { it!!.trim().lowercase() }
+                                .let { lowered ->
+                                    lowered.size ==
+                                        lowered.toSet().size &&
+                                    lowered.all { it in setOf(
+                                        "battery", "network", "radios",
+                                        "storage", "memory", "cpu",
+                                        "screen", "foreground", "apps",
+                                        "brightness", "location") }
+                                }
+                    }
+                }
+            "screen_ocr_locate" -> keysOk("text", "query", "exact") &&
+                (args.has("text") xor args.has("query")) &&
+                strOk("text", 200) && strOk("query", 200) &&
+                boolOk("exact") &&
+                ((args.opt("text") as? String)
+                    ?: (args.opt("query") as? String))
+                    ?.trim()?.isNotEmpty() == true
+            "screen_volume" -> keysOk("op", "stream", "percent", "steps") &&
+                tokenOk("op", "get", "set", "up", "down", "mute",
+                    "unmute") &&
+                tokenOk("stream", "music", "ring", "notification",
+                    "alarm", "call") &&
+                intOk("percent", 0, 100) && intOk("steps", 1, 20) &&
+                (!(args.opt("op") as? String)
+                    ?.trim()?.lowercase().equals("set") ||
+                    args.has("percent"))
+            "screen_brightness" ->
+                keysOk("op", "percent", "delta_percent") &&
+                tokenOk("op", "get", "set", "up", "down", "auto_on",
+                    "auto_off") &&
+                intOk("percent", 0, 100) &&
+                intOk("delta_percent", 1, 100) &&
+                (!(args.opt("op") as? String)
+                    ?.trim()?.lowercase().equals("set") ||
+                    args.has("percent"))
+            "screen_app_list" -> keysOk("limit") &&
+                intOk("limit", 1, 500)
+            "screen_app_kill_background", "screen_app_uninstall" ->
+                keysOk("package") && pkgOk()
+            "screen_wifi", "screen_bluetooth",
+            "screen_airplane_mode" -> keysOk("state") &&
+                tokenOk("state", *stateTokens)
+            "screen_dnd" -> keysOk("state", "mode") &&
+                tokenOk("state", *stateTokens) &&
+                tokenOk("mode", "", "priority", "important", "none",
+                    "total", "alarms", "alarm")
+            "screen_torch" -> keysOk("state") &&
+                tokenOk("state", "on", "off") && args.has("state")
+            "screen_vibrate" -> keysOk("duration_ms") &&
+                intOk("duration_ms", 1, 10000)
+            "screen_dialog" -> keysOk("op") &&
+                tokenOk("op", "observe", "allow", "deny", "dismiss")
+            "screen_screenshot", "screen_capture" ->
+                keysOk("max_dimension") &&
+                intOk("max_dimension", 320, 2560)
+            "screen_record_start" ->
+                keysOk("max_dimension", "fps", "max_duration_ms") &&
+                intOk("max_dimension", 320, 2560) &&
+                intOk("fps", 5, 30) &&
+                intOk("max_duration_ms", 1000, 120000)
+            "screen_record_stop" -> keysOk("include_base64") &&
+                boolOk("include_base64")
+            else -> true
+        }
+    }
 
     /** Second-wave device toggles: strict raw-JSON type check
      *  before dispatch (no optInt/optDouble/optBoolean/optString

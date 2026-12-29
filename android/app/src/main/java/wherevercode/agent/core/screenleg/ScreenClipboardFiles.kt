@@ -25,7 +25,8 @@ import java.util.concurrent.TimeUnit
  *
  * Safety shape, same as the rest of the screen leg: only the coordinator
  * seat may dispatch (enforced server-side), every operation is audited
- * by path only (never content), and file paths are fenced inside one of
+ * by root + path length only (never path or content), and file paths
+ * are fenced inside one of
  * two roots:
  *  - "app":    app external files dir (always writable, no permission)
  *  - "shared": shared storage root (/sdcard); without all-files access
@@ -53,10 +54,83 @@ object ScreenClipboardFiles {
 
     fun handle(context: Context, action: String, args: JSONObject,
                audit: (String, String, String) -> Unit): JSONObject {
+        if (!strictArgsValid(action, args)) {
+            return error("screen_bad_args", "$action 参数不合法")
+        }
         return when (action) {
             "screen_clipboard_get" -> clipboardGet(context, audit)
             "screen_clipboard_set" -> clipboardSet(context, args, audit)
             else -> fileOp(context, action, args, audit)
+        }
+    }
+
+
+    /** Exact keys + raw JSON types; opt* coercion never passes a
+     *  confirm/overwrite gate or an integer bound. Mirrors server. */
+    internal fun strictArgsValid(action: String, args: JSONObject): Boolean {
+        val keys = mutableSetOf<String>()
+        val it = args.keys()
+        while (it.hasNext()) keys += it.next()
+        fun keysOk(vararg allowed: String) = keys.all { it in allowed }
+        fun strOk(key: String, max: Int): Boolean =
+            !args.has(key) || (args.opt(key) is String &&
+                (args.opt(key) as String).length <= max)
+        fun intOk(key: String, lo: Long, hi: Long): Boolean {
+            if (!args.has(key)) return true
+            val v = when (val raw = args.opt(key)) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> return false
+            }
+            return v in lo..hi
+        }
+        fun boolOk(key: String) =
+            !args.has(key) || args.opt(key) is Boolean
+        fun pathOk(key: String, required: Boolean): Boolean {
+            if (!args.has(key)) return !required
+            val v = args.opt(key) as? String ?: return false
+            return v.length <= 1024 &&
+                v.none { ch -> ch.code < 32 || ch.code == 127 } &&
+                (!required || v.isNotBlank())
+        }
+        fun rootOk(): Boolean {
+            if (!args.has("root")) return true
+            val v = args.opt("root") as? String ?: return false
+            return v.trim().lowercase() in setOf("", "app", "shared")
+        }
+        return when (action) {
+            "screen_clipboard_get" -> keys.isEmpty()
+            "screen_clipboard_set" -> keysOk("text") &&
+                args.has("text") && strOk("text", MAX_CLIPBOARD_CHARS)
+            "screen_file_list" -> keysOk("root", "path", "limit") &&
+                rootOk() && pathOk("path", false) &&
+                intOk("limit", 1, MAX_LIST_ENTRIES.toLong())
+            "screen_file_read" ->
+                keysOk("root", "path", "offset", "limit") &&
+                rootOk() && pathOk("path", true) &&
+                intOk("offset", 0, Long.MAX_VALUE) &&
+                intOk("limit", 1, MAX_READ_BYTES.toLong())
+            "screen_file_write" -> keysOk("root", "path",
+                "content_base64", "append", "create_dirs", "confirm") &&
+                rootOk() && pathOk("path", true) &&
+                args.has("content_base64") &&
+                strOk("content_base64", 8192) &&
+                boolOk("append") && boolOk("create_dirs") &&
+                boolOk("confirm")
+            "screen_file_mkdir" -> keysOk("root", "path") &&
+                rootOk() && pathOk("path", true)
+            "screen_file_delete" ->
+                keysOk("root", "path", "recursive", "confirm") &&
+                rootOk() && pathOk("path", true) &&
+                boolOk("recursive") && boolOk("confirm")
+            "screen_file_move" -> keysOk("root", "path", "dest_path",
+                "overwrite", "confirm") &&
+                rootOk() && pathOk("path", true) &&
+                pathOk("dest_path", true) &&
+                boolOk("overwrite") && boolOk("confirm")
+            "screen_file_share" -> keysOk("root", "path", "confirm") &&
+                rootOk() && pathOk("path", true) && boolOk("confirm")
+            else -> false
         }
     }
 
@@ -123,6 +197,10 @@ object ScreenClipboardFiles {
             return error("screen_bad_args", "text 必填（可为空字符串清空）")
         }
         val text = args.optString("text")
+        if (text.length > MAX_CLIPBOARD_CHARS) {
+            return error("screen_bad_args",
+                "text 超过 $MAX_CLIPBOARD_CHARS 字符上限")
+        }
         val cm = clipboard(context)
             ?: return error("clipboard_unavailable", "剪贴板服务不可用")
         onMain {
@@ -166,10 +244,11 @@ object ScreenClipboardFiles {
                 destExists = ops.exists(args.optString("dest_path")),
                 overwrite = args.optBoolean("overwrite", false),
                 append = args.optBoolean("append", false))) {
-            audit(action.removePrefix("screen_"), "$rootName:$path",
+            audit(action.removePrefix("screen_"),
+                "root=$rootName path_len=${path.length}",
                 "file_confirmation_required")
             return error("file_confirmation_required",
-                "危险操作需确认：核对目标后带 confirm=true 重发：$path")
+                "危险操作需确认：核对目标后带 confirm=true 重发")
                 .put("needs_confirmation", true).put("root", rootName)
         }
         val result = when (action) {
@@ -194,7 +273,8 @@ object ScreenClipboardFiles {
             else -> return error("screen_unknown_action", "不支持的屏幕腿操作：$action")
         }
         val outcome = if (result.has("error")) result.optString("error") else "ok"
-        audit(action.removePrefix("screen_"), "$rootName:$path", outcome)
+        audit(action.removePrefix("screen_"),
+                "root=$rootName path_len=${path.length}", outcome)
         return result.put("root", rootName)
     }
 
@@ -203,7 +283,7 @@ object ScreenClipboardFiles {
      * staged into cache/screen-share/ (the only share-exposed
      * FileProvider path) and granted read-only to the target the
      * owner picks in the chooser; nothing is sent before that pick.
-     * Audit (in fileOp) records path only, never content.
+     * Audit (in fileOp) records root + path length only.
      */
     private fun shareFile(context: Context, ops: ScreenFileOps,
                           path: String): JSONObject {

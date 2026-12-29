@@ -690,7 +690,9 @@ class ConfirmationGate(
     private var nextInjectionToken = 1L
     private var nextId = 1L
 
-    private fun detail(p: PendingConfirmation) = "id=${p.id} #${p.elementNumber} ${p.label}"
+    // Audit detail carries label length only, never the label text.
+    private fun detail(p: PendingConfirmation) =
+        "id=${p.id} #${p.elementNumber} label_len=${p.label.length}"
 
     /** Caller must hold this gate's monitor (all public entry points are @Synchronized). */
     private fun expireLocked(nowMs: Long) {
@@ -1037,7 +1039,7 @@ class ApprovedInjectionExecutor(
             val observation = observe()
             if (observation == null) {
                 if (fromApprove) audit("confirm_approve_waiting",
-                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                    "id=${pending.id} #${pending.elementNumber} label_len=${pending.label.length}",
                     "REJECTED_NOT_CONNECTED")
                 return ApprovedAttemptResult(
                     "已批准 id=${pending.id}「${pending.label}」，但目标 App 不在前台或未连接；" +
@@ -1048,7 +1050,7 @@ class ApprovedInjectionExecutor(
             when (ConfirmationExecution.classify(observation.elements, pending.fingerprint)) {
                 ApprovedMatch.NOT_PRESENT -> {
                     if (fromApprove) audit("confirm_approve_waiting",
-                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        "id=${pending.id} #${pending.elementNumber} label_len=${pending.label.length}",
                         "ELEMENT_NOT_ON_CURRENT_PAGE")
                     return ApprovedAttemptResult(
                         "已批准 id=${pending.id}「${pending.label}」，原元素不在当前页（诊断页）；" +
@@ -1059,7 +1061,7 @@ class ApprovedInjectionExecutor(
                 ApprovedMatch.AMBIGUOUS -> {
                     gate.consumeApproved(pending.id)
                     audit("confirm_approve_click",
-                        "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                        "id=${pending.id} #${pending.elementNumber} label_len=${pending.label.length}",
                         ClickOutcome.REJECTED_AMBIGUOUS.name)
                     return ApprovedAttemptResult(
                         "批准执行失败 id=${pending.id}「${pending.label}」：" +
@@ -1079,7 +1081,7 @@ class ApprovedInjectionExecutor(
             val q = queue()
             if (q == null || q.isStopped() || q.isFrozen() || q.hasRunning()) {
                 if (fromApprove) audit("confirm_approve_waiting",
-                    "id=${pending.id} #${element.number} ${element.label}",
+                    "id=${pending.id} #${element.number} label_len=${element.label.length}",
                     "QUEUE_BUSY_STOPPED_OR_FROZEN")
                 return ApprovedAttemptResult(
                     "已批准 id=${pending.id}「${pending.label}」，执行队列忙/已停止/已冻结；" +
@@ -1093,7 +1095,7 @@ class ApprovedInjectionExecutor(
             // makes this fail and nothing is enqueued or injected.
             if (!gate.tryClaimApprovedInjection(pending.id, nowMs())) {
                 audit("confirm_approve_click",
-                    "id=${pending.id} #${element.number} ${element.label}",
+                    "id=${pending.id} #${element.number} label_len=${element.label.length}",
                     "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_ENQUEUE")
                 return ApprovedAttemptResult(
                     "批准未执行 id=${pending.id}「${pending.label}」：" +
@@ -1107,7 +1109,7 @@ class ApprovedInjectionExecutor(
                 // owner may retry while still armed.
                 gate.releaseApprovedInjectionClaim(pending.id)
                 if (fromApprove) audit("confirm_approve_waiting",
-                    "id=${pending.id} #${element.number} ${element.label}",
+                    "id=${pending.id} #${element.number} label_len=${element.label.length}",
                     "ENQUEUE_REJECTED")
                 return ApprovedAttemptResult(
                     "已批准 id=${pending.id}「${pending.label}」，入队被拒" +
@@ -1129,7 +1131,7 @@ class ApprovedInjectionExecutor(
                 request = null
                 gate.releaseApprovedInjectionClaim(pending.id)
                 if (fromApprove) audit("confirm_approve_waiting",
-                    "id=${pending.id} #${element.number} ${element.label}",
+                    "id=${pending.id} #${element.number} label_len=${element.label.length}",
                     "QUEUE_RESERVATION_LOST")
                 return ApprovedAttemptResult(
                     "已批准 id=${pending.id}「${pending.label}」，执行队列已被其他动作占用；" +
@@ -1151,7 +1153,7 @@ class ApprovedInjectionExecutor(
                 dropQueued(req)
                 request = null
                 audit("confirm_approve_click",
-                    "id=${pending.id} #${element.number} ${element.label}",
+                    "id=${pending.id} #${element.number} label_len=${element.label.length}",
                     "ABORTED_CANCELLED_OR_EXPIRED_BEFORE_INJECT")
                 return ApprovedAttemptResult(
                     "批准未执行 id=${pending.id}「${pending.label}」：" +
@@ -1162,7 +1164,7 @@ class ApprovedInjectionExecutor(
             val outcome = inject(req)
             if (!gate.finishApprovedInjection(pending.id, token, outcome.name)) {
                 audit("confirm_approve_finish_mismatch",
-                    "id=${pending.id} #${element.number} ${element.label}",
+                    "id=${pending.id} #${element.number} label_len=${element.label.length}",
                     outcome.name)
             }
             return ApprovedAttemptResult(
@@ -1186,7 +1188,8 @@ class ApprovedInjectionExecutor(
                         queue()?.complete(req.id, ClickOutcome.REJECTED_PERFORM_FAILED)
                     }
                 }
-                gate.finishApprovedInjection(pending.id, activeToken, "ERROR $e")
+                gate.finishApprovedInjection(pending.id, activeToken,
+                    "ERROR ${e.javaClass.simpleName}")
             } else {
                 request?.let { req ->
                     queue()?.abandonRunning(req.id)
@@ -1194,11 +1197,11 @@ class ApprovedInjectionExecutor(
                 }
                 gate.consumeApproved(pending.id)
                 audit("confirm_approve_click",
-                    "id=${pending.id} #${pending.elementNumber} ${pending.label}",
-                    "ERROR $e")
+                    "id=${pending.id} #${pending.elementNumber} label_len=${pending.label.length}",
+                    "ERROR ${e.javaClass.simpleName}")
             }
             return ApprovedAttemptResult(
-                "批准执行异常 id=${pending.id}「${pending.label}」：${e.stackTraceToString()}",
+                "批准执行异常 id=${pending.id}「${pending.label}」：${e.javaClass.simpleName}",
                 terminal = true,
             )
         }

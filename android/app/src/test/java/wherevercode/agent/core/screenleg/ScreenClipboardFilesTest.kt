@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
+import org.json.JSONObject
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
@@ -317,5 +318,35 @@ class ScreenClipboardFilesTest {
         assertFalse(req("screen_file_list"))
         assertFalse(req("screen_file_read", target = true))
         assertFalse(req("screen_file_mkdir"))
+    }
+
+    @Test
+    fun `strict args reject coercion and unknown keys`() {
+        fun valid(action: String, json: String) =
+            ScreenClipboardFiles.strictArgsValid(action, JSONObject(json))
+        assertTrue(valid("screen_clipboard_get", "{}"))
+        assertFalse(valid("screen_clipboard_get", "{\"junk\":1}"))
+        assertTrue(valid("screen_clipboard_set", "{\"text\":\"\"}"))
+        assertFalse(valid("screen_clipboard_set", "{\"text\":5}"))
+        assertFalse(valid("screen_clipboard_set",
+            JSONObject().put("text",
+                "x".repeat(ScreenClipboardFiles.MAX_CLIPBOARD_CHARS + 1))
+                .toString()))
+        // A string "true" must never pass a confirm gate.
+        assertFalse(valid("screen_file_delete",
+            "{\"path\":\"a\",\"confirm\":\"true\"}"))
+        assertFalse(valid("screen_file_write",
+            "{\"path\":\"a\",\"content_base64\":\"eA==\"," +
+                "\"append\":\"true\"}"))
+        assertFalse(valid("screen_file_list",
+            "{\"path\":\"\",\"limit\":\"5\"}"))
+        assertFalse(valid("screen_file_read",
+            "{\"path\":\"a\",\"offset\":-1}"))
+        assertFalse(valid("screen_file_move", "{\"path\":\"a\"}"))
+        assertFalse(valid("screen_file_share",
+            "{\"path\":\"a\",\"junk\":1}"))
+        assertTrue(valid("screen_file_move",
+            "{\"path\":\"a\",\"dest_path\":\"b\"," +
+                "\"overwrite\":true,\"confirm\":true}"))
     }
 }

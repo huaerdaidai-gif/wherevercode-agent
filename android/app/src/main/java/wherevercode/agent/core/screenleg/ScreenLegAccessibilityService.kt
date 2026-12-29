@@ -101,21 +101,51 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
     @Volatile private var confirmedFingerprint: String? = null
     @Volatile private var confirmedUntilMs: Long = 0
-    // Human-armed window for raw coordinate gestures / launch of other
+    // Human-armed state for raw coordinate gestures / launch of other
     // Apps (review 43e05589). Armed only from the diagnostics page
-    // approve path; the agent cannot arm it through the host channel.
-    private val rawControlArm = RawControlArmState()
-
-    /** Dedicated diagnostics-page human entry ONLY. Element approval
-     *  (approvePending) must never call this (review 2d762558). */
-    fun armRawControlByHuman() {
-        rawControlArm.armByHuman(
-            System.currentTimeMillis(), Long.MAX_VALUE / 2)
-        auditLog.add("raw_control_arm", "human", "armed")
+    // always-on switch; the agent cannot arm it through the host
+    // channel. In-memory only: process death / service reconnect
+    // starts disarmed; switch OFF, emergency stop, interrupt,
+    // destroy and reconnect all disarm. Arm and disarm transitions
+    // audit through the state itself.
+    private val rawControlArm = RawControlArmState { action, detail, outcome ->
+        auditLog.add(action, detail, outcome)
     }
 
-    private fun rawControlArmed(): Boolean =
-        rawControlArm.isArmed(System.currentTimeMillis())
+    // Sole service entry for human raw-control arming; the
+    // MainActivity switch and onServiceConnected delegate through
+    // it so the wiring is unit-tested at entry level.
+    private val rawControlEntry = RawControlServiceEntry(rawControlArm)
+
+    /** Diagnostics-page always-on switch ON (human only; element
+     *  approval must never call this, review 2d762558): arms
+     *  always-on with no TTL via armAlwaysOnByHuman. */
+    fun armRawControlAlwaysOnByHuman() {
+        rawControlEntry.armAlwaysOnByHuman()
+    }
+
+    /** Diagnostics-page always-on switch OFF: immediate clear via
+     *  disarmByHumanSwitch, audited once; no emergency-stop route. */
+    fun disarmRawControlAlwaysOnByHumanSwitch() {
+        rawControlEntry.disarmByHumanSwitch()
+    }
+
+    /** Legacy finite human entry ONLY: 60s TTL window that
+     *  auto-expires. Kept with its original semantics and NOT
+     *  wired to the always-on switch (review round 3). */
+    fun armRawControlByHuman() {
+        rawControlEntry.armFiniteByHuman()
+    }
+
+    /** Legacy disarm companion: direct clear + audit once. */
+    fun disarmRawControlByHuman() {
+        rawControlEntry.disarmByHumanSwitch()
+    }
+
+    /** Current switch state for the diagnostics page ON/OFF UI. */
+    fun rawControlAlwaysOn(): Boolean = rawControlEntry.isAlwaysOn()
+
+    private fun rawControlArmed(): Boolean = rawControlEntry.isArmed()
 
     private fun measuredForegroundPackage(): String? =
         try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
@@ -131,6 +161,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
 
     override fun onServiceConnected() {
+        // Real lifecycle callback -> service entry -> lifecycle
+        // clear: no arm residual across (re)connect, a human
+        // must re-arm from the diagnostics page.
+        rawControlEntry.onServiceConnected()
         pendingIdentities.clear()
         queue = ScreenLegActionQueue(ScreenLegJournal(File(filesDir, "screen-leg-journal.log")))
         instance = this
@@ -475,7 +509,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         // until a human verifies and resets; never auto-retried.
         val verified = if (outcome == ClickOutcome.CLICKED) {
             auditLog.add("click_unconfirmed",
-                "#${request.elementNumber} ${request.label}",
+                "#${request.elementNumber} label_len=${request.label.length}",
                 "已注入，结果未知：待人工核验后 screen_reset 恢复，未自动重试")
             ScreenLegEpochPolicy.postVerify(
                 performAccepted = true, credibleEvidence = false)
@@ -554,6 +588,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return "connected=true target=${targetPackage ?: "none"} " +
             "last_observe=[$lastObserveDiagnostics] " +
             "stopped=${q?.isStopped()} frozen=${q?.isFrozen()} queued=${q?.queuedCount()} " +
+            "raw_control_armed=${rawControlArmed()} " +
+            "raw_control_always_on=${rawControlArm.isAlwaysOn()} " +
             (if (q?.isFrozen() == true)
                 "冻结原因：已注入结果未知（或注入中崩溃），人工核验后 screen_reset 恢复；" +
                 "未注入的拒绝不冻结。 " else "") +
@@ -596,7 +632,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val req = enqueueFromObservation(observation, number)
             ?: return ClickOutcome.REJECTED_STALE_OBSERVATION to null
         val outcome = executeNext()
-        // Audit every click attempt: actor, element, label, measured and
+        // Audit every click attempt: actor, element, label length, measured and
         // claimed package, gate tier and outcome (own-App direct clicks
         // are audited exactly like confirmation-gated ones).
         val tier = if (ScreenLegClickGate.isOwnAppDirect(
@@ -605,14 +641,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         ) "own-direct" else "confirmation-gated"
         auditLog.add(
             "click",
-            "actor=screenleg #$number ${element.label} " +
+            "actor=screenleg #$number label_len=${element.label.length} " +
                 "target=${observation.targetPackage} " +
                 "measured=${observation.foregroundPackage} tier=$tier",
             outcome?.name ?: "none",
         )
         if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
             val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
-            auditLog.add("confirm_request", "#$number ${element.label}",
+            auditLog.add("confirm_request",
+                "#$number label_len=${element.label.length}",
                 pending?.let { "id=${it.id}" } ?: "busy")
             if (pending != null) scheduleConfirmationExpiryCheck(60_500)
             return outcome to pending
@@ -634,8 +671,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val pending = try {
             confirmationGate.approve(id, System.currentTimeMillis())
         } catch (e: Exception) {
-            val msg = "批准失败 id=$id：${e.stackTraceToString()}"
-            auditLog.add("confirm_approve_click", "id=$id", "ERROR $e")
+            val msg = "批准失败 id=$id：${e.javaClass.simpleName}"
+            auditLog.add("confirm_approve_click", "id=$id",
+                "ERROR ${e.javaClass.simpleName}")
             lastApproveResult = msg
             return msg
         }
@@ -658,7 +696,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
         if (!started) {
             auditLog.add("confirm_approve_waiting",
-                "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                "id=${pending.id} #${pending.elementNumber} " +
+                    "label_len=${pending.label.length}",
                 "ALREADY_EXECUTING")
         }
         lastApproveResult = result
@@ -688,10 +727,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             // Spawn failed: release ownership so a later event can retry.
             approvedCoordinator.abandon(armed.id)
             auditLog.add("confirm_approve_waiting",
-                "id=${armed.id} #${armed.elementNumber} ${armed.label}",
-                "SPAWN_FAILED $e")
+                "id=${armed.id} #${armed.elementNumber} " +
+                    "label_len=${armed.label.length}",
+                "SPAWN_FAILED ${e.javaClass.simpleName}")
             lastApproveResult = "已批准 id=${armed.id}「${armed.label}」执行线程启动失败：" +
-                "${e.stackTraceToString()}（仍在武装期内，回到原页面自动重试）"
+                "${e.javaClass.simpleName}（仍在武装期内，回到原页面自动重试）"
         }
     }
 
@@ -880,18 +920,37 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * screen_key: enter/backspace/tab/delete/space on the focused
-     * field of the target window, via accessibility actions only
-     * (no IME injection, no KeyEvent synthesis). Password fields
-     * refuse every key before their text is ever read. Text keys
-     * rewrite the field through ACTION_SET_TEXT at the live
-     * selection; single-line enter uses ACTION_IME_ENTER (API 30+,
+     * screen_key: enter/backspace/tab/delete/space, cursor_left/
+     * cursor_right/line_home/line_end/select_all, paste/copy/cut
+     * and dpad_up/down/left/right/center on the focused field of
+     * the target window, via accessibility actions only (no IME
+     * injection, no KeyEvent synthesis -- hardware keys cannot be
+     * forged without the signature INJECT_EVENTS permission).
+     * Password fields refuse every key before their text is ever
+     * read. Text keys rewrite the field through ACTION_SET_TEXT at
+     * the live selection; cursor/line/select_all only move the
+     * selection; paste/copy/cut are node actions (refused when the
+     * node does not offer them); dpad rides the API 33+ global
+     * actions; single-line enter uses ACTION_IME_ENTER (API 30+,
      * explicit refusal below or when the field does not offer it);
      * tab moves input focus to the next focusable node in target.
+     * Audit carries the op name only, never field text.
      */
     fun screenKey(op: ScreenGestures.KeyOp): String {
         val label = ScreenGestures.keyOpName(op)
         rawGestureBlock("key", label)?.let { return it }
+        if (ScreenGestures.isDpad(op)) {
+            val name = ScreenGestures.dpadGlobalName(op)!!
+            val outcome = ScreenGlobalApp.executeGlobal(
+                name, allowed = true,
+                object : ScreenGlobalApp.GlobalBackend {
+                    override val sdkInt: Int = Build.VERSION.SDK_INT
+                    override fun perform(actionConstant: Int): Boolean =
+                        performGlobalAction(actionConstant)
+                }).outcome
+            auditLog.add("key", label, outcome)
+            return outcome
+        }
         val target = targetPackage ?: return "REJECTED_CONFIRMATION_REQUIRED"
         val root = rootForTarget(target)
             ?: return "REJECTED_IDENTITY_CHANGED"
@@ -905,6 +964,22 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             op, focused.isPassword, focused.isEditable)?.let {
             auditLog.add("key", label, it)
             return it
+        }
+        val textOp = when (op) {
+            ScreenGestures.KeyOp.PASTE ->
+                ScreenInputSystem.TextAction.PASTE
+            ScreenGestures.KeyOp.COPY ->
+                ScreenInputSystem.TextAction.COPY
+            ScreenGestures.KeyOp.CUT ->
+                ScreenInputSystem.TextAction.CUT
+            ScreenGestures.KeyOp.SELECT_ALL ->
+                ScreenInputSystem.TextAction.SELECT_ALL
+            else -> null
+        }
+        if (textOp != null) {
+            val outcome = performTextAction(focused, textOp)
+            auditLog.add("key", label, outcome)
+            return outcome
         }
         val plan = if (op == ScreenGestures.KeyOp.TAB) {
             ScreenGestures.KeyPlan.FocusNext
@@ -939,6 +1014,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
                         .ACTION_IME_ENTER.id) -> "DONE"
                 else -> "REJECTED_PERFORM_FAILED"
             }
+            is ScreenGestures.KeyPlan.Selection -> {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_START_INT, plan.start)
+                    putInt(AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_END_INT, plan.end)
+                }
+                if (focused.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                        selArgs)) "DONE"
+                else "REJECTED_PERFORM_FAILED"
+            }
             is ScreenGestures.KeyPlan.SetText -> {
                 val setArgs = Bundle().apply {
                     putCharSequence(
@@ -969,22 +1056,224 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return outcome
     }
 
-    /** Set text on an editable element. Password fields are refused. */
-    fun inputText(number: Int, text: String): String {
+    /**
+     * screen_input: set/append/insert_at_cursor/clear on an editable
+     * element (ScreenInputSystem.planInput). Password fields are
+     * refused before their text is read; clear needs confirm=true
+     * and an empty set is refused so it cannot bypass that gate.
+     * Audit carries element/mode/length only, never the text.
+     */
+    fun inputText(
+        number: Int,
+        text: String,
+        mode: ScreenInputSystem.InputMode =
+            ScreenInputSystem.InputMode.SET,
+        confirm: Boolean = false,
+    ): String {
+        val modeName = ScreenInputSystem.inputModeName(mode)
         val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
-        val element = observation.byNumber(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        // Password fields refuse input in every package, own App included.
+        val element = observation.byNumber(number)
+            ?: return "REJECTED_IDENTITY_CHANGED"
         ScreenLegInputGate.rejection(element.password, element.editable)?.let {
-            auditLog.add("input", "#$number", it)
+            auditLog.add("input", "#$number $modeName", it)
             return it
         }
-        val (_, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val (_, node) = liveElement(number)
+            ?: return "REJECTED_IDENTITY_CHANGED"
+        if (node.isPassword || !node.isEditable) {
+            val code = if (node.isPassword) {
+                "REJECTED_PASSWORD_FIELD"
+            } else {
+                "REJECTED_NOT_EDITABLE"
+            }
+            auditLog.add("input", "#$number $modeName", code)
+            return code
         }
-        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        auditLog.add("input", "#$number len=${text.length}", ok.toString())
-        return if (ok) "INPUT_SET" else "REJECTED_PERFORM_FAILED"
+        val plan = ScreenInputSystem.planInput(
+            mode, text, confirm,
+            node.text?.toString().orEmpty(),
+            node.textSelectionStart, node.textSelectionEnd)
+        val outcome = when (plan) {
+            is ScreenInputSystem.InputPlan.Reject -> plan.code
+            is ScreenInputSystem.InputPlan.SetText -> {
+                val args = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        plan.text)
+                }
+                if (!node.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    "REJECTED_PERFORM_FAILED"
+                } else {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_START_INT,
+                            plan.cursor)
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_END_INT,
+                            plan.cursor)
+                    }
+                    val selected = node.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                        selArgs)
+                    val done = when (mode) {
+                        ScreenInputSystem.InputMode.SET -> "INPUT_SET"
+                        ScreenInputSystem.InputMode.APPEND ->
+                            "INPUT_APPENDED"
+                        ScreenInputSystem.InputMode.INSERT_AT_CURSOR ->
+                            "INPUT_INSERTED"
+                        ScreenInputSystem.InputMode.CLEAR ->
+                            "INPUT_CLEARED"
+                    }
+                    if (selected) done else done + "_SELECTION_UNCONFIRMED"
+                }
+            }
+        }
+        auditLog.add(
+            "input", "#$number $modeName len=${text.length}", outcome)
+        return outcome
+    }
+
+    /** Node paste/copy/cut/select_all; caller applied the gates. */
+    private fun performTextAction(
+        focused: AccessibilityNodeInfo,
+        op: ScreenInputSystem.TextAction,
+    ): String {
+        val textLength = focused.text?.length ?: 0
+        ScreenInputSystem.selectionRejection(
+            op, focused.textSelectionStart, focused.textSelectionEnd,
+            textLength)?.let { return it }
+        if (op == ScreenInputSystem.TextAction.SELECT_ALL) {
+            if (textLength > ScreenInputSystem.MAX_FIELD_CHARS) {
+                return "REJECTED_TEXT_TOO_LARGE"
+            }
+            val selArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo
+                    .ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo
+                    .ACTION_ARGUMENT_SELECTION_END_INT, textLength)
+            }
+            return if (focused.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)) {
+                "DONE"
+            } else {
+                "REJECTED_PERFORM_FAILED"
+            }
+        }
+        val constant = ScreenInputSystem.nodeActionConstant(op)
+            ?: return "REJECTED_BAD_ACTION"
+        // Never fake it: a node that does not offer the action
+        // (no selection, empty clipboard handling, OEM field)
+        // refuses explicitly.
+        if (focused.actionList.none { it.id == constant }) {
+            return "REJECTED_ACTION_UNAVAILABLE"
+        }
+        return if (focused.performAction(constant)) "DONE"
+        else "REJECTED_PERFORM_FAILED"
+    }
+
+    /**
+     * screen_text_action: paste/copy/cut/select_all on the focused
+     * field, same raw gate as screen_key. Audit: op only.
+     */
+    fun textAction(op: ScreenInputSystem.TextAction): String {
+        val label = ScreenInputSystem.textActionName(op)
+        rawGestureBlock("text_action", label)?.let { return it }
+        val target = targetPackage
+            ?: return "REJECTED_CONFIRMATION_REQUIRED"
+        val root = rootForTarget(target)
+            ?: return "REJECTED_IDENTITY_CHANGED"
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: return "REJECTED_NO_FOCUSED_FIELD"
+        if (focused.packageName?.toString() != target) {
+            auditLog.add("text_action", label, "REJECTED_WRONG_PACKAGE")
+            return "REJECTED_WRONG_PACKAGE"
+        }
+        ScreenInputSystem.textActionRejection(
+            op, focused.isPassword, focused.isEditable)?.let {
+            auditLog.add("text_action", label, it)
+            return it
+        }
+        val outcome = performTextAction(focused, op)
+        auditLog.add("text_action", label, outcome)
+        return outcome
+    }
+
+    /**
+     * screen_ime: status/show/hide via the accessibility
+     * SoftKeyboardController (API 24+). Status is read-only: show
+     * mode, whether an input-method window is visible, and the
+     * default IME package. Show restores SHOW_MODE_AUTO (the IME
+     * may still need a focused editable field to appear); hide sets
+     * SHOW_MODE_HIDDEN, which persists until show -- semantics say
+     * so. Show/hide need the device-global tier (own App foreground
+     * direct, else human arm). No text is ever read or logged.
+     */
+    fun imeControl(op: ScreenInputSystem.ImeOp): JSONObject {
+        val label = ScreenInputSystem.imeOpName(op)
+        val out = JSONObject().put("op", label)
+        if (Build.VERSION.SDK_INT < ScreenInputSystem.IME_MIN_SDK) {
+            auditLog.add("ime", label, "REJECTED_UNSUPPORTED_API")
+            return out.put("outcome", "REJECTED_UNSUPPORTED_API")
+        }
+        if (!ScreenInputSystem.imeAllowed(
+                op, measuredForegroundPackage(), packageName,
+                rawControlArmed())) {
+            auditLog.add("ime", label, "REJECTED_CONFIRMATION_REQUIRED")
+            return out.put(
+                "outcome", "REJECTED_CONFIRMATION_REQUIRED")
+        }
+        val controller = softKeyboardController
+        val outcome = when (op) {
+            ScreenInputSystem.ImeOp.STATUS -> "DONE"
+            ScreenInputSystem.ImeOp.SHOW -> {
+                controller.setShowMode(
+                    ScreenInputSystem.IME_SHOW_MODE_AUTO)
+                out.put("semantics",
+                    ScreenInputSystem.IME_SHOW_SEMANTICS)
+                if (controller.showMode ==
+                    ScreenInputSystem.IME_SHOW_MODE_AUTO) {
+                    "DONE"
+                } else {
+                    "REJECTED_PERFORM_FAILED"
+                }
+            }
+            ScreenInputSystem.ImeOp.HIDE -> {
+                controller.setShowMode(
+                    ScreenInputSystem.IME_SHOW_MODE_HIDDEN)
+                out.put("semantics",
+                    ScreenInputSystem.IME_HIDE_SEMANTICS)
+                if (controller.showMode ==
+                    ScreenInputSystem.IME_SHOW_MODE_HIDDEN) {
+                    "DONE"
+                } else {
+                    "REJECTED_PERFORM_FAILED"
+                }
+            }
+        }
+        val imeWindowVisible = try {
+            windows.any { win ->
+                win.type ==
+                    android.view.accessibility.AccessibilityWindowInfo
+                        .TYPE_INPUT_METHOD
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val defaultIme = try {
+            Settings.Secure.getString(
+                contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        } catch (_: Exception) {
+            null
+        }
+        auditLog.add("ime", label, outcome)
+        return out.put("outcome", outcome)
+            .put("show_mode", ScreenInputSystem.imeShowModeName(
+                controller.showMode))
+            .put("ime_window_visible", imeWindowVisible)
+            .put("default_ime_package",
+                defaultIme?.substringBefore('/') ?: JSONObject.NULL)
     }
 
     fun wakeToFront(): String {
@@ -2155,7 +2444,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
                 val ok = node.performAction(
                     AccessibilityNodeInfo.ACTION_CLICK)
                 auditLog.add("dialog",
-                    "${role.name}:${info.label}@${info.packageName}",
+                    "${role.name}:label_len=${info.label.length}" +
+                        "@${info.packageName}",
                     ok.toString())
                 if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
             }
@@ -2204,14 +2494,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             if (parts == null || !CoordinateGate.validTap(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
             if (!RawGlobalActionGate.gestureAllowed(
                     measuredForegroundPackage(), targetPackage, rawControlArmed())) {
-                auditLog.add("tap_coord", name, "REJECTED_CONFIRMATION_REQUIRED")
+                auditLog.add("tap_coord", "coords_redacted",
+                    "REJECTED_CONFIRMATION_REQUIRED")
                 return "REJECTED_CONFIRMATION_REQUIRED"
             }
             val path = Path().apply { moveTo(parts[0], parts[1]) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
             val ok = dispatchGesture(gesture, null, null)
-            auditLog.add("tap_coord", name, ok.toString())
+            auditLog.add("tap_coord", "coords_redacted", ok.toString())
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
         }
         if (name.lowercase().startsWith("swipe:")) {
@@ -2220,20 +2511,24 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             if (parts == null || !CoordinateGate.validSwipe(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
             if (!RawGlobalActionGate.gestureAllowed(
                     measuredForegroundPackage(), targetPackage, rawControlArmed())) {
-                auditLog.add("swipe_coord", name, "REJECTED_CONFIRMATION_REQUIRED")
+                auditLog.add("swipe_coord", "coords_redacted",
+                    "REJECTED_CONFIRMATION_REQUIRED")
                 return "REJECTED_CONFIRMATION_REQUIRED"
             }
             val path = Path().apply { moveTo(parts[0], parts[1]); lineTo(parts[2], parts[3]) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
             val ok = dispatchGesture(gesture, null, null)
-            auditLog.add("swipe_coord", name, ok.toString())
+            auditLog.add("swipe_coord", "coords_redacted", ok.toString())
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
         }
-        // power_menu/split_screen/take_screenshot/
-        // accessibility_button: device-global, human arm unless our
-        // own App is measured in the foreground; system refusal /
-        // old API are explicit rejections (ScreenGlobalApp).
+        // back/home/recents/notifications/quick_settings/
+        // dismiss_shade, power_menu/split_screen/take_screenshot,
+        // the accessibility-button family, all_apps and dpad_*:
+        // one device-global arm tier (human arm unless our own App
+        // is measured in the foreground); system refusal / old API
+        // are explicit rejections (ScreenGlobalApp). Wake stays
+        // unarmed above as the recovery direction.
         val globalName = ScreenGlobalApp.parseGlobalName(name)
         if (globalName != null) {
             val outcome = ScreenGlobalApp.executeGlobal(
@@ -2249,21 +2544,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             auditLog.add("global", globalName, outcome.outcome)
             return outcome.outcome
         }
-        val action = when (name.lowercase()) {
-            "back" -> GLOBAL_ACTION_BACK
-            "home" -> GLOBAL_ACTION_HOME
-            "recents" -> GLOBAL_ACTION_RECENTS
-            "notifications", "notification_shade" -> GLOBAL_ACTION_NOTIFICATIONS
-            "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
-            "dismiss_shade", "close_shade" ->
-                if (android.os.Build.VERSION.SDK_INT >= 31)
-                    GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
-                else return "REJECTED_UNSUPPORTED_API"
-            else -> return "REJECTED_BAD_ACTION"
-        }
-        val ok = performGlobalAction(action)
-        auditLog.add("global", name, ok.toString())
-        return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
+        auditLog.add("global", name.lowercase(), "REJECTED_BAD_ACTION")
+        return "REJECTED_BAD_ACTION"
     }
 
     /**
@@ -2285,7 +2567,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
         val labelHits = ScreenOcrMatcher.find(query, labelBlocks, exact)
         if (labelHits.isNotEmpty()) {
-            auditLog.add("ocr_locate", query, "accessibility:${labelHits.size}")
+            auditLog.add("ocr_locate", "query_len=${query.length}",
+                "accessibility:${labelHits.size}")
             return OcrLocateOutcome("accessibility", labelHits)
         }
         if (Build.VERSION.SDK_INT < 30) {
@@ -2300,7 +2583,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             val blocks = recognizeText(bitmap) ?: return OcrLocateOutcome(
                 "ocr", emptyList(), "screen_ocr_failed", "OCR 识别失败或超时")
             val hits = ScreenOcrMatcher.find(query, blocks, exact)
-            auditLog.add("ocr_locate", query, "ocr:${hits.size}")
+            auditLog.add("ocr_locate", "query_len=${query.length}",
+            "ocr:${hits.size}")
             if (hits.isEmpty()) {
                 return OcrLocateOutcome("ocr", emptyList(),
                     "screen_ocr_not_found",
@@ -2535,74 +2819,302 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      *  hides the rest; outcome is DONE only when all four read,
      *  DONE_PARTIAL when some fail, REJECTED_ALL_SECTIONS_FAILED
      *  when none read -- never fake DONE. */
-    fun deviceStatus(): JSONObject {
-        val status = ScreenDeviceTools.collectStatus(listOf(
-            "battery" to {
-                // Null intent / invalid level/scale is an explicit
-                // battery-section failure (review 2ff02d8d), never a
-                // percent=null success counted toward DONE.
-                val intent = registerReceiver(null,
-                    IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    ?: throw ScreenDeviceTools.BatteryUnreadableException(
-                        "battery_unreadable: no battery intent")
-                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-                val percent = ScreenDeviceTools.requireBatteryPercent(level, scale)
-                val battStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
-                    BatteryManager.BATTERY_STATUS_UNKNOWN)
-                val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-                JSONObject()
-                    .put("percent", percent)
-                    .put("charging", battStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
-                        battStatus == BatteryManager.BATTERY_STATUS_FULL)
-                    .put("plugged", when (plugged) {
-                        BatteryManager.BATTERY_PLUGGED_AC -> "ac"
-                        BatteryManager.BATTERY_PLUGGED_USB -> "usb"
-                        BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
-                        else -> "none"
+    /** Read-only device-state aggregate (screen_device_status).
+     *  Sections are strict (ScreenDeviceTools.parseStatusSections
+     *  at the host/server); each section fails in isolation with a
+     *  named error and the aggregate is DONE only when every
+     *  requested section read. Desensitized by design: no WiFi
+     *  SSID, IP, serial, IMEI, MAC or coordinates are ever read;
+     *  the opt-in location section is permission-gated and fails
+     *  explicitly without a runtime location grant. Installed
+     *  apps are count-only here (the list itself is
+     *  screen_app_list). iOS: NOT_IMPLEMENTED (no screen leg). */
+    fun deviceStatus(
+        sections: List<String> =
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS,
+    ): JSONObject {
+        val readers = mutableListOf<Pair<String, () -> Any>>()
+        for (section in sections) {
+            when (section) {
+                "battery" -> readers += "battery" to {
+                    // Null intent / invalid level/scale is an explicit
+                    // battery-section failure (review 2ff02d8d), never a
+                    // percent=null success counted toward DONE.
+                    val intent = registerReceiver(null,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        ?: throw ScreenDeviceTools
+                            .BatteryUnreadableException(
+                                "battery_unreadable: no battery intent")
+                    val level = intent.getIntExtra(
+                        BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(
+                        BatteryManager.EXTRA_SCALE, -1)
+                    val percent = ScreenDeviceTools
+                        .requireBatteryPercent(level, scale)
+                    val battStatus = intent.getIntExtra(
+                        BatteryManager.EXTRA_STATUS,
+                        BatteryManager.BATTERY_STATUS_UNKNOWN)
+                    val plugged = intent.getIntExtra(
+                        BatteryManager.EXTRA_PLUGGED, 0)
+                    JSONObject()
+                        .put("percent", percent)
+                        .put("charging", battStatus ==
+                            BatteryManager.BATTERY_STATUS_CHARGING ||
+                            battStatus ==
+                            BatteryManager.BATTERY_STATUS_FULL)
+                        .put("status", when (battStatus) {
+                            BatteryManager.BATTERY_STATUS_CHARGING ->
+                                "charging"
+                            BatteryManager.BATTERY_STATUS_DISCHARGING ->
+                                "discharging"
+                            BatteryManager.BATTERY_STATUS_FULL -> "full"
+                            BatteryManager
+                                .BATTERY_STATUS_NOT_CHARGING ->
+                                "not_charging"
+                            else -> "unknown"
+                        })
+                        .put("plugged", when (plugged) {
+                            BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+                            BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+                            BatteryManager.BATTERY_PLUGGED_WIRELESS ->
+                                "wireless"
+                            else -> "none"
+                        })
+                }
+                "network" -> readers += "network" to {
+                    val cm = getSystemService(
+                        Context.CONNECTIVITY_SERVICE)
+                        as? ConnectivityManager
+                    val caps = cm?.getNetworkCapabilities(
+                        cm.activeNetwork)
+                    val transports = org.json.JSONArray()
+                    if (caps != null) {
+                        if (caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI))
+                            transports.put("wifi")
+                        if (caps.hasTransport(
+                                NetworkCapabilities
+                                    .TRANSPORT_CELLULAR))
+                            transports.put("cellular")
+                        if (caps.hasTransport(
+                                NetworkCapabilities
+                                    .TRANSPORT_ETHERNET))
+                            transports.put("ethernet")
+                        if (caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_VPN))
+                            transports.put("vpn")
+                    }
+                    JSONObject().put("type", when {
+                        caps == null -> "none"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_WIFI) ->
+                            "wifi"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                            "cellular"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                            "ethernet"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                        else -> "other"
                     })
-            },
-            "network" to {
-                val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
-                    as? ConnectivityManager
-                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-                JSONObject().put("type", when {
-                    caps == null -> "none"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
-                    else -> "other"
-                })
-            },
-            "storage" to {
-                val stat = StatFs(Environment.getDataDirectory().path)
-                val available = stat.availableBytes
-                val total = stat.totalBytes
-                JSONObject().put("available_bytes", available)
-                    .put("total_bytes", total)
-                    .put("available", ScreenDeviceTools.formatBytes(available))
-                    .put("total", ScreenDeviceTools.formatBytes(total))
-            },
-            "brightness" to {
-                val value = Settings.System.getInt(contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS)
-                val auto = Settings.System.getInt(contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE) ==
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-                JSONObject().put("value", value)
-                    .put("percent", ScreenDeviceControls.brightnessToPercent(value))
-                    .put("auto", auto)
-            },
-        ))
+                        .put("connected", caps != null)
+                        .put("validated", caps?.hasCapability(
+                            NetworkCapabilities
+                                .NET_CAPABILITY_VALIDATED) == true)
+                        .put("metered",
+                            cm?.isActiveNetworkMetered == true)
+                        .put("transports", transports)
+                }
+                "radios" -> readers += "radios" to {
+                    val nm = getSystemService(
+                        Context.NOTIFICATION_SERVICE)
+                        as? android.app.NotificationManager
+                    val filter = nm?.currentInterruptionFilter
+                        ?: ScreenPhoneToggles.FILTER_UNKNOWN
+                    @Suppress("DEPRECATION")
+                    val locationOn = try {
+                        Settings.Secure.getInt(contentResolver,
+                            Settings.Secure.LOCATION_MODE,
+                            Settings.Secure.LOCATION_MODE_OFF) !=
+                            Settings.Secure.LOCATION_MODE_OFF
+                    } catch (_: Exception) { null }
+                    JSONObject()
+                        .put("wifi_enabled",
+                            wifiEnabled() ?: JSONObject.NULL)
+                        .put("bluetooth_enabled",
+                            bluetoothEnabled() ?: JSONObject.NULL)
+                        .put("airplane_mode", try {
+                            Settings.Global.getInt(contentResolver,
+                                Settings.Global.AIRPLANE_MODE_ON,
+                                0) != 0
+                        } catch (_: Exception) { JSONObject.NULL })
+                        .put("dnd_active", filter != 1 &&
+                            ScreenDeviceTools.dndFilterName(filter) !=
+                            "unknown")
+                        .put("dnd_filter",
+                            ScreenDeviceTools.dndFilterName(filter))
+                        .put("dnd_policy_access",
+                            nm?.isNotificationPolicyAccessGranted ==
+                                true)
+                        .put("location_enabled",
+                            locationOn ?: JSONObject.NULL)
+                        .put("nfc_enabled",
+                            NfcAdapter.getDefaultAdapter(this)
+                                ?.isEnabled ?: JSONObject.NULL)
+                }
+                "storage" -> readers += "storage" to {
+                    val stat = StatFs(
+                        Environment.getDataDirectory().path)
+                    val available = stat.availableBytes
+                    val total = stat.totalBytes
+                    JSONObject().put("available_bytes", available)
+                        .put("total_bytes", total)
+                        .put("used_percent", ScreenDeviceTools
+                            .usedPercent(total, available)
+                            ?: JSONObject.NULL)
+                        .put("available",
+                            ScreenDeviceTools.formatBytes(available))
+                        .put("total",
+                            ScreenDeviceTools.formatBytes(total))
+                }
+                "memory" -> readers += "memory" to {
+                    val am = getSystemService(
+                        Context.ACTIVITY_SERVICE) as? ActivityManager
+                        ?: throw IllegalStateException(
+                            "memory_unreadable: no ActivityManager")
+                    val info = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(info)
+                    if (info.totalMem <= 0) throw IllegalStateException(
+                        "memory_unreadable: totalMem=${info.totalMem}")
+                    JSONObject()
+                        .put("total_bytes", info.totalMem)
+                        .put("available_bytes", info.availMem)
+                        .put("used_percent", ScreenDeviceTools
+                            .usedPercent(info.totalMem, info.availMem)
+                            ?: JSONObject.NULL)
+                        .put("low_memory", info.lowMemory)
+                        .put("threshold_bytes", info.threshold)
+                        .put("total", ScreenDeviceTools
+                            .formatBytes(info.totalMem))
+                        .put("available", ScreenDeviceTools
+                            .formatBytes(info.availMem))
+                }
+                "cpu" -> readers += "cpu" to {
+                    JSONObject()
+                        .put("cores",
+                            Runtime.getRuntime().availableProcessors())
+                        .put("arch", Build.SUPPORTED_ABIS
+                            .firstOrNull() ?: JSONObject.NULL)
+                        .put("sdk_int", Build.VERSION.SDK_INT)
+                        .put("android_release",
+                            Build.VERSION.RELEASE ?: JSONObject.NULL)
+                        .put("uptime_ms",
+                            SystemClock.elapsedRealtime())
+                }
+                "screen" -> readers += "screen" to {
+                    val pm = getSystemService(Context.POWER_SERVICE)
+                        as? PowerManager
+                    val km = getSystemService(
+                        Context.KEYGUARD_SERVICE)
+                        as? android.app.KeyguardManager
+                    val metrics = resources.displayMetrics
+                    JSONObject()
+                        .put("interactive", pm?.isInteractive
+                            ?: JSONObject.NULL)
+                        .put("keyguard_locked", km?.isKeyguardLocked
+                            ?: JSONObject.NULL)
+                        .put("orientation", ScreenDeviceTools
+                            .orientationName(
+                                resources.configuration.orientation))
+                        .put("width_px", metrics.widthPixels)
+                        .put("height_px", metrics.heightPixels)
+                        .put("density_dpi", metrics.densityDpi)
+                        .put("timeout_ms", try {
+                            Settings.System.getInt(contentResolver,
+                                Settings.System.SCREEN_OFF_TIMEOUT)
+                        } catch (_: Exception) { JSONObject.NULL })
+                        .put("auto_rotate", try {
+                            Settings.System.getInt(contentResolver,
+                                Settings.System
+                                    .ACCELEROMETER_ROTATION, 0) != 0
+                        } catch (_: Exception) { JSONObject.NULL })
+                }
+                "foreground" -> readers += "foreground" to {
+                    val pkg = try {
+                        rootInActiveWindow?.packageName?.toString()
+                    } catch (_: Exception) { null }
+                    JSONObject()
+                        .put("package", pkg ?: JSONObject.NULL)
+                        .put("target_package",
+                            targetPackage ?: JSONObject.NULL)
+                        .put("is_own_package", pkg == packageName)
+                }
+                "apps" -> readers += "apps" to {
+                    val count = launcherApps(500).size
+                    JSONObject()
+                        .put("launcher_visible_count", count)
+                        .put("count_capped", count >= 500)
+                        .put("semantics",
+                            "launcher-visible count only; the list " +
+                                "itself is screen_app_list")
+                }
+                "brightness" -> readers += "brightness" to {
+                    val value = Settings.System.getInt(contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS)
+                    val auto = Settings.System.getInt(contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                        Settings.System
+                            .SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                    JSONObject().put("value", value)
+                        .put("percent", ScreenDeviceControls
+                            .brightnessToPercent(value))
+                        .put("auto", auto)
+                }
+                "location" -> readers += "location" to {
+                    // Sensitive: explicit permission gate, and
+                    // coordinates are redacted even with a grant
+                    // (this surface reports state, not position).
+                    val granted = checkSelfPermission(
+                        android.Manifest.permission
+                            .ACCESS_FINE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        checkSelfPermission(
+                            android.Manifest.permission
+                                .ACCESS_COARSE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ScreenDeviceTools
+                        .requireLocationPermission(granted)
+                    @Suppress("DEPRECATION")
+                    val enabled = Settings.Secure.getInt(
+                        contentResolver,
+                        Settings.Secure.LOCATION_MODE,
+                        Settings.Secure.LOCATION_MODE_OFF) !=
+                        Settings.Secure.LOCATION_MODE_OFF
+                    JSONObject()
+                        .put("enabled", enabled)
+                        .put("coordinates", JSONObject.NULL)
+                        .put("coordinates_redacted", true)
+                }
+                else -> readers += section to {
+                    throw IllegalArgumentException(
+                        "unknown_section: $section")
+                }
+            }
+        }
+        val status = ScreenDeviceTools.collectStatus(readers)
         val out = JSONObject().put("outcome", status.outcome)
+            .put("sections_requested",
+                org.json.JSONArray(sections))
         for ((name, section) in status.sections) {
             out.put(name, section.getOrElse {
                 JSONObject().put("error",
                     ScreenDeviceTools.statusSectionError(it))
             })
         }
-        auditLog.add("device_status", "", status.outcome)
+        auditLog.add("device_status", sections.joinToString(","),
+            status.outcome)
         return out
     }
 

@@ -377,4 +377,211 @@ class ScreenBridgeGatesTest {
         assertEquals(600L, now)
         assertTrue(reads in 3..5)
     }
+
+    // --- Always-on arm / emergency-stop hardening (20261229) ---
+
+    private fun assertAllRawRejected(arm: RawControlArmState, nowMs: Long) {
+        val armed = arm.isArmed(nowMs)
+        assertFalse(armed)
+        assertFalse(RawGlobalActionGate.gestureAllowed(
+            "com.termux", "com.termux", armed))
+        assertFalse(RawGlobalActionGate.launchAllowed("com.termux", armed))
+        assertFalse(AppManageGate.appMutateAllowed("com.termux", armed))
+        assertFalse(AppManageGate.radioAllowed(armed))
+        assertFalse(ScreenDisplayGate.rotateAllowed(
+            "com.termux", "com.termux", armed))
+        assertFalse(ScreenDisplayGate.lockAllowed(
+            "com.termux", "com.termux", armed))
+    }
+
+    @Test
+    fun alwaysOnArmStaysArmedPastSixtySecondsUntilEmergencyStop() {
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        arm.armAlwaysOnByHuman(1_000)
+        assertTrue(arm.isAlwaysOn())
+        // Past the old 60s window, past a day: still armed.
+        assertTrue(arm.isArmed(61_000))
+        assertTrue(arm.isArmed(1_000 + 24 * 60 * 60 * 1000L))
+        assertTrue(RawGlobalActionGate.gestureAllowed(
+            "com.termux", "com.termux", arm.isArmed(61_000)))
+        // Element approval neither clears nor re-audits the switch.
+        arm.onElementApproved()
+        assertTrue(arm.isArmed(62_000))
+        assertEquals(1, events.size)
+        // Emergency stop also disarms: every raw surface rejects.
+        RawControlLifecycle.onEmergencyStop(arm)
+        assertFalse(arm.isAlwaysOn())
+        assertAllRawRejected(arm, 63_000)
+        assertEquals(
+            listOf(
+                Triple("raw_control_arm", "human_always_on", "armed"),
+                Triple("raw_control_disarm", "emergency_stop", "disarmed")),
+            events)
+    }
+
+    @Test
+    fun humanSwitchOffDisarmsImmediatelyWithAudit() {
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        arm.armAlwaysOnByHuman(1_000)
+        assertTrue(arm.isAlwaysOn())
+        // Element approval neither extends, clears, nor re-audits.
+        arm.onElementApproved()
+        assertTrue(arm.isArmed(2_000))
+        assertEquals(1, events.size)
+        // Switch OFF: direct clear, every raw surface rejects, and
+        // the transition is audited exactly once.
+        arm.disarmByHumanSwitch()
+        assertFalse(arm.isAlwaysOn())
+        assertAllRawRejected(arm, 3_000)
+        assertEquals(
+            listOf(
+                Triple("raw_control_arm", "human_always_on", "armed"),
+                Triple("raw_control_disarm", "human_switch_off",
+                    "disarmed")),
+            events)
+        // OFF again while disarmed: no-op, no extra audit; element
+        // approval cannot resurrect the arm.
+        arm.disarmByHumanSwitch()
+        arm.onElementApproved()
+        assertAllRawRejected(arm, 4_000)
+        assertEquals(2, events.size)
+        // Re-ON after OFF works and emergency stop still disarms.
+        arm.armAlwaysOnByHuman(5_000)
+        assertTrue(arm.isArmed(6_000))
+        RawControlLifecycle.onEmergencyStop(arm)
+        assertAllRawRejected(arm, 7_000)
+    }
+
+    @Test
+    fun finiteArmExpiresAutomaticallyWithSingleAudit() {
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        arm.armByHuman(1_000, 60_000)
+        assertFalse(arm.isAlwaysOn())
+        assertTrue(arm.isArmed(60_999))
+        // Timeout: auto-disarm, all raw surfaces reject afterwards.
+        assertAllRawRejected(arm, 61_000)
+        // Repeated polls must not re-audit the expiry transition.
+        assertFalse(arm.isArmed(62_000))
+        assertFalse(arm.isArmed(63_000))
+        assertEquals(
+            listOf(
+                Triple("raw_control_arm", "human", "armed_ttl_ms=60000"),
+                Triple("raw_control_disarm", "expired", "disarmed")),
+            events)
+    }
+
+    @Test
+    fun freshStateAndServiceReconnectLeaveNoArmResidual() {
+        // Process death / fresh instance: in-memory state starts
+        // disarmed, element approval cannot resurrect an arm.
+        val fresh = RawControlArmState()
+        fresh.onElementApproved()
+        assertAllRawRejected(fresh, 1_000)
+        // Same-process service reconnect clears a live always-on arm.
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        arm.armAlwaysOnByHuman(1_000)
+        assertTrue(arm.isArmed(2_000))
+        RawControlLifecycle.onServiceConnected(arm)
+        assertAllRawRejected(arm, 3_000)
+        assertEquals(
+            Triple("raw_control_disarm", "service_connected", "disarmed"),
+            events.last())
+        // Clearing an already-disarmed state audits nothing.
+        val before = events.size
+        RawControlLifecycle.onEmergencyStop(arm)
+        RawControlLifecycle.onInterrupt(arm)
+        RawControlLifecycle.onDestroy(arm)
+        assertEquals(before, events.size)
+    }
+
+    @Test
+    fun interruptAndDestroyDisarmWithAuditReason() {
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        arm.armAlwaysOnByHuman(1_000)
+        RawControlLifecycle.onInterrupt(arm)
+        assertAllRawRejected(arm, 2_000)
+        arm.armByHuman(3_000, 60_000)
+        RawControlLifecycle.onDestroy(arm)
+        assertAllRawRejected(arm, 4_000)
+        assertEquals(
+            listOf("interrupt", "destroy"),
+            events.filter { it.first == "raw_control_disarm" }
+                .map { it.second })
+    }
+
+    // --- Service-entry wiring (review round 3): tests drive the
+    // exact RawControlServiceEntry the service delegates to, with
+    // a fake clock, not only the RawControlArmState helper. ---
+
+    @Test
+    fun serviceEntrySwitchOnStaysArmedPastSixtySecondsOffAuditsOnce() {
+        var now = 1_000L
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        val entry = RawControlServiceEntry(arm) { now }
+        // Switch ON (service armRawControlAlwaysOnByHuman path).
+        entry.armAlwaysOnByHuman()
+        assertTrue(entry.isAlwaysOn())
+        assertTrue(entry.isArmed())
+        // Past the old 60s window and past a day: still armed.
+        now = 61_000L
+        assertTrue(entry.isArmed())
+        now = 1_000L + 24 * 60 * 60 * 1000L
+        assertTrue(entry.isArmed())
+        assertEquals(1, events.size)
+        // Switch OFF (service disarm...ByHumanSwitch path):
+        // immediate disarm, every raw surface rejects.
+        entry.disarmByHumanSwitch()
+        assertFalse(entry.isAlwaysOn())
+        assertFalse(entry.isArmed())
+        assertAllRawRejected(arm, now)
+        assertEquals(
+            listOf(
+                Triple("raw_control_arm", "human_always_on", "armed"),
+                Triple("raw_control_disarm", "human_switch_off",
+                    "disarmed")),
+            events)
+        // OFF again while disarmed: no extra audit.
+        entry.disarmByHumanSwitch()
+        assertEquals(2, events.size)
+    }
+
+    @Test
+    fun serviceEntryFiniteLegacyExpiresAndReconnectClearsAlwaysOn() {
+        var now = 1_000L
+        val events = mutableListOf<Triple<String, String, String>>()
+        val arm = RawControlArmState { a, d, o -> events.add(Triple(a, d, o)) }
+        val entry = RawControlServiceEntry(arm) { now }
+        // Legacy finite entry keeps 60s TTL semantics, never
+        // always-on: armed inside the window, expired at 60s.
+        assertEquals(60_000L, RawControlServiceEntry.FINITE_ARM_TTL_MS)
+        entry.armFiniteByHuman()
+        assertFalse(entry.isAlwaysOn())
+        now = 60_999L
+        assertTrue(entry.isArmed())
+        now = 61_000L
+        assertFalse(entry.isArmed())
+        assertAllRawRejected(arm, now)
+        // Always-on, then the exact entry call the service
+        // onServiceConnected override makes (same-process
+        // reconnect): arm cleared, audited once, no residual.
+        now = 62_000L
+        entry.armAlwaysOnByHuman()
+        assertTrue(entry.isArmed())
+        entry.onServiceConnected()
+        assertFalse(entry.isAlwaysOn())
+        assertFalse(entry.isArmed())
+        assertAllRawRejected(arm, now)
+        assertEquals(
+            Triple("raw_control_disarm", "service_connected", "disarmed"),
+            events.last())
+        val before = events.size
+        entry.onServiceConnected()
+        assertEquals(before, events.size)
+    }
 }
