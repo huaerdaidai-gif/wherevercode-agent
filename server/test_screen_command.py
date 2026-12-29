@@ -808,6 +808,31 @@ class ScreenCommandTest(unittest.TestCase):
         # None of the rejected commands was queued.
         self.assertIsNone(self.store.screen_command_claim(
             "app", instance_id="inst-1")["command"])
+    def test_no_server_side_raw_arm_action(self):
+        # Raw-control arm is App-internal human-only (diagnostics
+        # page always-on switch, emergency stop clears). The server
+        # must offer no action -- direct or via screen_global --
+        # that arms raw control on the device.
+        for action, args in [
+                ("screen_arm", {}),
+                ("screen_raw_arm", {}),
+                ("screen_arm_raw_control", {}),
+                ("screen_global", {"name": "arm"}),
+                ("screen_global", {"name": "raw_arm"}),
+                ("screen_global", {"name": "arm:1"}),
+                ("screen_global", {"name": "arm_raw_control"})]:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+        # None of the rejected arm attempts was queued.
+        self.assertIsNone(self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"])
+        # Emergency stop stays dispatchable by the coordinator;
+        # clearing the arm happens inside the App.
+        r = self.store.screen_command_create(
+            "muse", "screen_stop", {}, wait_seconds=0)
+        self.assertEqual(r["state"], "queued")
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
