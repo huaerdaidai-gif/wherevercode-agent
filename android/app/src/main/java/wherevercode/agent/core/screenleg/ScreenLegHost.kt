@@ -16,6 +16,11 @@ import org.json.JSONObject
  * (state=on/off/status, DND mode=priority/none/alarms) live in
  * ScreenPhoneToggles; system limits report explicitly.
  * Clipboard/file actions live in ScreenClipboardFiles.
+ * Global power_menu/split_screen/take_screenshot/
+ * accessibility_button plus screen_app_info (read-only),
+ * screen_app_clear_cache (confirm + settings redirect only,
+ * PENDING_USER_CONFIRM, never a fake cleared DONE) and
+ * screen_app_open_settings live in ScreenGlobalApp.
  */
 object ScreenLegHost {
 
@@ -36,6 +41,10 @@ object ScreenLegHost {
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("phone_toggle_actions",
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
+                .put("global_app_actions",
+                    JSONArray(ScreenGlobalApp.ACTIONS.sorted()))
+                .put("global_action_names",
+                    JSONArray(ScreenGlobalApp.GLOBAL_NAMES.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -100,7 +109,11 @@ object ScreenLegHost {
                     svc.inputText(args.optInt("element", -1), args.optString("text")))
                 // name: back/home/recents, launch:<pkg>, tap:x,y,
                 // swipe:x1,y1,x2,y2, rotate:<direction>, lock,
-                // wake_screen (see ScreenLegAccessibilityService.globalAction)
+                // wake_screen, notifications/quick_settings/
+                // dismiss_shade, power_menu/split_screen/
+                // take_screenshot/accessibility_button (armed unless
+                // own App foreground; unsupported system/API is an
+                // explicit rejection, see ScreenGlobalApp)
                 "screen_global" -> JSONObject().put("outcome",
                     svc.globalAction(args.optString("name", args.optString("action", "back"))))
                 "screen_ocr_locate" -> {
@@ -158,6 +171,29 @@ object ScreenLegHost {
                 }
                 "screen_app_uninstall" -> JSONObject().put("outcome",
                     svc.uninstallApp(args.optString("package").trim()))
+                "screen_app_info" -> svc.appInfo(
+                    args.optString("package").trim())
+                "screen_app_clear_cache" -> {
+                    val pkg = args.optString("package").trim()
+                    val r = svc.clearAppCache(pkg,
+                        args.optString("mode", "cache"),
+                        args.optBoolean("confirm", false))
+                    JSONObject().put("outcome", r.outcome)
+                        .put("package", r.packageName)
+                        .put("mode", ScreenGlobalApp.parseClearMode(
+                            args.optString("mode", "cache"))
+                            ?: args.optString("mode"))
+                        .put("semantics", r.semantics)
+                        .put("needs_confirmation",
+                            r.outcome == "REJECTED_CONFIRMATION_REQUIRED")
+                }
+                "screen_app_open_settings" -> {
+                    val r = svc.openAppSettings(
+                        args.optString("package").trim())
+                    JSONObject().put("outcome", r.outcome)
+                        .put("package", r.packageName)
+                        .put("semantics", r.semantics)
+                }
                 "screen_wifi" -> radioJson("wifi", args.optString("state"),
                     svc.wifiEnabled()) { svc.setWifi(it) }
                 "screen_bluetooth" -> radioJson("bluetooth",

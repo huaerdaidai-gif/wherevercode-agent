@@ -57,6 +57,11 @@
          Settings (ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
          without this declaration it can never be granted. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- screen_app_info storage sizes: StorageStatsManager needs
+         user-granted usage access; without this declaration the
+         appop can never be granted. Ungranted = storage reported
+         unavailable with reason, never invented. -->
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
     <!-- Android 11+ (API 30+) package visibility: screen_app_list
          queries MAIN/LAUNCHER activities and stop/uninstall check
