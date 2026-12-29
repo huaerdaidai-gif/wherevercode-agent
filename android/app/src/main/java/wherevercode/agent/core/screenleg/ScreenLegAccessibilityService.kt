@@ -887,18 +887,37 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * screen_key: enter/backspace/tab/delete/space on the focused
-     * field of the target window, via accessibility actions only
-     * (no IME injection, no KeyEvent synthesis). Password fields
-     * refuse every key before their text is ever read. Text keys
-     * rewrite the field through ACTION_SET_TEXT at the live
-     * selection; single-line enter uses ACTION_IME_ENTER (API 30+,
+     * screen_key: enter/backspace/tab/delete/space, cursor_left/
+     * cursor_right/line_home/line_end/select_all, paste/copy/cut
+     * and dpad_up/down/left/right/center on the focused field of
+     * the target window, via accessibility actions only (no IME
+     * injection, no KeyEvent synthesis -- hardware keys cannot be
+     * forged without the signature INJECT_EVENTS permission).
+     * Password fields refuse every key before their text is ever
+     * read. Text keys rewrite the field through ACTION_SET_TEXT at
+     * the live selection; cursor/line/select_all only move the
+     * selection; paste/copy/cut are node actions (refused when the
+     * node does not offer them); dpad rides the API 33+ global
+     * actions; single-line enter uses ACTION_IME_ENTER (API 30+,
      * explicit refusal below or when the field does not offer it);
      * tab moves input focus to the next focusable node in target.
+     * Audit carries the op name only, never field text.
      */
     fun screenKey(op: ScreenGestures.KeyOp): String {
         val label = ScreenGestures.keyOpName(op)
         rawGestureBlock("key", label)?.let { return it }
+        if (ScreenGestures.isDpad(op)) {
+            val name = ScreenGestures.dpadGlobalName(op)!!
+            val outcome = ScreenGlobalApp.executeGlobal(
+                name, allowed = true,
+                object : ScreenGlobalApp.GlobalBackend {
+                    override val sdkInt: Int = Build.VERSION.SDK_INT
+                    override fun perform(actionConstant: Int): Boolean =
+                        performGlobalAction(actionConstant)
+                }).outcome
+            auditLog.add("key", label, outcome)
+            return outcome
+        }
         val target = targetPackage ?: return "REJECTED_CONFIRMATION_REQUIRED"
         val root = rootForTarget(target)
             ?: return "REJECTED_IDENTITY_CHANGED"
@@ -912,6 +931,22 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             op, focused.isPassword, focused.isEditable)?.let {
             auditLog.add("key", label, it)
             return it
+        }
+        val textOp = when (op) {
+            ScreenGestures.KeyOp.PASTE ->
+                ScreenInputSystem.TextAction.PASTE
+            ScreenGestures.KeyOp.COPY ->
+                ScreenInputSystem.TextAction.COPY
+            ScreenGestures.KeyOp.CUT ->
+                ScreenInputSystem.TextAction.CUT
+            ScreenGestures.KeyOp.SELECT_ALL ->
+                ScreenInputSystem.TextAction.SELECT_ALL
+            else -> null
+        }
+        if (textOp != null) {
+            val outcome = performTextAction(focused, textOp)
+            auditLog.add("key", label, outcome)
+            return outcome
         }
         val plan = if (op == ScreenGestures.KeyOp.TAB) {
             ScreenGestures.KeyPlan.FocusNext
@@ -946,6 +981,18 @@ class ScreenLegAccessibilityService : AccessibilityService() {
                         .ACTION_IME_ENTER.id) -> "DONE"
                 else -> "REJECTED_PERFORM_FAILED"
             }
+            is ScreenGestures.KeyPlan.Selection -> {
+                val selArgs = Bundle().apply {
+                    putInt(AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_START_INT, plan.start)
+                    putInt(AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_END_INT, plan.end)
+                }
+                if (focused.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                        selArgs)) "DONE"
+                else "REJECTED_PERFORM_FAILED"
+            }
             is ScreenGestures.KeyPlan.SetText -> {
                 val setArgs = Bundle().apply {
                     putCharSequence(
@@ -976,22 +1023,224 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return outcome
     }
 
-    /** Set text on an editable element. Password fields are refused. */
-    fun inputText(number: Int, text: String): String {
+    /**
+     * screen_input: set/append/insert_at_cursor/clear on an editable
+     * element (ScreenInputSystem.planInput). Password fields are
+     * refused before their text is read; clear needs confirm=true
+     * and an empty set is refused so it cannot bypass that gate.
+     * Audit carries element/mode/length only, never the text.
+     */
+    fun inputText(
+        number: Int,
+        text: String,
+        mode: ScreenInputSystem.InputMode =
+            ScreenInputSystem.InputMode.SET,
+        confirm: Boolean = false,
+    ): String {
+        val modeName = ScreenInputSystem.inputModeName(mode)
         val observation = observe() ?: return "REJECTED_NOT_CONNECTED"
-        val element = observation.byNumber(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        // Password fields refuse input in every package, own App included.
+        val element = observation.byNumber(number)
+            ?: return "REJECTED_IDENTITY_CHANGED"
         ScreenLegInputGate.rejection(element.password, element.editable)?.let {
-            auditLog.add("input", "#$number", it)
+            auditLog.add("input", "#$number $modeName", it)
             return it
         }
-        val (_, node) = liveElement(number) ?: return "REJECTED_IDENTITY_CHANGED"
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        val (_, node) = liveElement(number)
+            ?: return "REJECTED_IDENTITY_CHANGED"
+        if (node.isPassword || !node.isEditable) {
+            val code = if (node.isPassword) {
+                "REJECTED_PASSWORD_FIELD"
+            } else {
+                "REJECTED_NOT_EDITABLE"
+            }
+            auditLog.add("input", "#$number $modeName", code)
+            return code
         }
-        val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        auditLog.add("input", "#$number len=${text.length}", ok.toString())
-        return if (ok) "INPUT_SET" else "REJECTED_PERFORM_FAILED"
+        val plan = ScreenInputSystem.planInput(
+            mode, text, confirm,
+            node.text?.toString().orEmpty(),
+            node.textSelectionStart, node.textSelectionEnd)
+        val outcome = when (plan) {
+            is ScreenInputSystem.InputPlan.Reject -> plan.code
+            is ScreenInputSystem.InputPlan.SetText -> {
+                val args = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        plan.text)
+                }
+                if (!node.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                    "REJECTED_PERFORM_FAILED"
+                } else {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_START_INT,
+                            plan.cursor)
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_END_INT,
+                            plan.cursor)
+                    }
+                    val selected = node.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                        selArgs)
+                    val done = when (mode) {
+                        ScreenInputSystem.InputMode.SET -> "INPUT_SET"
+                        ScreenInputSystem.InputMode.APPEND ->
+                            "INPUT_APPENDED"
+                        ScreenInputSystem.InputMode.INSERT_AT_CURSOR ->
+                            "INPUT_INSERTED"
+                        ScreenInputSystem.InputMode.CLEAR ->
+                            "INPUT_CLEARED"
+                    }
+                    if (selected) done else done + "_SELECTION_UNCONFIRMED"
+                }
+            }
+        }
+        auditLog.add(
+            "input", "#$number $modeName len=${text.length}", outcome)
+        return outcome
+    }
+
+    /** Node paste/copy/cut/select_all; caller applied the gates. */
+    private fun performTextAction(
+        focused: AccessibilityNodeInfo,
+        op: ScreenInputSystem.TextAction,
+    ): String {
+        val textLength = focused.text?.length ?: 0
+        ScreenInputSystem.selectionRejection(
+            op, focused.textSelectionStart, focused.textSelectionEnd,
+            textLength)?.let { return it }
+        if (op == ScreenInputSystem.TextAction.SELECT_ALL) {
+            if (textLength > ScreenInputSystem.MAX_FIELD_CHARS) {
+                return "REJECTED_TEXT_TOO_LARGE"
+            }
+            val selArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo
+                    .ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                putInt(AccessibilityNodeInfo
+                    .ACTION_ARGUMENT_SELECTION_END_INT, textLength)
+            }
+            return if (focused.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)) {
+                "DONE"
+            } else {
+                "REJECTED_PERFORM_FAILED"
+            }
+        }
+        val constant = ScreenInputSystem.nodeActionConstant(op)
+            ?: return "REJECTED_BAD_ACTION"
+        // Never fake it: a node that does not offer the action
+        // (no selection, empty clipboard handling, OEM field)
+        // refuses explicitly.
+        if (focused.actionList.none { it.id == constant }) {
+            return "REJECTED_ACTION_UNAVAILABLE"
+        }
+        return if (focused.performAction(constant)) "DONE"
+        else "REJECTED_PERFORM_FAILED"
+    }
+
+    /**
+     * screen_text_action: paste/copy/cut/select_all on the focused
+     * field, same raw gate as screen_key. Audit: op only.
+     */
+    fun textAction(op: ScreenInputSystem.TextAction): String {
+        val label = ScreenInputSystem.textActionName(op)
+        rawGestureBlock("text_action", label)?.let { return it }
+        val target = targetPackage
+            ?: return "REJECTED_CONFIRMATION_REQUIRED"
+        val root = rootForTarget(target)
+            ?: return "REJECTED_IDENTITY_CHANGED"
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: return "REJECTED_NO_FOCUSED_FIELD"
+        if (focused.packageName?.toString() != target) {
+            auditLog.add("text_action", label, "REJECTED_WRONG_PACKAGE")
+            return "REJECTED_WRONG_PACKAGE"
+        }
+        ScreenInputSystem.textActionRejection(
+            op, focused.isPassword, focused.isEditable)?.let {
+            auditLog.add("text_action", label, it)
+            return it
+        }
+        val outcome = performTextAction(focused, op)
+        auditLog.add("text_action", label, outcome)
+        return outcome
+    }
+
+    /**
+     * screen_ime: status/show/hide via the accessibility
+     * SoftKeyboardController (API 24+). Status is read-only: show
+     * mode, whether an input-method window is visible, and the
+     * default IME package. Show restores SHOW_MODE_AUTO (the IME
+     * may still need a focused editable field to appear); hide sets
+     * SHOW_MODE_HIDDEN, which persists until show -- semantics say
+     * so. Show/hide need the device-global tier (own App foreground
+     * direct, else human arm). No text is ever read or logged.
+     */
+    fun imeControl(op: ScreenInputSystem.ImeOp): JSONObject {
+        val label = ScreenInputSystem.imeOpName(op)
+        val out = JSONObject().put("op", label)
+        if (Build.VERSION.SDK_INT < ScreenInputSystem.IME_MIN_SDK) {
+            auditLog.add("ime", label, "REJECTED_UNSUPPORTED_API")
+            return out.put("outcome", "REJECTED_UNSUPPORTED_API")
+        }
+        if (!ScreenInputSystem.imeAllowed(
+                op, measuredForegroundPackage(), packageName,
+                rawControlArmed())) {
+            auditLog.add("ime", label, "REJECTED_CONFIRMATION_REQUIRED")
+            return out.put(
+                "outcome", "REJECTED_CONFIRMATION_REQUIRED")
+        }
+        val controller = softKeyboardController
+        val outcome = when (op) {
+            ScreenInputSystem.ImeOp.STATUS -> "DONE"
+            ScreenInputSystem.ImeOp.SHOW -> {
+                controller.setShowMode(
+                    ScreenInputSystem.IME_SHOW_MODE_AUTO)
+                out.put("semantics",
+                    ScreenInputSystem.IME_SHOW_SEMANTICS)
+                if (controller.showMode ==
+                    ScreenInputSystem.IME_SHOW_MODE_AUTO) {
+                    "DONE"
+                } else {
+                    "REJECTED_PERFORM_FAILED"
+                }
+            }
+            ScreenInputSystem.ImeOp.HIDE -> {
+                controller.setShowMode(
+                    ScreenInputSystem.IME_SHOW_MODE_HIDDEN)
+                out.put("semantics",
+                    ScreenInputSystem.IME_HIDE_SEMANTICS)
+                if (controller.showMode ==
+                    ScreenInputSystem.IME_SHOW_MODE_HIDDEN) {
+                    "DONE"
+                } else {
+                    "REJECTED_PERFORM_FAILED"
+                }
+            }
+        }
+        val imeWindowVisible = try {
+            windows.any { win ->
+                win.type ==
+                    android.view.accessibility.AccessibilityWindowInfo
+                        .TYPE_INPUT_METHOD
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val defaultIme = try {
+            Settings.Secure.getString(
+                contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+        } catch (_: Exception) {
+            null
+        }
+        auditLog.add("ime", label, outcome)
+        return out.put("outcome", outcome)
+            .put("show_mode", ScreenInputSystem.imeShowModeName(
+                controller.showMode))
+            .put("ime_window_visible", imeWindowVisible)
+            .put("default_ime_package",
+                defaultIme?.substringBefore('/') ?: JSONObject.NULL)
     }
 
     fun wakeToFront(): String {
@@ -2237,10 +2486,13 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             auditLog.add("swipe_coord", name, ok.toString())
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
         }
-        // power_menu/split_screen/take_screenshot/
-        // accessibility_button: device-global, human arm unless our
-        // own App is measured in the foreground; system refusal /
-        // old API are explicit rejections (ScreenGlobalApp).
+        // back/home/recents/notifications/quick_settings/
+        // dismiss_shade, power_menu/split_screen/take_screenshot,
+        // the accessibility-button family, all_apps and dpad_*:
+        // one device-global arm tier (human arm unless our own App
+        // is measured in the foreground); system refusal / old API
+        // are explicit rejections (ScreenGlobalApp). Wake stays
+        // unarmed above as the recovery direction.
         val globalName = ScreenGlobalApp.parseGlobalName(name)
         if (globalName != null) {
             val outcome = ScreenGlobalApp.executeGlobal(
@@ -2256,21 +2508,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             auditLog.add("global", globalName, outcome.outcome)
             return outcome.outcome
         }
-        val action = when (name.lowercase()) {
-            "back" -> GLOBAL_ACTION_BACK
-            "home" -> GLOBAL_ACTION_HOME
-            "recents" -> GLOBAL_ACTION_RECENTS
-            "notifications", "notification_shade" -> GLOBAL_ACTION_NOTIFICATIONS
-            "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
-            "dismiss_shade", "close_shade" ->
-                if (android.os.Build.VERSION.SDK_INT >= 31)
-                    GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
-                else return "REJECTED_UNSUPPORTED_API"
-            else -> return "REJECTED_BAD_ACTION"
-        }
-        val ok = performGlobalAction(action)
-        auditLog.add("global", name, ok.toString())
-        return if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
+        auditLog.add("global", name.lowercase(), "REJECTED_BAD_ACTION")
+        return "REJECTED_BAD_ACTION"
     }
 
     /**

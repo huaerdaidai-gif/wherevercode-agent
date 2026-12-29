@@ -9,13 +9,27 @@ import org.junit.Test
 class ScreenGlobalAppTest {
 
     @Test fun parseGlobalNameContract() {
-        for (name in listOf("power_menu", "split_screen",
-                "take_screenshot", "accessibility_button")) {
+        for (name in listOf("back", "home", "recents",
+                "notifications", "quick_settings", "dismiss_shade",
+                "power_menu", "split_screen",
+                "take_screenshot", "accessibility_button",
+                "accessibility_button_chooser",
+                "accessibility_shortcut", "accessibility_all_apps",
+                "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+                "dpad_center")) {
             assertEquals(name, ScreenGlobalApp.parseGlobalName(name))
             assertEquals(name,
                 ScreenGlobalApp.parseGlobalName(" ${name.uppercase()} "))
         }
-        assertNull(ScreenGlobalApp.parseGlobalName("back"))
+        assertEquals("notifications",
+            ScreenGlobalApp.parseGlobalName("notification_shade"))
+        assertEquals("dismiss_shade",
+            ScreenGlobalApp.parseGlobalName("close_shade"))
+        assertEquals("accessibility_button_chooser",
+            ScreenGlobalApp.parseGlobalName("button_chooser"))
+        assertEquals("accessibility_all_apps",
+            ScreenGlobalApp.parseGlobalName("all_apps"))
+        assertNull(ScreenGlobalApp.parseGlobalName("volume_up"))
         assertNull(ScreenGlobalApp.parseGlobalName("power"))
         assertNull(ScreenGlobalApp.parseGlobalName(""))
         assertNull(ScreenGlobalApp.parseGlobalName("screenshot"))
@@ -28,16 +42,41 @@ class ScreenGlobalAppTest {
             ScreenGlobalApp.globalActionConstant("split_screen"))
         assertEquals(9,
             ScreenGlobalApp.globalActionConstant("take_screenshot"))
-        assertEquals(10, ScreenGlobalApp
+        // 11, not 10 (KEYCODE_HEADSETHOOK).
+        assertEquals(11, ScreenGlobalApp
             .globalActionConstant("accessibility_button"))
-        assertNull(ScreenGlobalApp.globalActionConstant("home"))
+        assertEquals(12, ScreenGlobalApp
+            .globalActionConstant("accessibility_button_chooser"))
+        assertEquals(13, ScreenGlobalApp
+            .globalActionConstant("accessibility_shortcut"))
+        assertEquals(14, ScreenGlobalApp
+            .globalActionConstant("accessibility_all_apps"))
+        assertEquals(1,
+            ScreenGlobalApp.globalActionConstant("back"))
+        assertEquals(2,
+            ScreenGlobalApp.globalActionConstant("home"))
+        assertEquals(15,
+            ScreenGlobalApp.globalActionConstant("dismiss_shade"))
+        assertEquals(16,
+            ScreenGlobalApp.globalActionConstant("dpad_up"))
+        assertEquals(20,
+            ScreenGlobalApp.globalActionConstant("dpad_center"))
+        assertNull(ScreenGlobalApp.globalActionConstant("wake"))
         assertEquals(21, ScreenGlobalApp.globalActionMinSdk("power_menu"))
         assertEquals(24,
             ScreenGlobalApp.globalActionMinSdk("split_screen"))
         assertEquals(28,
             ScreenGlobalApp.globalActionMinSdk("take_screenshot"))
-        assertEquals(28, ScreenGlobalApp
+        assertEquals(31, ScreenGlobalApp
             .globalActionMinSdk("accessibility_button"))
+        assertEquals(31, ScreenGlobalApp
+            .globalActionMinSdk("accessibility_shortcut"))
+        assertEquals(31,
+            ScreenGlobalApp.globalActionMinSdk("dismiss_shade"))
+        assertEquals(33,
+            ScreenGlobalApp.globalActionMinSdk("dpad_center"))
+        assertEquals(16,
+            ScreenGlobalApp.globalActionMinSdk("back"))
     }
 
     @Test fun deviceGlobalGateTiering() {
@@ -110,7 +149,27 @@ class ScreenGlobalAppTest {
     @Test fun executeGlobalBadName() {
         assertEquals("REJECTED_BAD_ACTION",
             ScreenGlobalApp.executeGlobal(
-                "home", allowed = true, FakeGlobal()).outcome)
+                "volume_up", allowed = true, FakeGlobal()).outcome)
+    }
+
+    @Test fun executeGlobalNavAndDpadArmTier() {
+        // back/home/dpad share the device-global arm tier: unarmed
+        // never performs, armed performs the exact constant, and
+        // dpad below API 33 is an explicit unsupported rejection.
+        val unarmed = FakeGlobal()
+        assertEquals("REJECTED_CONFIRMATION_REQUIRED",
+            ScreenGlobalApp.executeGlobal(
+                "back", allowed = false, unarmed).outcome)
+        assertTrue(unarmed.performed.isEmpty())
+        val armed = FakeGlobal()
+        assertEquals("DONE", ScreenGlobalApp.executeGlobal(
+            "home", allowed = true, armed).outcome)
+        assertEquals(listOf(2), armed.performed)
+        val old = FakeGlobal(sdkInt = 32)
+        assertEquals("REJECTED_UNSUPPORTED_API",
+            ScreenGlobalApp.executeGlobal(
+                "dpad_up", allowed = true, old).outcome)
+        assertTrue(old.performed.isEmpty())
     }
 
     @Test fun permissionSummaryCountsAndCaps() {

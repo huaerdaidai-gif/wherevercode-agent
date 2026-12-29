@@ -9941,6 +9941,7 @@ class Store:
         "screen_status", "screen_set_target", "screen_observe",
         "screen_click", "screen_swipe", "screen_input",
         "screen_multi_swipe", "screen_gesture", "screen_key",
+        "screen_text_action", "screen_ime",
         "screen_global", "screen_stop", "screen_reset",
         "screen_ocr_locate", "screen_volume", "screen_brightness",
         "screen_app_list", "screen_app_kill_background",
@@ -10035,7 +10036,11 @@ class Store:
                 "dismiss_shade", "close_shade", "wake", "front",
                 "wake_front", "wake_screen", "lock", "lock_screen",
                 "power_menu", "split_screen", "take_screenshot",
-                "accessibility_button")
+                "accessibility_button",
+                "accessibility_button_chooser", "button_chooser",
+                "accessibility_shortcut", "accessibility_all_apps",
+                "all_apps", "dpad_up", "dpad_down", "dpad_left",
+                "dpad_right", "dpad_center")
             _GLOBAL_PREFIXES = (
                 "launch:", "tap:", "swipe:", "rotate:", "dialog:")
             lowered = name.lower()
@@ -10513,6 +10518,75 @@ class Store:
                 if "delta_percent" in raw:
                     args["delta_percent"] = _int_arg(
                         "delta_percent", 1, 100)
+        # Input system (Android only; iOS NOT_IMPLEMENTED): strict
+        # validation here so malformed element/text/mode never
+        # reaches the device to be coerced by optInt/optString.
+        # clear queues with confirm as given; the device refuses
+        # clear without confirm=true (same pattern as clear_cache),
+        # and an empty set/append/insert is rejected here so it
+        # cannot bypass that gate. Text is never logged server-side
+        # beyond the queued command args the device claims.
+        if action in ("screen_input", "screen_text_action",
+                      "screen_ime"):
+            raw = args if isinstance(args, dict) else None
+            if raw is None:
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            def _bad_input(msg):
+                raise PlatformError(msg, 400, "screen_bad_args")
+            if action == "screen_input":
+                if set(raw) - {"element", "text", "mode", "confirm"}:
+                    _bad_input("screen_input 参数不合法")
+                element = raw.get("element")
+                if not isinstance(element, int) \
+                        or isinstance(element, bool) or element < 1:
+                    _bad_input("element 须为正整数")
+                mode = raw.get("mode", "set")
+                if not isinstance(mode, str):
+                    _bad_input("mode 须为字符串")
+                mode = mode.strip().lower() or "set"
+                if mode == "insert":
+                    mode = "insert_at_cursor"
+                if mode not in ("set", "append",
+                                "insert_at_cursor", "clear"):
+                    _bad_input(
+                        "mode 须为 set/append/insert_at_cursor/clear")
+                confirm = raw.get("confirm", False)
+                if not isinstance(confirm, bool):
+                    _bad_input("confirm 须为布尔")
+                text = raw.get("text")
+                if mode == "clear":
+                    if text not in (None, ""):
+                        _bad_input("mode=clear 不带 text")
+                    args = {"element": element, "mode": mode,
+                            "confirm": confirm}
+                else:
+                    if not isinstance(text, str) or not text:
+                        _bad_input("text 须为非空字符串")
+                    if len(text) > 4000 or any(
+                            ord(ch) < 0x20 and ch not in "\n\r\t"
+                            for ch in text):
+                        _bad_input("text 过长或含控制字符")
+                    args = {"element": element, "text": text,
+                            "mode": mode, "confirm": confirm}
+            elif action == "screen_text_action":
+                if set(raw) - {"op"}:
+                    _bad_input("screen_text_action 参数不合法")
+                op = raw.get("op")
+                op = op.strip().lower() if isinstance(op, str) else ""
+                if op not in ("paste", "copy", "cut", "select_all"):
+                    _bad_input("op 须为 paste/copy/cut/select_all")
+                args = {"op": op}
+            else:
+                if set(raw) - {"op"}:
+                    _bad_input("screen_ime 参数不合法")
+                op = raw.get("op", "status")
+                if not isinstance(op, str):
+                    _bad_input("op 须为字符串")
+                op = op.strip().lower() or "status"
+                if op not in ("status", "show", "hide"):
+                    _bad_input("op 须为 status/show/hide")
+                args = {"op": op}
         # Gesture/key actions (Android only; iOS NOT_IMPLEMENTED --
         # no accessibility gesture injection for other Apps).
         # Validate + sanitize here so malformed coordinates never
@@ -10566,8 +10640,17 @@ class Store:
                 op = raw.get("op")
                 op = op.strip().lower() if isinstance(op, str) else ""
                 if op not in ("enter", "backspace", "tab",
-                              "delete", "space"):
-                    _bad("op 须为 enter/backspace/tab/delete/space")
+                              "delete", "space", "cursor_left",
+                              "cursor_right", "line_home",
+                              "line_end", "select_all", "paste",
+                              "copy", "cut", "dpad_up", "dpad_down",
+                              "dpad_left", "dpad_right",
+                              "dpad_center"):
+                    _bad("op 须为 enter/backspace/tab/delete/space/"
+                         "cursor_left/cursor_right/line_home/"
+                         "line_end/select_all/paste/copy/cut/"
+                         "dpad_up/dpad_down/dpad_left/dpad_right/"
+                         "dpad_center")
                 args = {"op": op}
             else:
                 op = raw.get("op")
@@ -16286,7 +16369,7 @@ AGENT_TOOL_DEFS = [
                     "action: screen_status/screen_set_target/screen_observe/"
                     "screen_click/screen_swipe/screen_input/"
                     "screen_multi_swipe/screen_gesture/screen_key/"
-                    "screen_global/"
+                    "screen_text_action/screen_ime/screen_global/"
                     "screen_stop/screen_reset/screen_ocr_locate/screen_volume/"
                     "screen_brightness/screen_app_list/screen_app_kill_background/"
                     "screen_app_uninstall/screen_app_info/"
@@ -16310,9 +16393,13 @@ AGENT_TOOL_DEFS = [
                     "args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
-                    "notifications/quick_settings/dismiss_shade/"
-                    "power_menu/split_screen/take_screenshot/"
-                    "accessibility_button（后四者需人工武装或自家App前台，"
+                    "back/home/recents/notifications/quick_settings/"
+                    "dismiss_shade/power_menu/split_screen/"
+                    "take_screenshot/accessibility_button/"
+                    "accessibility_button_chooser/"
+                    "accessibility_shortcut/accessibility_all_apps/"
+                    "dpad_up/dpad_down/dpad_left/dpad_right/"
+                    "dpad_center（统一人工武装或自家App前台，wake 除外；"
                     "系统不支持/版本过低显式 REJECTED_UNSUPPORTED_*，"
                     "不假报成功）；volume "
                     "op=get/set/up/down/mute/unmute+stream/percent/steps；"
@@ -16397,8 +16484,19 @@ AGENT_TOOL_DEFS = [
                     "duration_ms 按 op 钳制（long_press 保持 400..3000、"
                     "double_tap 间隔 50..500、drag 移动 100..5000、"
                     "pinch 100..3000）；key 用 op=enter/backspace/tab/"
-                    "delete/space，作用于目标窗口焦点字段（密码字段"
-                    "一律拒绝，单行 enter 走 IME 动作）；multi_swipe/"
+                    "delete/space/cursor_left/cursor_right/line_home/"
+                    "line_end/select_all/paste/copy/cut/dpad_*，"
+                    "作用于目标窗口焦点字段（密码字段"
+                    "一律拒绝，单行 enter 走 IME 动作）；"
+                    "input 用 element+text+mode=set/append/"
+                    "insert_at_cursor/clear，clear 须 confirm=true、"
+                    "空 set 拒绝防绕过，审计不记文本；"
+                    "text_action 用 op=paste/copy/cut/select_all；"
+                    "ime 用 op=status/show/hide，status 只读回"
+                    "show_mode/IME 窗口可见/默认 IME 包，show/hide "
+                    "需人工武装或自家App前台，hide 持久到 show；"
+                    "硬件键（音量/电源/相机）无公开 API 不能注入，"
+                    "不伪造；multi_swipe/"
                     "gesture/key 与坐标 tap/swipe 同门控：实测前台须与"
                     "目标包一致、非自家 App 需 App 内人工武装、急停清"
                     "武装、不可逆确认待决时拒绝，不绕确认门。"

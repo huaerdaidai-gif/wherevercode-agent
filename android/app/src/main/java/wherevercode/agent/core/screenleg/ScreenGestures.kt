@@ -4,7 +4,9 @@ package wherevercode.agent.core.screenleg
  * Pure logic for the raw-coordinate gesture and key screen tools:
  * screen_multi_swipe (host existed, server whitelist was missing),
  * screen_gesture (long_press/double_tap/drag/pinch) and screen_key
- * (enter/backspace/tab/delete/space). Android-free so the argument
+ * (enter/backspace/tab/delete/space, cursor_left/cursor_right/
+ * line_home/line_end/select_all, paste/copy/cut and
+ * dpad_up/down/left/right/center). Android-free so the argument
  * contract, duration clamping, geometry and text-key planning are
  * unit-testable without a device; ScreenLegAccessibilityService only
  * adapts GestureDescription / AccessibilityNodeInfo to these plans.
@@ -267,7 +269,12 @@ object ScreenGestures {
     ): String? = if (pendingLive || approvedLive)
         "REJECTED_CONFIRMATION_PENDING" else null
 
-    enum class KeyOp { ENTER, BACKSPACE, TAB, DELETE, SPACE }
+    enum class KeyOp {
+        ENTER, BACKSPACE, TAB, DELETE, SPACE,
+        CURSOR_LEFT, CURSOR_RIGHT, LINE_HOME, LINE_END, SELECT_ALL,
+        PASTE, COPY, CUT,
+        DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT, DPAD_CENTER,
+    }
 
     fun parseKeyOp(raw: String): KeyOp? =
         when (raw.trim().lowercase()) {
@@ -276,8 +283,28 @@ object ScreenGestures {
             "tab" -> KeyOp.TAB
             "delete" -> KeyOp.DELETE
             "space" -> KeyOp.SPACE
+            "cursor_left", "left" -> KeyOp.CURSOR_LEFT
+            "cursor_right", "right" -> KeyOp.CURSOR_RIGHT
+            "line_home", "home_key" -> KeyOp.LINE_HOME
+            "line_end", "end_key" -> KeyOp.LINE_END
+            "select_all" -> KeyOp.SELECT_ALL
+            "paste" -> KeyOp.PASTE
+            "copy" -> KeyOp.COPY
+            "cut" -> KeyOp.CUT
+            "dpad_up" -> KeyOp.DPAD_UP
+            "dpad_down" -> KeyOp.DPAD_DOWN
+            "dpad_left" -> KeyOp.DPAD_LEFT
+            "dpad_right" -> KeyOp.DPAD_RIGHT
+            "dpad_center" -> KeyOp.DPAD_CENTER
             else -> null
         }
+
+    /** Dpad ops ride the system global actions (API 33+); there is
+     *  no accessibility KeyEvent synthesis below that. */
+    fun isDpad(op: KeyOp): Boolean = op.name.startsWith("DPAD_")
+
+    fun dpadGlobalName(op: KeyOp): String? =
+        if (isDpad(op)) op.name.lowercase() else null
 
     fun keyOpName(op: KeyOp): String = op.name.lowercase()
 
@@ -295,7 +322,14 @@ object ScreenGestures {
         op: KeyOp, password: Boolean, editable: Boolean,
     ): String? = when {
         password -> "REJECTED_PASSWORD_FIELD"
-        op != KeyOp.TAB && !editable -> "REJECTED_NOT_EDITABLE"
+        // Focus navigation and read-only selection work without an
+        // editable field; mutating keys still require one.
+        op !in setOf(
+            KeyOp.TAB, KeyOp.CURSOR_LEFT, KeyOp.CURSOR_RIGHT,
+            KeyOp.LINE_HOME, KeyOp.LINE_END, KeyOp.SELECT_ALL,
+            KeyOp.COPY, KeyOp.DPAD_UP, KeyOp.DPAD_DOWN,
+            KeyOp.DPAD_LEFT, KeyOp.DPAD_RIGHT, KeyOp.DPAD_CENTER,
+        ) && !editable -> "REJECTED_NOT_EDITABLE"
         else -> null
     }
 
@@ -306,6 +340,8 @@ object ScreenGestures {
         data object ImeEnter : KeyPlan
         /** Tab: move input focus to the next focusable node. */
         data object FocusNext : KeyPlan
+        /** Move/extend selection only; text is never rewritten. */
+        data class Selection(val start: Int, val end: Int) : KeyPlan
         data class Reject(val code: String) : KeyPlan
     }
 
@@ -328,12 +364,53 @@ object ScreenGestures {
         if (text.length > KEY_MAX_TEXT_CHARS) {
             return KeyPlan.Reject("REJECTED_TEXT_TOO_LARGE")
         }
+        if (op == KeyOp.SELECT_ALL) {
+            return KeyPlan.Selection(0, text.length)
+        }
         val start = minOf(selectionStart, selectionEnd)
         val end = maxOf(selectionStart, selectionEnd)
         if (start < 0 || end < start || end > text.length) {
             return KeyPlan.Reject("REJECTED_NO_SELECTION")
         }
         return when (op) {
+            // Cursor moves collapse a selection to its edge first,
+            // like a real arrow key; code points are never split.
+            KeyOp.CURSOR_LEFT -> {
+                val to = when {
+                    end > start -> start
+                    start > 0 -> Character.offsetByCodePoints(
+                        text, start, -1)
+                    else -> return KeyPlan.Reject(
+                        "REJECTED_CURSOR_AT_START")
+                }
+                KeyPlan.Selection(to, to)
+            }
+            KeyOp.CURSOR_RIGHT -> {
+                val to = when {
+                    end > start -> end
+                    start < text.length -> Character.offsetByCodePoints(
+                        text, start, 1)
+                    else -> return KeyPlan.Reject(
+                        "REJECTED_CURSOR_AT_END")
+                }
+                KeyPlan.Selection(to, to)
+            }
+            KeyOp.LINE_HOME -> {
+                val to = text.lastIndexOf('\n', start - 1) + 1
+                KeyPlan.Selection(to, to)
+            }
+            KeyOp.LINE_END -> {
+                val nl = text.indexOf('\n', end)
+                val to = if (nl < 0) text.length else nl
+                KeyPlan.Selection(to, to)
+            }
+            KeyOp.SELECT_ALL -> KeyPlan.Selection(0, text.length)
+            // Paste/copy/cut/dpad are node/global actions executed
+            // by the service, never text rewrites planned here.
+            KeyOp.PASTE, KeyOp.COPY, KeyOp.CUT,
+            KeyOp.DPAD_UP, KeyOp.DPAD_DOWN, KeyOp.DPAD_LEFT,
+            KeyOp.DPAD_RIGHT, KeyOp.DPAD_CENTER ->
+                KeyPlan.Reject("REJECTED_BAD_ACTION")
             KeyOp.SPACE -> insert(text, start, end, " ")
             KeyOp.ENTER -> insert(text, start, end, "\n")
             KeyOp.BACKSPACE -> when {

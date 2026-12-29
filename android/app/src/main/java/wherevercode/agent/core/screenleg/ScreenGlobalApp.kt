@@ -5,8 +5,17 @@ package wherevercode.agent.core.screenleg
  * were still missing after back/home/recents/shade/launch/tap/swipe/
  * rotate/lock/wake and app_list/kill_background/uninstall:
  *
- * - screen_global names power_menu / split_screen / take_screenshot /
- *   accessibility_button (AccessibilityService.performGlobalAction).
+ * - screen_global names back/home/recents/notifications/
+ *   quick_settings/dismiss_shade, power_menu / split_screen /
+ *   take_screenshot / accessibility_button /
+ *   accessibility_button_chooser / accessibility_shortcut /
+ *   accessibility_all_apps and dpad_up/down/left/right/center
+ *   (AccessibilityService.performGlobalAction). All of them share
+ *   one arm tier (deviceGlobalAllowed): own App measured in the
+ *   foreground is direct, anything else needs a human arm. Only
+ *   wake/wake_screen/wake_front (recovery, handled in the service)
+ *   stay unarmed; lock/rotate/launch/tap/swipe keep their existing
+ *   target-match gates, which are at least as strict.
  * - screen_app_info (read-only package detail).
  * - screen_app_clear_cache (confirm-gated settings redirect only).
  * - screen_app_open_settings (system app-details page).
@@ -51,18 +60,49 @@ object ScreenGlobalApp {
         "screen_app_open_settings",
     )
 
-    /** New screen_global names handled here. */
+    /** Every screen_global name handled here (canonical forms). */
     val GLOBAL_NAMES = setOf(
+        "back", "home", "recents", "notifications", "quick_settings",
+        "dismiss_shade",
         "power_menu", "split_screen", "take_screenshot",
-        "accessibility_button",
+        "accessibility_button", "accessibility_button_chooser",
+        "accessibility_shortcut", "accessibility_all_apps",
+        "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+        "dpad_center",
+    )
+
+    /** Accepted aliases mapped to their canonical name. */
+    val GLOBAL_ALIASES = mapOf(
+        "notification_shade" to "notifications",
+        "close_shade" to "dismiss_shade",
+        "button_chooser" to "accessibility_button_chooser",
+        "all_apps" to "accessibility_all_apps",
     )
 
     // AccessibilityService.GLOBAL_ACTION_* values, mirrored
-    // Android-free so the mapping is unit-testable.
+    // Android-free so the mapping is unit-testable. Note
+    // ACCESSIBILITY_BUTTON is 11 (10 is KEYCODE_HEADSETHOOK) and
+    // the accessibility-button family arrived in API 31, dpad in
+    // API 33 -- an earlier cut had 10/API 28 and would have rung
+    // the headset hook instead.
+    const val GLOBAL_ACTION_BACK = 1
+    const val GLOBAL_ACTION_HOME = 2
+    const val GLOBAL_ACTION_RECENTS = 3
+    const val GLOBAL_ACTION_NOTIFICATIONS = 4
+    const val GLOBAL_ACTION_QUICK_SETTINGS = 5
     const val GLOBAL_ACTION_POWER_DIALOG = 6
     const val GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN = 7
     const val GLOBAL_ACTION_TAKE_SCREENSHOT = 9
-    const val GLOBAL_ACTION_ACCESSIBILITY_BUTTON = 10
+    const val GLOBAL_ACTION_ACCESSIBILITY_BUTTON = 11
+    const val GLOBAL_ACTION_ACCESSIBILITY_BUTTON_CHOOSER = 12
+    const val GLOBAL_ACTION_ACCESSIBILITY_SHORTCUT = 13
+    const val GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS = 14
+    const val GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE = 15
+    const val GLOBAL_ACTION_DPAD_UP = 16
+    const val GLOBAL_ACTION_DPAD_DOWN = 17
+    const val GLOBAL_ACTION_DPAD_LEFT = 18
+    const val GLOBAL_ACTION_DPAD_RIGHT = 19
+    const val GLOBAL_ACTION_DPAD_CENTER = 20
 
     /** Settings.ACTION_APPLICATION_DETAILS_SETTINGS, mirrored. */
     const val APP_DETAILS_SETTINGS_ACTION =
@@ -90,24 +130,49 @@ object ScreenGlobalApp {
             else -> false
         }
 
-    fun parseGlobalName(raw: String): String? =
-        raw.trim().lowercase().takeIf { it in GLOBAL_NAMES }
+    fun parseGlobalName(raw: String): String? {
+        val name = raw.trim().lowercase()
+        return GLOBAL_ALIASES[name] ?: name.takeIf { it in GLOBAL_NAMES }
+    }
 
     /** performGlobalAction constant for [name]; null if unknown. */
     fun globalActionConstant(name: String): Int? = when (name) {
+        "back" -> GLOBAL_ACTION_BACK
+        "home" -> GLOBAL_ACTION_HOME
+        "recents" -> GLOBAL_ACTION_RECENTS
+        "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+        "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
         "power_menu" -> GLOBAL_ACTION_POWER_DIALOG
         "split_screen" -> GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN
         "take_screenshot" -> GLOBAL_ACTION_TAKE_SCREENSHOT
         "accessibility_button" -> GLOBAL_ACTION_ACCESSIBILITY_BUTTON
+        "accessibility_button_chooser" ->
+            GLOBAL_ACTION_ACCESSIBILITY_BUTTON_CHOOSER
+        "accessibility_shortcut" ->
+            GLOBAL_ACTION_ACCESSIBILITY_SHORTCUT
+        "accessibility_all_apps" ->
+            GLOBAL_ACTION_ACCESSIBILITY_ALL_APPS
+        "dismiss_shade" -> GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE
+        "dpad_up" -> GLOBAL_ACTION_DPAD_UP
+        "dpad_down" -> GLOBAL_ACTION_DPAD_DOWN
+        "dpad_left" -> GLOBAL_ACTION_DPAD_LEFT
+        "dpad_right" -> GLOBAL_ACTION_DPAD_RIGHT
+        "dpad_center" -> GLOBAL_ACTION_DPAD_CENTER
         else -> null
     }
 
     /** First API level providing the action; null if unknown. */
     fun globalActionMinSdk(name: String): Int? = when (name) {
+        "back", "home", "recents", "notifications",
+        "quick_settings" -> 16
         "power_menu" -> 21
         "split_screen" -> 24
         "take_screenshot" -> 28
-        "accessibility_button" -> 28
+        "accessibility_button", "accessibility_button_chooser",
+        "accessibility_shortcut", "accessibility_all_apps",
+        "dismiss_shade" -> 31
+        "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+        "dpad_center" -> 33
         else -> null
     }
 
@@ -133,7 +198,7 @@ object ScreenGlobalApp {
     data class GlobalOutcome(val outcome: String, val name: String)
 
     /**
-     * Execute one of the four global actions. [allowed] is the
+     * Execute one global action. [allowed] is the
      * deviceGlobalAllowed verdict from the service. Unsupported API
      * and system refusal are explicit rejections, never DONE.
      */
