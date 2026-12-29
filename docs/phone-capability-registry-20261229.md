@@ -7,7 +7,7 @@ Android dispatch（`android/.../core/screenleg/`）、MCP `agent_screen_command`
 ## 状态口径
 
 - Android：下表 54 个均有 dispatch 入口（代码在仓）；逐项真机验收未全、未出新包，整体标 `NOT_RUN`，不以 CI 绿冒充真机可用。
-- iOS：无屏幕命令桥，54 个规范动作与 4 个别名全部 `NOT_IMPLEMENTED`。服务端 `screen_command_create(target_platform="ios")` 显式拒绝（`screen_not_implemented_ios`，HTTP 501），不排队、不造结果；MCP 传 `target_platform=ios` 同样拒绝。
+- iOS：无屏幕命令桥，54 个规范动作与 4 个别名全部 `NOT_IMPLEMENTED`。服务端 `screen_command_create` 以目标设备席位的新鲜登记（`seat_instances`，45 秒心跳窗、非 offline）解析平台，调用方 `target_platform` 只是声明、不作依据：登记含 iOS（含与 Android 并存、目标不明确）或声明 `target_platform=ios` 时入队前显式拒绝（`screen_not_implemented_ios`，HTTP 501），省略/空值/伪造 `android` 不能绕过；无新鲜 Android 登记（未登记、平台为空、登记过期）时 fail-closed 拒绝排队（`screen_platform_unconfirmed`，HTTP 409），不把空值当 Android。均不排队、不造结果。
 - iOS 半成品：`screen_file_list/read/write/mkdir/delete/move/share` 在 `ios/WhereverCodeAgent/Services/ScreenFileOps.swift` 只有 App 沙盒（Documents）内逻辑，无 shared 根、share 只是校验过的计划（未真正弹出分享面板）、无命令桥不可下发——标半成品，不算已实现。
 
 ## 54 规范动作
