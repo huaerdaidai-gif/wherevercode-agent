@@ -101,17 +101,20 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
     @Volatile private var confirmedFingerprint: String? = null
     @Volatile private var confirmedUntilMs: Long = 0
-    // Human-armed window for raw coordinate gestures / launch of other
+    // Human-armed state for raw coordinate gestures / launch of other
     // Apps (review 43e05589). Armed only from the diagnostics page
-    // approve path; the agent cannot arm it through the host channel.
-    private val rawControlArm = RawControlArmState()
+    // always-on switch; the agent cannot arm it through the host
+    // channel. In-memory only: process death / service reconnect
+    // starts disarmed, emergency stop is the switch's off. Arm and
+    // disarm transitions audit through the state itself.
+    private val rawControlArm = RawControlArmState { action, detail, outcome ->
+        auditLog.add(action, detail, outcome)
+    }
 
     /** Dedicated diagnostics-page human entry ONLY. Element approval
      *  (approvePending) must never call this (review 2d762558). */
     fun armRawControlByHuman() {
-        rawControlArm.armByHuman(
-            System.currentTimeMillis(), Long.MAX_VALUE / 2)
-        auditLog.add("raw_control_arm", "human", "armed")
+        rawControlArm.armAlwaysOnByHuman(System.currentTimeMillis())
     }
 
     private fun rawControlArmed(): Boolean =
@@ -131,6 +134,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
 
     override fun onServiceConnected() {
+        // No arm residual across (re)connect: a human re-arms.
+        RawControlLifecycle.onServiceConnected(rawControlArm)
         pendingIdentities.clear()
         queue = ScreenLegActionQueue(ScreenLegJournal(File(filesDir, "screen-leg-journal.log")))
         instance = this
@@ -554,6 +559,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return "connected=true target=${targetPackage ?: "none"} " +
             "last_observe=[$lastObserveDiagnostics] " +
             "stopped=${q?.isStopped()} frozen=${q?.isFrozen()} queued=${q?.queuedCount()} " +
+            "raw_control_armed=${rawControlArmed()} " +
+            "raw_control_always_on=${rawControlArm.isAlwaysOn()} " +
             (if (q?.isFrozen() == true)
                 "冻结原因：已注入结果未知（或注入中崩溃），人工核验后 screen_reset 恢复；" +
                 "未注入的拒绝不冻结。 " else "") +
