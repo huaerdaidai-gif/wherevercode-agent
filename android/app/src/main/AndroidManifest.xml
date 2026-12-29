@@ -52,6 +52,11 @@
          grants per-app in system Settings (ACTION_MANAGE_WRITE_SETTINGS);
          without this declaration canWrite() can never become true. -->
     <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- screen_dnd: changing the interruption filter also needs
+         user-granted notification-policy access in system
+         Settings (ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS);
+         without this declaration it can never be granted. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
     <!-- Android 11+ (API 30+) package visibility: screen_app_list
          queries MAIN/LAUNCHER activities and stop/uninstall check

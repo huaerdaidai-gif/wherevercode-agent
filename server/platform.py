@@ -9870,6 +9870,7 @@ class Store:
         "screen_file_list", "screen_file_read",
         "screen_file_write", "screen_file_mkdir",
         "screen_file_delete", "screen_file_move",
+        "screen_dialog", "screen_airplane_mode", "screen_dnd",
         "screen_dialog",
         "screen_torch", "screen_vibrate", "screen_device_status",
         "screen_screenshot", "screen_capture",
@@ -9934,6 +9935,35 @@ class Store:
                 raise PlatformError("state 须为 on/off/status", 400,
                                     "screen_bad_args")
             args = {"state": state}
+        if action == "screen_airplane_mode":
+            state = str((args or {}).get("state", "status")).strip().lower()
+            if state not in ("on", "off", "status", "enable", "disable",
+                             "enabled", "disabled", "true", "false",
+                             "1", "0"):
+                raise PlatformError("state 须为 on/off/status", 400,
+                                    "screen_bad_args")
+            args = {"state": state}
+        if action == "screen_dnd":
+            state = str((args or {}).get("state", "status")).strip().lower()
+            mode = str((args or {}).get("mode", "")).strip().lower()
+            if state not in ("on", "off", "status", "enable", "disable",
+                             "enabled", "disabled", "true", "false",
+                             "1", "0"):
+                raise PlatformError("state 须为 on/off/status", 400,
+                                    "screen_bad_args")
+            if mode not in ("", "priority", "important", "none",
+                            "total", "alarms", "alarm"):
+                raise PlatformError(
+                    "mode 须为 priority/none/alarms", 400,
+                    "screen_bad_args")
+            # Mode only makes sense turning DND on; reject rather
+            # than silently ignore it (device contract mirrors).
+            if mode and state not in ("on", "enable", "enabled",
+                                      "true", "1"):
+                raise PlatformError(
+                    "mode 仅在 state=on 时可用", 400,
+                    "screen_bad_args")
+            args = {"state": state, "mode": mode}
         if action == "screen_torch":
             state = str((args or {}).get("state", "")).strip().lower()
             if state not in ("on", "off"):
@@ -15738,6 +15768,10 @@ AGENT_TOOL_DEFS = [
                     "screen_screenshot/screen_record_start/"
                     "screen_record_stop/screen_capture_status/"
                     "screen_capture_release。args 与屏幕腿同名参数"
+                    "screen_airplane_mode/screen_dnd/"
+                    "screen_torch/screen_vibrate/screen_device_status。"
+                    "开关类 state=on/off/status（勿扰另 mode=priority/"
+                    "none/alarms）；args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
                     "notifications/quick_settings/dismiss_shade；volume "
