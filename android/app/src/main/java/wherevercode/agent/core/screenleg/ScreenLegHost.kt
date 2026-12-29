@@ -33,6 +33,10 @@ import org.json.JSONObject
  * Media/keep-awake screen_media/screen_keep_awake live in
  * ScreenMediaAwake; DONE for media only means the key was
  * dispatched, keep-awake is CPU-only (not screen-on).
+ * Read-only device state is screen_device_status (optional
+ * strict sections array; battery/network/radios/storage/memory/
+ * cpu/screen/foreground/apps/brightness, location opt-in and
+ * permission-gated with coordinates redacted; iOS NOT_IMPLEMENTED).
  * Notification list/click/dismiss live in ScreenNotifications
  * and need the user-granted notification access on top of this
  * service; without it they report REJECTED_PERMISSION_REQUIRED
@@ -71,6 +75,8 @@ object ScreenLegHost {
                     JSONArray(ScreenMediaAwake.ACTIONS.sorted()))
                 .put("notification_actions",
                     JSONArray(ScreenNotifications.ACTIONS.sorted()))
+                .put("device_status_sections",
+                    JSONArray(ScreenDeviceTools.STATUS_SECTIONS))
                 .put("notification_listener_connected",
                     ScreenNotificationListenerService.instance != null)
                 .put("audit", auditJson(svc))
@@ -391,7 +397,27 @@ object ScreenLegHost {
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
-                "screen_device_status" -> svc.deviceStatus()
+                "screen_device_status" -> {
+                    // Strict read-only contract: only an optional
+                    // sections array; unknown keys, non-array,
+                    // empty/duplicate/unknown/non-string sections
+                    // reject explicitly (mirrors the server).
+                    val rawSections = args.opt("sections")
+                    val parsed = if (rawSections == null) {
+                        if (argKeys(args).isEmpty())
+                            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS
+                        else null
+                    } else if (rawSections is JSONArray &&
+                        argKeys(args) == setOf("sections")) {
+                        ScreenDeviceTools.parseStatusSections(
+                            (0 until rawSections.length()).map {
+                                rawSections.opt(it) })
+                    } else null
+                    if (parsed == null) {
+                        JSONObject().put("outcome",
+                            "REJECTED_BAD_ARGS")
+                    } else svc.deviceStatus(parsed)
+                }
                 in ScreenClipboardFiles.ACTIONS -> ScreenClipboardFiles.handle(
                     svc, action, args) { a, d, o -> svc.auditLog.add(a, d, o) }
                 "screen_dialog" -> {

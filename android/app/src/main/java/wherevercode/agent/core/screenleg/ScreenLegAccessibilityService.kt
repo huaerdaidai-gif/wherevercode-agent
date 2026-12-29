@@ -2542,74 +2542,302 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      *  hides the rest; outcome is DONE only when all four read,
      *  DONE_PARTIAL when some fail, REJECTED_ALL_SECTIONS_FAILED
      *  when none read -- never fake DONE. */
-    fun deviceStatus(): JSONObject {
-        val status = ScreenDeviceTools.collectStatus(listOf(
-            "battery" to {
-                // Null intent / invalid level/scale is an explicit
-                // battery-section failure (review 2ff02d8d), never a
-                // percent=null success counted toward DONE.
-                val intent = registerReceiver(null,
-                    IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    ?: throw ScreenDeviceTools.BatteryUnreadableException(
-                        "battery_unreadable: no battery intent")
-                val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
-                val percent = ScreenDeviceTools.requireBatteryPercent(level, scale)
-                val battStatus = intent.getIntExtra(BatteryManager.EXTRA_STATUS,
-                    BatteryManager.BATTERY_STATUS_UNKNOWN)
-                val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
-                JSONObject()
-                    .put("percent", percent)
-                    .put("charging", battStatus == BatteryManager.BATTERY_STATUS_CHARGING ||
-                        battStatus == BatteryManager.BATTERY_STATUS_FULL)
-                    .put("plugged", when (plugged) {
-                        BatteryManager.BATTERY_PLUGGED_AC -> "ac"
-                        BatteryManager.BATTERY_PLUGGED_USB -> "usb"
-                        BatteryManager.BATTERY_PLUGGED_WIRELESS -> "wireless"
-                        else -> "none"
+    /** Read-only device-state aggregate (screen_device_status).
+     *  Sections are strict (ScreenDeviceTools.parseStatusSections
+     *  at the host/server); each section fails in isolation with a
+     *  named error and the aggregate is DONE only when every
+     *  requested section read. Desensitized by design: no WiFi
+     *  SSID, IP, serial, IMEI, MAC or coordinates are ever read;
+     *  the opt-in location section is permission-gated and fails
+     *  explicitly without a runtime location grant. Installed
+     *  apps are count-only here (the list itself is
+     *  screen_app_list). iOS: NOT_IMPLEMENTED (no screen leg). */
+    fun deviceStatus(
+        sections: List<String> =
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS,
+    ): JSONObject {
+        val readers = mutableListOf<Pair<String, () -> Any>>()
+        for (section in sections) {
+            when (section) {
+                "battery" -> readers += "battery" to {
+                    // Null intent / invalid level/scale is an explicit
+                    // battery-section failure (review 2ff02d8d), never a
+                    // percent=null success counted toward DONE.
+                    val intent = registerReceiver(null,
+                        IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        ?: throw ScreenDeviceTools
+                            .BatteryUnreadableException(
+                                "battery_unreadable: no battery intent")
+                    val level = intent.getIntExtra(
+                        BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(
+                        BatteryManager.EXTRA_SCALE, -1)
+                    val percent = ScreenDeviceTools
+                        .requireBatteryPercent(level, scale)
+                    val battStatus = intent.getIntExtra(
+                        BatteryManager.EXTRA_STATUS,
+                        BatteryManager.BATTERY_STATUS_UNKNOWN)
+                    val plugged = intent.getIntExtra(
+                        BatteryManager.EXTRA_PLUGGED, 0)
+                    JSONObject()
+                        .put("percent", percent)
+                        .put("charging", battStatus ==
+                            BatteryManager.BATTERY_STATUS_CHARGING ||
+                            battStatus ==
+                            BatteryManager.BATTERY_STATUS_FULL)
+                        .put("status", when (battStatus) {
+                            BatteryManager.BATTERY_STATUS_CHARGING ->
+                                "charging"
+                            BatteryManager.BATTERY_STATUS_DISCHARGING ->
+                                "discharging"
+                            BatteryManager.BATTERY_STATUS_FULL -> "full"
+                            BatteryManager
+                                .BATTERY_STATUS_NOT_CHARGING ->
+                                "not_charging"
+                            else -> "unknown"
+                        })
+                        .put("plugged", when (plugged) {
+                            BatteryManager.BATTERY_PLUGGED_AC -> "ac"
+                            BatteryManager.BATTERY_PLUGGED_USB -> "usb"
+                            BatteryManager.BATTERY_PLUGGED_WIRELESS ->
+                                "wireless"
+                            else -> "none"
+                        })
+                }
+                "network" -> readers += "network" to {
+                    val cm = getSystemService(
+                        Context.CONNECTIVITY_SERVICE)
+                        as? ConnectivityManager
+                    val caps = cm?.getNetworkCapabilities(
+                        cm.activeNetwork)
+                    val transports = org.json.JSONArray()
+                    if (caps != null) {
+                        if (caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_WIFI))
+                            transports.put("wifi")
+                        if (caps.hasTransport(
+                                NetworkCapabilities
+                                    .TRANSPORT_CELLULAR))
+                            transports.put("cellular")
+                        if (caps.hasTransport(
+                                NetworkCapabilities
+                                    .TRANSPORT_ETHERNET))
+                            transports.put("ethernet")
+                        if (caps.hasTransport(
+                                NetworkCapabilities.TRANSPORT_VPN))
+                            transports.put("vpn")
+                    }
+                    JSONObject().put("type", when {
+                        caps == null -> "none"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_WIFI) ->
+                            "wifi"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                            "cellular"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                            "ethernet"
+                        caps.hasTransport(
+                            NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                        else -> "other"
                     })
-            },
-            "network" to {
-                val cm = getSystemService(Context.CONNECTIVITY_SERVICE)
-                    as? ConnectivityManager
-                val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
-                JSONObject().put("type", when {
-                    caps == null -> "none"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
-                    else -> "other"
-                })
-            },
-            "storage" to {
-                val stat = StatFs(Environment.getDataDirectory().path)
-                val available = stat.availableBytes
-                val total = stat.totalBytes
-                JSONObject().put("available_bytes", available)
-                    .put("total_bytes", total)
-                    .put("available", ScreenDeviceTools.formatBytes(available))
-                    .put("total", ScreenDeviceTools.formatBytes(total))
-            },
-            "brightness" to {
-                val value = Settings.System.getInt(contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS)
-                val auto = Settings.System.getInt(contentResolver,
-                    Settings.System.SCREEN_BRIGHTNESS_MODE) ==
-                    Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC
-                JSONObject().put("value", value)
-                    .put("percent", ScreenDeviceControls.brightnessToPercent(value))
-                    .put("auto", auto)
-            },
-        ))
+                        .put("connected", caps != null)
+                        .put("validated", caps?.hasCapability(
+                            NetworkCapabilities
+                                .NET_CAPABILITY_VALIDATED) == true)
+                        .put("metered",
+                            cm?.isActiveNetworkMetered == true)
+                        .put("transports", transports)
+                }
+                "radios" -> readers += "radios" to {
+                    val nm = getSystemService(
+                        Context.NOTIFICATION_SERVICE)
+                        as? android.app.NotificationManager
+                    val filter = nm?.currentInterruptionFilter
+                        ?: ScreenPhoneToggles.FILTER_UNKNOWN
+                    @Suppress("DEPRECATION")
+                    val locationOn = try {
+                        Settings.Secure.getInt(contentResolver,
+                            Settings.Secure.LOCATION_MODE,
+                            Settings.Secure.LOCATION_MODE_OFF) !=
+                            Settings.Secure.LOCATION_MODE_OFF
+                    } catch (_: Exception) { null }
+                    JSONObject()
+                        .put("wifi_enabled",
+                            wifiEnabled() ?: JSONObject.NULL)
+                        .put("bluetooth_enabled",
+                            bluetoothEnabled() ?: JSONObject.NULL)
+                        .put("airplane_mode", try {
+                            Settings.Global.getInt(contentResolver,
+                                Settings.Global.AIRPLANE_MODE_ON,
+                                0) != 0
+                        } catch (_: Exception) { JSONObject.NULL })
+                        .put("dnd_active", filter != 1 &&
+                            ScreenDeviceTools.dndFilterName(filter) !=
+                            "unknown")
+                        .put("dnd_filter",
+                            ScreenDeviceTools.dndFilterName(filter))
+                        .put("dnd_policy_access",
+                            nm?.isNotificationPolicyAccessGranted ==
+                                true)
+                        .put("location_enabled",
+                            locationOn ?: JSONObject.NULL)
+                        .put("nfc_enabled",
+                            NfcAdapter.getDefaultAdapter(this)
+                                ?.isEnabled ?: JSONObject.NULL)
+                }
+                "storage" -> readers += "storage" to {
+                    val stat = StatFs(
+                        Environment.getDataDirectory().path)
+                    val available = stat.availableBytes
+                    val total = stat.totalBytes
+                    JSONObject().put("available_bytes", available)
+                        .put("total_bytes", total)
+                        .put("used_percent", ScreenDeviceTools
+                            .usedPercent(total, available)
+                            ?: JSONObject.NULL)
+                        .put("available",
+                            ScreenDeviceTools.formatBytes(available))
+                        .put("total",
+                            ScreenDeviceTools.formatBytes(total))
+                }
+                "memory" -> readers += "memory" to {
+                    val am = getSystemService(
+                        Context.ACTIVITY_SERVICE) as? ActivityManager
+                        ?: throw IllegalStateException(
+                            "memory_unreadable: no ActivityManager")
+                    val info = ActivityManager.MemoryInfo()
+                    am.getMemoryInfo(info)
+                    if (info.totalMem <= 0) throw IllegalStateException(
+                        "memory_unreadable: totalMem=${info.totalMem}")
+                    JSONObject()
+                        .put("total_bytes", info.totalMem)
+                        .put("available_bytes", info.availMem)
+                        .put("used_percent", ScreenDeviceTools
+                            .usedPercent(info.totalMem, info.availMem)
+                            ?: JSONObject.NULL)
+                        .put("low_memory", info.lowMemory)
+                        .put("threshold_bytes", info.threshold)
+                        .put("total", ScreenDeviceTools
+                            .formatBytes(info.totalMem))
+                        .put("available", ScreenDeviceTools
+                            .formatBytes(info.availMem))
+                }
+                "cpu" -> readers += "cpu" to {
+                    JSONObject()
+                        .put("cores",
+                            Runtime.getRuntime().availableProcessors())
+                        .put("arch", Build.SUPPORTED_ABIS
+                            .firstOrNull() ?: JSONObject.NULL)
+                        .put("sdk_int", Build.VERSION.SDK_INT)
+                        .put("android_release",
+                            Build.VERSION.RELEASE ?: JSONObject.NULL)
+                        .put("uptime_ms",
+                            SystemClock.elapsedRealtime())
+                }
+                "screen" -> readers += "screen" to {
+                    val pm = getSystemService(Context.POWER_SERVICE)
+                        as? PowerManager
+                    val km = getSystemService(
+                        Context.KEYGUARD_SERVICE)
+                        as? android.app.KeyguardManager
+                    val metrics = resources.displayMetrics
+                    JSONObject()
+                        .put("interactive", pm?.isInteractive
+                            ?: JSONObject.NULL)
+                        .put("keyguard_locked", km?.isKeyguardLocked
+                            ?: JSONObject.NULL)
+                        .put("orientation", ScreenDeviceTools
+                            .orientationName(
+                                resources.configuration.orientation))
+                        .put("width_px", metrics.widthPixels)
+                        .put("height_px", metrics.heightPixels)
+                        .put("density_dpi", metrics.densityDpi)
+                        .put("timeout_ms", try {
+                            Settings.System.getInt(contentResolver,
+                                Settings.System.SCREEN_OFF_TIMEOUT)
+                        } catch (_: Exception) { JSONObject.NULL })
+                        .put("auto_rotate", try {
+                            Settings.System.getInt(contentResolver,
+                                Settings.System
+                                    .ACCELEROMETER_ROTATION, 0) != 0
+                        } catch (_: Exception) { JSONObject.NULL })
+                }
+                "foreground" -> readers += "foreground" to {
+                    val pkg = try {
+                        rootInActiveWindow?.packageName?.toString()
+                    } catch (_: Exception) { null }
+                    JSONObject()
+                        .put("package", pkg ?: JSONObject.NULL)
+                        .put("target_package",
+                            targetPackage ?: JSONObject.NULL)
+                        .put("is_own_package", pkg == packageName)
+                }
+                "apps" -> readers += "apps" to {
+                    val count = launcherApps(500).size
+                    JSONObject()
+                        .put("launcher_visible_count", count)
+                        .put("count_capped", count >= 500)
+                        .put("semantics",
+                            "launcher-visible count only; the list " +
+                                "itself is screen_app_list")
+                }
+                "brightness" -> readers += "brightness" to {
+                    val value = Settings.System.getInt(contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS)
+                    val auto = Settings.System.getInt(contentResolver,
+                        Settings.System.SCREEN_BRIGHTNESS_MODE) ==
+                        Settings.System
+                            .SCREEN_BRIGHTNESS_MODE_AUTOMATIC
+                    JSONObject().put("value", value)
+                        .put("percent", ScreenDeviceControls
+                            .brightnessToPercent(value))
+                        .put("auto", auto)
+                }
+                "location" -> readers += "location" to {
+                    // Sensitive: explicit permission gate, and
+                    // coordinates are redacted even with a grant
+                    // (this surface reports state, not position).
+                    val granted = checkSelfPermission(
+                        android.Manifest.permission
+                            .ACCESS_FINE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED ||
+                        checkSelfPermission(
+                            android.Manifest.permission
+                                .ACCESS_COARSE_LOCATION) ==
+                        PackageManager.PERMISSION_GRANTED
+                    ScreenDeviceTools
+                        .requireLocationPermission(granted)
+                    @Suppress("DEPRECATION")
+                    val enabled = Settings.Secure.getInt(
+                        contentResolver,
+                        Settings.Secure.LOCATION_MODE,
+                        Settings.Secure.LOCATION_MODE_OFF) !=
+                        Settings.Secure.LOCATION_MODE_OFF
+                    JSONObject()
+                        .put("enabled", enabled)
+                        .put("coordinates", JSONObject.NULL)
+                        .put("coordinates_redacted", true)
+                }
+                else -> readers += section to {
+                    throw IllegalArgumentException(
+                        "unknown_section: $section")
+                }
+            }
+        }
+        val status = ScreenDeviceTools.collectStatus(readers)
         val out = JSONObject().put("outcome", status.outcome)
+            .put("sections_requested",
+                org.json.JSONArray(sections))
         for ((name, section) in status.sections) {
             out.put(name, section.getOrElse {
                 JSONObject().put("error",
                     ScreenDeviceTools.statusSectionError(it))
             })
         }
-        auditLog.add("device_status", "", status.outcome)
+        auditLog.add("device_status", sections.joinToString(","),
+            status.outcome)
         return out
     }
 

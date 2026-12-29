@@ -10363,6 +10363,47 @@ class Store:
                 raise PlatformError("duration_ms 须为 1..10000 整数", 400,
                                     "screen_bad_args")
             args = {"duration_ms": ms}
+        if action == "screen_device_status":
+            # Read-only device-state aggregate. Strict contract
+            # mirroring ScreenDeviceTools.parseStatusSections:
+            # only an optional sections list, non-empty,
+            # duplicate-free, string-only, within the known set;
+            # unknown keys/sections reject here, never silently
+            # dropped. Default (no sections) is every
+            # non-sensitive section; "location" is opt-in and the
+            # device permission-gates it (coordinates redacted,
+            # REJECTED_PERMISSION_REQUIRED without a runtime
+            # grant). iOS has no screen leg: NOT_IMPLEMENTED.
+            _STATUS_SECTIONS = (
+                "battery", "network", "radios", "storage",
+                "memory", "cpu", "screen", "foreground", "apps",
+                "brightness", "location")
+            raw = {} if args is None else (
+                args if isinstance(args, dict) else None)
+            if raw is None or set(raw) - {"sections"}:
+                raise PlatformError(
+                    "screen_device_status 参数不合法", 400,
+                    "screen_bad_args")
+            if "sections" not in raw:
+                args = {}
+            else:
+                sections = raw["sections"]
+                if not isinstance(sections, list) or not sections \
+                        or any(not isinstance(x, str)
+                               for x in sections):
+                    raise PlatformError(
+                        "sections 须为非空字符串数组", 400,
+                        "screen_bad_args")
+                names = [x.strip().lower() for x in sections]
+                if any(x not in _STATUS_SECTIONS for x in names) \
+                        or len(set(names)) != len(names):
+                    raise PlatformError(
+                        "sections 含未知或重复项: " + ",".join(
+                            x for x in names
+                            if x not in _STATUS_SECTIONS), 400,
+                        "screen_bad_args")
+                args = {"sections": [x for x in _STATUS_SECTIONS
+                                     if x in names]}
         if action == "screen_app_list":
             limit = (args or {}).get("limit", 200)
             if not isinstance(limit, int) or isinstance(limit, bool) \
@@ -16297,6 +16338,12 @@ AGENT_TOOL_DEFS = [
                     "delete 非空目录须 recursive，move 用 dest_path/overwrite，"
                     "share/delete 恒需 confirm=true、move/write 覆盖已有"
                     "内容需 confirm=true，share 打开系统分享面板由机主选目标；"
+                    "device_status 只读设备状态，可选 sections 数组"
+                    "（battery/network/radios/storage/memory/cpu/"
+                    "screen/foreground/apps/brightness，location 须"
+                    "显式请求且设备权限门拒绝无授权坐标、坐标恒脱敏，"
+                    "未知/重复 sections 拒绝；iOS 无屏幕腿 "
+                    "NOT_IMPLEMENTED）；"
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮；"
                     "media 用 op=status/play/pause/play_pause/next/"
                     "previous/stop/fast_forward/rewind，DONE 只表示"
