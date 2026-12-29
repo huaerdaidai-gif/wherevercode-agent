@@ -1310,4 +1310,65 @@ final class GatewayB2Tests: XCTestCase {
             data: Data("first".utf8), account: "a", backend: backend)
         XCTAssertEqual(box.stored, Data("first".utf8))
     }
+
+    func testDiagnosticReportTruthfulWhenOffAndUnset() {
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: GatewayB2State(),
+            snapshot: GatewayB2Runtime.Snapshot(),
+            kernelAvailable: false,
+            kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("订阅=未设置（无订阅节点）"))
+        XCTAssertTrue(lines.contains("判定=网关关，不经网关"))
+        XCTAssertFalse(lines.contains("可执行：是"))
+        XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
+        XCTAssertTrue(lines.contains("TUN=iOS 无 TUN"))
+    }
+
+    func testDiagnosticReportFailClosedWhenProxyNotApplied() {
+        var state = GatewayB2State()
+        state.enabled = true
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = false
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("判定=fail-closed"))
+        XCTAssertTrue(lines.contains("代理配置未设置成功"))
+    }
+
+    func testDiagnosticReportNodeNeedsKernelSocks() {
+        var state = GatewayB2State()
+        state.enabled = true
+        state.subscription = GatewayB2SubscriptionState(
+            url: "https://example.com/sub",
+            nodes: [GatewayB2SubscriptionNode(
+                name: "JP-01", region: "日本",
+                config: GatewayB2NodeConfig(
+                    server: "jp.example.com", port: 8443,
+                    type: .anyTLS, password: "x",
+                    sni: "jp.example.com"))],
+            manualName: "JP-01")
+        var snap = GatewayB2Runtime.Snapshot()
+        snap.enabled = true
+        snap.proxyPort = 18080
+        snap.proxyApplied = true
+        snap.kernelSocksPort = nil
+        let lines = GatewayB2DiagnosticReport.lines(
+            host: "chatgpt.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(lines.contains("订阅=已设置，节点=1"))
+        XCTAssertTrue(lines.contains("内核 SOCKS 未就绪"))
+        snap.kernelSocksPort = 11082
+        let ready = GatewayB2DiagnosticReport.lines(
+            host: "chatgpt.com", state: state, snapshot: snap,
+            kernelAvailable: true, kernelUnavailableReason: "")
+            .joined(separator: "\n")
+        XCTAssertTrue(ready.contains("经本地代理"))
+        XCTAssertTrue(ready.contains("出口未实测"))
+    }
 }
