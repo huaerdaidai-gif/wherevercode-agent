@@ -10006,20 +10006,56 @@ class Store:
         if agent_id not in ("muse", "owner"):
             raise PlatformError("只有协调者席位可下发屏幕命令", 403,
                                 "screen_dispatch_forbidden")
-        # iOS target: no screen-command bridge exists there, so every
-        # canonical action and alias is NOT_IMPLEMENTED. Reject here,
-        # explicitly, instead of queueing a command no iOS device can
-        # claim (screen_file_* has sandbox-only ScreenFileOps logic,
-        # still not dispatchable). Unknown platforms fail closed too.
-        _platform = str(target_platform or "").strip().lower()
-        if _platform in ("ios", "iphone", "ipad"):
+        # Platform gate (fail closed, before alias normalization and
+        # before anything is queued): the caller's target_platform is
+        # a declaration, never evidence -- omitting it or forging
+        # "android" must not route a command to an iOS target. The
+        # trusted source is the device seat's own seat_instances
+        # registration (platform reported by the App at seat_register,
+        # kept fresh by heartbeat). iOS has no screen-command bridge,
+        # so every canonical action and alias is NOT_IMPLEMENTED
+        # there (screen_file_* has sandbox-only ScreenFileOps logic,
+        # still not dispatchable).
+        if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
+            raise PlatformError("目标设备席位无效", 400,
+                                "screen_bad_device")
+        _declared = str(target_platform or "").strip().lower()
+        if _declared in ("ios", "iphone", "ipad"):
             raise PlatformError(
                 "iOS 屏幕腿 NOT_IMPLEMENTED：无命令桥，不排队不造结果"
                 "（清单见 " + SCREEN_CAPABILITY_DOC + "）",
                 501, "screen_not_implemented_ios")
-        if _platform not in ("", "android"):
+        if _declared not in ("", "android"):
             raise PlatformError("target_platform 须为 android/ios", 400,
                                 "screen_bad_args")
+        _now_ts = _now()
+        _registered = set()
+        for _row in self._conn.execute(
+                "SELECT platform, state, last_seen FROM seat_instances"
+                " WHERE agent_id=?", (device_seat_id,)).fetchall():
+            if _row["state"] == "offline":
+                continue
+            if _now_ts - _row["last_seen"] > PRESENCE_ONLINE_SECONDS:
+                continue
+            _registered.add(
+                str(_row["platform"] or "").strip().lower())
+        if _registered & {"ios", "iphone", "ipad"}:
+            # A fresh iOS instance holds this device seat (possibly
+            # alongside Android, where the claim target would be
+            # ambiguous): reject before queueing, whatever was
+            # declared.
+            raise PlatformError(
+                "iOS 屏幕腿 NOT_IMPLEMENTED：目标设备登记为 iOS，"
+                "无命令桥，不排队不造结果"
+                "（清单见 " + SCREEN_CAPABILITY_DOC + "）",
+                501, "screen_not_implemented_ios")
+        if "android" not in _registered:
+            # No fresh trusted Android registration: platform cannot
+            # be confirmed, so fail closed instead of treating an
+            # omitted/empty declaration as Android.
+            raise PlatformError(
+                "目标设备平台未确认：无新鲜 Android 登记，拒绝排队",
+                409, "screen_platform_unconfirmed")
         # Aliases (wake_front/screen_rotate/screen_lock/screen_wake)
         # ride the screen_global channel; the App-side
         # ScreenDisplayGate enforces fail-closed tiering (rotate/lock
