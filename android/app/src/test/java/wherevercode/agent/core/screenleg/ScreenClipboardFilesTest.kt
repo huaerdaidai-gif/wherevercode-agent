@@ -277,4 +277,45 @@ class ScreenClipboardFilesTest {
         assertTrue(r.getString("message").contains(retained[0].name))
         assertEquals("aaa", File(retained[0], "a.txt").readText())
     }
+
+    @Test
+    fun `share target fenced file only with mime`() {
+        val (_, ops) = ops()
+        ops.write("docs/a.txt", "hi".toByteArray(), false, true)
+        val plan = ops.shareTarget("docs/a.txt")
+        assertFalse(plan.has("error"))
+        assertEquals("a.txt", plan.getString("name"))
+        assertEquals(2L, plan.getLong("size"))
+        assertEquals("text/plain", plan.getString("mime"))
+        assertEquals("file_is_dir",
+            ops.shareTarget("docs").getString("error"))
+        assertEquals("file_not_found",
+            ops.shareTarget("nope.txt").getString("error"))
+        assertEquals("file_bad_path",
+            ops.shareTarget("../outside.txt").getString("error"))
+        assertEquals("file_bad_path",
+            ops.shareTarget("").getString("error"))
+        assertEquals("application/octet-stream", mimeFor("x.bin"))
+        assertEquals("image/jpeg", mimeFor("x.JPG"))
+        assertTrue(ScreenClipboardFiles.ACTIONS.contains("screen_file_share"))
+    }
+
+    @Test
+    fun `confirmation gate dangerous only`() {
+        fun req(action: String, target: Boolean = false,
+                dest: Boolean = false, overwrite: Boolean = false,
+                append: Boolean = false) = ScreenFileConfirmGate.required(
+            action, target, dest, overwrite, append)
+        assertTrue(req("screen_file_share"))
+        assertTrue(req("screen_file_delete"))
+        assertTrue(req("screen_file_move", dest = true, overwrite = true))
+        assertFalse(req("screen_file_move", dest = true))
+        assertFalse(req("screen_file_move", overwrite = true))
+        assertTrue(req("screen_file_write", target = true))
+        assertFalse(req("screen_file_write", target = true, append = true))
+        assertFalse(req("screen_file_write"))
+        assertFalse(req("screen_file_list"))
+        assertFalse(req("screen_file_read", target = true))
+        assertFalse(req("screen_file_mkdir"))
+    }
 }

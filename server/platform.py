@@ -9870,6 +9870,7 @@ class Store:
         "screen_file_list", "screen_file_read",
         "screen_file_write", "screen_file_mkdir",
         "screen_file_delete", "screen_file_move",
+        "screen_file_share",
         "screen_dialog", "screen_airplane_mode", "screen_dnd",
         "screen_dialog",
         "screen_torch", "screen_vibrate", "screen_device_status",
@@ -15763,15 +15764,14 @@ AGENT_TOOL_DEFS = [
                     "screen_app_uninstall/screen_wifi/screen_bluetooth/"
                     "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
-                    "screen_file_delete/screen_file_move/screen_dialog/"
+                    "screen_file_delete/screen_file_move/screen_file_share/"
+                    "screen_dialog/screen_airplane_mode/screen_dnd/"
                     "screen_torch/screen_vibrate/screen_device_status/"
                     "screen_screenshot/screen_record_start/"
                     "screen_record_stop/screen_capture_status/"
-                    "screen_capture_release。args 与屏幕腿同名参数"
-                    "screen_airplane_mode/screen_dnd/"
-                    "screen_torch/screen_vibrate/screen_device_status。"
-                    "开关类 state=on/off/status（勿扰另 mode=priority/"
-                    "none/alarms）；args 与屏幕腿同名参数"
+                    "screen_capture_release。开关类 state=on/off/status"
+                    "（勿扰另 mode=priority/none/alarms）；"
+                    "args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
                     "notifications/quick_settings/dismiss_shade；volume "
@@ -15785,7 +15785,9 @@ AGENT_TOOL_DEFS = [
                     "text；file_* 用 root=app|shared + 相对 path，read 用 "
                     "offset/limit 分片回 content_base64，write 用 "
                     "content_base64 单片≤3800字节、append 分片续写，"
-                    "delete 非空目录须 recursive，move 用 dest_path/overwrite；"
+                    "delete 非空目录须 recursive，move 用 dest_path/overwrite，"
+                    "share/delete 恒需 confirm=true、move/write 覆盖已有"
+                    "内容需 confirm=true，share 打开系统分享面板由机主选目标；"
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
                     "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
                     "device_status 只读电量/网络/存储/亮度；"

@@ -3,11 +3,13 @@ package wherevercode.agent.core.screenleg
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PersistableBundle
+import androidx.core.content.FileProvider
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -40,11 +42,13 @@ object ScreenClipboardFiles {
     const val MAX_WRITE_BYTES = 3800
     const val MAX_LIST_ENTRIES = 200
     const val MAX_DELETE_ENTRIES = 1000
+    const val MAX_SHARE_BYTES = 64L * 1024 * 1024
 
     val ACTIONS = setOf(
         "screen_clipboard_get", "screen_clipboard_set",
         "screen_file_list", "screen_file_read", "screen_file_write",
         "screen_file_mkdir", "screen_file_delete", "screen_file_move",
+        "screen_file_share",
     )
 
     fun handle(context: Context, action: String, args: JSONObject,
@@ -149,6 +153,25 @@ object ScreenClipboardFiles {
             ?: return error("screen_bad_args", "root 只许 app/shared")
         val ops = ScreenFileOps(root)
         val path = args.optString("path")
+        // Dangerous-operation confirmation gate (965): share/delete
+        // always, move/write only when they would overwrite existing
+        // content. Explicit confirm=true is required; the recursive /
+        // overwrite flags alone no longer double as confirmation.
+        // Read/list/mkdir/append/new-file write stay ungated so the
+        // already-working paths do not change.
+        val confirm = args.optBoolean("confirm", false)
+        if (!confirm && ScreenFileConfirmGate.required(
+                action,
+                targetExists = ops.exists(path),
+                destExists = ops.exists(args.optString("dest_path")),
+                overwrite = args.optBoolean("overwrite", false),
+                append = args.optBoolean("append", false))) {
+            audit(action.removePrefix("screen_"), "$rootName:$path",
+                "file_confirmation_required")
+            return error("file_confirmation_required",
+                "危险操作需确认：核对目标后带 confirm=true 重发：$path")
+                .put("needs_confirmation", true).put("root", rootName)
+        }
         val result = when (action) {
             "screen_file_list" -> ops.list(path, args.optInt("limit", MAX_LIST_ENTRIES))
             "screen_file_read" -> ops.read(path, args.optLong("offset", 0),
@@ -167,11 +190,79 @@ object ScreenClipboardFiles {
             "screen_file_delete" -> ops.delete(path, args.optBoolean("recursive", false))
             "screen_file_move" -> ops.move(path, args.optString("dest_path"),
                 args.optBoolean("overwrite", false))
+            "screen_file_share" -> shareFile(context, ops, path)
             else -> return error("screen_unknown_action", "不支持的屏幕腿操作：$action")
         }
         val outcome = if (result.has("error")) result.optString("error") else "ok"
         audit(action.removePrefix("screen_"), "$rootName:$path", outcome)
         return result.put("root", rootName)
+    }
+
+    /**
+     * Share one fenced file through the system chooser. The file is
+     * staged into cache/screen-share/ (the only share-exposed
+     * FileProvider path) and granted read-only to the target the
+     * owner picks in the chooser; nothing is sent before that pick.
+     * Audit (in fileOp) records path only, never content.
+     */
+    private fun shareFile(context: Context, ops: ScreenFileOps,
+                          path: String): JSONObject {
+        val plan = ops.shareTarget(path)
+        if (plan.has("error")) return plan
+        val src = ops.resolve(path)
+            ?: return error("file_bad_path", "path 必须是根目录内的相对路径")
+        val shareRoot = File(context.cacheDir, "screen-share")
+        // Prune stale staged copies so shared content does not pile
+        // up in cache; the fresh stage below is never pruned.
+        val cutoff = System.currentTimeMillis() - 60 * 60 * 1000L
+        shareRoot.listFiles()?.forEach { old ->
+            if (old.lastModified() < cutoff) {
+                ScreenFileOps.deleteTree(old)
+            }
+        }
+        val stageDir = File(shareRoot, UUID.randomUUID().toString())
+        if (!stageDir.mkdirs() && !stageDir.isDirectory) {
+            return error("file_share_failed", "建分享暂存目录失败")
+        }
+        val staged = File(stageDir, src.name)
+        try {
+            src.inputStream().use { input ->
+                FileOutputStream(staged).use { input.copyTo(it) }
+            }
+            check(staged.length() == src.length()) { "暂存文件大小不一致" }
+        } catch (e: Exception) {
+            ScreenFileOps.deleteTree(stageDir)
+            return error("file_share_failed",
+                "分享暂存失败（权限？）：${e.message}")
+        }
+        val uri = try {
+            FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", staged)
+        } catch (e: Exception) {
+            ScreenFileOps.deleteTree(stageDir)
+            return error("file_share_failed", "生成分享 URI 失败：${e.message}")
+        }
+        val mime = plan.optString("mime", "application/octet-stream")
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "分享文件").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            context.startActivity(chooser)
+        } catch (e: Exception) {
+            ScreenFileOps.deleteTree(stageDir)
+            return error("file_share_no_target",
+                "打开系统分享面板失败：${e.message}")
+        }
+        return plan
+            .put("chooser_launched", true)
+            .put("needs_user_pick", true)
+            .put("note", "已打开系统分享面板，目标由机主在面板选择；未选则不发送")
     }
 
     fun error(code: String, message: String): JSONObject =
@@ -240,6 +331,29 @@ class ScreenFileOps(
 
     private fun badPath() = ScreenClipboardFiles.error(
         "file_bad_path", "path 必须是根目录内的相对路径（不许绝对路径或 .. 逃逸）")
+
+    fun exists(path: String): Boolean =
+        path.isNotBlank() && resolve(path)?.exists() == true
+
+    /** Validate a share request inside the fence; no content read. */
+    fun shareTarget(path: String): JSONObject {
+        val file = resolve(path) ?: return badPath()
+        if (file.path == root.canonicalFile.path) return badPath()
+        if (!file.exists()) return ScreenClipboardFiles.error(
+            "file_not_found", "不存在：$path")
+        if (file.isDirectory) return ScreenClipboardFiles.error(
+            "file_is_dir", "分享只许单个文件，不许目录：$path")
+        val size = file.length()
+        if (size > ScreenClipboardFiles.MAX_SHARE_BYTES) {
+            return ScreenClipboardFiles.error("file_too_large_for_share",
+                "文件超过分享上限 ${ScreenClipboardFiles.MAX_SHARE_BYTES} 字节：$path")
+        }
+        return JSONObject()
+            .put("path", rel(file))
+            .put("name", file.name)
+            .put("size", size)
+            .put("mime", mimeFor(file.name))
+    }
 
     fun list(path: String, limit: Int): JSONObject {
         val dir = resolve(path) ?: return badPath()
@@ -614,3 +728,43 @@ class ScreenFileOps(
         }
     }
 }
+
+/**
+ * Dangerous-operation confirmation gate, mirrored on iOS
+ * (ScreenFileConfirmGate in ScreenFileOps.swift). Share and delete
+ * always need explicit confirm=true; move/write need it only when
+ * existing content would be overwritten. Everything else is ungated.
+ */
+object ScreenFileConfirmGate {
+    fun required(action: String, targetExists: Boolean,
+                 destExists: Boolean, overwrite: Boolean,
+                 append: Boolean): Boolean = when (action) {
+        "screen_file_share", "screen_file_delete" -> true
+        "screen_file_move" -> overwrite && destExists
+        "screen_file_write" -> targetExists && !append
+        else -> false
+    }
+}
+
+/** Pure extension -> MIME map (unit-testable; no Android stub). */
+fun mimeFor(name: String): String =
+    when (name.substringAfterLast('.', "").lowercase()) {
+        "txt", "log" -> "text/plain"
+        "md" -> "text/markdown"
+        "csv" -> "text/csv"
+        "html", "htm" -> "text/html"
+        "json" -> "application/json"
+        "xml" -> "application/xml"
+        "pdf" -> "application/pdf"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "mp4" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "mp3" -> "audio/mpeg"
+        "wav" -> "audio/wav"
+        "zip" -> "application/zip"
+        "apk" -> "application/vnd.android.package-archive"
+        else -> "application/octet-stream"
+    }
