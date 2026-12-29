@@ -69,9 +69,9 @@ WhereverCode 是一个开源免费的 AI 团队协作平台：用户决定方向
 
 | 功能 | 状态 |
 | --- | --- |
-| 全手机控制（54 动作） | 规范动作 54 个 + 别名 4 个（wake_front/screen_rotate/screen_lock/screen_wake）统一清单见 `docs/phone-capability-registry-20261229.md`；Android 已有 dispatch（截图/录屏、剪贴板与文件、通知/音量/亮度、应用管理、开关、手势、弹窗、OCR 等），逐项真机验收未全、未出新包标 `NOT_RUN`；iOS 无屏幕命令桥，54 动作全部 `NOT_IMPLEMENTED`（服务端对 iOS 目标显式拒绝），`screen_file_*` 仅沙盒内半成品逻辑不可下发 |
+| 全手机控制（56 规范动作 + 4 别名） | 规范动作 56 个 + 别名 4 个（wake_front/screen_rotate/screen_lock/screen_wake）统一清单见 `docs/phone-capability-registry-20261229.md`；Android 已有 dispatch（截图/录屏、剪贴板与文件、通知/音量/亮度、应用管理、开关、手势、弹窗、OCR 等），逐项真机验收未全、未出新包标 `NOT_RUN`；iOS 无屏幕命令桥，56 规范动作全部 `NOT_IMPLEMENTED`（服务端对 iOS 目标显式拒绝），`screen_file_*` 仅沙盒内半成品逻辑不可下发 |
 | 派单全流程时间线 | 监督面席位详情逐条显示派单、领单、进度、阻塞、交单与审查结论，分支开发中 |
-| 原始坐标控制常开 | 已进入内部验证包；按钮文案与完整验收（超时、点按、滑动、急停）仍在收尾 |
+| 原始坐标控制常开 | 诊断页 ON/OFF 双态开关：ON 为人工常开授权，OFF 直接解除并审计；急停/服务断连亦解除。真机开关验收 `NOT_RUN` |
 | Android 系统入口 | 默认助手角色（长按电源/Home 唤醒）为已确认可行的方向，尚未开工 |
 | iOS 入口 | App Intents、操作按钮与控制中心快捷入口为方向；iOS 不支持第三方替换系统助手，前台解锁时的回环控制为实验路线 |
 
