@@ -145,6 +145,23 @@ enum TaskCenterFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// 陈旧标识（与 Android TaskCenterFilter.staleLabel 同口径）：queued/reviewing/
+/// needs_decision/approved 超 24h 未推进；approved 额外标待合。
+enum TaskStaleLabel {
+    static let staleAfterSeconds: Double = 24 * 60 * 60
+    static func isStale(status: String, updatedAt: Double?, now: Double) -> Bool {
+        guard ["queued", "reviewing", "needs_decision", "approved"].contains(status),
+              let updatedAt, updatedAt > 0 else { return false }
+        return now - updatedAt > staleAfterSeconds
+    }
+    static func label(status: String, updatedAt: Double?, now: Double) -> String? {
+        guard isStale(status: status, updatedAt: updatedAt, now: now), let updatedAt else { return nil }
+        let days = Int((now - updatedAt) / 86400)
+        let age = days >= 1 ? "陈旧 \(days)天" : "陈旧超24h"
+        return status == "approved" ? "待合 · \(age)" : age
+    }
+}
+
 struct TasksView: View {
     @ObservedObject private var appState: AppState
     var onNavigateRoute: (String) -> Void = { _ in }
