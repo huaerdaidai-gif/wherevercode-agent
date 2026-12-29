@@ -544,29 +544,11 @@ final class GatewayB2Model: ObservableObject {
     // MARK: 诊断
 
     func runDiagnostic() {
-        let host = diagnosticHost.trimmingCharacters(in: .whitespaces)
-        let decision = GatewayB2RoutePolicy.resolve(
-            host: host, userRules: state.userRules,
-            adBlockEnabled: state.adBlockEnabled,
+        diagnosticLines = GatewayB2DiagnosticReport.lines(
+            host: diagnosticHost, state: state,
+            snapshot: GatewayB2Runtime.shared.snapshot,
             kernelAvailable: kernel.isAvailable,
-            selectedNodeName: activeNodeName)
-        var lines: [String] = []
-        lines.append("host=\(host.isEmpty ? "(空)" : host)")
-        lines.append("路由=\(decision.route.rawValue)")
-        if let hit = decision.hitRule {
-            lines.append(
-                "命中规则=\(hit.clashLine)（source=\(hit.source)）")
-        } else {
-            lines.append("命中规则=无（走默认判定）")
-        }
-        lines.append("当前节点=\(activeNodeName ?? "未选")")
-        lines.append("内核可用=\(kernel.isAvailable ? "是" : "否")")
-        if let reason = decision.failClosedReason {
-            lines.append("fail-closed：\(reason)")
-        } else {
-            lines.append("可执行：是（直连/bypass/拒绝不依赖内核）")
-        }
-        diagnosticLines = lines
+            kernelUnavailableReason: kernel.unavailableReason)
     }
 
     var lastUpdatedText: String {
