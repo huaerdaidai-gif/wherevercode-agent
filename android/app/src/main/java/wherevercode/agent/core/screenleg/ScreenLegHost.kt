@@ -180,18 +180,15 @@ object ScreenLegHost {
                 ScreenNotifications.LIST_ACTION -> {
                     // Exact keys; limit must be a JSON integer when
                     // present (optInt would coerce strings/doubles).
-                    val rawLimit = args.opt("limit")
-                    val limit = when (rawLimit) {
-                        null -> null
-                        is Int -> rawLimit
-                        is Long -> rawLimit.takeIf {
-                            it in Int.MIN_VALUE.toLong()..
-                                Int.MAX_VALUE.toLong()
-                        }?.toInt()
-                        else -> -1
-                    }
+                    // Absent limit defaults; a present limit
+                    // that is not an Int-range JSON integer
+                    // (incl. Long overflow) rejects -- it must
+                    // never fall through to the default.
+                    val (limitValid, limit) =
+                        ScreenNotifications.parseLimitArg(
+                            args.opt("limit"))
                     if (!ScreenNotifications.argKeysValid(
-                            action, argKeys(args)) || limit == -1) {
+                            action, argKeys(args)) || !limitValid) {
                         JSONObject().put("outcome",
                             "REJECTED_BAD_ARGS")
                     } else {
