@@ -354,35 +354,12 @@ struct AutonomySettingsView: View {
     }
 }
 
-// MARK: - 开发者选项（09165bfa 与 Android 诊断同口径）
-
-/// Android's DEV block opens with a 本机信息 card; the values
-/// here are read live from the device and the bundle.
-struct DeveloperOptionsView: View {
-    @State private var loopbackProbeResult = "未探测"
-    var body: some View {
-        Form {
-            Section {
-                LabeledContent("设备型号", value: UIDevice.current.model)
-                LabeledContent("系统版本", value: "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)")
-                LabeledContent("App 版本", value: SettingsVersionInfo.versionString)
-                LabeledContent("Bundle ID", value: "wherevercode.agent")
-            } header: { Text("本机信息").textCase(nil) }
-            Section {
-                LabeledContent("回环地址", value: LoopbackProbe.loopbackHost)
-                LabeledContent("探测结果", value: loopbackProbeResult)
-                Button("探测回环连通（屏幕腿）") {
-                    loopbackProbeResult = "探测中…"
-                    Task {
-                        let results = await LoopbackProbe.probe()
-                        loopbackProbeResult = results.joined(separator: "；")
-                    }
-                }
-            } header: { Text("iOS 屏幕腿回环").textCase(nil) }
-        }
-        .navigationTitle("开发者选项")
-    }
-}
+// MARK: - 开发者选项
+// Live entry is DeveloperDiagnosticsScreen in
+// FlagshipUI/FlagshipRouteDestinations.swift (loopback probe +
+// phone-capability parity live there). The former unreferenced
+// DeveloperOptionsView was removed 2026-12-29: it compiled but
+// no route reached it, so its probe button was a fake entry.
 
 // MARK: - 关于
 

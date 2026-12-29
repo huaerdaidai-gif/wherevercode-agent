@@ -1,10 +1,14 @@
 """Phone capability registry consistency (56 canonical actions).
 
 Registry (server/platform.py SCREEN_ACTIONS) == Android dispatch
-(core/screenleg) == MCP agent_screen_command action list == doc table
+(core/screenleg) == iOS parity table
+(ios/.../Services/PhoneCapabilityParity.swift, exact list in server
+order) == MCP agent_screen_command action list == doc table
 (docs/phone-capability-registry-20261229.md). Aliases, iOS
 NOT_IMPLEMENTED rejection and the iOS ScreenFileOps partial subset are
-pinned here too so none of the four surfaces can drift silently.
+pinned here too so none of the surfaces can drift silently. The iOS
+table carries no Android-wiring flag: Android wiring is proven only
+by parsing the real ScreenLegHost dispatch table below.
 """
 import glob
 import os
@@ -61,6 +65,25 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
     def test_android_dispatch_matches_registry(self):
         self.assertEqual(android_dispatch_actions(),
                          set(pf.SCREEN_ACTIONS))
+
+    def test_ios_parity_table_matches_registry(self):
+        # Parse the real iOS source (not a hardcoded copy): every
+        # cap()/fileCap() entry in PhoneCapabilityParity.all, in
+        # file order, must equal SCREEN_ACTIONS exactly.
+        path = os.path.join(
+            REPO, "ios/WhereverCodeAgent/Services/"
+                  "PhoneCapabilityParity.swift")
+        with open(path, encoding="utf-8") as fh:
+            src = fh.read()
+        entries = re.findall(
+            r'\b(cap|fileCap)\("(screen_[a-z_]+)"', src)
+        self.assertEqual([a for _kind, a in entries],
+                         list(pf.SCREEN_ACTIONS))
+        self.assertEqual(
+            {a for kind, a in entries if kind == "fileCap"},
+            set(pf.SCREEN_IOS_PARTIAL_ACTIONS))
+        # No self-certifying Android-wiring flag on the iOS table.
+        self.assertNotIn("androidWired", src)
 
     def test_mcp_action_list_matches_registry(self):
         tool = next(t for t in pf.AGENT_TOOL_DEFS

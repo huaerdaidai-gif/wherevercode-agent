@@ -92,6 +92,37 @@ def run_checks():
                         assert not secret_regex.search(txt), f"Potential hardcoded secret in {p}"
     results.append(f"[PASS] 敏感凭据扫描校验：扫描 {swift_count} 个 Swift 源文件（共 {total_lines} 行），0 硬编码密钥/证书")
 
+    # Check 9: Phone capability parity -- iOS table == server
+    # SCREEN_ACTIONS, parsed from both real sources (exact list,
+    # server order). Runs in iOS contract CI on any ios/ change;
+    # server/test_phone_capability_registry.py covers the reverse
+    # direction (server/Android changes) incl. Android dispatch.
+    import ast
+    with open(os.path.join(BASE_DIR, "server", "platform.py"),
+              encoding="utf-8") as f:
+        platform_src = f.read()
+    server_actions = None
+    for node in ast.parse(platform_src).body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "SCREEN_ACTIONS"
+                for t in node.targets):
+            server_actions = [elt.value for elt in node.value.elts]
+    assert server_actions, "SCREEN_ACTIONS not found in server/platform.py"
+    with open(os.path.join(APP_DIR, "Services",
+                           "PhoneCapabilityParity.swift"),
+              encoding="utf-8") as f:
+        parity_src = f.read()
+    ios_actions = [a for _k, a in re.findall(
+        r'\b(cap|fileCap)\("(screen_[a-z_]+)"', parity_src)]
+    assert ios_actions == server_actions, (
+        f"iOS parity table drifted from server SCREEN_ACTIONS: "
+        f"ios={ios_actions} server={server_actions}")
+    assert "androidWired" not in parity_src, (
+        "iOS parity table must not self-certify Android wiring")
+    results.append(
+        f"[PASS] 手机能力 parity 跨端一致：iOS 清单与服务端 "
+        f"SCREEN_ACTIONS {len(server_actions)} 项逐项同序相等")
+
     for line in results:
         print(line)
     return 0

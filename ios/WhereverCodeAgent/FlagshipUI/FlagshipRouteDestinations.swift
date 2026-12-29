@@ -9035,6 +9035,10 @@ public struct DeveloperDiagnosticsScreen: View {
     public let capabilities: AppFlagshipCapabilities
     public var onNavigateRoute: (String) -> Void
     @State private var searchText = ""
+    @State private var loopbackDiagnostic = LoopbackDiagnostic(
+        host: LoopbackProbe.loopbackHost,
+        ports: LoopbackProbe.candidatePorts, state: .notRun)
+    @State private var loopbackProbing = false
 
     private var filtered: [FlagshipRoute] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -9066,6 +9070,26 @@ public struct DeveloperDiagnosticsScreen: View {
                 Text("网关设置在设置页「网关（App 内）」；iOS 无全局 TUN（需付费 Network Extension），与 Android 页内 TUN 口径不同，明标不假装一致。")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text("本机信息").textCase(nil) }
+            Section {
+                Text(PhoneCapabilityParity.summaryLine)
+                    .font(.caption).foregroundStyle(.secondary)
+                LabeledContent("回环地址", value: LoopbackProbe.loopbackHost)
+                LabeledContent("回环诊断", value: loopbackDiagnostic.state.rawValue)
+                Text(loopbackDiagnostic.note)
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(loopbackProbing ? "探测中…" : "探测回环连通（只读诊断）") {
+                    loopbackProbing = true
+                    Task {
+                        let results = await LoopbackProbe.probe()
+                        loopbackDiagnostic = LoopbackDiagnostic.fromProbeResults(
+                            results, host: LoopbackProbe.loopbackHost,
+                            ports: LoopbackProbe.candidatePorts)
+                        loopbackProbing = false
+                    }
+                }
+                .disabled(loopbackProbing)
+                .accessibilityIdentifier("diagnostics.loopbackProbe")
+            } header: { Text("iOS 屏幕腿回环与手机控制").textCase(nil) }
             Section {
                 LabeledContent("Keychain 安全级别", value: "WhenUnlockedThisDeviceOnly")
                 LabeledContent("ATS 网络边界", value: "强制 HTTPS (无明文)")
