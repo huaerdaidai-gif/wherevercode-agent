@@ -145,7 +145,7 @@ enum TaskCenterFilter: String, CaseIterable, Identifiable {
     }
 }
 
-/// 陈旧标识（与 Android TaskCenterFilter.staleLabel 同口径）：queued/reviewing/
+/// 陈旧标识（与 Android TaskCenterFilter 同口径； TaskCenterFilter.staleLabel 同口径）：queued/reviewing/
 /// needs_decision/approved 超 24h 未推进；approved 额外标待合。
 enum TaskStaleLabel {
     static let staleAfterSeconds: Double = 24 * 60 * 60
