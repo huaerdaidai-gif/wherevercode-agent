@@ -45,7 +45,7 @@ display 并切换 surface（Android 14+ 单次限制），连续
 双端口径：Android 为 MediaProjection 系统授权 + mediaProjection
 前台服务通知（`POST_NOTIFICATIONS` 已声明），文件落 App 外部
 专属目录 `screen-recordings/`。iOS 暂无屏幕腿（无 ReplayKit
-扩展），录屏动作在 iOS 上如实不可用、不造文件；补齐需单独的
+扩展），录屏动作在 iOS 上为 `NOT_IMPLEMENTED`、不造文件；补齐需单独的
 Broadcast Upload Extension 任务，不在本单范围冒充完成。
 
 真机 NOT_RUN：本分支只过 CI 编译/单测/Lint，授权弹窗、截图

@@ -152,8 +152,9 @@ internal object RawGlobalActionGate {
  *
  * Two human modes: a finite TTL window (armByHuman, auto-disarms at
  * expiry) and the diagnostics-page always-on switch
- * (armAlwaysOnByHuman, still armed past 60s until emergency stop /
- * interrupt / destroy / service reconnect clears it). State is
+ * (armAlwaysOnByHuman, still armed past 60s until the switch is
+ * turned OFF (disarmByHumanSwitch) or emergency stop / interrupt /
+ * destroy / service reconnect clears it). State is
  * in-memory only -- never persisted -- so process death or a fresh
  * service instance starts disarmed. Every arm/disarm transition is
  * audited exactly once through [audit]; element approval neither
@@ -179,8 +180,10 @@ internal class RawControlArmState(
         audit("raw_control_arm", "human", "armed_ttl_ms=$ttlMs")
     }
 
-    /** Diagnostics-page always-on switch: no TTL expiry; only an
-     *  explicit clear (emergency stop is the switch's off) disarms. */
+    /** Diagnostics-page always-on switch ON: no TTL expiry; the
+     *  switch's OFF (disarmByHumanSwitch) or an explicit lifecycle
+     *  clear (emergency stop / interrupt / destroy / reconnect)
+     *  disarms. */
     fun armAlwaysOnByHuman(nowMs: Long) {
         synchronized(lock) {
             alwaysOn = true
@@ -188,6 +191,11 @@ internal class RawControlArmState(
         }
         audit("raw_control_arm", "human_always_on", "armed")
     }
+
+    /** Diagnostics-page switch OFF: directly clears any arm and
+     *  audits the transition once (reason human_switch_off); a
+     *  no-op with no audit when already disarmed. */
+    fun disarmByHumanSwitch() = clear("human_switch_off")
 
     /** Called by approvePending (element approval path): deliberately
      *  does NOT arm raw control. Regression-tested directly. */
@@ -341,6 +349,45 @@ internal object RawControlLifecycle {
      *  previous arm; a human must re-arm from the diagnostics page. */
     fun onServiceConnected(arm: RawControlArmState) =
         arm.clear("service_connected")
+}
+
+/**
+ * Service-entry controller for raw-control human arming (review
+ * round 3): ScreenLegAccessibilityService owns exactly one entry
+ * wrapping its RawControlArmState and delegates every human
+ * arm/disarm and the onServiceConnected clear through it, so the
+ * production wiring is MainActivity switch -> service explicit
+ * always-on methods -> this entry -> RawControlArmState. No
+ * Android types here, so that wiring (not just the state helper)
+ * is unit-testable with a fake clock. Element approval has no
+ * method on this entry and cannot arm, extend, or clear.
+ */
+internal class RawControlServiceEntry(
+    private val arm: RawControlArmState,
+    private val nowMs: () -> Long = System::currentTimeMillis,
+) {
+    companion object {
+        /** Legacy finite human-arm window; NOT the always-on switch. */
+        const val FINITE_ARM_TTL_MS = 60_000L
+    }
+
+    /** Diagnostics-page switch ON: always-on, no TTL expiry. */
+    fun armAlwaysOnByHuman() = arm.armAlwaysOnByHuman(nowMs())
+
+    /** Diagnostics-page switch OFF: immediate clear + audit once. */
+    fun disarmByHumanSwitch() = arm.disarmByHumanSwitch()
+
+    /** Legacy finite entry: arms for FINITE_ARM_TTL_MS only and
+     *  auto-expires; it must never be wired to the ON switch. */
+    fun armFiniteByHuman() = arm.armByHuman(nowMs(), FINITE_ARM_TTL_MS)
+
+    /** Exact call the service onServiceConnected override makes:
+     *  same-process reconnect clears any previous arm. */
+    fun onServiceConnected() = RawControlLifecycle.onServiceConnected(arm)
+
+    fun isAlwaysOn(): Boolean = arm.isAlwaysOn()
+
+    fun isArmed(): Boolean = arm.isArmed(nowMs())
 }
 
 /**

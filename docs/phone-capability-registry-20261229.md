@@ -20,11 +20,11 @@ Android dispatch（`android/.../core/screenleg/`）、MCP `agent_screen_command`
 | `screen_click` | 点按/滑动/输入 | ScreenLegHost.kt | NOT_IMPLEMENTED |
 | `screen_swipe` | 点按/滑动/输入 | ScreenLegHost.kt | NOT_IMPLEMENTED |
 | `screen_input` | 点按/滑动/输入 | ScreenLegHost.kt | NOT_IMPLEMENTED |
+| `screen_text_action` | 点按/滑动/输入 | ScreenLegHost.kt + ScreenInputSystem.kt | NOT_IMPLEMENTED |
+| `screen_ime` | 点按/滑动/输入 | ScreenLegHost.kt + ScreenInputSystem.kt | NOT_IMPLEMENTED |
 | `screen_multi_swipe` | 手势/按键 | ScreenLegHost.kt + ScreenGestures.kt | NOT_IMPLEMENTED |
 | `screen_gesture` | 手势/按键 | ScreenLegHost.kt + ScreenGestures.kt | NOT_IMPLEMENTED |
 | `screen_key` | 手势/按键 | ScreenLegHost.kt + ScreenGestures.kt | NOT_IMPLEMENTED |
-| `screen_text_action` | 输入系统 | ScreenLegHost.kt + ScreenInputSystem.kt | NOT_IMPLEMENTED |
-| `screen_ime` | 输入系统 | ScreenLegHost.kt + ScreenInputSystem.kt | NOT_IMPLEMENTED |
 | `screen_global` | 全局/急停/复位 | ScreenLegHost.kt + ScreenGlobalApp.kt | NOT_IMPLEMENTED |
 | `screen_stop` | 全局/急停/复位 | ScreenLegHost.kt + ScreenGlobalApp.kt | NOT_IMPLEMENTED |
 | `screen_reset` | 全局/急停/复位 | ScreenLegHost.kt + ScreenGlobalApp.kt | NOT_IMPLEMENTED |

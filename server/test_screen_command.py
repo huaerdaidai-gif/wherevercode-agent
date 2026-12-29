@@ -220,13 +220,22 @@ class ScreenCommandTest(unittest.TestCase):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)
     def test_clipboard_file_actions_whitelisted_coordinator_only(self):
-        for action in ("screen_clipboard_get", "screen_clipboard_set",
-                       "screen_file_list", "screen_file_read",
-                       "screen_file_write", "screen_file_mkdir",
-                       "screen_file_delete", "screen_file_move",
-                       "screen_file_share"):
+        cases = {
+            "screen_clipboard_get": {},
+            "screen_clipboard_set": {"text": "hi"},
+            "screen_file_list": {"path": ""},
+            "screen_file_read": {"path": "a.txt"},
+            "screen_file_write": {"path": "a.txt",
+                                  "content_base64": "aGk="},
+            "screen_file_mkdir": {"path": "d"},
+            "screen_file_delete": {"path": "a.txt", "confirm": True},
+            "screen_file_move": {"path": "a.txt",
+                                 "dest_path": "b.txt"},
+            "screen_file_share": {"path": "a.txt", "confirm": True},
+        }
+        for action, valid_args in cases.items():
             r = self.store.screen_command_create(
-                "muse", action, {"path": "a.txt"}, wait_seconds=0)
+                "muse", action, valid_args, wait_seconds=0)
             self.assertEqual(r["state"], "queued", action)
             with self.assertRaises(pf.PlatformError):
                 self.store.screen_command_create(
@@ -238,7 +247,7 @@ class ScreenCommandTest(unittest.TestCase):
               "max_duration_ms": 30000}),
             ("screen_record_start",
              {"max_dimension": 720, "fps": 30,
-              "max_duration_ms": 120000, "evil": "x"},
+              "max_duration_ms": 120000},
              {"max_dimension": 720, "fps": 30,
               "max_duration_ms": 120000}),
             ("screen_screenshot", {"max_dimension": 320},
@@ -246,7 +255,7 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_record_stop", {"include_base64": True},
              {"include_base64": True}),
             ("screen_record_stop", {}, {"include_base64": False}),
-            ("screen_capture_status", {"junk": 1}, {}),
+            ("screen_capture_status", {}, {}),
             ("screen_capture_release", {}, {}),
         ]
         for action, args, want in cases:
@@ -840,6 +849,102 @@ class ScreenCommandTest(unittest.TestCase):
         # None of the rejected commands was queued.
         self.assertIsNone(self.store.screen_command_claim(
             "app", instance_id="inst-1")["command"])
+
+    def test_strict_sweep_bad_args_rejected(self):
+        cases = [
+            ("screen_status", {"junk": 1}), ("screen_status", []),
+            ("screen_observe", {"junk": 1}),
+            ("screen_stop", {"junk": 1}), ("screen_reset", "x"),
+            ("screen_device_status", {"junk": 1}),
+            ("screen_set_target", {"package": 123}),
+            ("screen_set_target", {"package": "not a pkg"}),
+            ("screen_set_target", {"package": "com.x", "junk": 1}),
+            ("screen_click", {}), ("screen_click", {"element": "1"}),
+            ("screen_click", {"element": 1.9}),
+            ("screen_click", {"element": True}),
+            ("screen_click", {"element": 0}),
+            ("screen_click", {"element": 501}),
+            ("screen_swipe", {"element": 1, "direction": "diagonal"}),
+            ("screen_swipe", {"element": 1, "direction": 1}),
+            ("screen_input", {"element": 1}),
+            ("screen_input", {"element": 1, "text": 5}),
+            ("screen_input", {"element": 1, "text": "x" * 4001}),
+            ("screen_ocr_locate", {}),
+            ("screen_ocr_locate", {"text": "a", "query": "b"}),
+            ("screen_ocr_locate", {"text": "a", "exact": "true"}),
+            ("screen_clipboard_get", {"junk": 1}),
+            ("screen_clipboard_set", {}),
+            ("screen_clipboard_set", {"text": 5}),
+            ("screen_file_list", {"path": "", "limit": "5"}),
+            ("screen_file_read", {"path": "a", "offset": -1}),
+            ("screen_file_write", {"path": "a"}),
+            ("screen_file_write", {"path": "a", "content_base64": "eA==",
+                                   "confirm": "true"}),
+            ("screen_file_delete", {"path": "a", "recursive": "true"}),
+            ("screen_file_move", {"path": "a"}),
+            ("screen_file_share", {"path": "a", "junk": 1}),
+            ("screen_file_mkdir", {"root": "etc", "path": "d"}),
+            ("screen_app_kill_background",
+             {"package": "com.x", "junk": 1}),
+            ("screen_app_uninstall", {"package": True}),
+            ("screen_wifi", {"state": True}),
+            ("screen_bluetooth", {"state": "on", "junk": 1}),
+            ("screen_airplane_mode", []),
+            ("screen_dnd", {"state": "on", "mode": 1}),
+            ("screen_torch", {"state": True}),
+            ("screen_dialog", {"op": True}),
+            ("screen_vibrate", {"duration_ms": 100, "junk": 1}),
+            ("screen_app_list", {"limit": 10, "junk": 1}),
+            ("screen_screenshot", {"max_dimension": 720, "junk": 1}),
+            ("screen_record_start", {"fps": 15, "evil": "x"}),
+            ("screen_record_stop", {"junk": 1}),
+            ("screen_capture_status", {"junk": 1}),
+            ("screen_capture_release", {"junk": 1}),
+            ("screen_volume", {"op": True}),
+            ("screen_volume", {"stream": 1}),
+            ("screen_brightness", []),
+            ("screen_media", []), ("screen_keep_awake", ""),
+            ("screen_global", []),
+            ("screen_app_info", []),
+            ("wake_front", {"junk": 1}),
+            ("screen_rotate", {"direction": "diagonal"}),
+            ("screen_rotate", {"direction": 1}),
+            ("screen_lock", {"junk": 1}),
+            ("screen_wake", []),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args!r}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+        self.assertIsNone(self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"])
+    def test_strict_sweep_valid_args_normalized(self):
+        cases = [
+            ("screen_set_target", {"package": " com.termux "},
+             {"package": "com.termux"}),
+            ("screen_click", {"element": 3}, {"element": 3}),
+            ("screen_swipe", {"element": 3},
+             {"element": 3, "direction": "up"}),
+            ("screen_ocr_locate", {"query": " 设置 ", "exact": True},
+             {"text": "设置", "exact": True}),
+            ("screen_clipboard_set", {"text": ""}, {"text": ""}),
+            ("screen_file_list", {}, {"root": "app", "path": ""}),
+            ("screen_file_read", {"path": "a.txt", "offset": 0,
+                                  "limit": 10},
+             {"root": "app", "path": "a.txt", "offset": 0,
+              "limit": 10}),
+        ]
+        for action, args, want in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["args"], want, action)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+
     def test_no_server_side_raw_arm_action(self):
         # Raw-control arm is App-internal human-only (diagnostics
         # page always-on switch, emergency stop clears). The server
@@ -865,6 +970,7 @@ class ScreenCommandTest(unittest.TestCase):
         r = self.store.screen_command_create(
             "muse", "screen_stop", {}, wait_seconds=0)
         self.assertEqual(r["state"], "queued")
+
     def test_input_system_allowed_and_normalized(self):
         cases = [
             ("screen_input", {"element": 3, "text": "hi"},

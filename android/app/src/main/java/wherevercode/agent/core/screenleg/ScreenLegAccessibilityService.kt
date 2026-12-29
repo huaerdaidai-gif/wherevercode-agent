@@ -105,20 +105,47 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     // Apps (review 43e05589). Armed only from the diagnostics page
     // always-on switch; the agent cannot arm it through the host
     // channel. In-memory only: process death / service reconnect
-    // starts disarmed, emergency stop is the switch's off. Arm and
-    // disarm transitions audit through the state itself.
+    // starts disarmed; switch OFF, emergency stop, interrupt,
+    // destroy and reconnect all disarm. Arm and disarm transitions
+    // audit through the state itself.
     private val rawControlArm = RawControlArmState { action, detail, outcome ->
         auditLog.add(action, detail, outcome)
     }
 
-    /** Dedicated diagnostics-page human entry ONLY. Element approval
-     *  (approvePending) must never call this (review 2d762558). */
-    fun armRawControlByHuman() {
-        rawControlArm.armAlwaysOnByHuman(System.currentTimeMillis())
+    // Sole service entry for human raw-control arming; the
+    // MainActivity switch and onServiceConnected delegate through
+    // it so the wiring is unit-tested at entry level.
+    private val rawControlEntry = RawControlServiceEntry(rawControlArm)
+
+    /** Diagnostics-page always-on switch ON (human only; element
+     *  approval must never call this, review 2d762558): arms
+     *  always-on with no TTL via armAlwaysOnByHuman. */
+    fun armRawControlAlwaysOnByHuman() {
+        rawControlEntry.armAlwaysOnByHuman()
     }
 
-    private fun rawControlArmed(): Boolean =
-        rawControlArm.isArmed(System.currentTimeMillis())
+    /** Diagnostics-page always-on switch OFF: immediate clear via
+     *  disarmByHumanSwitch, audited once; no emergency-stop route. */
+    fun disarmRawControlAlwaysOnByHumanSwitch() {
+        rawControlEntry.disarmByHumanSwitch()
+    }
+
+    /** Legacy finite human entry ONLY: 60s TTL window that
+     *  auto-expires. Kept with its original semantics and NOT
+     *  wired to the always-on switch (review round 3). */
+    fun armRawControlByHuman() {
+        rawControlEntry.armFiniteByHuman()
+    }
+
+    /** Legacy disarm companion: direct clear + audit once. */
+    fun disarmRawControlByHuman() {
+        rawControlEntry.disarmByHumanSwitch()
+    }
+
+    /** Current switch state for the diagnostics page ON/OFF UI. */
+    fun rawControlAlwaysOn(): Boolean = rawControlEntry.isAlwaysOn()
+
+    private fun rawControlArmed(): Boolean = rawControlEntry.isArmed()
 
     private fun measuredForegroundPackage(): String? =
         try { rootInActiveWindow?.packageName?.toString() } catch (e: Exception) { null }
@@ -134,8 +161,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         private set
 
     override fun onServiceConnected() {
-        // No arm residual across (re)connect: a human re-arms.
-        RawControlLifecycle.onServiceConnected(rawControlArm)
+        // Real lifecycle callback -> service entry -> lifecycle
+        // clear: no arm residual across (re)connect, a human
+        // must re-arm from the diagnostics page.
+        rawControlEntry.onServiceConnected()
         pendingIdentities.clear()
         queue = ScreenLegActionQueue(ScreenLegJournal(File(filesDir, "screen-leg-journal.log")))
         instance = this
@@ -480,7 +509,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         // until a human verifies and resets; never auto-retried.
         val verified = if (outcome == ClickOutcome.CLICKED) {
             auditLog.add("click_unconfirmed",
-                "#${request.elementNumber} ${request.label}",
+                "#${request.elementNumber} label_len=${request.label.length}",
                 "已注入，结果未知：待人工核验后 screen_reset 恢复，未自动重试")
             ScreenLegEpochPolicy.postVerify(
                 performAccepted = true, credibleEvidence = false)
@@ -603,7 +632,7 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val req = enqueueFromObservation(observation, number)
             ?: return ClickOutcome.REJECTED_STALE_OBSERVATION to null
         val outcome = executeNext()
-        // Audit every click attempt: actor, element, label, measured and
+        // Audit every click attempt: actor, element, label length, measured and
         // claimed package, gate tier and outcome (own-App direct clicks
         // are audited exactly like confirmation-gated ones).
         val tier = if (ScreenLegClickGate.isOwnAppDirect(
@@ -612,14 +641,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         ) "own-direct" else "confirmation-gated"
         auditLog.add(
             "click",
-            "actor=screenleg #$number ${element.label} " +
+            "actor=screenleg #$number label_len=${element.label.length} " +
                 "target=${observation.targetPackage} " +
                 "measured=${observation.foregroundPackage} tier=$tier",
             outcome?.name ?: "none",
         )
         if (outcome == ClickOutcome.REJECTED_IRREVERSIBLE) {
             val pending = confirmationGate.request(element, observation, System.currentTimeMillis())
-            auditLog.add("confirm_request", "#$number ${element.label}",
+            auditLog.add("confirm_request",
+                "#$number label_len=${element.label.length}",
                 pending?.let { "id=${it.id}" } ?: "busy")
             if (pending != null) scheduleConfirmationExpiryCheck(60_500)
             return outcome to pending
@@ -641,8 +671,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val pending = try {
             confirmationGate.approve(id, System.currentTimeMillis())
         } catch (e: Exception) {
-            val msg = "批准失败 id=$id：${e.stackTraceToString()}"
-            auditLog.add("confirm_approve_click", "id=$id", "ERROR $e")
+            val msg = "批准失败 id=$id：${e.javaClass.simpleName}"
+            auditLog.add("confirm_approve_click", "id=$id",
+                "ERROR ${e.javaClass.simpleName}")
             lastApproveResult = msg
             return msg
         }
@@ -665,7 +696,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
         if (!started) {
             auditLog.add("confirm_approve_waiting",
-                "id=${pending.id} #${pending.elementNumber} ${pending.label}",
+                "id=${pending.id} #${pending.elementNumber} " +
+                    "label_len=${pending.label.length}",
                 "ALREADY_EXECUTING")
         }
         lastApproveResult = result
@@ -695,10 +727,11 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             // Spawn failed: release ownership so a later event can retry.
             approvedCoordinator.abandon(armed.id)
             auditLog.add("confirm_approve_waiting",
-                "id=${armed.id} #${armed.elementNumber} ${armed.label}",
-                "SPAWN_FAILED $e")
+                "id=${armed.id} #${armed.elementNumber} " +
+                    "label_len=${armed.label.length}",
+                "SPAWN_FAILED ${e.javaClass.simpleName}")
             lastApproveResult = "已批准 id=${armed.id}「${armed.label}」执行线程启动失败：" +
-                "${e.stackTraceToString()}（仍在武装期内，回到原页面自动重试）"
+                "${e.javaClass.simpleName}（仍在武装期内，回到原页面自动重试）"
         }
     }
 
@@ -2411,7 +2444,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
                 val ok = node.performAction(
                     AccessibilityNodeInfo.ACTION_CLICK)
                 auditLog.add("dialog",
-                    "${role.name}:${info.label}@${info.packageName}",
+                    "${role.name}:label_len=${info.label.length}" +
+                        "@${info.packageName}",
                     ok.toString())
                 if (ok) "DONE" else "REJECTED_PERFORM_FAILED"
             }
@@ -2460,14 +2494,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             if (parts == null || !CoordinateGate.validTap(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
             if (!RawGlobalActionGate.gestureAllowed(
                     measuredForegroundPackage(), targetPackage, rawControlArmed())) {
-                auditLog.add("tap_coord", name, "REJECTED_CONFIRMATION_REQUIRED")
+                auditLog.add("tap_coord", "coords_redacted",
+                    "REJECTED_CONFIRMATION_REQUIRED")
                 return "REJECTED_CONFIRMATION_REQUIRED"
             }
             val path = Path().apply { moveTo(parts[0], parts[1]) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, 80)).build()
             val ok = dispatchGesture(gesture, null, null)
-            auditLog.add("tap_coord", name, ok.toString())
+            auditLog.add("tap_coord", "coords_redacted", ok.toString())
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
         }
         if (name.lowercase().startsWith("swipe:")) {
@@ -2476,14 +2511,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             if (parts == null || !CoordinateGate.validSwipe(parts, dm.widthPixels, dm.heightPixels)) return "REJECTED_BAD_COORDINATES"
             if (!RawGlobalActionGate.gestureAllowed(
                     measuredForegroundPackage(), targetPackage, rawControlArmed())) {
-                auditLog.add("swipe_coord", name, "REJECTED_CONFIRMATION_REQUIRED")
+                auditLog.add("swipe_coord", "coords_redacted",
+                    "REJECTED_CONFIRMATION_REQUIRED")
                 return "REJECTED_CONFIRMATION_REQUIRED"
             }
             val path = Path().apply { moveTo(parts[0], parts[1]); lineTo(parts[2], parts[3]) }
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
             val ok = dispatchGesture(gesture, null, null)
-            auditLog.add("swipe_coord", name, ok.toString())
+            auditLog.add("swipe_coord", "coords_redacted", ok.toString())
             return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
         }
         // back/home/recents/notifications/quick_settings/
@@ -2531,7 +2567,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
         val labelHits = ScreenOcrMatcher.find(query, labelBlocks, exact)
         if (labelHits.isNotEmpty()) {
-            auditLog.add("ocr_locate", query, "accessibility:${labelHits.size}")
+            auditLog.add("ocr_locate", "query_len=${query.length}",
+                "accessibility:${labelHits.size}")
             return OcrLocateOutcome("accessibility", labelHits)
         }
         if (Build.VERSION.SDK_INT < 30) {
@@ -2546,7 +2583,8 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             val blocks = recognizeText(bitmap) ?: return OcrLocateOutcome(
                 "ocr", emptyList(), "screen_ocr_failed", "OCR 识别失败或超时")
             val hits = ScreenOcrMatcher.find(query, blocks, exact)
-            auditLog.add("ocr_locate", query, "ocr:${hits.size}")
+            auditLog.add("ocr_locate", "query_len=${query.length}",
+            "ocr:${hits.size}")
             if (hits.isEmpty()) {
                 return OcrLocateOutcome("ocr", emptyList(),
                     "screen_ocr_not_found",

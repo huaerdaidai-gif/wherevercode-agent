@@ -54,6 +54,16 @@ import org.json.JSONObject
 object ScreenLegHost {
 
     fun handle(action: String, args: JSONObject): JSONObject {
+        // Strict sweep: exact keys + raw JSON types for every action
+        // that used to coerce via optInt/optString/optBoolean (a
+        // string "true" must never pass a confirm gate, "1"/1.9
+        // never become an element number). Already-strict actions
+        // (gestures/global/app-info/device-toggles2/media/
+        // notifications) keep their own validators; clipboard/file
+        // validate inside ScreenClipboardFiles. Mirrors server.
+        if (!strictArgsValid(action, args)) {
+            return error("screen_bad_args", "$action 参数不合法")
+        }
         val svc = ScreenLegAccessibilityService.instance
         if (action == "screen_status") {
             return JSONObject()
@@ -547,11 +557,143 @@ object ScreenLegHost {
                 else -> error("screen_unknown_action", "不支持的屏幕腿操作：$action")
             }
         } catch (e: Exception) {
-            error("screen_failed", "屏幕腿执行失败：${e.stackTraceToString()}")
+            error("screen_failed", "屏幕腿执行失败：${e.javaClass.simpleName}")
         }
     }
 
 
+
+
+    private fun strictArgsValid(action: String, args: JSONObject): Boolean {
+        val keys = argKeys(args)
+        fun keysOk(vararg allowed: String) = keys.all { it in allowed }
+        fun strOk(key: String, max: Int = 4000): Boolean =
+            !args.has(key) || (args.opt(key) is String &&
+                (args.opt(key) as String).length <= max)
+        fun intOk(key: String, lo: Long, hi: Long): Boolean {
+            if (!args.has(key)) return true
+            val v = when (val raw = args.opt(key)) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> return false
+            }
+            return v in lo..hi
+        }
+        fun boolOk(key: String) =
+            !args.has(key) || args.opt(key) is Boolean
+        fun tokenOk(key: String, vararg tokens: String): Boolean {
+            if (!args.has(key)) return true
+            val v = args.opt(key) as? String ?: return false
+            return v.trim().lowercase() in tokens
+        }
+        fun pkgOk(): Boolean {
+            if (!args.has("package")) return false
+            val v = args.opt("package") as? String ?: return false
+            return v.trim().matches(
+                Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")) &&
+                v.trim().length <= 200
+        }
+        val stateTokens = arrayOf("on", "off", "status", "enable",
+            "disable", "enabled", "disabled", "true", "false", "1", "0")
+        return when (action) {
+            "screen_status", "screen_observe", "screen_stop",
+            "screen_reset",
+            "screen_capture_status", "screen_capture_release" ->
+                keys.isEmpty()
+            "screen_set_target" -> keysOk("package") &&
+                (!args.has("package") ||
+                    ((args.opt("package") as? String)?.trim()
+                        ?.let { it.isEmpty() || pkgOk() } == true))
+            "screen_click" -> keysOk("element") &&
+                args.has("element") && intOk("element", 1, 500)
+            "screen_swipe" -> keysOk("element", "direction") &&
+                args.has("element") && intOk("element", 1, 500) &&
+                tokenOk("direction", "up", "down", "left", "right")
+            "screen_input" -> keysOk("element", "text", "mode",
+                "confirm") && args.has("element") &&
+                intOk("element", 1, Int.MAX_VALUE.toLong()) &&
+                strOk("text") &&
+                tokenOk("mode", "", "set", "append", "insert",
+                    "insert_at_cursor", "clear") &&
+                boolOk("confirm")
+            "screen_device_status" -> keysOk("sections") &&
+                run {
+                    if (!args.has("sections")) true else {
+                        val arr = args.optJSONArray("sections")
+                        val names = if (arr == null) null else
+                            (0 until arr.length()).map {
+                                arr.opt(it) as? String
+                            }
+                        arr != null && arr.length() > 0 &&
+                            names != null &&
+                            names.all { it != null } &&
+                            names.map { it!!.trim().lowercase() }
+                                .let { lowered ->
+                                    lowered.size ==
+                                        lowered.toSet().size &&
+                                    lowered.all { it in setOf(
+                                        "battery", "network", "radios",
+                                        "storage", "memory", "cpu",
+                                        "screen", "foreground", "apps",
+                                        "brightness", "location") }
+                                }
+                    }
+                }
+            "screen_ocr_locate" -> keysOk("text", "query", "exact") &&
+                (args.has("text") xor args.has("query")) &&
+                strOk("text", 200) && strOk("query", 200) &&
+                boolOk("exact") &&
+                ((args.opt("text") as? String)
+                    ?: (args.opt("query") as? String))
+                    ?.trim()?.isNotEmpty() == true
+            "screen_volume" -> keysOk("op", "stream", "percent", "steps") &&
+                tokenOk("op", "get", "set", "up", "down", "mute",
+                    "unmute") &&
+                tokenOk("stream", "music", "ring", "notification",
+                    "alarm", "call") &&
+                intOk("percent", 0, 100) && intOk("steps", 1, 20) &&
+                (!(args.opt("op") as? String)
+                    ?.trim()?.lowercase().equals("set") ||
+                    args.has("percent"))
+            "screen_brightness" ->
+                keysOk("op", "percent", "delta_percent") &&
+                tokenOk("op", "get", "set", "up", "down", "auto_on",
+                    "auto_off") &&
+                intOk("percent", 0, 100) &&
+                intOk("delta_percent", 1, 100) &&
+                (!(args.opt("op") as? String)
+                    ?.trim()?.lowercase().equals("set") ||
+                    args.has("percent"))
+            "screen_app_list" -> keysOk("limit") &&
+                intOk("limit", 1, 500)
+            "screen_app_kill_background", "screen_app_uninstall" ->
+                keysOk("package") && pkgOk()
+            "screen_wifi", "screen_bluetooth",
+            "screen_airplane_mode" -> keysOk("state") &&
+                tokenOk("state", *stateTokens)
+            "screen_dnd" -> keysOk("state", "mode") &&
+                tokenOk("state", *stateTokens) &&
+                tokenOk("mode", "", "priority", "important", "none",
+                    "total", "alarms", "alarm")
+            "screen_torch" -> keysOk("state") &&
+                tokenOk("state", "on", "off") && args.has("state")
+            "screen_vibrate" -> keysOk("duration_ms") &&
+                intOk("duration_ms", 1, 10000)
+            "screen_dialog" -> keysOk("op") &&
+                tokenOk("op", "observe", "allow", "deny", "dismiss")
+            "screen_screenshot", "screen_capture" ->
+                keysOk("max_dimension") &&
+                intOk("max_dimension", 320, 2560)
+            "screen_record_start" ->
+                keysOk("max_dimension", "fps", "max_duration_ms") &&
+                intOk("max_dimension", 320, 2560) &&
+                intOk("fps", 5, 30) &&
+                intOk("max_duration_ms", 1000, 120000)
+            "screen_record_stop" -> keysOk("include_base64") &&
+                boolOk("include_base64")
+            else -> true
+        }
+    }
 
     /** Second-wave device toggles: strict raw-JSON type check
      *  before dispatch (no optInt/optDouble/optBoolean/optString
