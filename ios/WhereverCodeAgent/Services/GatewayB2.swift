@@ -1829,10 +1829,14 @@ public enum GatewayB2DiagnosticReport {
         } else {
             lines.append("命中规则=无（走默认判定）")
         }
-        if !state.enabled {
+        if snapshot.enabled != state.enabled {
+            // 双向失配先于开/关分支：state 关而运行时仍开时
+            // 不得报“不经网关”，state 开而运行时未开同样 fail-closed。
+            lines.append(state.enabled
+                ? "判定=状态不一致：开关开但运行时未启用，fail-closed"
+                : "判定=状态不一致：开关关但运行时仍启用，fail-closed（不得声称不经网关）")
+        } else if !state.enabled {
             lines.append("判定=网关关，不经网关（以上仅路由试算）")
-        } else if snapshot.enabled != state.enabled {
-            lines.append("判定=状态不一致：开关开但运行时未启用，fail-closed")
         } else {
             switch GatewayB2LoadGate.decision(
                 enabled: state.enabled,

@@ -1361,6 +1361,32 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertTrue(lines.contains("出口 IP=未实测（NOT_RUN"))
     }
 
+    func testDiagnosticReportStateMismatchBothDirections() {
+        // state 关、运行时仍开：状态不一致，不得报不经网关。
+        var snapOn = GatewayB2Runtime.Snapshot()
+        snapOn.enabled = true
+        snapOn.proxyPort = 18080
+        snapOn.proxyApplied = true
+        let offOn = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: GatewayB2State(), snapshot: snapOn,
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(offOn.contains("判定=状态不一致"))
+        XCTAssertTrue(offOn.contains("fail-closed"))
+        XCTAssertFalse(offOn.contains("网关关，不经网关"))
+        // state 开、运行时未开：同样状态不一致 fail-closed。
+        var stateOn = GatewayB2State()
+        stateOn.enabled = true
+        let onOff = GatewayB2DiagnosticReport.lines(
+            host: "www.doubao.com", state: stateOn,
+            snapshot: GatewayB2Runtime.Snapshot(),
+            kernelAvailable: false, kernelUnavailableReason: "内核缺失")
+            .joined(separator: "\n")
+        XCTAssertTrue(onOff.contains("判定=状态不一致"))
+        XCTAssertTrue(onOff.contains("fail-closed"))
+        XCTAssertFalse(onOff.contains("网关关，不经网关"))
+    }
+
     func testDiagnosticReportNodeNeedsKernelSocks() {
         var state = GatewayB2State()
         state.enabled = true
