@@ -105,8 +105,9 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     // Apps (review 43e05589). Armed only from the diagnostics page
     // always-on switch; the agent cannot arm it through the host
     // channel. In-memory only: process death / service reconnect
-    // starts disarmed, emergency stop is the switch's off. Arm and
-    // disarm transitions audit through the state itself.
+    // starts disarmed; switch OFF, emergency stop, interrupt,
+    // destroy and reconnect all disarm. Arm and disarm transitions
+    // audit through the state itself.
     private val rawControlArm = RawControlArmState { action, detail, outcome ->
         auditLog.add(action, detail, outcome)
     }
@@ -116,6 +117,15 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     fun armRawControlByHuman() {
         rawControlArm.armAlwaysOnByHuman(System.currentTimeMillis())
     }
+
+    /** Diagnostics-page switch OFF: direct clear + audit, no need
+     *  to route through emergency stop. */
+    fun disarmRawControlByHuman() {
+        rawControlArm.disarmByHumanSwitch()
+    }
+
+    /** Current switch state for the diagnostics page ON/OFF UI. */
+    fun rawControlAlwaysOn(): Boolean = rawControlArm.isAlwaysOn()
 
     private fun rawControlArmed(): Boolean =
         rawControlArm.isArmed(System.currentTimeMillis())
