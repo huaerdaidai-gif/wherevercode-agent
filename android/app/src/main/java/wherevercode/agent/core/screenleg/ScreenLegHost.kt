@@ -28,6 +28,12 @@ import org.json.JSONObject
  * Media/keep-awake screen_media/screen_keep_awake live in
  * ScreenMediaAwake; DONE for media only means the key was
  * dispatched, keep-awake is CPU-only (not screen-on).
+ * Notification list/click/dismiss live in ScreenNotifications
+ * and need the user-granted notification access on top of this
+ * service; without it they report REJECTED_PERMISSION_REQUIRED
+ * with settings guidance, never a fake empty list. iOS has no
+ * equivalent: NOT_IMPLEMENTED there (no public API to list,
+ * click or dismiss other apps' notifications).
  */
 object ScreenLegHost {
 
@@ -54,6 +60,10 @@ object ScreenLegHost {
                     JSONArray(ScreenGestures.ACTIONS.sorted()))
                 .put("media_awake_actions",
                     JSONArray(ScreenMediaAwake.ACTIONS.sorted()))
+                .put("notification_actions",
+                    JSONArray(ScreenNotifications.ACTIONS.sorted()))
+                .put("notification_listener_connected",
+                    ScreenNotificationListenerService.instance != null)
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -268,6 +278,42 @@ object ScreenLegHost {
                     deviceToggleDispatch(svc, action, args)
                 "screen_media" -> mediaJson(svc, args)
                 "screen_keep_awake" -> keepAwakeJson(svc, args)
+                ScreenNotifications.LIST_ACTION -> {
+                    // Exact keys; limit must be a JSON integer when
+                    // present (optInt would coerce strings/doubles).
+                    // Absent limit defaults; a present limit
+                    // that is not an Int-range JSON integer
+                    // (incl. Long overflow) rejects -- it must
+                    // never fall through to the default.
+                    val (limitValid, limit) =
+                        ScreenNotifications.parseLimitArg(
+                            args.opt("limit"))
+                    if (!ScreenNotifications.argKeysValid(
+                            action, argKeys(args)) || !limitValid) {
+                        JSONObject().put("outcome",
+                            "REJECTED_BAD_ARGS")
+                    } else {
+                        svc.notificationList(limit)
+                    }
+                }
+                ScreenNotifications.ACTION_ACTION -> {
+                    val rawConfirm = args.opt("confirm")
+                    val rawOp = args.opt("op")
+                    val rawKey = args.opt("key")
+                    if (!ScreenNotifications.argKeysValid(
+                            action, argKeys(args)) ||
+                        (rawConfirm != null &&
+                            rawConfirm !is Boolean) ||
+                        rawOp !is String ||
+                        (rawKey != null && rawKey !is String)) {
+                        JSONObject().put("outcome",
+                            "REJECTED_BAD_ARGS")
+                    } else {
+                        svc.notificationAction(
+                            rawOp, rawKey as? String ?: "",
+                            rawConfirm as? Boolean ?: false)
+                    }
+                }
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)

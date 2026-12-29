@@ -2,4 +2,5 @@
 <resources>
     <string name="screen_leg_a11y_label">WhereverCode 屏幕腿</string>
     <string name="screen_leg_a11y_description">读取目标 App 界面元素并按编号点击，用于走查与审查协助。默认只读目标窗口，不读取密码内容。</string>
+    <string name="screen_notification_listener_label">WhereverCode 通知读取</string>
 </resources>
