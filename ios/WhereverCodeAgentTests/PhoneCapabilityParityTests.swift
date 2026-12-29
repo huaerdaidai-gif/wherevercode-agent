@@ -7,35 +7,16 @@ import XCTest
 /// must stay honest until a bridge actually dispatches it.
 final class PhoneCapabilityParityTests: XCTestCase {
 
-    func testCanonicalListMatchesServerActions() {
-        let expected: Set<String> = [
-            "screen_status", "screen_set_target", "screen_observe",
-            "screen_click", "screen_swipe", "screen_input",
-            "screen_multi_swipe", "screen_gesture", "screen_key",
-            "screen_text_action", "screen_ime", "screen_global", "screen_stop", "screen_reset",
-            "screen_ocr_locate", "screen_volume", "screen_brightness",
-            "screen_app_list", "screen_app_kill_background",
-            "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
-            "screen_app_info", "screen_app_clear_cache",
-            "screen_app_open_settings", "screen_clipboard_get",
-            "screen_clipboard_set", "screen_file_list",
-            "screen_file_read", "screen_file_write",
-            "screen_file_mkdir", "screen_file_delete",
-            "screen_file_move", "screen_file_share", "screen_dialog",
-            "screen_airplane_mode", "screen_dnd", "screen_location",
-            "screen_hotspot", "screen_nfc", "screen_auto_rotate",
-            "screen_screen_timeout", "screen_font_scale",
-            "screen_media", "screen_keep_awake",
-            "screen_notification_list", "screen_notification_action",
-            "screen_torch", "screen_vibrate", "screen_device_status",
-            "screen_screenshot", "screen_capture",
-            "screen_record_start", "screen_record_stop",
-            "screen_capture_status", "screen_capture_release",
-        ]
+    /// Count/uniqueness only here: the cross-end equality with
+    /// server `SCREEN_ACTIONS` (exact list, server order) is
+    /// enforced by CI reading both real sources --
+    /// `server/test_phone_capability_registry.py` and
+    /// `scripts/verify_ios_assembly.py` Check 9 -- not by a
+    /// hardcoded copy in this file.
+    func testCanonicalListIs56Unique() {
         XCTAssertEqual(PhoneCapabilityParity.all.count, 56)
-        XCTAssertEqual(Set(PhoneCapabilityParity.all.map(\.action)),
-                       expected)
-        XCTAssertTrue(PhoneCapabilityParity.all.allSatisfy(\.androidWired))
+        XCTAssertEqual(
+            Set(PhoneCapabilityParity.all.map(\.action)).count, 56)
     }
 
     func testIOSStatusesAreHonest() {
@@ -82,7 +63,7 @@ final class PhoneCapabilityParityTests: XCTestCase {
                            "loopback_pairing_required", action)
             XCTAssertEqual(
                 PhoneCapabilityParity.capability(for: action)?
-                    .androidWired, true, action)
+                    .iosStatus, .notImplemented, action)
         }
         // Unknown actions stay distinct, like Android.
         XCTAssertNil(PhoneCapabilityParity

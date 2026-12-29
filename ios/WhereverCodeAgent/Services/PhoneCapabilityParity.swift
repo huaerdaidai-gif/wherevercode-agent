@@ -5,8 +5,10 @@ import Foundation
 /// Canonical action list = server `platform.py` `SCREEN_ACTIONS`
 /// (56 unique actions, incl. `screen_text_action`/`screen_ime`
 /// from the input system; registry union on main).
-/// Android dispatches every action through
-/// `ScreenCommandBridge` -> `ScreenLegHost.handle`. iOS has no
+/// Android dispatch wiring is verified separately by
+/// `server/test_phone_capability_registry.py`, which parses the
+/// real `ScreenLegHost` dispatch table; this table makes no
+/// Android-wiring claim. iOS has no
 /// screen-command bridge (no claim/result loop), so no action is
 /// dispatchable end-to-end on iOS today. This file is the single
 /// honest iOS status table plus the unified NOT_IMPLEMENTED error
@@ -44,17 +46,13 @@ public struct PhoneCapability: Equatable, Codable {
     public let action: String
     public let iosStatus: PhoneCapabilityIOSStatus
     public let blocker: PhoneCapabilityBlocker
-    /// Android side of the same canonical list.
-    public let androidWired: Bool
 
     public init(action: String,
                 iosStatus: PhoneCapabilityIOSStatus,
-                blocker: PhoneCapabilityBlocker,
-                androidWired: Bool = true) {
+                blocker: PhoneCapabilityBlocker) {
         self.action = action
         self.iosStatus = iosStatus
         self.blocker = blocker
-        self.androidWired = androidWired
     }
 }
 
@@ -95,15 +93,14 @@ public enum PhoneCapabilityParity {
         cap("screen_click", .loopbackPairingRequired),
         cap("screen_swipe", .loopbackPairingRequired),
         cap("screen_input", .loopbackPairingRequired),
+        // Cross-app text actions / IME show-hide need injected
+        // input into another app: same loopback+HID blocker as
+        // screen_input/screen_key.
+        cap("screen_text_action", .loopbackPairingRequired),
+        cap("screen_ime", .loopbackPairingRequired),
         cap("screen_multi_swipe", .loopbackPairingRequired),
         cap("screen_gesture", .loopbackPairingRequired),
         cap("screen_key", .loopbackPairingRequired),
-        // Cross-app text actions / IME show-hide need injected
-        // input into another app: same loopback+HID blocker as
-        // screen_input/screen_key. Android: ScreenLegHost
-        // dispatches both to ScreenInputSystem (main).
-        cap("screen_text_action", .loopbackPairingRequired),
-        cap("screen_ime", .loopbackPairingRequired),
         cap("screen_global", .loopbackPairingRequired),
         cap("screen_stop", .noScreenBridge),
         cap("screen_reset", .noScreenBridge),
@@ -170,7 +167,7 @@ public enum PhoneCapabilityParity {
             + "\(notImplementedCount) 项 NOT_IMPLEMENTED、"
             + "\(logicCompiledNotWiredCount) 项仅沙盒逻辑已编译未接线、"
             + "0 项可经平台派发（无 iOS Screen Bridge）；"
-            + "安卓同清单已接线。真机/侧载/回环 NOT_RUN。"
+            + "安卓接线不在此声称，由服务端注册表测试核对。真机/侧载/回环 NOT_RUN。"
     }
 
     /// Unified NOT_IMPLEMENTED result for a known action; nil for

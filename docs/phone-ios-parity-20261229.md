@@ -9,12 +9,13 @@
 - 服务端 canonical 清单：`server/platform.py` `SCREEN_ACTIONS`
   共 56 个唯一 action（含输入系统 `screen_text_action` /
   `screen_ime`，注册表 union 已合 main）。
-- Android：`ScreenCommandBridge` 长轮询 claim →
-  `ScreenLegHost.handle` 派发，56 项均有接线（含
-  `ScreenInputSystem` 的 text_action/ime、
-  `ScreenClipboardFiles` / `ScreenNotifications` /
-  `ScreenDeviceToggles2` / `ScreenGlobalApp` /
-  `ScreenGestures` / `ScreenMediaAwake` 委派集）。
+- Android 接线不在 iOS 清单内声称（已删自证式
+  `androidWired` 字段）：由
+  `server/test_phone_capability_registry.py` 解析真实
+  `ScreenLegHost` 派发表逐项与 `SCREEN_ACTIONS` 比对证明；
+  iOS 清单与服务端清单的同序相等由同一测试 +
+  `scripts/verify_ios_assembly.py` Check 9 双向真读两端源码
+  在 CI 强制，不靠硬编码副本自比。
 - iOS：**无 Screen Bridge**（无 claim/result 循环），
   56 项中 0 项可经平台派发。
   - 49 项 `NOT_IMPLEMENTED`（含 text_action/ime：跨 App 文本
@@ -34,16 +35,17 @@
 
 ## 本分支补齐（代码面）
 
-- `Services/PhoneCapabilityParity.swift`：56 项双端一致清单
-  （action / iOS 状态 / blocker / Android 已接线）、统一
+- `Services/PhoneCapabilityParity.swift`：56 项清单
+  （action / iOS 状态 / blocker；无 Android 接线声称）、统一
   `NOT_IMPLEMENTED` 错误契约（outcome=`NOT_IMPLEMENTED`、
   error=`screen_not_implemented_ios`、platform=`ios`、
   blocker、中文 message、retryable=false；未知 action 仍
   `screen_unknown_action` 与 Android 一致）、回环只读诊断
   状态（`NOT_RUN` / `TCP_REACHABLE` / `TCP_UNREACHABLE`，
   不升级声称）。
-- `PhoneCapabilityParityTests`：清单与服务端 56 项逐一相等、
-  状态计数 49+7、text_action/ime 契约、统一错误码、回环诊断不升级声称。
+- `PhoneCapabilityParityTests`：56 项唯一、状态计数 49+7、
+  text_action/ime 契约、统一错误码、回环诊断不升级声称；
+  与服务端清单的跨端相等由上述 CI 真读比对强制。
 - pbxproj 四处注册：`PhoneCapabilityParity.swift`、
   `PhoneCapabilityParityTests.swift`、`ScreenFileOps.swift`、
   `ScreenFileOpsTests.swift`。
