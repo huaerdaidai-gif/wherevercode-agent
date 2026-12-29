@@ -531,7 +531,10 @@ class ScreenLegGateTest {
         )
         coordinator.abandon(pending.id)
         assertTrue(result.terminal)
-        assertTrue(result.message.contains("boom"))
+        // Audit/error surface carries exception class only, never
+        // the message/stack trace (strict sweep redaction).
+        assertTrue(result.message.contains("RuntimeException"))
+        assertFalse(result.message.contains("boom"))
         assertEquals(1, injections.get())
         // Uncertain result: queue UNKNOWN and frozen, approval finished.
         assertEquals(ActionState.UNKNOWN, queue.stateOf(requestId))
