@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- WAKE_LOCK: foreground-service liveness plus
+         screen_keep_awake (PARTIAL_WAKE_LOCK, CPU only, timed
+         auto-release; does not keep the screen on). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Screen rotation (screen_global rotate:<direction>): writes

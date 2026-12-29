@@ -16,6 +16,9 @@ import org.json.JSONObject
  * (state=on/off/status, DND mode=priority/none/alarms) live in
  * ScreenPhoneToggles; system limits report explicitly.
  * Clipboard/file actions live in ScreenClipboardFiles.
+ * Media/keep-awake screen_media/screen_keep_awake live in
+ * ScreenMediaAwake; DONE for media only means the key was
+ * dispatched, keep-awake is CPU-only (not screen-on).
  */
 object ScreenLegHost {
 
@@ -36,6 +39,8 @@ object ScreenLegHost {
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("phone_toggle_actions",
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
+                .put("media_awake_actions",
+                    JSONArray(ScreenMediaAwake.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -167,6 +172,8 @@ object ScreenLegHost {
                     args.optString("state"))
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
+                "screen_media" -> mediaJson(svc, args)
+                "screen_keep_awake" -> keepAwakeJson(svc, args)
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
@@ -215,6 +222,62 @@ object ScreenLegHost {
         }
     }
 
+
+    // Unknown keys / non-string op / non-integer minutes are
+    // rejected device-side too (server mirrors this contract);
+    // optString/optInt defaults must never swallow bad args.
+    private fun mediaJson(
+        svc: ScreenLegAccessibilityService,
+        args: JSONObject,
+    ): JSONObject {
+        val keys = args.keys().asSequence().toSet()
+        if (!keys.all { it == "op" }) {
+            return error("screen_bad_args",
+                "screen_media 参数不合法")
+        }
+        val op = if (args.has("op")) {
+            args.get("op") as? String
+                ?: return error("screen_bad_args", "op 须为字符串")
+        } else {
+            "status"
+        }
+        return svc.mediaControl(op)
+    }
+
+    private fun keepAwakeJson(
+        svc: ScreenLegAccessibilityService,
+        args: JSONObject,
+    ): JSONObject {
+        val keys = args.keys().asSequence().toSet()
+        if (!keys.all { it == "op" || it == "minutes" }) {
+            return error("screen_bad_args",
+                "screen_keep_awake 参数不合法")
+        }
+        val op = if (args.has("op")) {
+            args.get("op") as? String
+                ?: return error("screen_bad_args", "op 须为字符串")
+        } else {
+            "status"
+        }
+        val minutes: Int? = if (args.has("minutes")) {
+            when (val value = args.get("minutes")) {
+                is Int -> value
+                is Long ->
+                    if (value in Int.MIN_VALUE.toLong()..
+                        Int.MAX_VALUE.toLong()) {
+                        value.toInt()
+                    } else {
+                        return error("screen_bad_args",
+                            "minutes 须为 1..240 整数")
+                    }
+                else -> return error("screen_bad_args",
+                    "minutes 须为 1..240 整数")
+            }
+        } else {
+            null
+        }
+        return svc.keepAwakeControl(op, minutes)
+    }
 
     private fun dialogButtonsJson(
         svc: ScreenLegAccessibilityService,
