@@ -231,4 +231,51 @@ class ScreenGesturesTest {
                 "x".repeat(ScreenGestures.KEY_MAX_TEXT_CHARS + 1),
                 0, 0, multiline = false))
     }
+
+    @Test fun dragPlanIsValidContinuationChain() {
+        val plan = ScreenGestures.plan(
+            ScreenGestures.GestureRequest(
+                ScreenGestures.GestureOp.DRAG, 100.0, 100.0,
+                x2 = 300.0, y2 = 400.0), 1080, 2400)!!
+        assertTrue(ScreenGestures.validStrokeChain(plan.strokes))
+        assertTrue(plan.strokes[0].willContinue)
+        assertTrue(plan.strokes[1].continued)
+        // Continued without a willContinue predecessor is invalid,
+        // as is a dangling willContinue with no continuation.
+        assertTrue(!ScreenGestures.validStrokeChain(listOf(
+            ScreenGestures.StrokeSpec(
+                listOf(ScreenGestures.PointSpec(1f, 1f)),
+                0, 100, continued = true))))
+        assertTrue(!ScreenGestures.validStrokeChain(listOf(
+            ScreenGestures.StrokeSpec(
+                listOf(ScreenGestures.PointSpec(1f, 1f)),
+                0, 100, willContinue = true))))
+        assertTrue(!ScreenGestures.validStrokeChain(emptyList()))
+    }
+
+    @Test fun deviceArgKeysRejectExtraFields() {
+        assertTrue(ScreenGestures.argKeysValid(
+            "screen_key", null, setOf("op")))
+        assertTrue(!ScreenGestures.argKeysValid(
+            "screen_key", null, setOf("op", "evil")))
+        assertTrue(ScreenGestures.argKeysValid(
+            "screen_multi_swipe", null,
+            setOf("strokes", "duration_ms")))
+        assertTrue(!ScreenGestures.argKeysValid(
+            "screen_multi_swipe", null, setOf("strokes", "evil")))
+        assertTrue(ScreenGestures.argKeysValid(
+            "screen_gesture", ScreenGestures.GestureOp.DRAG,
+            setOf("op", "x", "y", "x2", "y2", "duration_ms")))
+        assertTrue(!ScreenGestures.argKeysValid(
+            "screen_gesture", ScreenGestures.GestureOp.DRAG,
+            setOf("op", "x", "y", "x2", "y2", "scale")))
+        assertTrue(!ScreenGestures.argKeysValid(
+            "screen_gesture", ScreenGestures.GestureOp.LONG_PRESS,
+            setOf("op", "x", "y", "x2")))
+        assertTrue(ScreenGestures.argKeysValid(
+            "screen_gesture", ScreenGestures.GestureOp.PINCH,
+            setOf("op", "x", "y", "scale", "span_px")))
+        assertTrue(!ScreenGestures.argKeysValid(
+            "screen_gesture", null, setOf("op")))
+    }
 }

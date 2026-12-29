@@ -84,6 +84,11 @@ object ScreenLegHost {
                 "screen_swipe" -> JSONObject().put("outcome",
                     svc.swipeElement(args.optInt("element", -1), args.optString("direction", "up")))
                 "screen_multi_swipe" -> {
+                    if (!ScreenGestures.argKeysValid(
+                            action, null, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_multi_swipe 参数不合法")
+                    }
                     val jsonStrokes = args.optJSONArray("strokes")
                         ?: return error("screen_bad_args", "strokes 必须是轨迹数组")
                     if (jsonStrokes.length() !in
@@ -117,9 +122,14 @@ object ScreenLegHost {
                 }
                 "screen_gesture" -> {
                     val op = ScreenGestures.parseGestureOp(
-                        args.optString("op"))
+                        args.opt("op") as? String ?: "")
                         ?: return error("screen_bad_args",
                             "op 须为 long_press/double_tap/drag/pinch")
+                    if (!ScreenGestures.argKeysValid(
+                            action, op, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_gesture 参数不合法")
+                    }
                     val x = requiredNumber(args, "x")
                         ?: return error("screen_bad_args", "x 必须是有限数字")
                     val y = requiredNumber(args, "y")
@@ -159,8 +169,13 @@ object ScreenLegHost {
                         .put("duration_ms", usedDuration ?: JSONObject.NULL)
                 }
                 "screen_key" -> {
+                    if (!ScreenGestures.argKeysValid(
+                            action, null, argKeys(args))) {
+                        return error("screen_bad_args",
+                            "screen_key 参数不合法")
+                    }
                     val op = ScreenGestures.parseKeyOp(
-                        args.optString("op"))
+                        args.opt("op") as? String ?: "")
                         ?: return error("screen_bad_args",
                             "op 须为 enter/backspace/tab/delete/space")
                     JSONObject().put("outcome", svc.screenKey(op))
@@ -287,6 +302,13 @@ object ScreenLegHost {
 
 
     /** Strict JSON number: strings/booleans/null never coerce. */
+    private fun argKeys(args: JSONObject): Set<String> {
+        val keys = mutableSetOf<String>()
+        val it = args.keys()
+        while (it.hasNext()) keys += it.next()
+        return keys
+    }
+
     private fun strictNumber(value: Any?): Double? =
         (value as? Number)?.toDouble()?.takeIf { it.isFinite() }
 

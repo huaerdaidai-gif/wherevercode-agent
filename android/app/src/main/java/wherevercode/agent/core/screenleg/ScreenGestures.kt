@@ -115,6 +115,47 @@ object ScreenGestures {
     const val PINCH_MIN_SCALE = 0.1
     const val PINCH_MAX_SCALE = 10.0
 
+    /** Exact device-side argument keys per action/op; unknown
+     *  keys fail closed (server rejects them too, but the device
+     *  bridge must not trust upstream). Null op = multi/key. */
+    fun allowedArgKeys(action: String, op: GestureOp?): Set<String>? =
+        when (action) {
+            "screen_multi_swipe" -> setOf("strokes", "duration_ms")
+            "screen_key" -> setOf("op")
+            "screen_gesture" -> when (op) {
+                GestureOp.LONG_PRESS, GestureOp.DOUBLE_TAP ->
+                    setOf("op", "x", "y", "duration_ms")
+                GestureOp.DRAG ->
+                    setOf("op", "x", "y", "x2", "y2", "duration_ms")
+                GestureOp.PINCH -> setOf(
+                    "op", "x", "y", "scale", "span_px", "duration_ms")
+                null -> null
+            }
+            else -> null
+        }
+
+    fun argKeysValid(
+        action: String, op: GestureOp?, keys: Set<String>,
+    ): Boolean {
+        val allowed = allowedArgKeys(action, op) ?: return false
+        return keys.all { it in allowed }
+    }
+
+    /** A continued stroke is only valid directly after a
+     *  willContinue stroke, and every willContinue stroke must be
+     *  followed by its continuation (drag hold-then-move chain). */
+    fun validStrokeChain(strokes: List<StrokeSpec>): Boolean {
+        if (strokes.isEmpty()) return false
+        strokes.forEachIndexed { i, stroke ->
+            if (stroke.continued &&
+                (i == 0 || !strokes[i - 1].willContinue)) return false
+            if (stroke.willContinue &&
+                (i == strokes.lastIndex ||
+                    !strokes[i + 1].continued)) return false
+        }
+        return true
+    }
+
     fun clampDuration(op: GestureOp, durationMs: Long?): Long =
         when (op) {
             GestureOp.LONG_PRESS -> (durationMs ?: LONG_PRESS_DEFAULT_MS)

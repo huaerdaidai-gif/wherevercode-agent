@@ -837,16 +837,33 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             ?: return "REJECTED_BAD_COORDINATES" to null
         val label = ScreenGestures.gestureOpName(req.op)
         rawGestureBlock("gesture", label)?.let { return it to plan.durationMs }
+        if (!ScreenGestures.validStrokeChain(plan.strokes)) {
+            return "REJECTED_BAD_COORDINATES" to null
+        }
         val builder = GestureDescription.Builder()
-        plan.strokes.forEach { stroke ->
+        var previous: GestureDescription.StrokeDescription? = null
+        for (stroke in plan.strokes) {
             val path = Path()
             stroke.points.forEachIndexed { index, point ->
                 if (index == 0) path.moveTo(point.x, point.y)
                 else path.lineTo(point.x, point.y)
             }
-            builder.addStroke(GestureDescription.StrokeDescription(
-                path, stroke.startMs, stroke.durationMs,
-                stroke.willContinue))
+            // A continued stroke MUST be derived from the previous
+            // StrokeDescription via continueStroke (same finger,
+            // held down); a fresh StrokeDescription would lift the
+            // finger and break drag hold-then-move.
+            val description = if (stroke.continued) {
+                val prev = previous
+                    ?: return "REJECTED_BAD_COORDINATES" to null
+                prev.continueStroke(path, stroke.startMs,
+                    stroke.durationMs, stroke.willContinue)
+            } else {
+                GestureDescription.StrokeDescription(
+                    path, stroke.startMs, stroke.durationMs,
+                    stroke.willContinue)
+            }
+            builder.addStroke(description)
+            previous = description
         }
         val ok = dispatchGesture(builder.build(), null, null)
         auditLog.add("gesture", "$label duration_ms=${plan.durationMs}",
