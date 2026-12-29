@@ -1325,6 +1325,7 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertTrue(lines.contains("TUN=iOS 无 TUN"))
         XCTAssertTrue(lines.contains("本地代理=未启动"))
         XCTAssertTrue(lines.contains("内核 SOCKS=未就绪"))
+        XCTAssertTrue(lines.contains("当前节点=未选"))
     }
 
     func testDiagnosticReportFailClosedWhenProxyNotApplied() {

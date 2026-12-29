@@ -179,6 +179,7 @@ class GatewayB2Test {
             enabled = false, proxyPort = 18080, proxyApplied = true,
         ).lines().joinToString("\n")
         assertTrue(stale.contains("状态不一致"))
+        assertTrue(stale.contains("订阅：未设置（无订阅节点）"))
         val invalid = GatewayB2Diagnostics(
             enabled = true, proxyPort = 18080, proxyApplied = true,
             nodeValidationError = "节点 port 无效",
