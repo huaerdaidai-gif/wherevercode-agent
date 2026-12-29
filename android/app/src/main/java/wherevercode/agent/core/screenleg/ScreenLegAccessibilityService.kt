@@ -1709,12 +1709,17 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         val backend = object : ScreenMediaAwake.MediaBackend {
             override fun isMusicActive(): Boolean? =
                 am?.isMusicActive
-            override fun dispatchKey(keyCode: Int, down: Boolean) {
-                val manager = am
-                    ?: throw IllegalStateException("no AudioManager")
+            override fun dispatchKey(
+                keyCode: Int, down: Boolean,
+            ): Boolean {
+                val manager = am ?: return false
+                // dispatchMediaKeyEvent is a void API with no
+                // delivery result: true only means the call
+                // completed without throwing.
                 manager.dispatchMediaKeyEvent(KeyEvent(
                     if (down) KeyEvent.ACTION_DOWN
                     else KeyEvent.ACTION_UP, keyCode))
+                return true
             }
         }
         val out = ScreenMediaAwake.executeMedia(

@@ -12,8 +12,10 @@ package wherevercode.agent.core.screenleg
  *   (isMusicActive). There is no media-session permission, so no
  *   track title/artist/position is ever invented. Control ops
  *   dispatch a media KeyEvent (DOWN+UP pair) via
- *   AudioManager.dispatchMediaKeyEvent; DONE means the key was
- *   dispatched, NOT that a player obeyed it. The read-back
+ *   AudioManager.dispatchMediaKeyEvent (a void API: it reports
+ *   no delivery result); DONE means both DOWN and UP dispatch
+ *   calls completed without failure, NOT that a player obeyed
+ *   it or that the system delivered it. The read-back
  *   isMusicActive is attached as observed state, never dressed
  *   up as confirmation.
  * - screen_keep_awake holds a PARTIAL_WAKE_LOCK: the CPU stays
@@ -35,9 +37,11 @@ object ScreenMediaAwake {
     val ACTIONS = setOf("screen_media", "screen_keep_awake")
 
     const val MEDIA_SEMANTICS =
-        "DONE only means the media key was dispatched via " +
-            "AudioManager.dispatchMediaKeyEvent; it does not " +
-            "guarantee any player responded. music_active is the " +
+        "DONE only means the DOWN and UP media key dispatch " +
+            "calls completed without failure via " +
+            "AudioManager.dispatchMediaKeyEvent (void API, no " +
+            "delivery result); it does not guarantee delivery " +
+            "or that any player responded. music_active is the " +
             "observed AudioManager.isMusicActive read-back."
 
     const val KEEP_AWAKE_SEMANTICS =
@@ -91,10 +95,15 @@ object ScreenMediaAwake {
         fun isMusicActive(): Boolean?
         /**
          * Dispatch one media KeyEvent (down=true is ACTION_DOWN,
-         * false is ACTION_UP). May throw; the caller reports the
-         * failure honestly instead of a fake DONE.
+         * false is ACTION_UP). Returns false when the dispatch
+         * is known to have failed; may also throw. Either way
+         * the caller reports the failure honestly instead of a
+         * fake DONE. (AudioManager.dispatchMediaKeyEvent itself
+         * is void, so the Android adapter can only return true
+         * when the call completes without throwing; it cannot
+         * observe a silent system-side drop.)
          */
-        fun dispatchKey(keyCode: Int, down: Boolean)
+        fun dispatchKey(keyCode: Int, down: Boolean): Boolean
     }
 
     data class MediaOutcome(
@@ -123,13 +132,29 @@ object ScreenMediaAwake {
                 "REJECTED_CONFIRMATION_REQUIRED", control.op,
                 control.keyCode, before, before)
         }
-        try {
-            backend.dispatchKey(control.keyCode, true)
-            backend.dispatchKey(control.keyCode, false)
+        fun dispatch(down: Boolean): Boolean = try {
+            backend.dispatchKey(control.keyCode, down)
         } catch (_: Exception) {
+            false
+        }
+        if (!dispatch(true)) {
+            // DOWN failed: still attempt a best-effort UP so a
+            // partially delivered DOWN never leaves the key
+            // state hanging, then report the failure honestly.
+            dispatch(false)
             return MediaOutcome(
                 "REJECTED_PERFORM_FAILED", control.op,
                 control.keyCode, before, read())
+        }
+        if (!dispatch(false)) {
+            // DOWN succeeded but UP failed: retry UP once so
+            // the key is not left hanging; only a delivered UP
+            // may report DONE.
+            if (!dispatch(false)) {
+                return MediaOutcome(
+                    "REJECTED_PERFORM_FAILED", control.op,
+                    control.keyCode, before, read())
+            }
         }
         return MediaOutcome(
             "DONE", control.op, control.keyCode, before, read())
