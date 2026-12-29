@@ -669,9 +669,11 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         port: UInt16, queue: DispatchQueue,
         handler: @escaping (NWConnection) -> Void
     ) async throws -> NWListener {
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw GatewayProbeError.noPort
-        }
+        // port=0 仅供单测临时端口（与安卓 startLocal(0,0) 同）；
+        // 生产固定端口非零，占用必失败。
+        let nwPort = port == 0
+            ? NWEndpoint.Port.any : NWEndpoint.Port(rawValue: port)
+        guard let nwPort else { throw GatewayProbeError.noPort }
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
             host: NWEndpoint.Host("127.0.0.1"), port: nwPort)
