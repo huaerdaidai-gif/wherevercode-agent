@@ -14910,10 +14910,10 @@ class MainActivity : AppCompatActivity() {
                     rawArmSyncing = false
                     toast("屏幕腿未连接")
                 } else if (checked) {
-                    svc.armRawControlByHuman()
+                    svc.armRawControlAlwaysOnByHuman()
                     toast("原始坐标控制常开授权：ON（关开关或急停解除）")
                 } else {
-                    svc.disarmRawControlByHuman()
+                    svc.disarmRawControlAlwaysOnByHumanSwitch()
                     toast("原始坐标控制常开授权：OFF（已解除并审计）")
                 }
             }
