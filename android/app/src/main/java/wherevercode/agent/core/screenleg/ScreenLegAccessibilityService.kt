@@ -7,6 +7,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.graphics.Rect
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.os.SystemClock
 import android.content.Intent
@@ -775,29 +776,173 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
     }
 
-    /** Dispatch 2-10 synchronized swipe paths as one multi-touch gesture. */
-    fun multiSwipe(strokes: List<List<Float>>): String {
-        val dm = resources.displayMetrics
-        val flattened = strokes.flatten()
-        if (!CoordinateGate.validMultiSwipe(flattened, dm.widthPixels, dm.heightPixels)) {
-            return "REJECTED_BAD_COORDINATES"
+    /**
+     * Raw gesture/key gate, same tiering as coordinate tap/swipe:
+     * measured foreground must match the claimed target and any
+     * non-own package needs the human raw-control arm (emergency
+     * stop clears it). A live irreversible confirmation blocks raw
+     * gestures/keys outright so they cannot tap/submit through it.
+     * Returns the refusal outcome, or null when allowed.
+     */
+    private fun rawGestureBlock(auditAction: String, detail: String): String? {
+        ScreenGestures.confirmationBlock(
+            pendingConfirmation() != null,
+            approvedConfirmation() != null)?.let {
+            auditLog.add(auditAction, detail, it)
+            return it
         }
         if (!RawGlobalActionGate.gestureAllowed(
                 measuredForegroundPackage(), targetPackage, rawControlArmed())) {
-            auditLog.add("multi_swipe", "paths=${strokes.size}", "REJECTED_CONFIRMATION_REQUIRED")
+            auditLog.add(auditAction, detail, "REJECTED_CONFIRMATION_REQUIRED")
             return "REJECTED_CONFIRMATION_REQUIRED"
         }
+        return null
+    }
+
+    /** Dispatch 2-10 synchronized swipe paths as one multi-touch gesture. */
+    fun multiSwipe(strokes: List<List<Float>>, durationMs: Long? = null): String {
+        val dm = resources.displayMetrics
+        if (!ScreenGestures.validMultiSwipe(
+                strokes, dm.widthPixels, dm.heightPixels)) {
+            return "REJECTED_BAD_COORDINATES"
+        }
+        rawGestureBlock("multi_swipe", "paths=${strokes.size}")?.let {
+            return it
+        }
+        val duration = ScreenGestures.clampMultiDuration(durationMs)
         val gestureBuilder = GestureDescription.Builder()
         strokes.forEach { points ->
             val path = Path().apply {
                 moveTo(points[0], points[1])
                 lineTo(points[2], points[3])
             }
-            gestureBuilder.addStroke(GestureDescription.StrokeDescription(path, 0, 300))
+            gestureBuilder.addStroke(
+                GestureDescription.StrokeDescription(path, 0, duration))
         }
         val ok = dispatchGesture(gestureBuilder.build(), null, null)
         auditLog.add("multi_swipe", "paths=${strokes.size}", ok.toString())
         return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+    }
+
+    /**
+     * screen_gesture: long_press/double_tap/drag/pinch raw
+     * coordinate gestures (ScreenGestures.plan owns geometry and
+     * duration clamping). Returns outcome to clamped duration.
+     */
+    fun screenGesture(
+        req: ScreenGestures.GestureRequest,
+    ): Pair<String, Long?> {
+        val dm = resources.displayMetrics
+        val plan = ScreenGestures.plan(req, dm.widthPixels, dm.heightPixels)
+            ?: return "REJECTED_BAD_COORDINATES" to null
+        val label = ScreenGestures.gestureOpName(req.op)
+        rawGestureBlock("gesture", label)?.let { return it to plan.durationMs }
+        val builder = GestureDescription.Builder()
+        plan.strokes.forEach { stroke ->
+            val path = Path()
+            stroke.points.forEachIndexed { index, point ->
+                if (index == 0) path.moveTo(point.x, point.y)
+                else path.lineTo(point.x, point.y)
+            }
+            builder.addStroke(GestureDescription.StrokeDescription(
+                path, stroke.startMs, stroke.durationMs,
+                stroke.willContinue))
+        }
+        val ok = dispatchGesture(builder.build(), null, null)
+        auditLog.add("gesture", "$label duration_ms=${plan.durationMs}",
+            ok.toString())
+        return (if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED") to
+            plan.durationMs
+    }
+
+    /**
+     * screen_key: enter/backspace/tab/delete/space on the focused
+     * field of the target window, via accessibility actions only
+     * (no IME injection, no KeyEvent synthesis). Password fields
+     * refuse every key before their text is ever read. Text keys
+     * rewrite the field through ACTION_SET_TEXT at the live
+     * selection; single-line enter uses ACTION_IME_ENTER (API 30+,
+     * explicit refusal below or when the field does not offer it);
+     * tab moves input focus to the next focusable node in target.
+     */
+    fun screenKey(op: ScreenGestures.KeyOp): String {
+        val label = ScreenGestures.keyOpName(op)
+        rawGestureBlock("key", label)?.let { return it }
+        val target = targetPackage ?: return "REJECTED_CONFIRMATION_REQUIRED"
+        val root = rootForTarget(target)
+            ?: return "REJECTED_IDENTITY_CHANGED"
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: return "REJECTED_NO_FOCUSED_FIELD"
+        if (focused.packageName?.toString() != target) {
+            auditLog.add("key", label, "REJECTED_WRONG_PACKAGE")
+            return "REJECTED_WRONG_PACKAGE"
+        }
+        ScreenGestures.keyRejection(
+            op, focused.isPassword, focused.isEditable)?.let {
+            auditLog.add("key", label, it)
+            return it
+        }
+        val plan = if (op == ScreenGestures.KeyOp.TAB) {
+            ScreenGestures.KeyPlan.FocusNext
+        } else {
+            ScreenGestures.planKey(
+                op, focused.text?.toString().orEmpty(),
+                focused.textSelectionStart, focused.textSelectionEnd,
+                focused.isMultiLine)
+        }
+        val outcome = when (plan) {
+            is ScreenGestures.KeyPlan.Reject -> plan.code
+            ScreenGestures.KeyPlan.FocusNext -> {
+                val next = focused.focusSearch(
+                    View.FOCUS_FORWARD)
+                when {
+                    next == null -> "REJECTED_NO_NEXT_FOCUS"
+                    next.packageName?.toString() != target ->
+                        "REJECTED_WRONG_PACKAGE"
+                    next.performAction(
+                        AccessibilityNodeInfo.ACTION_FOCUS) -> "DONE"
+                    else -> "REJECTED_PERFORM_FAILED"
+                }
+            }
+            ScreenGestures.KeyPlan.ImeEnter -> when {
+                Build.VERSION.SDK_INT < 30 -> "REJECTED_UNSUPPORTED_API"
+                focused.actionList.none {
+                    it.id == AccessibilityNodeInfo.AccessibilityAction
+                        .ACTION_IME_ENTER.id
+                } -> "REJECTED_IME_ENTER_UNAVAILABLE"
+                focused.performAction(
+                    AccessibilityNodeInfo.AccessibilityAction
+                        .ACTION_IME_ENTER.id) -> "DONE"
+                else -> "REJECTED_PERFORM_FAILED"
+            }
+            is ScreenGestures.KeyPlan.SetText -> {
+                val setArgs = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        plan.text)
+                }
+                if (!focused.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
+                    "REJECTED_PERFORM_FAILED"
+                } else {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_START_INT,
+                            plan.cursor)
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_END_INT,
+                            plan.cursor)
+                    }
+                    if (focused.performAction(
+                            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                            selArgs)) "DONE"
+                    else "DONE_SELECTION_UNCONFIRMED"
+                }
+            }
+        }
+        auditLog.add("key", label, outcome)
+        return outcome
     }
 
     /** Set text on an editable element. Password fields are refused. */
