@@ -561,6 +561,80 @@ class ScreenCommandTest(unittest.TestCase):
                                    msg=f"{action} {args}"):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)
+    def test_media_keep_awake_allowed(self):
+        cases = [
+            ("screen_media", {}, {"op": "status"}),
+            ("screen_media", {"op": "status"}, {"op": "status"}),
+            ("screen_media", {"op": " Play "}, {"op": "play"}),
+            ("screen_media", {"op": "play_pause"},
+             {"op": "play_pause"}),
+            ("screen_media", {"op": "next"}, {"op": "next"}),
+            ("screen_media", {"op": "previous"},
+             {"op": "previous"}),
+            ("screen_media", {"op": "fast_forward"},
+             {"op": "fast_forward"}),
+            ("screen_media", {"op": "rewind"}, {"op": "rewind"}),
+            ("screen_media", {"op": "stop"}, {"op": "stop"}),
+            ("screen_media", {"op": "pause"}, {"op": "pause"}),
+            ("screen_keep_awake", {}, {"op": "status"}),
+            ("screen_keep_awake", {"op": "on"},
+             {"op": "on", "minutes": 30}),
+            ("screen_keep_awake", {"op": "on", "minutes": 1},
+             {"op": "on", "minutes": 1}),
+            ("screen_keep_awake", {"op": "on", "minutes": 240},
+             {"op": "on", "minutes": 240}),
+            ("screen_keep_awake", {"op": "on", "minutes": 15},
+             {"op": "on", "minutes": 15}),
+            ("screen_keep_awake", {"op": "off"}, {"op": "off"}),
+        ]
+        for action, args, want in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_media", "screen_keep_awake"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_media_keep_awake_bad_args_rejected(self):
+        cases = [
+            # Unknown op / unknown key / non-object / non-string.
+            ("screen_media", {"op": "toggle"}),
+            ("screen_media", {"op": "volume_up"}),
+            ("screen_media", {"op": "play", "track": "x"}),
+            ("screen_media", {"state": "on"}),
+            ("screen_media", ["op", "play"]),
+            ("screen_media", "play"),
+            ("screen_media", {"op": 123}),
+            ("screen_media", {"op": None}),
+            ("screen_keep_awake", {"op": "toggle"}),
+            ("screen_keep_awake", {"op": "on", "screen": True}),
+            ("screen_keep_awake", ["op", "on"]),
+            ("screen_keep_awake", {"op": 1}),
+            # minutes: only with op=on, int 1..240, never clamped.
+            ("screen_keep_awake", {"op": "on", "minutes": 0}),
+            ("screen_keep_awake", {"op": "on", "minutes": 241}),
+            ("screen_keep_awake", {"op": "on", "minutes": -5}),
+            ("screen_keep_awake", {"op": "on", "minutes": True}),
+            ("screen_keep_awake", {"op": "on", "minutes": "30"}),
+            ("screen_keep_awake", {"op": "on", "minutes": 30.0}),
+            ("screen_keep_awake", {"op": "off", "minutes": 30}),
+            ("screen_keep_awake",
+             {"op": "status", "minutes": 30}),
+            ("screen_keep_awake", {"minutes": 30}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
