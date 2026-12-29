@@ -1,4 +1,4 @@
-"""Phone capability registry consistency (54 canonical actions).
+"""Phone capability registry consistency (56 canonical actions).
 
 Registry (server/platform.py SCREEN_ACTIONS) == Android dispatch
 (core/screenleg) == MCP agent_screen_command action list == doc table
@@ -52,9 +52,9 @@ def android_dispatch_actions():
 
 
 class PhoneCapabilityRegistryTest(unittest.TestCase):
-    def test_registry_is_54_unique(self):
-        self.assertEqual(len(pf.SCREEN_ACTIONS), 54)
-        self.assertEqual(len(set(pf.SCREEN_ACTIONS)), 54)
+    def test_registry_is_56_unique(self):
+        self.assertEqual(len(pf.SCREEN_ACTIONS), 56)
+        self.assertEqual(len(set(pf.SCREEN_ACTIONS)), 56)
         self.assertEqual(pf.Store._SCREEN_ACTIONS,
                          frozenset(pf.SCREEN_ACTIONS))
 
@@ -66,7 +66,7 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
         tool = next(t for t in pf.AGENT_TOOL_DEFS
                     if t["name"] == "agent_screen_command")
         desc = tool["description"]
-        listed = desc.split("action（54 个规范动作）: ", 1)[1] \
+        listed = desc.split("action（56 个规范动作）: ", 1)[1] \
                      .split("。", 1)[0].split("/")
         self.assertEqual(listed, list(pf.SCREEN_ACTIONS))
         # dialog guidance appears exactly once (was duplicated)
@@ -78,7 +78,7 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
             doc = fh.read()
         canonical = doc.split("## 别名", 1)[0]
         table = re.findall(r'(?m)^\| `(screen_[a-z_]+)` \|', canonical)
-        self.assertEqual(len(table), 54)
+        self.assertEqual(len(table), 56)
         self.assertEqual(set(table), set(pf.SCREEN_ACTIONS))
         for alias in pf.SCREEN_ACTION_ALIASES:
             self.assertIn("`%s`" % alias, doc)
@@ -134,7 +134,7 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
     def test_ios_registration_rejects_all_actions_undeclared(self):
         # Trusted registration says iOS: omitting target_platform,
         # passing an empty value, or forging "android" must not queue
-        # any of the 54 canonical actions or the 4 aliases (the
+        # any of the 56 canonical actions or the 4 aliases (the
         # screen_file_* subset included).
         with tempfile.TemporaryDirectory() as tmp:
             store = pf.Store(os.path.join(tmp, "v5.db"))
