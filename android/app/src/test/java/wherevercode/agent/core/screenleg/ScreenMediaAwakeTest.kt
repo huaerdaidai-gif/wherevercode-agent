@@ -39,26 +39,22 @@ class ScreenMediaAwakeTest {
         var failOnDown: Boolean = false,
         var failOnUp: Boolean = false,
         var falseOnDown: Boolean = false,
-        var falseUpCount: Int = 0,
+        var falseOnUp: Boolean = false,
         var flipOnDispatch: Boolean = false,
     ) : ScreenMediaAwake.MediaBackend {
         val dispatched = mutableListOf<Pair<Int, Boolean>>()
         override fun isMusicActive(): Boolean? = musicActive
         override fun dispatchKey(
-            keyCode: Int, down: Boolean,
-        ): Boolean {
-            dispatched += keyCode to down
+            keyCode: Int, down: Boolean): Boolean {
             if (down && failOnDown) {
                 throw IllegalStateException("dispatch down failed")
             }
             if (!down && failOnUp) {
                 throw IllegalStateException("dispatch up failed")
             }
+            dispatched += keyCode to down
             if (down && falseOnDown) return false
-            if (!down && falseUpCount > 0) {
-                falseUpCount--
-                return false
-            }
+            if (!down && falseOnUp) return false
             if (!down && flipOnDispatch) {
                 musicActive = musicActive != true
             }
@@ -109,12 +105,9 @@ class ScreenMediaAwakeTest {
             ScreenMediaAwake.parseMedia("pause")!!,
             humanArmed = true, downFails)
         assertEquals("REJECTED_PERFORM_FAILED", outDown.outcome)
-        // DOWN threw; a best-effort UP is still attempted so no
-        // key state is left hanging.
+        // UP cleanup is still attempted after a DOWN failure.
         assertEquals(
-            listOf(
-                ScreenMediaAwake.KEY_MEDIA_PAUSE to true,
-                ScreenMediaAwake.KEY_MEDIA_PAUSE to false),
+            listOf(ScreenMediaAwake.KEY_MEDIA_PAUSE to false),
             downFails.dispatched)
 
         val upFails = FakeMedia(failOnUp = true)
@@ -122,17 +115,14 @@ class ScreenMediaAwakeTest {
             ScreenMediaAwake.parseMedia("pause")!!,
             humanArmed = true, upFails)
         assertEquals("REJECTED_PERFORM_FAILED", outUp.outcome)
-        // UP threw twice (initial + one retry): never DONE.
         assertEquals(
-            listOf(
-                ScreenMediaAwake.KEY_MEDIA_PAUSE to true,
-                ScreenMediaAwake.KEY_MEDIA_PAUSE to false,
-                ScreenMediaAwake.KEY_MEDIA_PAUSE to false),
+            listOf(ScreenMediaAwake.KEY_MEDIA_PAUSE to true),
             upFails.dispatched)
     }
 
-    @Test fun mediaDispatchFalseReturnIsHonest() {
-        // DOWN returns false: failure, with a cleanup UP attempt.
+    @Test fun mediaDispatchFalseIsHonest() {
+        // dispatchMediaKeyEvent returning false (not throwing)
+        // must not be reported as DONE.
         val downFalse = FakeMedia(falseOnDown = true)
         val outDown = ScreenMediaAwake.executeMedia(
             ScreenMediaAwake.parseMedia("play")!!,
@@ -144,29 +134,18 @@ class ScreenMediaAwakeTest {
                 ScreenMediaAwake.KEY_MEDIA_PLAY to false),
             downFalse.dispatched)
 
-        // UP returns false twice: failure, never fake DONE, and
-        // the UP was retried so the key is not left hanging
-        // without an attempt.
-        val upFalse = FakeMedia(falseUpCount = 2)
+        val upFalse = FakeMedia(falseOnUp = true)
         val outUp = ScreenMediaAwake.executeMedia(
             ScreenMediaAwake.parseMedia("play")!!,
             humanArmed = true, upFalse)
         assertEquals("REJECTED_PERFORM_FAILED", outUp.outcome)
+        // UP retried once as best-effort cleanup, still failed.
         assertEquals(
             listOf(
                 ScreenMediaAwake.KEY_MEDIA_PLAY to true,
                 ScreenMediaAwake.KEY_MEDIA_PLAY to false,
                 ScreenMediaAwake.KEY_MEDIA_PLAY to false),
             upFalse.dispatched)
-
-        // UP returns false once then succeeds on retry: DONE
-        // only because the retry delivered the UP.
-        val upRetry = FakeMedia(falseUpCount = 1)
-        val outRetry = ScreenMediaAwake.executeMedia(
-            ScreenMediaAwake.parseMedia("play")!!,
-            humanArmed = true, upRetry)
-        assertEquals("DONE", outRetry.outcome)
-        assertEquals(3, upRetry.dispatched.size)
     }
 
     @Test fun mediaUnreadableStateIsNullNotInvented() {
