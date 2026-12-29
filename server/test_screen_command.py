@@ -635,6 +635,86 @@ class ScreenCommandTest(unittest.TestCase):
                                    msg=f"{action} {args}"):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)
+    def test_notification_actions_allowed_and_normalized(self):
+        cases = [
+            ("screen_notification_list", {}, {}),
+            ("screen_notification_list", {"limit": 100},
+             {"limit": 100}),
+            ("screen_notification_action",
+             {"op": " Click ", "key": " 0|com.a|1|null|1000 ",
+              "confirm": True},
+             {"op": "click", "confirm": True,
+              "key": "0|com.a|1|null|1000"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1"},
+             {"op": "dismiss", "confirm": False, "key": "k1"}),
+            ("screen_notification_action",
+             {"op": "dismiss_all", "confirm": True},
+             {"op": "dismiss_all", "confirm": True}),
+        ]
+        for action, args, want in cases:
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", f"{action} {args}")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_notification_list",
+                       "screen_notification_action"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_notification_bad_args_rejected(self):
+        cases = [
+            ("screen_notification_list", {"limit": 0}),
+            ("screen_notification_list", {"limit": 101}),
+            ("screen_notification_list", {"limit": True}),
+            ("screen_notification_list", {"limit": "10"}),
+            ("screen_notification_list", {"package": "com.a"}),
+            ("screen_notification_list", ["limit"]),
+            ("screen_notification_action", {}),
+            ("screen_notification_action", {"op": "clear"}),
+            ("screen_notification_action", {"op": 123}),
+            # click/dismiss need a bounded, control-free key.
+            ("screen_notification_action",
+             {"op": "click", "confirm": True}),
+            ("screen_notification_action",
+             {"op": "click", "key": "  ", "confirm": True}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "a\nb"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "x" * 513}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": 123}),
+            # dismiss_all must not carry a key.
+            ("screen_notification_action",
+             {"op": "dismiss_all", "key": "k1", "confirm": True}),
+            # click/dismiss_all need confirm=true, as a bool.
+            ("screen_notification_action",
+             {"op": "click", "key": "k1"}),
+            ("screen_notification_action",
+             {"op": "click", "key": "k1", "confirm": False}),
+            ("screen_notification_action",
+             {"op": "dismiss_all"}),
+            ("screen_notification_action",
+             {"op": "dismiss_all", "confirm": "yes"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1", "confirm": 1}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1", "extra": 1}),
+            ("screen_notification_action", "dismiss"),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.
