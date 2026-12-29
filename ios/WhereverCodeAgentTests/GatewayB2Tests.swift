@@ -1430,4 +1430,64 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertTrue(ready.contains("经本地代理"))
         XCTAssertTrue(ready.contains("出口未实测"))
     }
+
+    func testDiagnosticReportInvalidActiveNodeFailClosed() {
+        // 代理已应用、kernel SOCKS 有值、kernelAvailable=true，
+        // 但选中节点配置无效：不得报经本地代理执行假绿。
+        func report(
+            host: String, config: GatewayB2NodeConfig
+        ) -> String {
+            var state = GatewayB2State()
+            state.enabled = true
+            state.subscription = GatewayB2SubscriptionState(
+                url: "https://example.com/sub",
+                nodes: [GatewayB2SubscriptionNode(
+                    name: "JP-01", config: config)],
+                manualName: "JP-01")
+            var snap = GatewayB2Runtime.Snapshot()
+            snap.enabled = true
+            snap.proxyPort = 18080
+            snap.proxyApplied = true
+            snap.kernelSocksPort = 11082
+            return GatewayB2DiagnosticReport.lines(
+                host: host, state: state, snapshot: snap,
+                kernelAvailable: true, kernelUnavailableReason: "")
+                .joined(separator: "\n")
+        }
+        let badPort = report(
+            host: "chatgpt.com",
+            config: GatewayB2NodeConfig(
+                server: "jp.example.com", port: 0,
+                sni: "jp.example.com",
+                type: .anyTLS, password: "x"))
+        XCTAssertTrue(badPort.contains("已存但无效"))
+        XCTAssertTrue(badPort.contains("判定=fail-closed"))
+        XCTAssertFalse(badPort.contains("经本地代理"))
+        let emptyPassword = report(
+            host: "chatgpt.com",
+            config: GatewayB2NodeConfig(
+                server: "jp.example.com", port: 8443,
+                sni: "jp.example.com",
+                type: .anyTLS, password: ""))
+        XCTAssertTrue(emptyPassword.contains("已存但无效"))
+        XCTAssertTrue(emptyPassword.contains("判定=fail-closed"))
+        XCTAssertFalse(emptyPassword.contains("经本地代理"))
+        // 有效节点正例：仍报经本地代理执行（出口未实测）。
+        let valid = report(
+            host: "chatgpt.com",
+            config: GatewayB2NodeConfig(
+                server: "jp.example.com", port: 8443,
+                sni: "jp.example.com",
+                type: .anyTLS, password: "x"))
+        XCTAssertTrue(valid.contains("经本地代理"))
+        XCTAssertTrue(valid.contains("出口未实测"))
+        // 坏节点不阻断合法 BYPASS 直连。
+        let bypass = report(
+            host: "localhost",
+            config: GatewayB2NodeConfig(
+                server: "jp.example.com", port: 0,
+                sni: "jp.example.com",
+                type: .anyTLS, password: "x"))
+        XCTAssertFalse(bypass.contains("判定=fail-closed：节点已存但无效"))
+    }
 }
