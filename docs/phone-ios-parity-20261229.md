@@ -1,7 +1,9 @@
 # 手机控制 iOS parity 与回环诊断（2026-12-29）
 
-基线：main `1b92147ed29abc36ce73c1454cb294c5475af063`；返修同步当前 main
-`288547492dd071e1240ce9bd8cbd9f8f64ac6991` 的 56 项 canonical 清单。
+基线：本交付指定基线 main
+`b02ac204d9df3ff27346cb0111bd512b49cbe597`（分支已合入该 main，
+merge-base 即此 SHA）；56 项 canonical 清单针对该基线的
+`server/platform.py` `SCREEN_ACTIONS` 核对。
 真机 / 侧载 / 回环配对：**NOT_RUN**。未出包。
 
 ## 核查结论（live main）
