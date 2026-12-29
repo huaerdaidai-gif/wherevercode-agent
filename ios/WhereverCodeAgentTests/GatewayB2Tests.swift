@@ -1346,11 +1346,11 @@ final class GatewayB2Tests: XCTestCase {
         state.subscription = GatewayB2SubscriptionState(
             url: "https://example.com/sub",
             nodes: [GatewayB2SubscriptionNode(
-                name: "JP-01", region: "日本",
+                name: "JP-01",
                 config: GatewayB2NodeConfig(
                     server: "jp.example.com", port: 8443,
-                    type: .anyTLS, password: "x",
-                    sni: "jp.example.com"))],
+                    sni: "jp.example.com",
+                    type: .anyTLS, password: "x"))],
             manualName: "JP-01")
         var snap = GatewayB2Runtime.Snapshot()
         snap.enabled = true
