@@ -36,6 +36,93 @@ public enum GatewayProbePolicy {
     }
 }
 
+
+/// 本地固定代理端口（与安卓 GatewayLocalProxy 对齐，2026-12-29
+/// parity 审计）：网关开时在 127.0.0.1 暴露 HTTP 18080 与
+/// SOCKS5 18081，关网关即关闭。无调用方凭证、仅回环可达；
+/// 同机其他 App 在网关开时亦可达，诊断明说。任一端口被占用
+/// 即双监听全关 fail-closed，绝不换随机端口冒充固定端口。
+public enum GatewayLocalProxy {
+    public static let httpPort: UInt16 = 18080
+    public static let socksPort: UInt16 = 18081
+    public static let probeSource = "gateway-b2-local-proxy"
+
+    public static func failureReason(
+        httpPort: UInt16, socksPort: UInt16, error: Error
+    ) -> String {
+        "本地固定端口启动失败（HTTP \(httpPort)/SOCKS5 \(socksPort)）："
+            + "\(error)（端口可能被占用，未换随机端口）"
+    }
+}
+
+/// SOCKS5 服务端编解码（纯逻辑，可单测）：只认无认证 CONNECT，
+/// 与安卓本地 SOCKS5 入站同口径；其余方法/命令拒绝。
+public enum GatewaySocks5Server {
+    public enum ParseResult: Equatable {
+        case needMore
+        case invalid
+        case request(host: String, port: UInt16, consumed: Int)
+    }
+
+    public static let greetingReply = Data([0x05, 0x00])
+    public static let noAcceptableMethods = Data([0x05, 0xFF])
+    public static let successReply = Data(
+        [0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+    public static let failureReply = Data(
+        [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+
+    /// 返回 (是否接受无认证, 已消费字节)；数据不足 nil。
+    public static func parseGreeting(
+        _ data: Data
+    ) -> (accepted: Bool, consumed: Int)? {
+        let b = [UInt8](data)
+        guard b.count >= 2 else { return nil }
+        guard b[0] == 0x05 else { return (false, 0) }
+        let methods = Int(b[1])
+        guard methods > 0 else { return (false, 0) }
+        guard b.count >= 2 + methods else { return nil }
+        return (b[2..<(2 + methods)].contains(0x00), 2 + methods)
+    }
+
+    public static func parseRequest(_ data: Data) -> ParseResult {
+        let b = [UInt8](data)
+        guard b.count >= 4 else { return .needMore }
+        guard b[0] == 0x05, b[1] == 0x01, b[2] == 0x00 else {
+            return .invalid
+        }
+        let host: String
+        let addrEnd: Int
+        switch b[3] {
+        case 0x01:
+            guard b.count >= 10 else { return .needMore }
+            host = b[4..<8].map(String.init).joined(separator: ".")
+            addrEnd = 8
+        case 0x03:
+            guard b.count >= 5 else { return .needMore }
+            let len = Int(b[4])
+            guard len > 0 else { return .invalid }
+            guard b.count >= 5 + len + 2 else { return .needMore }
+            host = String(decoding: b[5..<(5 + len)], as: UTF8.self)
+            addrEnd = 5 + len
+        case 0x04:
+            guard b.count >= 22 else { return .needMore }
+            var groups: [String] = []
+            for i in stride(from: 4, to: 20, by: 2) {
+                groups.append(String(
+                    format: "%x", (UInt16(b[i]) << 8) | UInt16(b[i + 1])))
+            }
+            host = groups.joined(separator: ":")
+            addrEnd = 20
+        default:
+            return .invalid
+        }
+        guard b.count >= addrEnd + 2 else { return .needMore }
+        let port = (UInt16(b[addrEnd]) << 8) | UInt16(b[addrEnd + 1])
+        guard !host.isEmpty, port > 0 else { return .invalid }
+        return .request(host: host, port: port, consumed: addrEnd + 2)
+    }
+}
+
 /// 随机串：探针 URL 带它，echo 服务回显它，代理日志记 CONNECT
 /// 目标与时刻，三者对上才算流量真走本地网关的证据。
 public enum GatewayProbeToken {
@@ -414,6 +501,12 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     private let queue = DispatchQueue(label: "wherevercode.gateway-probe")
     private let lock = NSLock()
     private var listener: NWListener?
+    private var localHttpListener: NWListener?
+    private var localSocksListener: NWListener?
+    private var localStarting = false
+    public private(set) var localHttpPort: UInt16?
+    public private(set) var localSocksPort: UInt16?
+    public private(set) var localError: String?
     private var connections: [ObjectIdentifier: GatewayProxyConnection] = [:]
     private var snapshot = Snapshot()
     private var startContinuation: CheckedContinuation<UInt16, Error>?
