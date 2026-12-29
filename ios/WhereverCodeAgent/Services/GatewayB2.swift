@@ -2249,13 +2249,23 @@ public enum GatewayB2KeychainStore {
 public struct GatewayB2ProxyHandle: Sendable {
     public var port: UInt16
     public var credential: GatewayCallerCredential
+    /// 本地固定代理端口（nil = 启动失败，见 localProxyError；
+    /// 与安卓同口径：本地失败不拖垮 WebView 入口）。
+    public var localHttpPort: UInt16?
+    public var localSocksPort: UInt16?
+    public var localProxyError: String?
     public var stop: @Sendable () -> Void
     public init(
         port: UInt16, credential: GatewayCallerCredential,
+        localHttpPort: UInt16? = nil, localSocksPort: UInt16? = nil,
+        localProxyError: String? = nil,
         stop: @escaping @Sendable () -> Void
     ) {
         self.port = port
         self.credential = credential
+        self.localHttpPort = localHttpPort
+        self.localSocksPort = localSocksPort
+        self.localProxyError = localProxyError
         self.stop = stop
     }
 }
@@ -2288,6 +2298,10 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         /// shoes 内核本地 SOCKS 入站端口（nil = 内核未就绪，
         /// 节点路由 fail-closed）。
         public var kernelSocksPort: UInt16?
+        /// 本地固定代理（18080/18081）实际监听端口与失败原因。
+        public var localHttpPort: UInt16?
+        public var localSocksPort: UInt16?
+        public var localProxyError: String?
     }
 
     /// 数据仓应用回调：port/credential 非 nil = 设置
@@ -2357,8 +2371,26 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 proxy.stop()
                 throw GatewayProbeError.noPort
             }
+            // 本地固定端口与安卓同口径：占用 fail-closed 全关并
+            // 记诊断，WebView 入口不受影响、仍按原策略判定。
+            var localHttp: UInt16?
+            var localSocks: UInt16?
+            var localError: String?
+            do {
+                let local = try await proxy.startLocal()
+                localHttp = local.httpPort
+                localSocks = local.socksPort
+            } catch {
+                localError = proxy.localError
+                    ?? GatewayLocalProxy.failureReason(
+                        httpPort: GatewayLocalProxy.httpPort,
+                        socksPort: GatewayLocalProxy.socksPort,
+                        error: error)
+            }
             return GatewayB2ProxyHandle(
                 port: port, credential: credential,
+                localHttpPort: localHttp, localSocksPort: localSocks,
+                localProxyError: localError,
                 stop: { proxy.stop() })
         }
     }
@@ -2735,6 +2767,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
             }
             handle = started
             current.proxyPort = started.port
+            current.localHttpPort = started.localHttpPort
+            current.localSocksPort = started.localSocksPort
+            current.localProxyError = started.localProxyError
             current.generation += 1
             let generation = current.generation
             let registered = appliers
@@ -2772,6 +2807,8 @@ public final class GatewayB2Runtime: @unchecked Sendable {
                 return nil
             }
             current.proxyPort = nil
+            current.localHttpPort = nil
+            current.localSocksPort = nil
             appliedStores.removeAll()
             refreshProxyAppliedLocked()
             current.lastError = reason
@@ -2798,6 +2835,9 @@ public final class GatewayB2Runtime: @unchecked Sendable {
         kernelGeneration += 1
         failoverGate = GatewayB2FailoverGate()
         current.proxyPort = nil
+        current.localHttpPort = nil
+        current.localSocksPort = nil
+        current.localProxyError = nil
         appliedStores.removeAll()
         refreshProxyAppliedLocked()
         current.lastError = reason

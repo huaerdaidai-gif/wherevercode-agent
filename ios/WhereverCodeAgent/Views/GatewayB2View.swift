@@ -89,7 +89,10 @@ final class GatewayB2Model: ObservableObject {
                 "loopback 代理 127.0.0.1:\(snap.proxyPort ?? 0)，"
                     + "proxyConfigurations 已应用=\(snap.proxyApplied)，"
                     + "内核 SOCKS=\(snap.kernelSocksPort.map(String.init) ?? "未就绪（节点路由 fail-closed）")，"
-                    + "当前节点=\(activeNodeName ?? "未选")。")
+                    + "本地固定代理 HTTP 127.0.0.1:\(snap.localHttpPort ?? GatewayLocalProxy.httpPort)"
+                    + "/SOCKS5 127.0.0.1:\(snap.localSocksPort ?? GatewayLocalProxy.socksPort)"
+                    + (snap.localProxyError.map { "（启动失败：\($0)）" } ?? "（仅回环、无凭证）")
+                    + "，当前节点=\(activeNodeName ?? "未选")。")
         } else {
             appendStatus(
                 "网关已关：代理已停止，proxyConfigurations 已清除，"

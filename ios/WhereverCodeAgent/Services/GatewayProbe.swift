@@ -36,6 +36,93 @@ public enum GatewayProbePolicy {
     }
 }
 
+
+/// 本地固定代理端口（与安卓 GatewayLocalProxy 对齐，2026-12-29
+/// parity 审计）：网关开时在 127.0.0.1 暴露 HTTP 18080 与
+/// SOCKS5 18081，关网关即关闭。无调用方凭证、仅回环可达；
+/// 同机其他 App 在网关开时亦可达，诊断明说。任一端口被占用
+/// 即双监听全关 fail-closed，绝不换随机端口冒充固定端口。
+public enum GatewayLocalProxy {
+    public static let httpPort: UInt16 = 18080
+    public static let socksPort: UInt16 = 18081
+    public static let probeSource = "gateway-b2-local-proxy"
+
+    public static func failureReason(
+        httpPort: UInt16, socksPort: UInt16, error: Error
+    ) -> String {
+        "本地固定端口启动失败（HTTP \(httpPort)/SOCKS5 \(socksPort)）："
+            + "\(error)（端口可能被占用，未换随机端口）"
+    }
+}
+
+/// SOCKS5 服务端编解码（纯逻辑，可单测）：只认无认证 CONNECT，
+/// 与安卓本地 SOCKS5 入站同口径；其余方法/命令拒绝。
+public enum GatewaySocks5Server {
+    public enum ParseResult: Equatable {
+        case needMore
+        case invalid
+        case request(host: String, port: UInt16, consumed: Int)
+    }
+
+    public static let greetingReply = Data([0x05, 0x00])
+    public static let noAcceptableMethods = Data([0x05, 0xFF])
+    public static let successReply = Data(
+        [0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+    public static let failureReply = Data(
+        [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+
+    /// 返回 (是否接受无认证, 已消费字节)；数据不足 nil。
+    public static func parseGreeting(
+        _ data: Data
+    ) -> (accepted: Bool, consumed: Int)? {
+        let b = [UInt8](data)
+        guard b.count >= 2 else { return nil }
+        guard b[0] == 0x05 else { return (false, 0) }
+        let methods = Int(b[1])
+        guard methods > 0 else { return (false, 0) }
+        guard b.count >= 2 + methods else { return nil }
+        return (b[2..<(2 + methods)].contains(0x00), 2 + methods)
+    }
+
+    public static func parseRequest(_ data: Data) -> ParseResult {
+        let b = [UInt8](data)
+        guard b.count >= 4 else { return .needMore }
+        guard b[0] == 0x05, b[1] == 0x01, b[2] == 0x00 else {
+            return .invalid
+        }
+        let host: String
+        let addrEnd: Int
+        switch b[3] {
+        case 0x01:
+            guard b.count >= 10 else { return .needMore }
+            host = b[4..<8].map(String.init).joined(separator: ".")
+            addrEnd = 8
+        case 0x03:
+            guard b.count >= 5 else { return .needMore }
+            let len = Int(b[4])
+            guard len > 0 else { return .invalid }
+            guard b.count >= 5 + len + 2 else { return .needMore }
+            host = String(decoding: b[5..<(5 + len)], as: UTF8.self)
+            addrEnd = 5 + len
+        case 0x04:
+            guard b.count >= 22 else { return .needMore }
+            var groups: [String] = []
+            for i in stride(from: 4, to: 20, by: 2) {
+                groups.append(String(
+                    format: "%x", (UInt16(b[i]) << 8) | UInt16(b[i + 1])))
+            }
+            host = groups.joined(separator: ":")
+            addrEnd = 20
+        default:
+            return .invalid
+        }
+        guard b.count >= addrEnd + 2 else { return .needMore }
+        let port = (UInt16(b[addrEnd]) << 8) | UInt16(b[addrEnd + 1])
+        guard !host.isEmpty, port > 0 else { return .invalid }
+        return .request(host: host, port: port, consumed: addrEnd + 2)
+    }
+}
+
 /// 随机串：探针 URL 带它，echo 服务回显它，代理日志记 CONNECT
 /// 目标与时刻，三者对上才算流量真走本地网关的证据。
 public enum GatewayProbeToken {
@@ -414,6 +501,12 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
     private let queue = DispatchQueue(label: "wherevercode.gateway-probe")
     private let lock = NSLock()
     private var listener: NWListener?
+    private var localHttpListener: NWListener?
+    private var localSocksListener: NWListener?
+    private var localStarting = false
+    public private(set) var localHttpPort: UInt16?
+    public private(set) var localSocksPort: UInt16?
+    public private(set) var localError: String?
     private var connections: [ObjectIdentifier: GatewayProxyConnection] = [:]
     private var snapshot = Snapshot()
     private var startContinuation: CheckedContinuation<UInt16, Error>?
@@ -495,7 +588,126 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         }
     }
 
+
+    /// 开本地固定端口（与安卓 startLocal 同口径）：HTTP
+    /// （CONNECT/绝对 URI，无凭证）+ SOCKS5（无认证 CONNECT），
+    /// 同一 routeHandler 判定、fail-closed。两端口任一绑定失败
+    /// 即全关并抛错，不留半开、不换随机端口。须主代理先启动。
+    public func startLocal(
+        httpPort: UInt16 = GatewayLocalProxy.httpPort,
+        socksPort: UInt16 = GatewayLocalProxy.socksPort
+    ) async throws -> (httpPort: UInt16, socksPort: UInt16) {
+        lock.lock()
+        if let localHttpPort, let localSocksPort {
+            lock.unlock()
+            return (localHttpPort, localSocksPort)
+        }
+        guard port != nil, credential != nil, !localStarting else {
+            lock.unlock()
+            throw GatewayProbeError.localNotStarted
+        }
+        localStarting = true
+        lock.unlock()
+        var http: NWListener?
+        do {
+            http = try await Self.startListener(
+                port: httpPort, queue: queue
+            ) { [weak self] connection in
+                self?.accept(connection, mode: .http(requireAuth: false))
+            }
+            let socks = try await Self.startListener(
+                port: socksPort, queue: queue
+            ) { [weak self] connection in
+                self?.accept(connection, mode: .socks)
+            }
+            lock.lock()
+            localHttpListener = http
+            localSocksListener = socks
+            localHttpPort = http?.port?.rawValue ?? httpPort
+            localSocksPort = socks.port?.rawValue ?? socksPort
+            localError = nil
+            localStarting = false
+            let result = (localHttpPort!, localSocksPort!)
+            lock.unlock()
+            emit("本地固定代理已监听 HTTP 127.0.0.1:\(result.0) "
+                + "SOCKS5 127.0.0.1:\(result.1)（仅回环、无凭证）")
+            return result
+        } catch {
+            http?.cancel()
+            lock.lock()
+            localHttpListener = nil
+            localSocksListener = nil
+            localHttpPort = nil
+            localSocksPort = nil
+            localStarting = false
+            localError = GatewayLocalProxy.failureReason(
+                httpPort: httpPort, socksPort: socksPort, error: error)
+            let reason = localError!
+            lock.unlock()
+            emit(reason)
+            throw error
+        }
+    }
+
+    public func stopLocal() {
+        lock.lock()
+        let http = localHttpListener
+        let socks = localSocksListener
+        localHttpListener = nil
+        localSocksListener = nil
+        localHttpPort = nil
+        localSocksPort = nil
+        lock.unlock()
+        http?.cancel()
+        socks?.cancel()
+    }
+
+    /// 在 127.0.0.1:port 起监听并等 ready；占用/失败抛错。
+    /// allowLocalEndpointReuse=false：端口被占必须失败，
+    /// 不与未知监听共享固定端口。
+    private static func startListener(
+        port: UInt16, queue: DispatchQueue,
+        handler: @escaping (NWConnection) -> Void
+    ) async throws -> NWListener {
+        // port=0 仅供单测临时端口（与安卓 startLocal(0,0) 同）；
+        // 生产固定端口非零，占用必失败。
+        let nwPort = port == 0
+            ? NWEndpoint.Port.any : NWEndpoint.Port(rawValue: port)
+        guard let nwPort else { throw GatewayProbeError.noPort }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
+            host: NWEndpoint.Host("127.0.0.1"), port: nwPort)
+        parameters.allowLocalEndpointReuse = false
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = handler
+        return try await withCheckedThrowingContinuation { continuation in
+            let gate = NSLock()
+            var resumed = false
+            func resume(_ result: Result<NWListener, Error>) {
+                gate.lock()
+                if resumed { gate.unlock(); return }
+                resumed = true
+                gate.unlock()
+                continuation.resume(with: result)
+            }
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    resume(.success(listener))
+                case .failed(let error):
+                    resume(.failure(error))
+                case .cancelled:
+                    resume(.failure(GatewayProbeError.noPort))
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
     public func stop() {
+        stopLocal()
         listener?.cancel()
         listener = nil
         lock.lock()
@@ -508,10 +720,14 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         emit("loopback 代理已停止")
     }
 
-    private func accept(_ connection: NWConnection) {
+    private func accept(
+        _ connection: NWConnection,
+        mode: GatewayProxyConnectionMode = .http(requireAuth: true)
+    ) {
         guard let credential else { connection.cancel(); return }
         let handler = GatewayProxyConnection(
             client: connection, queue: queue, credential: credential,
+            mode: mode,
             routeHandler: routeHandler,
             onNodeFailure: onNodeFailure,
             onNodeSuccess: onNodeSuccess,
@@ -555,6 +771,7 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
 
 public enum GatewayProbeError: Error {
     case noPort
+    case localNotStarted
 }
 
 enum GatewayProxyEvent {
@@ -574,11 +791,19 @@ enum GatewayProxyEvent {
     }
 }
 
+/// 连接入口形态：主代理 HTTP 需凭证；本地固定 HTTP 无凭证；
+/// 本地固定 SOCKS5 无认证。路由判定三者同一 fail-closed。
+enum GatewayProxyConnectionMode: Equatable {
+    case http(requireAuth: Bool)
+    case socks
+}
+
 /// 一条客户端连接：读请求头 → 连目标 → 双向转发。
 final class GatewayProxyConnection: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
     private let credential: GatewayCallerCredential
+    private let mode: GatewayProxyConnectionMode
     private let routeHandler:
         (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
     private let onNodeFailure: (@Sendable (String) -> Void)?
@@ -594,6 +819,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     init(client: NWConnection, queue: DispatchQueue,
          credential: GatewayCallerCredential,
+         mode: GatewayProxyConnectionMode = .http(requireAuth: true),
          routeHandler: (@Sendable (String, UInt16, Bool)
              -> GatewayProxyRouteDecision)? = nil,
          onNodeFailure: (@Sendable (String) -> Void)? = nil,
@@ -603,6 +829,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
         self.client = client
         self.queue = queue
         self.credential = credential
+        self.mode = mode
         self.routeHandler = routeHandler
         self.onNodeFailure = onNodeFailure
         self.onNodeSuccess = onNodeSuccess
@@ -635,8 +862,106 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     func start() {
         client.start(queue: queue)
-        readHeader()
+        if mode == .socks {
+            readSocksGreeting()
+        } else {
+            readHeader()
+        }
     }
+    private func readSocksGreeting() {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 512) {
+            [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let data, !data.isEmpty { self.headerBuffer.append(data) }
+            if let parsed = GatewaySocks5Server.parseGreeting(
+                self.headerBuffer) {
+                guard parsed.accepted else {
+                    self.client.send(
+                        content: GatewaySocks5Server.noAcceptableMethods,
+                        completion: .contentProcessed { [weak self] _ in
+                            self?.cancel()
+                        })
+                    return
+                }
+                let leftover = Data(
+                    self.headerBuffer.dropFirst(parsed.consumed))
+                self.headerBuffer = leftover
+                self.client.send(
+                    content: GatewaySocks5Server.greetingReply,
+                    completion: .contentProcessed { [weak self] sendError in
+                        guard let self, sendError == nil else {
+                            self?.cancel(); return
+                        }
+                        self.readSocksRequest()
+                    })
+                return
+            }
+            if isComplete || error != nil
+                || self.headerBuffer.count > 512 {
+                self.cancel(); return
+            }
+            self.readSocksGreeting()
+        }
+    }
+
+    private func readSocksRequest() {
+        switch GatewaySocks5Server.parseRequest(headerBuffer) {
+        case .needMore:
+            break
+        case .invalid:
+            fail("502 Bad Gateway", reason: "SOCKS5 请求非法，拒绝转发")
+            return
+        case .request(let host, let port, let consumed):
+            let leftover = Data(headerBuffer.dropFirst(consumed))
+            headerBuffer = Data()
+            guard let decision = routeDecision(
+                host: host, port: port, plainHTTP: false)
+            else { return }
+            onEvent(.connect(target: "\(host):\(port)"))
+            openTarget(host: host, port: port, decision: decision) {
+                [weak self] target, excess in
+                guard let self else { return }
+                var reply = GatewaySocks5Server.successReply
+                if !excess.isEmpty {
+                    self.onEvent(.bytesFromTarget(excess.count))
+                    reply.append(excess)
+                }
+                self.client.send(
+                    content: reply,
+                    completion: .contentProcessed { [weak self] error in
+                        guard let self, error == nil else {
+                            self?.cancel(); return
+                        }
+                        if !leftover.isEmpty {
+                            self.onEvent(.bytesFromClient(leftover.count))
+                            target.send(
+                                content: leftover,
+                                completion: .contentProcessed { _ in })
+                        }
+                        self.relay(
+                            from: self.client, to: target, fromClient: true)
+                        self.relay(
+                            from: target, to: self.client, fromClient: false)
+                    })
+            }
+            return
+        }
+        client.receive(minimumIncompleteLength: 1, maximumLength: 512) {
+            [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let data, !data.isEmpty { self.headerBuffer.append(data) }
+            if isComplete || error != nil
+                || self.headerBuffer.count > 512 {
+                // 已收字节仍不足以解析且连接结束/超限：拒绝。
+                if case .needMore = GatewaySocks5Server.parseRequest(
+                    self.headerBuffer) {
+                    self.cancel(); return
+                }
+            }
+            self.readSocksRequest()
+        }
+    }
+
 
     func cancel() {
         client.cancel()
@@ -655,6 +980,14 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private func fail(_ status: String, reason: String,
                       extraHeaders: String = "") {
         onEvent(.message("代理拒绝/失败 \(status)：\(reason)"))
+        if mode == .socks {
+            client.send(
+                content: GatewaySocks5Server.failureReply,
+                completion: .contentProcessed { [weak self] _ in
+                    self?.cancel()
+                })
+            return
+        }
         let response = "HTTP/1.1 \(status)\r\n\(extraHeaders)"
             + "Content-Length: 0\r\nConnection: close\r\n\r\n"
         client.send(content: Data(response.utf8),
@@ -691,7 +1024,8 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private func handle(headerText: String, leftover: Data) {
         // 调用方认证在任何转发/解析目标之前：缺失/错误凭证
         // 407 fail-closed，不连目标、不计数、凭证不进日志。
-        guard credential.isAuthorized(headerText: headerText) else {
+        if mode == .http(requireAuth: true),
+           !credential.isAuthorized(headerText: headerText) {
             fail("407 Proxy Authentication Required",
                  reason: "调用方凭证缺失或错误，拒绝转发（fail-closed）",
                  extraHeaders: "Proxy-Authenticate: Basic realm=\"gateway-probe\"\r\n")
