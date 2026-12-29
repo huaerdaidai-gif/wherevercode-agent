@@ -375,7 +375,7 @@ class ScreenCommandTest(unittest.TestCase):
              {"name": "launch:com.termux"}),
             ("screen_global", {"name": "tap:10,20"},
              {"name": "tap:10,20"}),
-            ("screen_app_info", {"package": "com.termux", "junk": 1},
+            ("screen_app_info", {"package": "com.termux"},
              {"package": "com.termux"}),
             ("screen_app_open_settings", {"package": "com.termux"},
              {"package": "com.termux"}),
@@ -433,12 +433,24 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_app_clear_cache", {"package": "com.termux",
                                         "confirm": True,
                                         "mode": "everything"}),
+            # Unknown keys rejected server-side for all three
+            # app-detail actions, never silently dropped.
+            ("screen_app_info", {"package": "com.termux",
+                                 "junk": 1}),
+            ("screen_app_open_settings", {"package": "com.termux",
+                                          "junk": 1}),
+            ("screen_app_clear_cache", {"package": "com.termux",
+                                        "confirm": True,
+                                        "junk": 1}),
         ]
         for action, args in cases:
             with self.assertRaises(pf.PlatformError,
                                    msg=f"{action} {args}"):
                 self.store.screen_command_create(
                     "muse", action, args, wait_seconds=0)
+        # None of the rejected commands was queued.
+        self.assertIsNone(self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"])
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.

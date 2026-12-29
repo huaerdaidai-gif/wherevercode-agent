@@ -9973,6 +9973,17 @@ class Store:
         if action in ("screen_app_info", "screen_app_clear_cache",
                       "screen_app_open_settings"):
             raw = args if isinstance(args, dict) else {}
+            # Exact key set per action: unknown keys are rejected
+            # here, never silently dropped before queueing
+            # (mirrors the device-side argKeysValid contract).
+            _allowed = ({"package", "confirm", "mode"}
+                        if action == "screen_app_clear_cache"
+                        else {"package"})
+            if set(raw) - _allowed:
+                raise PlatformError(
+                    "未知参数: " + ",".join(
+                        sorted(set(raw) - _allowed)),
+                    400, "screen_bad_args")
             pkg = raw.get("package", "")
             if not isinstance(pkg, str):
                 raise PlatformError("package 须为字符串", 400,
