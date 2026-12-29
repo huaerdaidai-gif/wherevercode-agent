@@ -1822,7 +1822,13 @@ public enum GatewayB2DiagnosticReport {
         if !kernelAvailable {
             lines.append("内核状态=\(kernelUnavailableReason)")
         }
-        lines.append("当前节点=\(state.subscription.activeNode()?.name ?? "未选")")
+        let activeNode = state.subscription.activeNode()
+        if let activeNode, let nodeError = activeNode.config.validate() {
+            lines.append(
+                "当前节点=\(activeNode.name)（已存但无效：\(nodeError)）")
+        } else {
+            lines.append("当前节点=\(activeNode?.name ?? "未选")")
+        }
         lines.append("路由=\(decision.route.rawValue)")
         if let hit = decision.hitRule {
             lines.append("命中规则=\(hit.clashLine)（source=\(hit.source)）")
@@ -1858,7 +1864,20 @@ public enum GatewayB2DiagnosticReport {
             case .failClosed(let reason):
                 lines.append("判定=fail-closed：\(reason)")
             case .viaProxy(let port):
-                if decision.route == .node
+                if decision.route == .node && activeNode == nil {
+                    lines.append(
+                        "判定=fail-closed：未选中可用节点，"
+                            + "节点路由拒绝（不直连兜底）")
+                } else if decision.route == .node,
+                    let nodeError = activeNode?.config.validate() {
+                    // 选中节点已存但配置无效：与安卓
+                    // nodeValidationError 同口径 fail-closed，
+                    // 不得报经本地代理执行假绿。DIRECT/BYPASS/
+                    // REJECT 不经此分支，不被坏节点阻断。
+                    lines.append(
+                        "判定=fail-closed：节点已存但无效（\(nodeError)），"
+                            + "节点路由拒绝（不直连兜底）")
+                } else if decision.route == .node
                     && snapshot.kernelSocksPort == nil {
                     lines.append(
                         "判定=fail-closed：内核 SOCKS 未就绪，"
