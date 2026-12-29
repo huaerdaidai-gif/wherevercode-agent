@@ -9999,7 +9999,11 @@ class Store:
                 raise PlatformError(
                     "screen_notification_action 参数不合法", 400,
                     "screen_bad_args")
-            op = str(raw.get("op", "")).strip().lower()
+            op = raw.get("op", "")
+            if not isinstance(op, str):
+                raise PlatformError("op 须为字符串", 400,
+                                    "screen_bad_args")
+            op = op.strip().lower()
             if op not in ("click", "dismiss", "dismiss_all"):
                 raise PlatformError(
                     "op 须为 click/dismiss/dismiss_all", 400,

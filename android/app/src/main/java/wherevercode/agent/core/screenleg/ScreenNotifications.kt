@@ -65,6 +65,15 @@ object ScreenNotifications {
 
     enum class Op { CLICK, DISMISS, DISMISS_ALL }
 
+    /** Exact device-side argument keys; unknown keys fail closed. */
+    fun argKeysValid(action: String, keys: Set<String>): Boolean =
+        when (action) {
+            LIST_ACTION -> keys.all { it == "limit" }
+            ACTION_ACTION ->
+                keys.all { it in setOf("op", "key", "confirm") }
+            else -> false
+        }
+
     fun parseOp(op: String): Op? = when (op.trim().lowercase()) {
         "click" -> Op.CLICK
         "dismiss" -> Op.DISMISS

@@ -277,4 +277,16 @@ class ScreenNotificationsTest {
             ScreenNotifications.executeAction(
                 "dismiss", "a\nb", false, true, true, fake).outcome)
     }
+
+    @Test fun deviceArgKeysRejectExtraFields() {
+        assertTrue(ScreenNotifications.argKeysValid(
+            ScreenNotifications.LIST_ACTION, setOf("limit")))
+        assertTrue(!ScreenNotifications.argKeysValid(
+            ScreenNotifications.LIST_ACTION, setOf("limit", "evil")))
+        assertTrue(ScreenNotifications.argKeysValid(
+            ScreenNotifications.ACTION_ACTION,
+            setOf("op", "key", "confirm")))
+        assertTrue(!ScreenNotifications.argKeysValid(
+            ScreenNotifications.ACTION_ACTION, setOf("op", "evil")))
+    }
 }

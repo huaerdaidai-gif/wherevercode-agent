@@ -178,27 +178,41 @@ object ScreenLegHost {
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
                 ScreenNotifications.LIST_ACTION -> {
-                    // limit must be a JSON number when present;
-                    // optInt would silently coerce strings.
+                    // Exact keys; limit must be a JSON integer when
+                    // present (optInt would coerce strings/doubles).
                     val rawLimit = args.opt("limit")
-                    if (rawLimit != null && rawLimit !is Number) {
+                    val limit = when (rawLimit) {
+                        null -> null
+                        is Int -> rawLimit
+                        is Long -> rawLimit.takeIf {
+                            it in Int.MIN_VALUE.toLong()..
+                                Int.MAX_VALUE.toLong()
+                        }?.toInt()
+                        else -> -1
+                    }
+                    if (!ScreenNotifications.argKeysValid(
+                            action, argKeys(args)) || limit == -1) {
                         JSONObject().put("outcome",
                             "REJECTED_BAD_ARGS")
                     } else {
-                        svc.notificationList(
-                            (rawLimit as? Number)?.toInt())
+                        svc.notificationList(limit)
                     }
                 }
                 ScreenNotifications.ACTION_ACTION -> {
                     val rawConfirm = args.opt("confirm")
-                    if (rawConfirm != null &&
-                        rawConfirm !is Boolean) {
+                    val rawOp = args.opt("op")
+                    val rawKey = args.opt("key")
+                    if (!ScreenNotifications.argKeysValid(
+                            action, argKeys(args)) ||
+                        (rawConfirm != null &&
+                            rawConfirm !is Boolean) ||
+                        rawOp !is String ||
+                        (rawKey != null && rawKey !is String)) {
                         JSONObject().put("outcome",
                             "REJECTED_BAD_ARGS")
                     } else {
                         svc.notificationAction(
-                            args.optString("op"),
-                            args.optString("key"),
+                            rawOp, rawKey as? String ?: "",
                             rawConfirm as? Boolean ?: false)
                     }
                 }
@@ -250,6 +264,13 @@ object ScreenLegHost {
         }
     }
 
+
+    private fun argKeys(args: JSONObject): Set<String> {
+        val keys = mutableSetOf<String>()
+        val it = args.keys()
+        while (it.hasNext()) keys += it.next()
+        return keys
+    }
 
     private fun dialogButtonsJson(
         svc: ScreenLegAccessibilityService,
