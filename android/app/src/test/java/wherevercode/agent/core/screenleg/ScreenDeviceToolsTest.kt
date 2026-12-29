@@ -142,6 +142,79 @@ class ScreenDeviceToolsTest {
         }
         assertEquals(87, ScreenDeviceTools.requireBatteryPercent(87, 100))
     }
+    @Test fun statusSectionsStrictContract() {
+        // Default excludes the sensitive location section.
+        assertEquals(ScreenDeviceTools.DEFAULT_STATUS_SECTIONS,
+            ScreenDeviceTools.parseStatusSections(null))
+        assertTrue("location" !in
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS)
+        assertTrue("memory" in
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS)
+        assertTrue("cpu" in
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS)
+        assertTrue("screen" in
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS)
+        assertTrue("foreground" in
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS)
+        assertTrue("radios" in
+            ScreenDeviceTools.DEFAULT_STATUS_SECTIONS)
+        // Canonical order regardless of request order.
+        assertEquals(listOf("battery", "memory", "location"),
+            ScreenDeviceTools.parseStatusSections(
+                listOf("location", " Memory ", "battery")))
+        // Empty/unknown/duplicate/non-string/blank all reject.
+        assertNull(ScreenDeviceTools.parseStatusSections(
+            emptyList<Any?>()))
+        assertNull(ScreenDeviceTools.parseStatusSections(
+            listOf("battery", "gps")))
+        assertNull(ScreenDeviceTools.parseStatusSections(
+            listOf("battery", "BATTERY")))
+        assertNull(ScreenDeviceTools.parseStatusSections(
+            listOf("battery", 3)))
+        assertNull(ScreenDeviceTools.parseStatusSections(
+            listOf("battery", null)))
+        assertNull(ScreenDeviceTools.parseStatusSections(
+            listOf("")))
+    }
+    @Test fun statusUsedPercentAndNames() {
+        assertEquals(75, ScreenDeviceTools.usedPercent(100, 25))
+        assertEquals(0, ScreenDeviceTools.usedPercent(100, 100))
+        assertEquals(100, ScreenDeviceTools.usedPercent(100, 0))
+        assertNull(ScreenDeviceTools.usedPercent(0, 0))
+        assertNull(ScreenDeviceTools.usedPercent(100, 101))
+        assertNull(ScreenDeviceTools.usedPercent(100, -1))
+        assertEquals("all", ScreenDeviceTools.dndFilterName(1))
+        assertEquals("priority", ScreenDeviceTools.dndFilterName(2))
+        assertEquals("none", ScreenDeviceTools.dndFilterName(3))
+        assertEquals("alarms", ScreenDeviceTools.dndFilterName(4))
+        assertEquals("unknown", ScreenDeviceTools.dndFilterName(0))
+        assertEquals("portrait",
+            ScreenDeviceTools.orientationName(1))
+        assertEquals("landscape",
+            ScreenDeviceTools.orientationName(2))
+        assertEquals("undefined",
+            ScreenDeviceTools.orientationName(0))
+    }
+    @Test fun statusLocationPermissionGateExplicit() {
+        // No grant: explicit named failure, aggregate at most
+        // DONE_PARTIAL, never a coordinate-null success.
+        val status = ScreenDeviceTools.collectStatus(listOf(
+            "battery" to { 87 },
+            "location" to {
+                ScreenDeviceTools.requireLocationPermission(false)
+                "coords" },
+        ))
+        assertEquals("DONE_PARTIAL", status.outcome)
+        val error = status.sections.getValue("location")
+            .exceptionOrNull()
+        assertTrue(error is
+            ScreenDeviceTools.PermissionRequiredException)
+        assertTrue(ScreenDeviceTools.statusSectionError(error!!)
+            .contains("REJECTED_PERMISSION_REQUIRED"))
+        // With a grant the gate passes (coordinates still redacted
+        // by the service surface, not returned here).
+        ScreenDeviceTools.requireLocationPermission(true)
+    }
     @Test fun formatBytesUnits() {
         assertEquals("512 B", ScreenDeviceTools.formatBytes(512))
         assertEquals("1.0 KB", ScreenDeviceTools.formatBytes(1024))

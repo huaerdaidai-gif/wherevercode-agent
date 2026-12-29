@@ -12,6 +12,73 @@ object ScreenDeviceTools {
     const val MAX_VIBRATE_MS = 10_000L
     const val DEFAULT_VIBRATE_MS = 200L
 
+    /** Read-only device-state sections (screen_device_status).
+     *  Default is every non-sensitive section; "location" is
+     *  opt-in only because coordinates are sensitive: without a
+     *  runtime location grant the section fails explicitly with
+     *  REJECTED_PERMISSION_REQUIRED and coordinates are never
+     *  returned by this surface at all (redacted by design, like
+     *  WiFi SSID / IP / serial / IMEI / MAC, which are never read).
+     *  iOS has no screen leg: NOT_IMPLEMENTED there, never faked. */
+    val STATUS_SECTIONS = listOf(
+        "battery", "network", "radios", "storage", "memory",
+        "cpu", "screen", "foreground", "apps", "brightness",
+        "location")
+    val DEFAULT_STATUS_SECTIONS =
+        STATUS_SECTIONS.filter { it != "location" }
+
+    /** Strict sections contract: null means default; an explicit
+     *  list must be non-empty, string-only, duplicate-free and
+     *  within STATUS_SECTIONS. Anything else is rejected (null
+     *  result), never silently dropped or defaulted. Returned
+     *  order is the canonical STATUS_SECTIONS order. */
+    fun parseStatusSections(raw: List<Any?>?): List<String>? {
+        if (raw == null) return DEFAULT_STATUS_SECTIONS
+        if (raw.isEmpty()) return null
+        val names = raw.map { (it as? String)?.trim()?.lowercase()
+            ?: return null }
+        if (names.any { it !in STATUS_SECTIONS }) return null
+        if (names.distinct().size != names.size) return null
+        return STATUS_SECTIONS.filter { it in names }
+    }
+
+    /** Used percent from total/available, null when unreadable. */
+    fun usedPercent(total: Long, available: Long): Int? {
+        if (total <= 0 || available < 0 || available > total) return null
+        return ((total - available) * 100 / total).toInt()
+            .coerceIn(0, 100)
+    }
+
+    class PermissionRequiredException(message: String) :
+        IllegalStateException(message)
+
+    /** Location gate: no runtime grant is an explicit section
+     *  failure, never an empty/coordinate-null success. */
+    fun requireLocationPermission(granted: Boolean) {
+        if (!granted) throw PermissionRequiredException(
+            "REJECTED_PERMISSION_REQUIRED: location coordinates " +
+                "need a runtime ACCESS_FINE_LOCATION/" +
+                "ACCESS_COARSE_LOCATION grant, which this app " +
+                "does not hold; coordinates are not returned")
+    }
+
+    /** NotificationManager interruption-filter names (raw ints
+     *  mirror the platform constants; unknown stays "unknown"). */
+    fun dndFilterName(filter: Int): String = when (filter) {
+        1 -> "all"
+        2 -> "priority"
+        3 -> "none"
+        4 -> "alarms"
+        else -> "unknown"
+    }
+
+    /** Configuration orientation names (1=portrait, 2=landscape). */
+    fun orientationName(orientation: Int): String = when (orientation) {
+        1 -> "portrait"
+        2 -> "landscape"
+        else -> "undefined"
+    }
+
     /** Contract is state=on/off only; true/false/1/0 are rejected
      *  (review 1d3ef13c item 3). */
     fun parseTorch(state: String): Boolean? =
