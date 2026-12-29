@@ -53,11 +53,11 @@ class ScreenMediaAwakeTest {
                 throw IllegalStateException("dispatch up failed")
             }
             dispatched += keyCode to down
-            if (down && falseOnDown) return false
-            if (!down && falseOnUp) return false
             if (!down && flipOnDispatch) {
                 musicActive = musicActive != true
             }
+            if (down && falseOnDown) return false
+            if (!down && falseOnUp) return false
             return true
         }
     }
@@ -105,7 +105,7 @@ class ScreenMediaAwakeTest {
             ScreenMediaAwake.parseMedia("pause")!!,
             humanArmed = true, downFails)
         assertEquals("REJECTED_PERFORM_FAILED", outDown.outcome)
-        // UP cleanup is still attempted after a DOWN failure.
+        // UP is still attempted so no key state hangs.
         assertEquals(
             listOf(ScreenMediaAwake.KEY_MEDIA_PAUSE to false),
             downFails.dispatched)
@@ -122,7 +122,7 @@ class ScreenMediaAwakeTest {
 
     @Test fun mediaDispatchFalseIsHonest() {
         // dispatchMediaKeyEvent returning false (not throwing)
-        // must not be reported as DONE.
+        // must not be reported as DONE, for either half.
         val downFalse = FakeMedia(falseOnDown = true)
         val outDown = ScreenMediaAwake.executeMedia(
             ScreenMediaAwake.parseMedia("play")!!,
@@ -139,11 +139,9 @@ class ScreenMediaAwakeTest {
             ScreenMediaAwake.parseMedia("play")!!,
             humanArmed = true, upFalse)
         assertEquals("REJECTED_PERFORM_FAILED", outUp.outcome)
-        // UP retried once as best-effort cleanup, still failed.
         assertEquals(
             listOf(
                 ScreenMediaAwake.KEY_MEDIA_PLAY to true,
-                ScreenMediaAwake.KEY_MEDIA_PLAY to false,
                 ScreenMediaAwake.KEY_MEDIA_PLAY to false),
             upFalse.dispatched)
     }

@@ -92,10 +92,10 @@ object ScreenMediaAwake {
         /**
          * Dispatch one media KeyEvent (down=true is ACTION_DOWN,
          * false is ACTION_UP). Returns the platform dispatch
-         * result (AudioManager.dispatchMediaKeyEvent): false
-         * means the event was not dispatched. May also throw;
-         * either way the caller reports the failure honestly
-         * instead of a fake DONE.
+         * result (AudioManager.dispatchMediaKeyEvent Boolean):
+         * false means the event was not dispatched. May also
+         * throw; either way the caller reports the failure
+         * honestly instead of a fake DONE.
          */
         fun dispatchKey(keyCode: Int, down: Boolean): Boolean
     }
@@ -126,34 +126,21 @@ object ScreenMediaAwake {
                 "REJECTED_CONFIRMATION_REQUIRED", control.op,
                 control.keyCode, before, before)
         }
-        // DONE only when both DOWN and UP report dispatched.
-        // Any false/exception is a sticky failure; UP is still
-        // attempted (and retried once) as best-effort cleanup so
-        // a dispatched DOWN never leaves the key hanging, but a
-        // successful cleanup retry does not erase the failure.
-        var failed = false
-        try {
-            if (!backend.dispatchKey(control.keyCode, true)) {
-                failed = true
-            }
+        // Both halves must report a successful dispatch.
+        // UP is always attempted, even when DOWN failed or
+        // threw, so no key state is left hanging; any false
+        // or exception is reported, never a fake DONE.
+        val downOk = try {
+            backend.dispatchKey(control.keyCode, true)
         } catch (_: Exception) {
-            failed = true
+            false
         }
-        var upDispatched = false
-        var upAttempts = 0
-        while (!upDispatched && upAttempts < 2) {
-            upAttempts++
-            try {
-                if (backend.dispatchKey(control.keyCode, false)) {
-                    upDispatched = true
-                    break
-                }
-                failed = true
-            } catch (_: Exception) {
-                failed = true
-            }
+        val upOk = try {
+            backend.dispatchKey(control.keyCode, false)
+        } catch (_: Exception) {
+            false
         }
-        if (failed || !upDispatched) {
+        if (!downOk || !upOk) {
             return MediaOutcome(
                 "REJECTED_PERFORM_FAILED", control.op,
                 control.keyCode, before, read())
