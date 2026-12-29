@@ -609,9 +609,36 @@ object ScreenLegHost {
             "screen_swipe" -> keysOk("element", "direction") &&
                 args.has("element") && intOk("element", 1, 500) &&
                 tokenOk("direction", "up", "down", "left", "right")
-            // screen_input/screen_device_status: strict contracts
-            // in their own branches (ScreenInputSystem /
-            // ScreenDeviceTools), not re-validated here.
+            "screen_input" -> keysOk("element", "text", "mode",
+                "confirm") && args.has("element") &&
+                intOk("element", 1, Int.MAX_VALUE.toLong()) &&
+                strOk("text") &&
+                tokenOk("mode", "", "set", "append", "insert",
+                    "insert_at_cursor", "clear") &&
+                boolOk("confirm")
+            "screen_device_status" -> keysOk("sections") &&
+                run {
+                    if (!args.has("sections")) true else {
+                        val arr = args.optJSONArray("sections")
+                        val names = if (arr == null) null else
+                            (0 until arr.length()).map {
+                                arr.opt(it) as? String
+                            }
+                        arr != null && arr.length() > 0 &&
+                            names != null &&
+                            names.all { it != null } &&
+                            names.map { it!!.trim().lowercase() }
+                                .let { lowered ->
+                                    lowered.size ==
+                                        lowered.toSet().size &&
+                                    lowered.all { it in setOf(
+                                        "battery", "network", "radios",
+                                        "storage", "memory", "cpu",
+                                        "screen", "foreground", "apps",
+                                        "brightness", "location") }
+                                }
+                    }
+                }
             "screen_ocr_locate" -> keysOk("text", "query", "exact") &&
                 (args.has("text") xor args.has("query")) &&
                 strOk("text", 200) && strOk("query", 200) &&
