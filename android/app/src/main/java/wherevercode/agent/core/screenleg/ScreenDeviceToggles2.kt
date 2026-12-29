@@ -76,6 +76,67 @@ object ScreenDeviceToggles2 {
     /** Turning these ON exposes privacy / network: confirm=true. */
     val CONFIRM_ON_ACTIONS = setOf("screen_location", "screen_hotspot")
 
+    /**
+     * Strict device-side JSON argument contract. The Host passes
+     * the raw JSONObject values through as a map WITHOUT opt*
+     * coercion (optInt/optDouble/optBoolean/optString silently
+     * convert wrong types, e.g. seconds="60" or confirm="true"),
+     * and this parser is the device entry's independent check:
+     * unknown keys, nulls, string numbers, boolean-as-number,
+     * string confirm and non-string state/op all reject (null)
+     * before any service method runs. Semantic range checks
+     * stay in parseToggle/parseTimeout/parseFontScale.
+     */
+    data class RawArgs(
+        val state: String = "",
+        val confirm: Boolean = false,
+        val op: String = "get",
+        val seconds: Int? = null,
+        val scale: Double? = null,
+    )
+
+    private val ALLOWED_KEYS = mapOf(
+        "screen_location" to setOf("state", "confirm"),
+        "screen_hotspot" to setOf("state", "confirm"),
+        "screen_nfc" to setOf("state"),
+        "screen_auto_rotate" to setOf("state"),
+        "screen_screen_timeout" to setOf("op", "seconds"),
+        "screen_font_scale" to setOf("op", "scale"),
+    )
+
+    fun parseRawArgs(
+        action: String,
+        raw: Map<String, Any?>,
+    ): RawArgs? {
+        val allowed = ALLOWED_KEYS[action] ?: return null
+        if (!raw.keys.all { it in allowed }) return null
+        if (raw.values.any { it == null }) return null
+        val state = raw["state"]?.let { it as? String ?: return null }
+            ?: ""
+        val op = raw["op"]?.let { it as? String ?: return null }
+            ?: "get"
+        val confirm = raw["confirm"]?.let {
+            it as? Boolean ?: return null
+        } ?: false
+        val seconds = raw["seconds"]?.let { value ->
+            when (value) {
+                is Int -> value
+                is Long -> if (value in Int.MIN_VALUE..Int.MAX_VALUE)
+                    value.toInt() else return null
+                else -> return null
+            }
+        }
+        val scale = raw["scale"]?.let { value ->
+            // Boolean is not a Number in Kotlin, so true/false
+            // cannot masquerade as a scale here.
+            val number = (value as? Number)?.toDouble()
+                ?: return null
+            if (!number.isFinite()) return null
+            number
+        }
+        return RawArgs(state, confirm, op, seconds, scale)
+    }
+
     /** state=on/off/status (empty = status); null = bad args. */
     fun parseToggle(state: String): ScreenPhoneToggles.ToggleRequest? =
         ScreenPhoneToggles.parseToggle(state)

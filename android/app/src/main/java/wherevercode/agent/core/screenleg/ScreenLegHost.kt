@@ -174,23 +174,42 @@ object ScreenLegHost {
                     args.optString("state"))
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
-                "screen_location" -> svc.locationControl(
-                    args.optString("state"),
-                    args.optBoolean("confirm", false))
-                "screen_hotspot" -> svc.hotspotControl(
-                    args.optString("state"),
-                    args.optBoolean("confirm", false))
-                "screen_nfc" -> svc.nfcControl(args.optString("state"))
-                "screen_auto_rotate" -> svc.autoRotateControl(
-                    args.optString("state"))
-                "screen_screen_timeout" -> svc.screenTimeoutControl(
-                    args.optString("op", "get"),
-                    if (args.has("seconds"))
-                        args.optInt("seconds") else null)
-                "screen_font_scale" -> svc.fontScaleControl(
-                    args.optString("op", "get"),
-                    if (args.has("scale"))
-                        args.optDouble("scale") else null)
+                in ScreenDeviceToggles2.ACTIONS -> {
+                    // Strict device-side type check on the RAW JSON
+                    // values: opt* coercion would silently accept
+                    // seconds="60" / confirm="true" / scale="1.15",
+                    // so wrong types reject here, independently of
+                    // the server validator, and are audited.
+                    val raw = mutableMapOf<String, Any?>()
+                    val keys = args.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        val value = args.opt(key)
+                        raw[key] = if (value === JSONObject.NULL)
+                            null else value
+                    }
+                    val parsed = ScreenDeviceToggles2
+                        .parseRawArgs(action, raw)
+                    if (parsed == null) {
+                        svc.auditLog.add(action, "",
+                            "REJECTED_BAD_ARGS")
+                        JSONObject()
+                            .put("outcome", "REJECTED_BAD_ARGS")
+                    } else when (action) {
+                        "screen_location" -> svc.locationControl(
+                            parsed.state, parsed.confirm)
+                        "screen_hotspot" -> svc.hotspotControl(
+                            parsed.state, parsed.confirm)
+                        "screen_nfc" -> svc.nfcControl(parsed.state)
+                        "screen_auto_rotate" ->
+                            svc.autoRotateControl(parsed.state)
+                        "screen_screen_timeout" ->
+                            svc.screenTimeoutControl(
+                                parsed.op, parsed.seconds)
+                        else -> svc.fontScaleControl(
+                            parsed.op, parsed.scale)
+                    }
+                }
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)

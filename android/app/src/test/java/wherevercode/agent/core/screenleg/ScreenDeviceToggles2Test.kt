@@ -391,4 +391,50 @@ class ScreenDeviceToggles2Test {
             req, true, fake)
         assertEquals("REJECTED_WRITE_FAILED", out.outcome)
     }
+
+    @Test fun rawArgsStrictDeviceSideTypes() {
+        fun parse(action: String, raw: Map<String, Any?>) =
+            ScreenDeviceToggles2.parseRawArgs(action, raw)
+        // Valid shapes pass with values intact.
+        assertEquals(
+            ScreenDeviceToggles2.RawArgs(
+                state = "on", confirm = true),
+            parse("screen_location",
+                mapOf("state" to "on", "confirm" to true)))
+        assertEquals(60, parse("screen_screen_timeout",
+            mapOf("op" to "set", "seconds" to 60))?.seconds)
+        assertEquals(60, parse("screen_screen_timeout",
+            mapOf("op" to "set", "seconds" to 60L))?.seconds)
+        assertEquals(1.15, parse("screen_font_scale",
+            mapOf("op" to "set", "scale" to 1.15))?.scale)
+        assertEquals(1.0, parse("screen_font_scale",
+            mapOf("op" to "set", "scale" to 1))?.scale)
+        // String numbers / string confirm: opt* would coerce
+        // these; the device entry must reject them itself.
+        assertNull(parse("screen_screen_timeout",
+            mapOf("op" to "set", "seconds" to "60")))
+        assertNull(parse("screen_font_scale",
+            mapOf("op" to "set", "scale" to "1.15")))
+        assertNull(parse("screen_location",
+            mapOf("state" to "on", "confirm" to "true")))
+        // Boolean masquerading as a number, fractional seconds.
+        assertNull(parse("screen_screen_timeout",
+            mapOf("op" to "set", "seconds" to true)))
+        assertNull(parse("screen_font_scale",
+            mapOf("op" to "set", "scale" to true)))
+        assertNull(parse("screen_screen_timeout",
+            mapOf("op" to "set", "seconds" to 60.0)))
+        assertNull(parse("screen_font_scale",
+            mapOf("op" to "set", "scale" to Double.NaN)))
+        // Non-string state/op, nulls, unknown keys, wrong action.
+        assertNull(parse("screen_nfc", mapOf("state" to 1)))
+        assertNull(parse("screen_screen_timeout",
+            mapOf("op" to true, "seconds" to 60)))
+        assertNull(parse("screen_nfc",
+            mapOf<String, Any?>("state" to null)))
+        assertNull(parse("screen_nfc",
+            mapOf("state" to "on", "confirm" to true)))
+        assertNull(parse("screen_wifi",
+            mapOf("state" to "on")))
+    }
 }
