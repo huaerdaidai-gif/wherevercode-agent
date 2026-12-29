@@ -1,4 +1,4 @@
-"""P0 Native Tool Bridge command queue (shade/volume/brightness and clipboard/file actions included)."""
+"""P0 Native Tool Bridge command queue (shade/volume/brightness, clipboard/file and gesture/key actions included)."""
 import os, sys, tempfile, threading, time, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import platform as pf
@@ -353,6 +353,363 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_volume", {"op": "set", "stream": "music"}),
             ("screen_brightness", {"op": "set"}),
             ("screen_brightness", {"op": "set", "delta_percent": 10}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+    def test_device_toggles2_allowed_and_normalized(self):
+        cases = [
+            ("screen_location", {"state": "on", "confirm": True},
+             {"state": "on", "confirm": True}),
+            ("screen_location", {}, {"state": "status",
+                                     "confirm": False}),
+            ("screen_hotspot", {"state": " OFF "},
+             {"state": "off", "confirm": False}),
+            ("screen_nfc", {"state": "on"}, {"state": "on"}),
+            ("screen_auto_rotate", {}, {"state": "status"}),
+            ("screen_screen_timeout", {"op": "set", "seconds": 5},
+             {"op": "set", "seconds": 5}),
+            ("screen_screen_timeout", {"op": "set", "seconds": 7200},
+             {"op": "set", "seconds": 7200}),
+            ("screen_screen_timeout", {}, {"op": "get"}),
+            ("screen_font_scale", {"op": "set", "scale": 1.15},
+             {"op": "set", "scale": 1.15}),
+            ("screen_font_scale", {"op": "set", "scale": 2},
+             {"op": "set", "scale": 2}),
+            ("screen_font_scale", {"op": "get"}, {"op": "get"}),
+        ]
+        for action, args, want_args in cases:
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", f"{action} {args}")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want_args,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_location", "screen_hotspot",
+                       "screen_nfc", "screen_auto_rotate",
+                       "screen_screen_timeout", "screen_font_scale"):
+            with self.assertRaises(pf.PlatformError, msg=action):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_device_toggles2_bad_args_rejected(self):
+        cases = [
+            ("screen_location", {"state": "toggle"}),
+            ("screen_location", {"state": "on", "confirm": "yes"}),
+            ("screen_location", {"state": "on", "confirm": 1}),
+            ("screen_hotspot", {"state": "on", "mode": "x"}),
+            ("screen_nfc", {"state": "on", "confirm": True}),
+            ("screen_auto_rotate", {"state": "flip"}),
+            ("screen_location", ["state", "on"]),
+            ("screen_screen_timeout", {"op": "toggle", "seconds": 60}),
+            ("screen_screen_timeout", {"op": "set"}),
+            ("screen_screen_timeout", {"op": "set", "seconds": 0}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": 86401}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": True}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": "60"}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": 60.0}),
+            ("screen_screen_timeout", {"op": "get", "seconds": 60}),
+            ("screen_screen_timeout",
+             {"op": "set", "seconds": 60, "extra": 1}),
+            ("screen_font_scale", {"op": "set"}),
+            ("screen_font_scale", {"op": "set", "scale": 0.4}),
+            ("screen_font_scale", {"op": "set", "scale": 2.1}),
+            ("screen_font_scale", {"op": "set", "scale": True}),
+            ("screen_font_scale", {"op": "set", "scale": "1.15"}),
+            ("screen_font_scale",
+             {"op": "set", "scale": float("nan")}),
+            ("screen_font_scale",
+             {"op": "set", "scale": float("inf")}),
+            ("screen_font_scale", {"op": "get", "scale": 1.0}),
+            ("screen_font_scale", {"op": "auto", "scale": 1.0}),
+            ("screen_location", {"state": 1, "confirm": True}),
+            ("screen_nfc", {"state": True}),
+            ("screen_auto_rotate", {"state": None}),
+            ("screen_screen_timeout", {"op": 1, "seconds": 60}),
+            ("screen_font_scale", {"op": None, "scale": 1.0}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+
+    def test_gesture_key_actions_allowed_and_normalized(self):
+        cases = [
+            ("screen_multi_swipe",
+             {"strokes": [[100, 100, 100, 500], [300, 100, 300, 500]]},
+             {"strokes": [[100, 100, 100, 500], [300, 100, 300, 500]],
+              "duration_ms": 300}),
+            # Durations clamp, they do not reject.
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, 1]] * 10, "duration_ms": 99999},
+             {"strokes": [[0, 0, 1, 1]] * 10, "duration_ms": 3000}),
+            ("screen_gesture",
+             {"op": " Long_Press ", "x": 100, "y": 200,
+              "duration_ms": 10},
+             {"op": "long_press", "x": 100, "y": 200,
+              "duration_ms": 400}),
+            ("screen_gesture",
+             {"op": "double_tap", "x": 100.5, "y": 200},
+             {"op": "double_tap", "x": 100.5, "y": 200,
+              "duration_ms": 120}),
+            ("screen_gesture",
+             {"op": "drag", "x": 100, "y": 200, "x2": 500,
+              "y2": 900, "duration_ms": 99999},
+             {"op": "drag", "x": 100, "y": 200, "x2": 500,
+              "y2": 900, "duration_ms": 5000}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 540, "y": 1200, "scale": 2},
+             {"op": "pinch", "x": 540, "y": 1200,
+              "duration_ms": 500, "scale": 2, "span_px": 200}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 540, "y": 1200, "scale": 0.5,
+              "span_px": 300, "duration_ms": 1},
+             {"op": "pinch", "x": 540, "y": 1200,
+              "duration_ms": 100, "scale": 0.5, "span_px": 300}),
+        ] + [("screen_key", {"op": op}, {"op": op}) for op in
+             ("enter", "backspace", "tab", "delete", "space")]
+        for action, args, want in cases:
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", f"{action} {args}")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want, f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_multi_swipe", "screen_gesture",
+                       "screen_key"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_gesture_key_bad_args_rejected(self):
+        nan, inf = float("nan"), float("inf")
+        cases = [
+            ("screen_multi_swipe", {}),
+            ("screen_multi_swipe", {"strokes": [[0, 0, 1, 1]]}),
+            ("screen_multi_swipe", {"strokes": [[0, 0, 1, 1]] * 11}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, nan], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, inf], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[-1, 0, 1, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 10001, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [["0", 0, 1, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[True, 0, 1, 1], [0, 0, 1, 1]]}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, 1]] * 2, "duration_ms": "300"}),
+            ("screen_multi_swipe",
+             {"strokes": [[0, 0, 1, 1]] * 2, "evil": 1}),
+            ("screen_gesture", {"op": "tap", "x": 1, "y": 1}),
+            ("screen_gesture", {"op": 123, "x": 1, "y": 1}),
+            ("screen_gesture", {"op": "long_press", "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": nan, "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": -1, "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": "100", "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": True, "y": 1}),
+            ("screen_gesture",
+             {"op": "long_press", "x": 1, "y": 1, "x2": 2}),
+            ("screen_gesture",
+             {"op": "long_press", "x": 1, "y": 1,
+              "duration_ms": 600.0}),
+            ("screen_gesture", {"op": "drag", "x": 1, "y": 1}),
+            ("screen_gesture",
+             {"op": "drag", "x": 1, "y": 1, "x2": 1, "y2": 1}),
+            ("screen_gesture", {"op": "pinch", "x": 1, "y": 1}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": 1}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": 0.05}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": inf}),
+            ("screen_gesture",
+             {"op": "pinch", "x": 1, "y": 1, "scale": 2,
+              "span_px": 10}),
+            ("screen_gesture", "long_press"),
+            ("screen_key", {}),
+            ("screen_key", {"op": "escape"}),
+            ("screen_key", {"op": 13}),
+            ("screen_key", {"op": "enter", "text": "x"}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+    def test_media_keep_awake_allowed(self):
+        cases = [
+            ("screen_media", {}, {"op": "status"}),
+            ("screen_media", {"op": "status"}, {"op": "status"}),
+            ("screen_media", {"op": " Play "}, {"op": "play"}),
+            ("screen_media", {"op": "play_pause"},
+             {"op": "play_pause"}),
+            ("screen_media", {"op": "next"}, {"op": "next"}),
+            ("screen_media", {"op": "previous"},
+             {"op": "previous"}),
+            ("screen_media", {"op": "fast_forward"},
+             {"op": "fast_forward"}),
+            ("screen_media", {"op": "rewind"}, {"op": "rewind"}),
+            ("screen_media", {"op": "stop"}, {"op": "stop"}),
+            ("screen_media", {"op": "pause"}, {"op": "pause"}),
+            ("screen_keep_awake", {}, {"op": "status"}),
+            ("screen_keep_awake", {"op": "on"},
+             {"op": "on", "minutes": 30}),
+            ("screen_keep_awake", {"op": "on", "minutes": 1},
+             {"op": "on", "minutes": 1}),
+            ("screen_keep_awake", {"op": "on", "minutes": 240},
+             {"op": "on", "minutes": 240}),
+            ("screen_keep_awake", {"op": "on", "minutes": 15},
+             {"op": "on", "minutes": 15}),
+            ("screen_keep_awake", {"op": "off"}, {"op": "off"}),
+        ]
+        for action, args, want in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_media", "screen_keep_awake"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_media_keep_awake_bad_args_rejected(self):
+        cases = [
+            # Unknown op / unknown key / non-object / non-string.
+            ("screen_media", {"op": "toggle"}),
+            ("screen_media", {"op": "volume_up"}),
+            ("screen_media", {"op": "play", "track": "x"}),
+            ("screen_media", {"state": "on"}),
+            ("screen_media", ["op", "play"]),
+            ("screen_media", "play"),
+            ("screen_media", {"op": 123}),
+            ("screen_media", {"op": None}),
+            ("screen_keep_awake", {"op": "toggle"}),
+            ("screen_keep_awake", {"op": "on", "screen": True}),
+            ("screen_keep_awake", ["op", "on"]),
+            ("screen_keep_awake", {"op": 1}),
+            # minutes: only with op=on, int 1..240, never clamped.
+            ("screen_keep_awake", {"op": "on", "minutes": 0}),
+            ("screen_keep_awake", {"op": "on", "minutes": 241}),
+            ("screen_keep_awake", {"op": "on", "minutes": -5}),
+            ("screen_keep_awake", {"op": "on", "minutes": True}),
+            ("screen_keep_awake", {"op": "on", "minutes": "30"}),
+            ("screen_keep_awake", {"op": "on", "minutes": 30.0}),
+            ("screen_keep_awake", {"op": "off", "minutes": 30}),
+            ("screen_keep_awake",
+             {"op": "status", "minutes": 30}),
+            ("screen_keep_awake", {"minutes": 30}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+    def test_notification_actions_allowed_and_normalized(self):
+        cases = [
+            ("screen_notification_list", {}, {}),
+            ("screen_notification_list", {"limit": 100},
+             {"limit": 100}),
+            ("screen_notification_action",
+             {"op": " Click ", "key": " 0|com.a|1|null|1000 ",
+              "confirm": True},
+             {"op": "click", "confirm": True,
+              "key": "0|com.a|1|null|1000"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1"},
+             {"op": "dismiss", "confirm": False, "key": "k1"}),
+            ("screen_notification_action",
+             {"op": "dismiss_all", "confirm": True},
+             {"op": "dismiss_all", "confirm": True}),
+        ]
+        for action, args, want in cases:
+            r = self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            self.assertEqual(r["state"], "queued", f"{action} {args}")
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        # Coordinator-only, same as every other screen action.
+        for action in ("screen_notification_list",
+                       "screen_notification_action"):
+            with self.assertRaises(pf.PlatformError):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+
+    def test_notification_bad_args_rejected(self):
+        cases = [
+            ("screen_notification_list", {"limit": 0}),
+            ("screen_notification_list", {"limit": 101}),
+            ("screen_notification_list", {"limit": True}),
+            ("screen_notification_list", {"limit": "10"}),
+            ("screen_notification_list", {"package": "com.a"}),
+            ("screen_notification_list", ["limit"]),
+            ("screen_notification_action", {}),
+            ("screen_notification_action", {"op": "clear"}),
+            ("screen_notification_action", {"op": 123}),
+            # click/dismiss need a bounded, control-free key.
+            ("screen_notification_action",
+             {"op": "click", "confirm": True}),
+            ("screen_notification_action",
+             {"op": "click", "key": "  ", "confirm": True}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "a\nb"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "x" * 513}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": 123}),
+            # dismiss_all must not carry a key.
+            ("screen_notification_action",
+             {"op": "dismiss_all", "key": "k1", "confirm": True}),
+            # click/dismiss_all need confirm=true, as a bool.
+            ("screen_notification_action",
+             {"op": "click", "key": "k1"}),
+            ("screen_notification_action",
+             {"op": "click", "key": "k1", "confirm": False}),
+            ("screen_notification_action",
+             {"op": "dismiss_all"}),
+            ("screen_notification_action",
+             {"op": "dismiss_all", "confirm": "yes"}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1", "confirm": 1}),
+            ("screen_notification_action",
+             {"op": "dismiss", "key": "k1", "extra": 1}),
+            ("screen_notification_action", "dismiss"),
         ]
         for action, args in cases:
             with self.assertRaises(pf.PlatformError,
