@@ -238,14 +238,14 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "completed"))
         XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "cancelled"))
         XCTAssertTrue(TaskCenterFilter.queue.matchesPlatform(status: "claimed"))
-        XCTAssertTrue(TaskCenterFilter.history.matchesPlatform(status: "approved"))
+        XCTAssertFalse(TaskCenterFilter.history.matchesPlatform(status: "approved"))
+        XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "approved"))
         // 270 返工：平台待审批只认 WhereverCode 真实待决状态，不得恒真显示全部。
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "needs_decision"))
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "reviewing"))
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "blocked"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "queued"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "claimed"))
-        XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "approved"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "completed"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "cancelled"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "working"))
@@ -254,6 +254,11 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "working"))
         XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "done"))
         XCTAssertEqual(TaskCenterFilter.allCases.map(\.rawValue), ["全部", "队列", "待审批", "历史"])
+        let now = 1_800_000_000.0
+        XCTAssertEqual(TaskStaleLabel.label(status: "queued", updatedAt: now - 3 * 86400, now: now), "陈旧 3天")
+        XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: now - 3 * 86400, now: now), "待合 · 陈旧 3天")
+        XCTAssertNil(TaskStaleLabel.label(status: "claimed", updatedAt: now - 3 * 86400, now: now))
+        XCTAssertNil(TaskStaleLabel.label(status: "queued", updatedAt: now - 3600, now: now))
     }
 
     func test270DefaultConversationClearsRecordsNotDelete() throws {
