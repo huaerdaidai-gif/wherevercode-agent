@@ -174,6 +174,7 @@ class GatewayB2Test {
             .lines().joinToString("\n")
         assertTrue(unset.contains("订阅：未设置（无订阅节点）"))
         assertTrue(unset.contains("网关关：不经网关"))
+        assertTrue(unset.contains("出口 IP：未实测（NOT_RUN"))
         val stale = GatewayB2Diagnostics(
             enabled = false, proxyPort = 18080, proxyApplied = true,
         ).lines().joinToString("\n")
