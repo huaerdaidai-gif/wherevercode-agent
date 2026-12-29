@@ -167,7 +167,9 @@ final class ScreenFileOpsTests: XCTestCase {
         _ = ops.write("real.txt", bytes: Data("x".utf8),
                       append: false, createDirs: false)
         struct CheckFailed: Error {}
-        let blind = ScreenFileOps(root: root) { _ in throw CheckFailed() }
+        let blind = ScreenFileOps(
+            root: root,
+            symlinkCheck: { _ in throw CheckFailed() })
         XCTAssertNil(blind.resolve("real.txt"))
         // Nonexistent path cannot be a symlink: still resolvable.
         XCTAssertNotNil(blind.resolve("new/file.txt"))
