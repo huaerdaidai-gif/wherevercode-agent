@@ -61,6 +61,90 @@ final class GatewayProbeTests: XCTestCase {
             headerText: "GET https://example.com/ HTTP/1.1\r\nHost: example.com"))
     }
 
+
+    func testRuntimeSnapshotLocalProxyDefaultsNil() {
+        let snap = GatewayB2Runtime.Snapshot()
+        XCTAssertNil(snap.localHttpPort)
+        XCTAssertNil(snap.localSocksPort)
+        XCTAssertNil(snap.localProxyError)
+    }
+
+    func testLocalProxyPortsAlignAndroid() {
+        XCTAssertEqual(GatewayLocalProxy.httpPort, 18080)
+        XCTAssertEqual(GatewayLocalProxy.socksPort, 18081)
+        XCTAssertTrue(GatewayLocalProxy.failureReason(
+            httpPort: 18080, socksPort: 18081,
+            error: GatewayProbeError.noPort).contains("未换随机端口"))
+    }
+
+    func testSocks5ServerParse() {
+        XCTAssertEqual(
+            GatewaySocks5Server.parseGreeting(Data([0x05, 0x01, 0x00]))?.accepted,
+            true)
+        XCTAssertEqual(
+            GatewaySocks5Server.parseGreeting(Data([0x05, 0x01, 0x02]))?.accepted,
+            false)
+        XCTAssertNil(GatewaySocks5Server.parseGreeting(Data([0x05])))
+        // 域名 CONNECT
+        var req = Data([0x05, 0x01, 0x00, 0x03, 11])
+        req.append(Data("example.com".utf8))
+        req.append(contentsOf: [0x01, 0xBB])
+        XCTAssertEqual(
+            GatewaySocks5Server.parseRequest(req),
+            .request(host: "example.com", port: 443, consumed: req.count))
+        // IPv4 / IPv6
+        XCTAssertEqual(
+            GatewaySocks5Server.parseRequest(Data(
+                [0x05, 0x01, 0x00, 0x01, 93, 184, 216, 34, 0, 80])),
+            .request(host: "93.184.216.34", port: 80, consumed: 10))
+        var v6 = Data([0x05, 0x01, 0x00, 0x04])
+        v6.append(Data(repeating: 0, count: 15)); v6.append(1)
+        v6.append(contentsOf: [0x1F, 0x90])
+        XCTAssertEqual(
+            GatewaySocks5Server.parseRequest(v6),
+            .request(host: "0:0:0:0:0:0:0:1", port: 8080, consumed: 22))
+        // 负例：非 CONNECT、截断、零端口
+        XCTAssertEqual(
+            GatewaySocks5Server.parseRequest(Data(
+                [0x05, 0x02, 0x00, 0x01, 1, 2, 3, 4, 0, 80])), .invalid)
+        XCTAssertEqual(
+            GatewaySocks5Server.parseRequest(Data([0x05, 0x01])), .needMore)
+        XCTAssertEqual(
+            GatewaySocks5Server.parseRequest(Data(
+                [0x05, 0x01, 0x00, 0x01, 1, 2, 3, 4, 0, 0])), .invalid)
+    }
+
+    func testStartLocalOccupiedFailsClosedNoHalfOpen() async throws {
+        let first = GatewayLoopbackProxy()
+        _ = try await first.start()
+        let local = try await first.startLocal(httpPort: 0, socksPort: 0)
+        XCTAssertGreaterThan(local.httpPort, 0)
+        XCTAssertGreaterThan(local.socksPort, 0)
+        defer { first.stop() }
+        // 第二个代理抢同一固定端口：必须抛错、全关、不换随机。
+        let second = GatewayLoopbackProxy()
+        _ = try await second.start()
+        defer { second.stop() }
+        do {
+            _ = try await second.startLocal(
+                httpPort: local.httpPort, socksPort: 0)
+            XCTFail("occupied local port must fail closed")
+        } catch {
+            XCTAssertNil(second.localHttpPort)
+            XCTAssertNil(second.localSocksPort)
+            XCTAssertTrue(
+                second.localError?.contains("未换随机端口") ?? false)
+        }
+        // 未启动主代理直接开本地：拒绝。
+        let idle = GatewayLoopbackProxy()
+        do {
+            _ = try await idle.startLocal(httpPort: 0, socksPort: 0)
+            XCTFail("local proxy requires main proxy")
+        } catch {
+            XCTAssertNil(idle.localHttpPort)
+        }
+    }
+
     func testTokenEchoURL() {
         let token = GatewayProbeToken.make()
         XCTAssertEqual(token.count, 16)

@@ -6,6 +6,9 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <!-- WAKE_LOCK: foreground-service liveness plus
+         screen_keep_awake (PARTIAL_WAKE_LOCK, CPU only, timed
+         auto-release; does not keep the screen on). -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- Screen rotation (screen_global rotate:<direction>): writes
@@ -62,6 +65,9 @@
          appop can never be granted. Ungranted = storage reported
          unavailable with reason, never invented. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
+    <!-- screen_nfc: read NFC adapter state; toggling is system-only
+         and falls back to NFC settings (PENDING_USER_CONFIRM). -->
+    <uses-permission android:name="android.permission.NFC" />
 
     <!-- Android 11+ (API 30+) package visibility: screen_app_list
          queries MAIN/LAUNCHER activities and stop/uninstall check
@@ -193,6 +199,24 @@
             <meta-data
                 android:name="android.accessibilityservice"
                 android:resource="@xml/screen_leg_accessibility_service" />
+        </service>
+        <!-- Notification list/click/dismiss (screen_notification_*):
+             NotificationListenerService is the only platform API
+             exposing other apps' active notifications with key /
+             clearable / contentIntent. It binds only after the
+             user grants notification access in system Settings
+             (ACTION_NOTIFICATION_LISTENER_SETTINGS); until then
+             calls report REJECTED_PERMISSION_REQUIRED with that
+             guidance, never a fake empty list. The listener
+             stores and forwards nothing on its own. -->
+        <service
+            android:name=".core.screenleg.ScreenNotificationListenerService"
+            android:exported="true"
+            android:label="@string/screen_notification_listener_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
         <!-- 网关一包 C：TUN 全局 VpnService。exported=true + BIND_VPN_SERVICE
              为系统绑定 VPN 服务的硬性要求；intent-filter 声明 VpnService。

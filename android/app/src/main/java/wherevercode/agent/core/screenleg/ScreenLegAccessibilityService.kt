@@ -12,16 +12,19 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.graphics.Rect
+import android.view.View
 import android.view.accessibility.AccessibilityEvent
 import android.os.SystemClock
 import android.content.Intent
 import android.os.PowerManager
 import android.media.AudioManager
+import android.view.KeyEvent
 import android.content.Context
 import android.content.IntentFilter
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.net.ConnectivityManager
+import android.nfc.NfcAdapter
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Environment
@@ -780,29 +783,190 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
     }
 
-    /** Dispatch 2-10 synchronized swipe paths as one multi-touch gesture. */
-    fun multiSwipe(strokes: List<List<Float>>): String {
-        val dm = resources.displayMetrics
-        val flattened = strokes.flatten()
-        if (!CoordinateGate.validMultiSwipe(flattened, dm.widthPixels, dm.heightPixels)) {
-            return "REJECTED_BAD_COORDINATES"
+    /**
+     * Raw gesture/key gate, same tiering as coordinate tap/swipe:
+     * measured foreground must match the claimed target and any
+     * non-own package needs the human raw-control arm (emergency
+     * stop clears it). A live irreversible confirmation blocks raw
+     * gestures/keys outright so they cannot tap/submit through it.
+     * Returns the refusal outcome, or null when allowed.
+     */
+    private fun rawGestureBlock(auditAction: String, detail: String): String? {
+        ScreenGestures.confirmationBlock(
+            pendingConfirmation() != null,
+            approvedConfirmation() != null)?.let {
+            auditLog.add(auditAction, detail, it)
+            return it
         }
         if (!RawGlobalActionGate.gestureAllowed(
                 measuredForegroundPackage(), targetPackage, rawControlArmed())) {
-            auditLog.add("multi_swipe", "paths=${strokes.size}", "REJECTED_CONFIRMATION_REQUIRED")
+            auditLog.add(auditAction, detail, "REJECTED_CONFIRMATION_REQUIRED")
             return "REJECTED_CONFIRMATION_REQUIRED"
         }
+        return null
+    }
+
+    /** Dispatch 2-10 synchronized swipe paths as one multi-touch gesture. */
+    fun multiSwipe(strokes: List<List<Float>>, durationMs: Long? = null): String {
+        val dm = resources.displayMetrics
+        if (!ScreenGestures.validMultiSwipe(
+                strokes, dm.widthPixels, dm.heightPixels)) {
+            return "REJECTED_BAD_COORDINATES"
+        }
+        rawGestureBlock("multi_swipe", "paths=${strokes.size}")?.let {
+            return it
+        }
+        val duration = ScreenGestures.clampMultiDuration(durationMs)
         val gestureBuilder = GestureDescription.Builder()
         strokes.forEach { points ->
             val path = Path().apply {
                 moveTo(points[0], points[1])
                 lineTo(points[2], points[3])
             }
-            gestureBuilder.addStroke(GestureDescription.StrokeDescription(path, 0, 300))
+            gestureBuilder.addStroke(
+                GestureDescription.StrokeDescription(path, 0, duration))
         }
         val ok = dispatchGesture(gestureBuilder.build(), null, null)
         auditLog.add("multi_swipe", "paths=${strokes.size}", ok.toString())
         return if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED"
+    }
+
+    /**
+     * screen_gesture: long_press/double_tap/drag/pinch raw
+     * coordinate gestures (ScreenGestures.plan owns geometry and
+     * duration clamping). Returns outcome to clamped duration.
+     */
+    fun screenGesture(
+        req: ScreenGestures.GestureRequest,
+    ): Pair<String, Long?> {
+        val dm = resources.displayMetrics
+        val plan = ScreenGestures.plan(req, dm.widthPixels, dm.heightPixels)
+            ?: return "REJECTED_BAD_COORDINATES" to null
+        val label = ScreenGestures.gestureOpName(req.op)
+        rawGestureBlock("gesture", label)?.let { return it to plan.durationMs }
+        if (!ScreenGestures.validStrokeChain(plan.strokes)) {
+            return "REJECTED_BAD_COORDINATES" to null
+        }
+        val builder = GestureDescription.Builder()
+        var previous: GestureDescription.StrokeDescription? = null
+        for (stroke in plan.strokes) {
+            val path = Path()
+            stroke.points.forEachIndexed { index, point ->
+                if (index == 0) path.moveTo(point.x, point.y)
+                else path.lineTo(point.x, point.y)
+            }
+            // A continued stroke MUST be derived from the previous
+            // StrokeDescription via continueStroke (same finger,
+            // held down); a fresh StrokeDescription would lift the
+            // finger and break drag hold-then-move.
+            val description = if (stroke.continued) {
+                val prev = previous
+                    ?: return "REJECTED_BAD_COORDINATES" to null
+                prev.continueStroke(path, stroke.startMs,
+                    stroke.durationMs, stroke.willContinue)
+            } else {
+                GestureDescription.StrokeDescription(
+                    path, stroke.startMs, stroke.durationMs,
+                    stroke.willContinue)
+            }
+            builder.addStroke(description)
+            previous = description
+        }
+        val ok = dispatchGesture(builder.build(), null, null)
+        auditLog.add("gesture", "$label duration_ms=${plan.durationMs}",
+            ok.toString())
+        return (if (ok) "DISPATCHED" else "REJECTED_PERFORM_FAILED") to
+            plan.durationMs
+    }
+
+    /**
+     * screen_key: enter/backspace/tab/delete/space on the focused
+     * field of the target window, via accessibility actions only
+     * (no IME injection, no KeyEvent synthesis). Password fields
+     * refuse every key before their text is ever read. Text keys
+     * rewrite the field through ACTION_SET_TEXT at the live
+     * selection; single-line enter uses ACTION_IME_ENTER (API 30+,
+     * explicit refusal below or when the field does not offer it);
+     * tab moves input focus to the next focusable node in target.
+     */
+    fun screenKey(op: ScreenGestures.KeyOp): String {
+        val label = ScreenGestures.keyOpName(op)
+        rawGestureBlock("key", label)?.let { return it }
+        val target = targetPackage ?: return "REJECTED_CONFIRMATION_REQUIRED"
+        val root = rootForTarget(target)
+            ?: return "REJECTED_IDENTITY_CHANGED"
+        val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: return "REJECTED_NO_FOCUSED_FIELD"
+        if (focused.packageName?.toString() != target) {
+            auditLog.add("key", label, "REJECTED_WRONG_PACKAGE")
+            return "REJECTED_WRONG_PACKAGE"
+        }
+        ScreenGestures.keyRejection(
+            op, focused.isPassword, focused.isEditable)?.let {
+            auditLog.add("key", label, it)
+            return it
+        }
+        val plan = if (op == ScreenGestures.KeyOp.TAB) {
+            ScreenGestures.KeyPlan.FocusNext
+        } else {
+            ScreenGestures.planKey(
+                op, focused.text?.toString().orEmpty(),
+                focused.textSelectionStart, focused.textSelectionEnd,
+                focused.isMultiLine)
+        }
+        val outcome = when (plan) {
+            is ScreenGestures.KeyPlan.Reject -> plan.code
+            ScreenGestures.KeyPlan.FocusNext -> {
+                val next = focused.focusSearch(
+                    View.FOCUS_FORWARD)
+                when {
+                    next == null -> "REJECTED_NO_NEXT_FOCUS"
+                    next.packageName?.toString() != target ->
+                        "REJECTED_WRONG_PACKAGE"
+                    next.performAction(
+                        AccessibilityNodeInfo.ACTION_FOCUS) -> "DONE"
+                    else -> "REJECTED_PERFORM_FAILED"
+                }
+            }
+            ScreenGestures.KeyPlan.ImeEnter -> when {
+                Build.VERSION.SDK_INT < 30 -> "REJECTED_UNSUPPORTED_API"
+                focused.actionList.none {
+                    it.id == AccessibilityNodeInfo.AccessibilityAction
+                        .ACTION_IME_ENTER.id
+                } -> "REJECTED_IME_ENTER_UNAVAILABLE"
+                focused.performAction(
+                    AccessibilityNodeInfo.AccessibilityAction
+                        .ACTION_IME_ENTER.id) -> "DONE"
+                else -> "REJECTED_PERFORM_FAILED"
+            }
+            is ScreenGestures.KeyPlan.SetText -> {
+                val setArgs = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        plan.text)
+                }
+                if (!focused.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_TEXT, setArgs)) {
+                    "REJECTED_PERFORM_FAILED"
+                } else {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_START_INT,
+                            plan.cursor)
+                        putInt(AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SELECTION_END_INT,
+                            plan.cursor)
+                    }
+                    if (focused.performAction(
+                            AccessibilityNodeInfo.ACTION_SET_SELECTION,
+                            selArgs)) "DONE"
+                    else "DONE_SELECTION_UNCONFIRMED"
+                }
+            }
+        }
+        auditLog.add("key", label, outcome)
+        return outcome
     }
 
     /** Set text on an editable element. Password fields are refused. */
@@ -1387,6 +1551,519 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return json
     }
 
+
+    /**
+     * Second-wave device toggles (ScreenDeviceToggles2):
+     * location / hotspot / NFC / auto-rotate (state=on/off/status),
+     * screen timeout and font scale (op=get/set, clamped).
+     * Mutations need a human arm; turning location/hotspot ON
+     * also needs confirm=true. System limits report explicitly
+     * (PENDING_USER_CONFIRM settings jump, or
+     * REJECTED_PERMISSION_REQUIRED for WRITE_SETTINGS), never a
+     * fake DONE. Every call, including bad args, is audited.
+     */
+    private fun deviceToggleJson(
+        out: ScreenDeviceToggles2.ToggleOutcome,
+        radio: String,
+        settingsAction: String,
+        pendingMessage: String,
+    ): JSONObject {
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("radio", radio)
+            .put("enabled_before", out.enabledBefore ?: JSONObject.NULL)
+            .put("enabled", out.enabledAfter ?: JSONObject.NULL)
+            .put("guidance_launched", out.guidanceLaunched)
+            .put("needs_confirmation", out.needsConfirmation)
+        if (out.outcome == "PENDING_USER_CONFIRM") {
+            json.put("settings_action", settingsAction)
+                .put("message", pendingMessage)
+        }
+        if (out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action",
+                Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                .put("settings_package", packageName)
+                .put("message", if (out.guidanceLaunched)
+                    "已打开系统设置引导：请授予 WhereverCode 修改系统设置权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
+        }
+        if (out.needsConfirmation) {
+            json.put("message",
+                "危险项：开启需核对后带 confirm=true 重发")
+        }
+        return json
+    }
+
+    private fun launchSettingsAction(action: String): Boolean = try {
+        startActivity(Intent(action)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: Exception) { false }
+
+    private fun launchWriteSettingsGuidance(): Boolean = try {
+        startActivity(Intent(
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            Uri.parse("package:$packageName"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (_: Exception) { false }
+
+    fun locationControl(state: String, confirm: Boolean): JSONObject {
+        val req = ScreenDeviceToggles2.parseToggle(state)
+        if (req == null) {
+            auditLog.add("location", state.trim().lowercase(),
+                "REJECTED_BAD_ARGS")
+            return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        }
+        val resolver = contentResolver
+        val backend = object : ScreenDeviceToggles2.ToggleBackend {
+            override fun read(): Boolean? = try {
+                @Suppress("DEPRECATION")
+                Settings.Secure.getInt(resolver,
+                    Settings.Secure.LOCATION_MODE,
+                    Settings.Secure.LOCATION_MODE_OFF) !=
+                    Settings.Secure.LOCATION_MODE_OFF
+            } catch (_: Exception) { null }
+            override fun write(on: Boolean): Boolean {
+                // Needs WRITE_SECURE_SETTINGS granted out of band;
+                // turning on selects high-accuracy mode.
+                @Suppress("DEPRECATION")
+                return Settings.Secure.putInt(resolver,
+                    Settings.Secure.LOCATION_MODE,
+                    if (on) Settings.Secure.LOCATION_MODE_HIGH_ACCURACY
+                    else Settings.Secure.LOCATION_MODE_OFF)
+            }
+            override fun launchSettings(): Boolean =
+                launchSettingsAction(
+                    ScreenDeviceToggles2.LOCATION_SETTINGS_ACTION)
+        }
+        val out = ScreenDeviceToggles2.executeToggle(
+            "screen_location", req, rawControlArmed(), confirm, backend)
+        auditLog.add("location", state.trim().lowercase(), out.outcome)
+        return deviceToggleJson(out, "location",
+            ScreenDeviceToggles2.LOCATION_SETTINGS_ACTION,
+            "系统限制：非系统应用不能直接切换定位（需带外授予 " +
+            "WRITE_SECURE_SETTINGS），已打开系统定位设置，" +
+            "请手动切换后用 state=status 复核")
+    }
+
+    fun hotspotControl(state: String, confirm: Boolean): JSONObject {
+        val req = ScreenDeviceToggles2.parseToggle(state)
+        if (req == null) {
+            auditLog.add("hotspot", state.trim().lowercase(),
+                "REJECTED_BAD_ARGS")
+            return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        }
+        val backend = object : ScreenDeviceToggles2.ToggleBackend {
+            override fun read(): Boolean? = try {
+                // No public API discloses tethering state; best
+                // effort hidden read, null when refused. The
+                // local-only hotspot API is a different network
+                // and is never passed off as the user's hotspot.
+                val wm = applicationContext
+                    .getSystemService(WIFI_SERVICE) as WifiManager
+                wm.javaClass.getMethod("isWifiApEnabled")
+                    .invoke(wm) as? Boolean
+            } catch (_: Exception) { null }
+            // No public API toggles system WiFi tethering.
+            override fun write(on: Boolean): Boolean = false
+            override fun launchSettings(): Boolean =
+                launchSettingsAction(
+                    ScreenDeviceToggles2.TETHER_SETTINGS_ACTION)
+        }
+        val out = ScreenDeviceToggles2.executeToggle(
+            "screen_hotspot", req, rawControlArmed(), confirm, backend)
+        auditLog.add("hotspot", state.trim().lowercase(), out.outcome)
+        return deviceToggleJson(out, "hotspot",
+            ScreenDeviceToggles2.TETHER_SETTINGS_ACTION,
+            "系统限制：无公开 API 切换系统 WiFi 热点，已打开" +
+            "系统热点设置，请手动切换后用 state=status 复核" +
+            "（状态可能为 null：系统不披露）")
+    }
+
+    fun nfcControl(state: String): JSONObject {
+        val req = ScreenDeviceToggles2.parseToggle(state)
+        if (req == null) {
+            auditLog.add("nfc", state.trim().lowercase(),
+                "REJECTED_BAD_ARGS")
+            return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        }
+        val adapter = try {
+            NfcAdapter.getDefaultAdapter(this)
+        } catch (_: Exception) { null }
+        val backend = object : ScreenDeviceToggles2.ToggleBackend {
+            override fun available(): Boolean = adapter != null
+            override fun read(): Boolean? = try {
+                adapter?.isEnabled
+            } catch (_: Exception) { null }
+            // NfcAdapter.enable()/disable() are system-only.
+            override fun write(on: Boolean): Boolean = false
+            override fun launchSettings(): Boolean =
+                launchSettingsAction(
+                    ScreenDeviceToggles2.NFC_SETTINGS_ACTION)
+        }
+        val out = ScreenDeviceToggles2.executeToggle(
+            "screen_nfc", req, rawControlArmed(), false, backend)
+        auditLog.add("nfc", state.trim().lowercase(), out.outcome)
+        return deviceToggleJson(out, "nfc",
+            ScreenDeviceToggles2.NFC_SETTINGS_ACTION,
+            "系统限制：非系统应用不能直接切换 NFC，已打开" +
+            "系统 NFC 设置，请手动切换后用 state=status 复核")
+    }
+
+    fun autoRotateControl(state: String): JSONObject {
+        val req = ScreenDeviceToggles2.parseToggle(state)
+        if (req == null) {
+            auditLog.add("auto_rotate", state.trim().lowercase(),
+                "REJECTED_BAD_ARGS")
+            return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        }
+        val resolver = contentResolver
+        val backend =
+            object : ScreenDeviceToggles2.WriteSettingsToggleBackend {
+                override fun read(): Boolean? = try {
+                    Settings.System.getInt(resolver,
+                        Settings.System.ACCELEROMETER_ROTATION, 0) != 0
+                } catch (_: Exception) { null }
+                override fun write(on: Boolean): Boolean =
+                    Settings.System.putInt(resolver,
+                        Settings.System.ACCELEROMETER_ROTATION,
+                        if (on) 1 else 0)
+                override fun launchSettings(): Boolean =
+                    launchWriteSettingsGuidance()
+                override fun canWriteSettings(): Boolean =
+                    Settings.System.canWrite(
+                        this@ScreenLegAccessibilityService)
+                override fun launchWriteSettingsGuidance(): Boolean =
+                    this@ScreenLegAccessibilityService
+                        .launchWriteSettingsGuidance()
+            }
+        val out = ScreenDeviceToggles2.executeWriteSettingsToggle(
+            "screen_auto_rotate", req, rawControlArmed(), false, backend)
+        auditLog.add("auto_rotate", state.trim().lowercase(),
+            out.outcome)
+        return deviceToggleJson(out, "auto_rotate",
+            Settings.ACTION_MANAGE_WRITE_SETTINGS,
+            "已打开系统设置引导：请授予 WhereverCode 修改系统设置权限后重试")
+    }
+
+    fun screenTimeoutControl(op: String, seconds: Int?): JSONObject {
+        val req = ScreenDeviceToggles2.parseTimeout(op, seconds)
+        if (req == null) {
+            auditLog.add("screen_timeout", op.trim().lowercase(),
+                "REJECTED_BAD_ARGS")
+            return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        }
+        val resolver = contentResolver
+        val backend = object : ScreenDeviceToggles2.TimeoutBackend {
+            override fun canWriteSettings(): Boolean =
+                Settings.System.canWrite(
+                    this@ScreenLegAccessibilityService)
+            override fun readTimeoutMs(): Long? = try {
+                Settings.System.getInt(resolver,
+                    Settings.System.SCREEN_OFF_TIMEOUT).toLong()
+            } catch (_: Exception) { null }
+            override fun writeTimeoutMs(ms: Long): Boolean =
+                Settings.System.putInt(resolver,
+                    Settings.System.SCREEN_OFF_TIMEOUT, ms.toInt())
+            override fun launchWriteSettingsGuidance(): Boolean =
+                this@ScreenLegAccessibilityService
+                    .launchWriteSettingsGuidance()
+        }
+        val out = ScreenDeviceToggles2.executeTimeout(
+            req, rawControlArmed(), backend)
+        auditLog.add("screen_timeout",
+            op.trim().lowercase() + ":" + (seconds ?: ""), out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("seconds", out.currentSeconds ?: JSONObject.NULL)
+            .put("requested_seconds",
+                out.requestedSeconds ?: JSONObject.NULL)
+            .put("applied_seconds",
+                out.appliedSeconds ?: JSONObject.NULL)
+            .put("clamp_min_seconds",
+                ScreenDeviceToggles2.TIMEOUT_MIN_SECONDS)
+            .put("clamp_max_seconds",
+                ScreenDeviceToggles2.TIMEOUT_MAX_SECONDS)
+            .put("can_write_settings", out.canWriteSettings)
+            .put("guidance_launched", out.guidanceLaunched)
+        if (out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action",
+                Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                .put("settings_package", packageName)
+                .put("message", if (out.guidanceLaunched)
+                    "已打开系统设置引导：请授予 WhereverCode 修改系统设置权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
+        }
+        return json
+    }
+
+    fun fontScaleControl(op: String, scale: Double?): JSONObject {
+        val req = ScreenDeviceToggles2.parseFontScale(op, scale)
+        if (req == null) {
+            auditLog.add("font_scale", op.trim().lowercase(),
+                "REJECTED_BAD_ARGS")
+            return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        }
+        val resolver = contentResolver
+        val backend = object : ScreenDeviceToggles2.FontScaleBackend {
+            override fun canWriteSettings(): Boolean =
+                Settings.System.canWrite(
+                    this@ScreenLegAccessibilityService)
+            override fun readScale(): Float? = try {
+                Settings.System.getFloat(resolver,
+                    Settings.System.FONT_SCALE)
+            } catch (_: Exception) { null }
+            override fun writeScale(scale: Float): Boolean =
+                Settings.System.putFloat(resolver,
+                    Settings.System.FONT_SCALE, scale)
+            override fun launchWriteSettingsGuidance(): Boolean =
+                this@ScreenLegAccessibilityService
+                    .launchWriteSettingsGuidance()
+        }
+        val out = ScreenDeviceToggles2.executeFontScale(
+            req, rawControlArmed(), backend)
+        auditLog.add("font_scale",
+            op.trim().lowercase() + ":" + (scale ?: ""), out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("scale", out.currentScale?.toDouble()
+                ?: JSONObject.NULL)
+            .put("requested_scale",
+                out.requestedScale ?: JSONObject.NULL)
+            .put("applied_scale", out.appliedScale?.toDouble()
+                ?: JSONObject.NULL)
+            .put("clamp_min", ScreenDeviceToggles2.FONT_SCALE_MIN
+                .toDouble())
+            .put("clamp_max", ScreenDeviceToggles2.FONT_SCALE_MAX
+                .toDouble())
+            .put("can_write_settings", out.canWriteSettings)
+            .put("guidance_launched", out.guidanceLaunched)
+        if (out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action",
+                Settings.ACTION_MANAGE_WRITE_SETTINGS)
+                .put("settings_package", packageName)
+                .put("message", if (out.guidanceLaunched)
+                    "已打开系统设置引导：请授予 WhereverCode 修改系统设置权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode 修改系统设置权限")
+        }
+        return json
+    }
+
+    /**
+     * Media control (screen_media). Status reads only
+     * AudioManager.isMusicActive (no media-session permission,
+     * no invented track info); control ops dispatch a media
+     * KeyEvent DOWN+UP pair and DONE only means dispatched,
+     * never that a player obeyed. Human arm required for
+     * control ops. Semantics in ScreenMediaAwake (fake-tested).
+     */
+    fun mediaControl(op: String): JSONObject {
+        val req = ScreenMediaAwake.parseMedia(op)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val am = getSystemService(Context.AUDIO_SERVICE)
+            as? AudioManager
+        val backend = object : ScreenMediaAwake.MediaBackend {
+            override fun isMusicActive(): Boolean? =
+                am?.isMusicActive
+            override fun dispatchKey(
+                keyCode: Int, down: Boolean,
+            ): Boolean {
+                val manager = am ?: return false
+                // dispatchMediaKeyEvent is a void API with no
+                // delivery result: true only means the call
+                // completed without throwing.
+                manager.dispatchMediaKeyEvent(KeyEvent(
+                    if (down) KeyEvent.ACTION_DOWN
+                    else KeyEvent.ACTION_UP, keyCode))
+                return true
+            }
+        }
+        val out = ScreenMediaAwake.executeMedia(
+            req, rawControlArmed(), backend)
+        auditLog.add("media", out.op, out.outcome)
+        return JSONObject()
+            .put("outcome", out.outcome)
+            .put("op", out.op)
+            .put("key_code", out.keyCode ?: JSONObject.NULL)
+            .put("music_active_before",
+                out.musicActiveBefore ?: JSONObject.NULL)
+            .put("music_active",
+                out.musicActiveAfter ?: JSONObject.NULL)
+            .put("semantics", ScreenMediaAwake.MEDIA_SEMANTICS)
+    }
+
+    // screen_keep_awake lock + deadline controller. The lock is
+    // timeout-acquired (auto-release at deadline); screen_stop
+    // emergency-releases it via emergencyStopNow.
+    private var keepAwakeLock: PowerManager.WakeLock? = null
+    private val keepAwakeController =
+        ScreenMediaAwake.KeepAwakeController(
+            object : ScreenMediaAwake.WakeBackend {
+                override fun isHeld(): Boolean =
+                    keepAwakeLock?.isHeld == true
+                override fun acquire(timeoutMs: Long) {
+                    val pm = getSystemService(Context.POWER_SERVICE)
+                        as? PowerManager
+                        ?: throw IllegalStateException(
+                            "no PowerManager")
+                    val lock = keepAwakeLock ?: pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        "wherevercode:screen-keep-awake").also {
+                        it.setReferenceCounted(false)
+                        keepAwakeLock = it
+                    }
+                    lock.acquire(timeoutMs)
+                }
+                override fun release() {
+                    keepAwakeLock?.let {
+                        if (it.isHeld) it.release()
+                    }
+                }
+            },
+            SystemClock::elapsedRealtime)
+
+    /**
+     * Keep-awake (screen_keep_awake): PARTIAL_WAKE_LOCK keeps
+     * the CPU awake only, not the screen. Human arm required
+     * for on/off; repeat on refreshes the deadline; off reads
+     * back isHeld. Semantics in ScreenMediaAwake.
+     */
+    fun keepAwakeControl(op: String, minutes: Int?): JSONObject {
+        val req = ScreenMediaAwake.parseKeepAwake(op, minutes)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val out = keepAwakeController.execute(
+            req, rawControlArmed())
+        auditLog.add("keep_awake", out.op, out.outcome)
+        return JSONObject()
+            .put("outcome", out.outcome)
+            .put("op", out.op)
+            .put("held", out.held ?: JSONObject.NULL)
+            .put("remaining_seconds",
+                out.remainingSeconds ?: JSONObject.NULL)
+            .put("minutes", out.minutes ?: JSONObject.NULL)
+            .put("refreshed", out.refreshed)
+            .put("semantics",
+                ScreenMediaAwake.KEEP_AWAKE_SEMANTICS)
+    }
+    /**
+     * Notification list (screen_notification_list). Read-only,
+     * no human arm, but it needs the user-granted notification
+     * access for ScreenNotificationListenerService: without it
+     * the outcome is REJECTED_PERMISSION_REQUIRED and the
+     * notification-access settings guidance is launched, never
+     * an empty list pretending success. Title/text leave the
+     * device truncated and redacted (ScreenNotifications).
+     */
+    fun notificationList(limit: Int?): JSONObject {
+        val out = ScreenNotifications.executeList(
+            limit, notificationAccessGranted(), notificationBackend())
+        auditLog.add("notification_list",
+            "limit=${limit ?: ScreenNotifications.DEFAULT_LIMIT}",
+            out.outcome)
+        val arr = org.json.JSONArray()
+        out.entries.forEach { e ->
+            arr.put(JSONObject()
+                .put("key", e.key)
+                .put("package", e.packageName)
+                .put("title", e.title)
+                .put("text", e.text)
+                .put("post_time_ms", e.postTimeMs)
+                .put("clearable", e.clearable)
+                .put("has_click_action", e.hasClickAction))
+        }
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("access_granted", out.accessGranted)
+            .put("listener_connected",
+                ScreenNotificationListenerService.instance != null)
+            .put("guidance_launched", out.guidanceLaunched)
+            .put("count", arr.length())
+            .put("total", out.total)
+            .put("notifications", arr)
+        return notificationGuidance(json, out.outcome,
+            out.guidanceLaunched)
+    }
+
+    /**
+     * Notification click/dismiss/dismiss_all
+     * (screen_notification_action). Mutations need the human
+     * arm; click and dismiss_all additionally need
+     * confirm=true. Semantics and refusals live in
+     * ScreenNotifications (fake-tested); audit records
+     * op + package + outcome, never notification content.
+     */
+    fun notificationAction(
+        op: String, key: String, confirm: Boolean,
+    ): JSONObject {
+        val out = ScreenNotifications.executeAction(
+            op, key, confirm, rawControlArmed(),
+            notificationAccessGranted(), notificationBackend())
+        auditLog.add("notification_action",
+            op.trim().lowercase() + ":" +
+                (out.packageName ?: "-"), out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("op", op.trim().lowercase())
+            .put("key", out.key ?: JSONObject.NULL)
+            .put("package", out.packageName ?: JSONObject.NULL)
+            .put("affected", out.affected)
+            .put("access_granted", out.accessGranted)
+            .put("listener_connected",
+                ScreenNotificationListenerService.instance != null)
+            .put("guidance_launched", out.guidanceLaunched)
+        return notificationGuidance(json, out.outcome,
+            out.guidanceLaunched)
+    }
+
+    private fun notificationGuidance(
+        json: JSONObject, outcome: String, launched: Boolean,
+    ): JSONObject {
+        when (outcome) {
+            "REJECTED_PERMISSION_REQUIRED" -> json
+                .put("settings_action",
+                    ScreenNotifications.LISTENER_SETTINGS_ACTION)
+                .put("message", if (launched)
+                    "已打开系统设置引导：请授予 WhereverCode " +
+                    "通知访问权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode " +
+                    "通知访问权限")
+            "REJECTED_NOT_CONNECTED" -> json.put("message",
+                "通知访问已授予但监听服务尚未连接：" +
+                "请在系统设置关闭再打开 WhereverCode 通知访问后重试")
+        }
+        return json
+    }
+
+    private fun notificationAccessGranted(): Boolean = try {
+        ScreenNotifications.accessGranted(
+            Settings.Secure.getString(
+                contentResolver, "enabled_notification_listeners"),
+            packageName,
+            ScreenNotificationListenerService::class.java.name)
+    } catch (_: Exception) { false }
+
+    private fun notificationBackend():
+        ScreenNotifications.Backend =
+        object : ScreenNotifications.Backend {
+            override fun entries():
+                List<ScreenNotifications.RawEntry>? =
+                ScreenNotificationListenerService.instance
+                    ?.snapshot()
+            override fun click(key: String): Boolean =
+                ScreenNotificationListenerService.instance
+                    ?.clickNotification(key) ?: false
+            override fun dismiss(key: String): Boolean =
+                ScreenNotificationListenerService.instance
+                    ?.dismissNotification(key) ?: false
+            override fun launchListenerSettings(): Boolean = try {
+                startActivity(Intent(
+                    ScreenNotifications.LISTENER_SETTINGS_ACTION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) { false }
+        }
+
     data class DialogButton(
         val label: String,
         val role: ScreenSystemDialog.Role,
@@ -1930,6 +2607,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
     }
 
     fun emergencyStopNow(): Int {
+        // screen_stop must also drop the keep-awake wake lock.
+        if (keepAwakeController.emergencyRelease()) {
+            auditLog.add("keep_awake", "emergency_stop", "released")
+        }
         RawControlLifecycle.onEmergencyStop(rawControlArm)
         confirmationGate.clear("emergency_stop")
         val cancelled = if (::queue.isInitialized) queue.emergencyStop() else 0
