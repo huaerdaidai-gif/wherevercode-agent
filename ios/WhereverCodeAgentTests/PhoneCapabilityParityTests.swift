@@ -2,7 +2,8 @@ import XCTest
 @testable import WhereverCodeAgent
 
 /// Phone-control parity: canonical list must stay identical to
-/// server `_SCREEN_ACTIONS` (54 unique) and every iOS status
+/// server `SCREEN_ACTIONS` (56 unique, incl. input-system
+/// screen_text_action/screen_ime) and every iOS status
 /// must stay honest until a bridge actually dispatches it.
 final class PhoneCapabilityParityTests: XCTestCase {
 
@@ -11,7 +12,7 @@ final class PhoneCapabilityParityTests: XCTestCase {
             "screen_status", "screen_set_target", "screen_observe",
             "screen_click", "screen_swipe", "screen_input",
             "screen_multi_swipe", "screen_gesture", "screen_key",
-            "screen_global", "screen_stop", "screen_reset",
+            "screen_text_action", "screen_ime", "screen_global", "screen_stop", "screen_reset",
             "screen_ocr_locate", "screen_volume", "screen_brightness",
             "screen_app_list", "screen_app_kill_background",
             "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
@@ -31,14 +32,14 @@ final class PhoneCapabilityParityTests: XCTestCase {
             "screen_record_start", "screen_record_stop",
             "screen_capture_status", "screen_capture_release",
         ]
-        XCTAssertEqual(PhoneCapabilityParity.all.count, 54)
+        XCTAssertEqual(PhoneCapabilityParity.all.count, 56)
         XCTAssertEqual(Set(PhoneCapabilityParity.all.map(\.action)),
                        expected)
         XCTAssertTrue(PhoneCapabilityParity.all.allSatisfy(\.androidWired))
     }
 
     func testIOSStatusesAreHonest() {
-        XCTAssertEqual(PhoneCapabilityParity.notImplementedCount, 47)
+        XCTAssertEqual(PhoneCapabilityParity.notImplementedCount, 49)
         XCTAssertEqual(
             PhoneCapabilityParity.logicCompiledNotWiredCount, 7)
         let fileActions = PhoneCapabilityParity.all.filter {
@@ -73,6 +74,15 @@ final class PhoneCapabilityParityTests: XCTestCase {
                            capability.action)
             XCTAssertEqual(item?.outcome, "NOT_IMPLEMENTED",
                            capability.action)
+        }
+        for action in ["screen_text_action", "screen_ime"] {
+            let item = PhoneCapabilityParity
+                .notImplementedResult(for: action)
+            XCTAssertEqual(item?.blocker,
+                           "loopback_pairing_required", action)
+            XCTAssertEqual(
+                PhoneCapabilityParity.capability(for: action)?
+                    .androidWired, true, action)
         }
         // Unknown actions stay distinct, like Android.
         XCTAssertNil(PhoneCapabilityParity

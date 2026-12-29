@@ -2,9 +2,10 @@ import Foundation
 
 /// Phone-control capability parity (2026-12-29).
 ///
-/// Canonical action list = server `platform.py` `_SCREEN_ACTIONS`
-/// (54 unique actions; the server tuple lists `screen_dialog`
-/// twice). Android dispatches every action through
+/// Canonical action list = server `platform.py` `SCREEN_ACTIONS`
+/// (56 unique actions, incl. `screen_text_action`/`screen_ime`
+/// from the input system; registry union on main).
+/// Android dispatches every action through
 /// `ScreenCommandBridge` -> `ScreenLegHost.handle`. iOS has no
 /// screen-command bridge (no claim/result loop), so no action is
 /// dispatchable end-to-end on iOS today. This file is the single
@@ -86,7 +87,7 @@ public enum PhoneCapabilityParity {
                         blocker: .sandboxLogicNotWired)
     }
 
-    /// All 54 canonical actions, server order (deduped).
+    /// All 56 canonical actions, server order.
     public static let all: [PhoneCapability] = [
         cap("screen_status", .noScreenBridge),
         cap("screen_set_target", .loopbackPairingRequired),
@@ -97,6 +98,12 @@ public enum PhoneCapabilityParity {
         cap("screen_multi_swipe", .loopbackPairingRequired),
         cap("screen_gesture", .loopbackPairingRequired),
         cap("screen_key", .loopbackPairingRequired),
+        // Cross-app text actions / IME show-hide need injected
+        // input into another app: same loopback+HID blocker as
+        // screen_input/screen_key. Android: ScreenLegHost
+        // dispatches both to ScreenInputSystem (main).
+        cap("screen_text_action", .loopbackPairingRequired),
+        cap("screen_ime", .loopbackPairingRequired),
         cap("screen_global", .loopbackPairingRequired),
         cap("screen_stop", .noScreenBridge),
         cap("screen_reset", .noScreenBridge),
