@@ -789,11 +789,19 @@ enum GatewayProxyEvent {
     }
 }
 
+/// 连接入口形态：主代理 HTTP 需凭证；本地固定 HTTP 无凭证；
+/// 本地固定 SOCKS5 无认证。路由判定三者同一 fail-closed。
+enum GatewayProxyConnectionMode: Equatable {
+    case http(requireAuth: Bool)
+    case socks
+}
+
 /// 一条客户端连接：读请求头 → 连目标 → 双向转发。
 final class GatewayProxyConnection: @unchecked Sendable {
     private let client: NWConnection
     private let queue: DispatchQueue
     private let credential: GatewayCallerCredential
+    private let mode: GatewayProxyConnectionMode
     private let routeHandler:
         (@Sendable (String, UInt16, Bool) -> GatewayProxyRouteDecision)?
     private let onNodeFailure: (@Sendable (String) -> Void)?
@@ -809,6 +817,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     init(client: NWConnection, queue: DispatchQueue,
          credential: GatewayCallerCredential,
+         mode: GatewayProxyConnectionMode = .http(requireAuth: true),
          routeHandler: (@Sendable (String, UInt16, Bool)
              -> GatewayProxyRouteDecision)? = nil,
          onNodeFailure: (@Sendable (String) -> Void)? = nil,
@@ -818,6 +827,7 @@ final class GatewayProxyConnection: @unchecked Sendable {
         self.client = client
         self.queue = queue
         self.credential = credential
+        self.mode = mode
         self.routeHandler = routeHandler
         self.onNodeFailure = onNodeFailure
         self.onNodeSuccess = onNodeSuccess
@@ -850,8 +860,106 @@ final class GatewayProxyConnection: @unchecked Sendable {
 
     func start() {
         client.start(queue: queue)
-        readHeader()
+        if mode == .socks {
+            readSocksGreeting()
+        } else {
+            readHeader()
+        }
     }
+    private func readSocksGreeting() {
+        client.receive(minimumIncompleteLength: 1, maximumLength: 512) {
+            [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let data, !data.isEmpty { self.headerBuffer.append(data) }
+            if let parsed = GatewaySocks5Server.parseGreeting(
+                self.headerBuffer) {
+                guard parsed.accepted else {
+                    self.client.send(
+                        content: GatewaySocks5Server.noAcceptableMethods,
+                        completion: .contentProcessed { [weak self] _ in
+                            self?.cancel()
+                        })
+                    return
+                }
+                let leftover = Data(
+                    self.headerBuffer.dropFirst(parsed.consumed))
+                self.headerBuffer = leftover
+                self.client.send(
+                    content: GatewaySocks5Server.greetingReply,
+                    completion: .contentProcessed { [weak self] sendError in
+                        guard let self, sendError == nil else {
+                            self?.cancel(); return
+                        }
+                        self.readSocksRequest()
+                    })
+                return
+            }
+            if isComplete || error != nil
+                || self.headerBuffer.count > 512 {
+                self.cancel(); return
+            }
+            self.readSocksGreeting()
+        }
+    }
+
+    private func readSocksRequest() {
+        switch GatewaySocks5Server.parseRequest(headerBuffer) {
+        case .needMore:
+            break
+        case .invalid:
+            fail("502 Bad Gateway", reason: "SOCKS5 请求非法，拒绝转发")
+            return
+        case .request(let host, let port, let consumed):
+            let leftover = Data(headerBuffer.dropFirst(consumed))
+            headerBuffer = Data()
+            guard let decision = routeDecision(
+                host: host, port: port, plainHTTP: false)
+            else { return }
+            onEvent(.connect(target: "\(host):\(port)"))
+            openTarget(host: host, port: port, decision: decision) {
+                [weak self] target, excess in
+                guard let self else { return }
+                var reply = GatewaySocks5Server.successReply
+                if !excess.isEmpty {
+                    self.onEvent(.bytesFromTarget(excess.count))
+                    reply.append(excess)
+                }
+                self.client.send(
+                    content: reply,
+                    completion: .contentProcessed { [weak self] error in
+                        guard let self, error == nil else {
+                            self?.cancel(); return
+                        }
+                        if !leftover.isEmpty {
+                            self.onEvent(.bytesFromClient(leftover.count))
+                            target.send(
+                                content: leftover,
+                                completion: .contentProcessed { _ in })
+                        }
+                        self.relay(
+                            from: self.client, to: target, fromClient: true)
+                        self.relay(
+                            from: target, to: self.client, fromClient: false)
+                    })
+            }
+            return
+        }
+        client.receive(minimumIncompleteLength: 1, maximumLength: 512) {
+            [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            if let data, !data.isEmpty { self.headerBuffer.append(data) }
+            if isComplete || error != nil
+                || self.headerBuffer.count > 512 {
+                // 已收字节仍不足以解析且连接结束/超限：拒绝。
+                if case .needMore = GatewaySocks5Server.parseRequest(
+                    self.headerBuffer) {
+                    self.cancel(); return
+                }
+            }
+            self.readSocksRequest()
+        }
+    }
+
 
     func cancel() {
         client.cancel()
@@ -870,6 +978,14 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private func fail(_ status: String, reason: String,
                       extraHeaders: String = "") {
         onEvent(.message("代理拒绝/失败 \(status)：\(reason)"))
+        if mode == .socks {
+            client.send(
+                content: GatewaySocks5Server.failureReply,
+                completion: .contentProcessed { [weak self] _ in
+                    self?.cancel()
+                })
+            return
+        }
         let response = "HTTP/1.1 \(status)\r\n\(extraHeaders)"
             + "Content-Length: 0\r\nConnection: close\r\n\r\n"
         client.send(content: Data(response.utf8),
@@ -906,7 +1022,8 @@ final class GatewayProxyConnection: @unchecked Sendable {
     private func handle(headerText: String, leftover: Data) {
         // 调用方认证在任何转发/解析目标之前：缺失/错误凭证
         // 407 fail-closed，不连目标、不计数、凭证不进日志。
-        guard credential.isAuthorized(headerText: headerText) else {
+        if mode == .http(requireAuth: true),
+           !credential.isAuthorized(headerText: headerText) {
             fail("407 Proxy Authentication Required",
                  reason: "调用方凭证缺失或错误，拒绝转发（fail-closed）",
                  extraHeaders: "Proxy-Authenticate: Basic realm=\"gateway-probe\"\r\n")
