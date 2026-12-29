@@ -158,6 +158,35 @@ class ScreenCommandTest(unittest.TestCase):
             self.store.screen_command_result(
                 "app", claimed["command_id"], {"outcome": "DONE"},
                 instance_id="inst-1")
+    def test_device_status_sections_strict(self):
+        cases = [({}, {}),
+                 ({"sections": ["battery", "memory"]},
+                  {"sections": ["battery", "memory"]}),
+                 # Canonical order, case/space normalized.
+                 ({"sections": ["location", " CPU "]},
+                  {"sections": ["cpu", "location"]})]
+        for args, want in cases:
+            self.store.screen_command_create(
+                "muse", "screen_device_status", args,
+                wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["args"], want, args)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        for args in ({"sections": []},
+                     {"sections": ["battery", "gps"]},
+                     {"sections": ["battery", "BATTERY"]},
+                     {"sections": ["battery", 3]},
+                     {"sections": "battery"},
+                     {"sections": [""]},
+                     {"junk": 1},
+                     {"sections": ["battery"], "junk": 1}):
+            with self.assertRaises(pf.PlatformError, msg=str(args)):
+                self.store.screen_command_create(
+                    "muse", "screen_device_status", args,
+                    wait_seconds=0)
     def test_app_manage_bad_args_rejected(self):
         for action, args in [
                 ("screen_app_kill_background", {"package": "termux"}),
