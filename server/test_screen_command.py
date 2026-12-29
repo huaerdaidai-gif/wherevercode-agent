@@ -7,6 +7,9 @@ class ScreenCommandTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.store = pf.Store(os.path.join(self.tmp.name, "v5.db"))
+        # Trusted platform gate: queueing requires a fresh Android
+        # registration for the device seat.
+        self.store.seat_register("app", "inst-1", platform="android")
     def tearDown(self): self.tmp.cleanup()
     def test_roundtrip(self):
         out = {}
@@ -158,6 +161,35 @@ class ScreenCommandTest(unittest.TestCase):
             self.store.screen_command_result(
                 "app", claimed["command_id"], {"outcome": "DONE"},
                 instance_id="inst-1")
+    def test_device_status_sections_strict(self):
+        cases = [({}, {}),
+                 ({"sections": ["battery", "memory"]},
+                  {"sections": ["battery", "memory"]}),
+                 # Canonical order, case/space normalized.
+                 ({"sections": ["location", " CPU "]},
+                  {"sections": ["cpu", "location"]})]
+        for args, want in cases:
+            self.store.screen_command_create(
+                "muse", "screen_device_status", args,
+                wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["args"], want, args)
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        for args in ({"sections": []},
+                     {"sections": ["battery", "gps"]},
+                     {"sections": ["battery", "BATTERY"]},
+                     {"sections": ["battery", 3]},
+                     {"sections": "battery"},
+                     {"sections": [""]},
+                     {"junk": 1},
+                     {"sections": ["battery"], "junk": 1}):
+            with self.assertRaises(pf.PlatformError, msg=str(args)):
+                self.store.screen_command_create(
+                    "muse", "screen_device_status", args,
+                    wait_seconds=0)
     def test_app_manage_bad_args_rejected(self):
         for action, args in [
                 ("screen_app_kill_background", {"package": "termux"}),
@@ -894,8 +926,6 @@ class ScreenCommandTest(unittest.TestCase):
             ("screen_click", {"element": 3}, {"element": 3}),
             ("screen_swipe", {"element": 3},
              {"element": 3, "direction": "up"}),
-            ("screen_input", {"element": 3, "text": ""},
-             {"element": 3, "text": ""}),
             ("screen_ocr_locate", {"query": " 设置 ", "exact": True},
              {"text": "设置", "exact": True}),
             ("screen_clipboard_set", {"text": ""}, {"text": ""}),
@@ -914,6 +944,7 @@ class ScreenCommandTest(unittest.TestCase):
             self.store.screen_command_result(
                 "app", claimed["command_id"], {"outcome": "DONE"},
                 instance_id="inst-1")
+
     def test_no_server_side_raw_arm_action(self):
         # Raw-control arm is App-internal human-only (diagnostics
         # page always-on switch, emergency stop clears). The server
@@ -939,6 +970,115 @@ class ScreenCommandTest(unittest.TestCase):
         r = self.store.screen_command_create(
             "muse", "screen_stop", {}, wait_seconds=0)
         self.assertEqual(r["state"], "queued")
+
+    def test_input_system_allowed_and_normalized(self):
+        cases = [
+            ("screen_input", {"element": 3, "text": "hi"},
+             {"element": 3, "text": "hi", "mode": "set",
+              "confirm": False}),
+            ("screen_input",
+             {"element": 3, "text": "!", "mode": " Append "},
+             {"element": 3, "text": "!", "mode": "append",
+              "confirm": False}),
+            ("screen_input",
+             {"element": 3, "text": "x", "mode": "insert"},
+             {"element": 3, "text": "x",
+              "mode": "insert_at_cursor", "confirm": False}),
+            # Clear without confirm queues as confirm=false; the
+            # device gate refuses it.
+            ("screen_input", {"element": 3, "mode": "clear"},
+             {"element": 3, "mode": "clear", "confirm": False}),
+            ("screen_input",
+             {"element": 3, "mode": "clear", "confirm": True},
+             {"element": 3, "mode": "clear", "confirm": True}),
+            ("screen_text_action", {"op": " Paste "},
+             {"op": "paste"}),
+            ("screen_text_action", {"op": "select_all"},
+             {"op": "select_all"}),
+            ("screen_ime", {}, {"op": "status"}),
+            ("screen_ime", {"op": "hide"}, {"op": "hide"}),
+        ] + [("screen_key", {"op": op}, {"op": op}) for op in
+             ("cursor_left", "cursor_right", "line_home",
+              "line_end", "select_all", "paste", "copy", "cut",
+              "dpad_up", "dpad_down", "dpad_left", "dpad_right",
+              "dpad_center")]
+        for action, args, want in cases:
+            self.store.screen_command_create(
+                "muse", action, args, wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["action"], action)
+            self.assertEqual(claimed["args"], want,
+                             f"{action} {args}")
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        for action in ("screen_input", "screen_text_action",
+                       "screen_ime"):
+            with self.assertRaises(pf.PlatformError, msg=action):
+                self.store.screen_command_create(
+                    "muse1", action, {}, wait_seconds=0)
+    def test_input_system_bad_args_rejected(self):
+        cases = [
+            ("screen_input", {}),
+            ("screen_input", {"element": 0, "text": "x"}),
+            ("screen_input", {"element": True, "text": "x"}),
+            ("screen_input", {"element": "3", "text": "x"}),
+            ("screen_input", {"element": 3.0, "text": "x"}),
+            ("screen_input", {"element": 3}),
+            ("screen_input", {"element": 3, "text": ""}),
+            ("screen_input", {"element": 3, "text": 123}),
+            ("screen_input",
+             {"element": 3, "text": "x", "mode": "replace"}),
+            ("screen_input",
+             {"element": 3, "text": "x", "mode": 1}),
+            ("screen_input",
+             {"element": 3, "text": "x", "confirm": "yes"}),
+            ("screen_input",
+             {"element": 3, "text": "x", "evil": 1}),
+            ("screen_input",
+             {"element": 3, "mode": "clear", "text": "x",
+              "confirm": True}),
+            ("screen_input",
+             {"element": 3, "text": "x" * 4001}),
+            ("screen_input", {"element": 3, "text": "a\x00b"}),
+            ("screen_input", ["element", 3]),
+            ("screen_text_action", {}),
+            ("screen_text_action", {"op": "delete"}),
+            ("screen_text_action", {"op": "copy", "text": "x"}),
+            ("screen_ime", {"op": "toggle"}),
+            ("screen_ime", {"op": 1}),
+            ("screen_ime", {"op": "show", "package": "com.a"}),
+            ("screen_key", {"op": "volume_up"}),
+            ("screen_key", {"op": "escape"}),
+        ]
+        for action, args in cases:
+            with self.assertRaises(pf.PlatformError,
+                                   msg=f"{action} {args}"):
+                self.store.screen_command_create(
+                    "muse", action, args, wait_seconds=0)
+        self.assertIsNone(self.store.screen_command_claim(
+            "app", instance_id="inst-1")["command"])
+    def test_global_input_names_whitelisted(self):
+        for name in ("accessibility_shortcut",
+                     "accessibility_button_chooser",
+                     "button_chooser", "accessibility_all_apps",
+                     "all_apps", "dpad_up", "dpad_center",
+                     "back", "home"):
+            self.store.screen_command_create(
+                "muse", "screen_global", {"name": name},
+                wait_seconds=0)
+            claimed = self.store.screen_command_claim(
+                "app", instance_id="inst-1")["command"]
+            self.assertEqual(claimed["args"], {"name": name})
+            self.store.screen_command_result(
+                "app", claimed["command_id"], {"outcome": "DONE"},
+                instance_id="inst-1")
+        for name in ("volume_up", "power", "dpad", "shortcut"):
+            with self.assertRaises(pf.PlatformError, msg=name):
+                self.store.screen_command_create(
+                    "muse", "screen_global", {"name": name},
+                    wait_seconds=0)
     def test_max_rounds_restored_to_three(self):
         # Review 43e05589/2a27f5c0: P0 branch must not carry the
         # MAX_ROUNDS 3->10 governance change; default stays 3.

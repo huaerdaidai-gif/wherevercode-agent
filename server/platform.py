@@ -186,6 +186,53 @@ MACHINE_OWNER_SEAT_IDS = frozenset(("app", "local-app"))
 MACHINE_OWNER_CANONICAL_ID = "app"
 MACHINE_OWNER_DISPLAY_NAME = "机主"
 
+# --- phone capability registry (single source of truth) ------------------
+# The 56 canonical screen actions. Android dispatch
+# (core/screenleg), the agent_screen_command MCP description below and
+# docs/phone-capability-registry-20261229.md must all match this tuple
+# exactly; server/test_phone_capability_registry.py enforces it.
+SCREEN_ACTIONS = (
+    "screen_status", "screen_set_target", "screen_observe",
+    "screen_click", "screen_swipe", "screen_input",
+    "screen_text_action", "screen_ime",
+    "screen_multi_swipe", "screen_gesture", "screen_key",
+    "screen_global", "screen_stop", "screen_reset",
+    "screen_ocr_locate", "screen_volume", "screen_brightness",
+    "screen_app_list", "screen_app_kill_background", "screen_app_uninstall",
+    "screen_wifi", "screen_bluetooth", "screen_app_info",
+    "screen_app_clear_cache", "screen_app_open_settings", "screen_clipboard_get",
+    "screen_clipboard_set", "screen_file_list", "screen_file_read",
+    "screen_file_write", "screen_file_mkdir", "screen_file_delete",
+    "screen_file_move", "screen_file_share", "screen_dialog",
+    "screen_airplane_mode", "screen_dnd", "screen_location",
+    "screen_hotspot", "screen_nfc", "screen_auto_rotate",
+    "screen_screen_timeout", "screen_font_scale", "screen_media",
+    "screen_keep_awake", "screen_notification_list", "screen_notification_action",
+    "screen_torch", "screen_vibrate", "screen_device_status",
+    "screen_screenshot", "screen_capture", "screen_record_start",
+    "screen_record_stop", "screen_capture_status", "screen_capture_release",
+)
+# Aliases are NOT canonical actions: each normalizes to screen_global
+# with the given name (screen_rotate appends its direction argument).
+SCREEN_ACTION_ALIASES = {
+    "wake_front": ("screen_global", "wake_front", None),
+    "screen_rotate": ("screen_global", "rotate:", "direction"),
+    "screen_lock": ("screen_global", "lock", None),
+    "screen_wake": ("screen_global", "wake_screen", None),
+}
+# iOS has no screen-command bridge: every canonical action (and alias)
+# is NOT_IMPLEMENTED for an iOS target. screen_command_create rejects
+# target_platform="ios" explicitly instead of queueing a command no
+# device can claim. The screen_file_* subset has sandbox-only logic in
+# ios ScreenFileOps (no shared root, share is a validated plan only,
+# nothing dispatchable) -- partial, never reported as working.
+SCREEN_IOS_NOT_IMPLEMENTED_ACTIONS = frozenset(SCREEN_ACTIONS)
+SCREEN_IOS_PARTIAL_ACTIONS = frozenset((
+    "screen_file_list", "screen_file_read", "screen_file_write",
+    "screen_file_mkdir", "screen_file_delete", "screen_file_move",
+    "screen_file_share"))
+SCREEN_CAPABILITY_DOC = "docs/phone-capability-registry-20261229.md"
+
 
 def merge_owner_participants(participants):
     """Collapse app/local-app channel members into one owner entry.
@@ -9937,36 +9984,15 @@ class Store:
             return {"state": new_state, "attempts": row["attempts"]}
 
 
-    _SCREEN_ACTIONS = frozenset((
-        "screen_status", "screen_set_target", "screen_observe",
-        "screen_click", "screen_swipe", "screen_input",
-        "screen_multi_swipe", "screen_gesture", "screen_key",
-        "screen_global", "screen_stop", "screen_reset",
-        "screen_ocr_locate", "screen_volume", "screen_brightness",
-        "screen_app_list", "screen_app_kill_background",
-        "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
-        "screen_app_info", "screen_app_clear_cache",
-        "screen_app_open_settings",
-        "screen_clipboard_get", "screen_clipboard_set",
-        "screen_file_list", "screen_file_read",
-        "screen_file_write", "screen_file_mkdir",
-        "screen_file_delete", "screen_file_move",
-        "screen_file_share",
-        "screen_dialog", "screen_airplane_mode", "screen_dnd",
-        "screen_location", "screen_hotspot", "screen_nfc",
-        "screen_auto_rotate", "screen_screen_timeout",
-        "screen_font_scale",
-        "screen_media", "screen_keep_awake",
-        "screen_notification_list", "screen_notification_action",
-        "screen_dialog",
-        "screen_torch", "screen_vibrate", "screen_device_status",
-        "screen_screenshot", "screen_capture",
-        "screen_record_start", "screen_record_stop",
-        "screen_capture_status", "screen_capture_release"))
+    _SCREEN_ACTIONS = frozenset(SCREEN_ACTIONS)
+    _SCREEN_ACTION_ALIASES = SCREEN_ACTION_ALIASES
+    _SCREEN_IOS_NOT_IMPLEMENTED = SCREEN_IOS_NOT_IMPLEMENTED_ACTIONS
+    _SCREEN_IOS_PARTIAL = SCREEN_IOS_PARTIAL_ACTIONS
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
-                              idempotency_key=None, wait_seconds=25):
+                              idempotency_key=None, wait_seconds=25,
+                              target_platform=None):
         # P0 Native Tool Bridge: coordinator seat queues a screen-leg
         # command; the App claims it over its existing platform
         # connection and executes ScreenLegHost internally. No relay,
@@ -10023,20 +10049,63 @@ class Store:
                     pkg):
                 _bad("package 须为合法包名")
             return pkg
-        if action == "wake_front":
-            _keys(_raw(), set())
-            action, args = "screen_global", {"name": "wake_front"}
-        # Display actions ride the same screen_global channel; the
-        # App-side ScreenDisplayGate enforces fail-closed tiering
-        # (rotate/lock need measured-foreground match or a human arm;
-        # wake only turns the screen on, never bypasses PIN locks).
-        _DISPLAY_ALIASES = {
-            "screen_rotate": ("rotate:", "direction"),
-            "screen_lock": ("lock", None),
-            "screen_wake": ("wake_screen", None),
-        }
-        if action in _DISPLAY_ALIASES:
-            _prefix, _arg_key = _DISPLAY_ALIASES[action]
+        # Platform gate (fail closed, before alias normalization and
+        # before anything is queued): the caller's target_platform is
+        # a declaration, never evidence -- omitting it or forging
+        # "android" must not route a command to an iOS target. The
+        # trusted source is the device seat's own seat_instances
+        # registration (platform reported by the App at seat_register,
+        # kept fresh by heartbeat). iOS has no screen-command bridge,
+        # so every canonical action and alias is NOT_IMPLEMENTED
+        # there (screen_file_* has sandbox-only ScreenFileOps logic,
+        # still not dispatchable).
+        if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
+            raise PlatformError("目标设备席位无效", 400,
+                                "screen_bad_device")
+        _declared = str(target_platform or "").strip().lower()
+        if _declared in ("ios", "iphone", "ipad"):
+            raise PlatformError(
+                "iOS 屏幕腿 NOT_IMPLEMENTED：无命令桥，不排队不造结果"
+                "（清单见 " + SCREEN_CAPABILITY_DOC + "）",
+                501, "screen_not_implemented_ios")
+        if _declared not in ("", "android"):
+            raise PlatformError("target_platform 须为 android/ios", 400,
+                                "screen_bad_args")
+        _now_ts = _now()
+        _registered = set()
+        for _row in self._conn.execute(
+                "SELECT platform, state, last_seen FROM seat_instances"
+                " WHERE agent_id=?", (device_seat_id,)).fetchall():
+            if _row["state"] == "offline":
+                continue
+            if _now_ts - _row["last_seen"] > PRESENCE_ONLINE_SECONDS:
+                continue
+            _registered.add(
+                str(_row["platform"] or "").strip().lower())
+        if _registered & {"ios", "iphone", "ipad"}:
+            # A fresh iOS instance holds this device seat (possibly
+            # alongside Android, where the claim target would be
+            # ambiguous): reject before queueing, whatever was
+            # declared.
+            raise PlatformError(
+                "iOS 屏幕腿 NOT_IMPLEMENTED：目标设备登记为 iOS，"
+                "无命令桥，不排队不造结果"
+                "（清单见 " + SCREEN_CAPABILITY_DOC + "）",
+                501, "screen_not_implemented_ios")
+        if "android" not in _registered:
+            # No fresh trusted Android registration: platform cannot
+            # be confirmed, so fail closed instead of treating an
+            # omitted/empty declaration as Android.
+            raise PlatformError(
+                "目标设备平台未确认：无新鲜 Android 登记，拒绝排队",
+                409, "screen_platform_unconfirmed")
+        # Aliases (wake_front/screen_rotate/screen_lock/screen_wake)
+        # ride the screen_global channel; the App-side
+        # ScreenDisplayGate enforces fail-closed tiering (rotate/lock
+        # need measured-foreground match or a human arm; wake only
+        # turns the screen on, never bypasses PIN locks).
+        if action in SCREEN_ACTION_ALIASES:
+            _canonical, _prefix, _arg_key = SCREEN_ACTION_ALIASES[action]
             _draw = _raw()
             _keys(_draw, {_arg_key} if _arg_key else set())
             _extra = _str(_draw, _arg_key, "", 40).strip().lower() \
@@ -10047,7 +10116,7 @@ class Store:
                     "reverse_landscape", "reverse-landscape", "3"):
                 _bad("screen_rotate direction 不合法")
             _name = _prefix + _extra if _arg_key else _prefix
-            action, args = "screen_global", {"name": _name}
+            action, args = _canonical, {"name": _name}
         # App management + radio toggles: validate args here so a
         # malformed package/state never reaches the device. The
         # App-side AppManageGate still enforces human-arm tiering
@@ -10079,7 +10148,11 @@ class Store:
                 "dismiss_shade", "close_shade", "wake", "front",
                 "wake_front", "wake_screen", "lock", "lock_screen",
                 "power_menu", "split_screen", "take_screenshot",
-                "accessibility_button")
+                "accessibility_button",
+                "accessibility_button_chooser", "button_chooser",
+                "accessibility_shortcut", "accessibility_all_apps",
+                "all_apps", "dpad_up", "dpad_down", "dpad_left",
+                "dpad_right", "dpad_center")
             _GLOBAL_PREFIXES = (
                 "launch:", "tap:", "swipe:", "rotate:", "dialog:")
             lowered = name.lower()
@@ -10409,6 +10482,47 @@ class Store:
                 raise PlatformError("duration_ms 须为 1..10000 整数", 400,
                                     "screen_bad_args")
             args = {"duration_ms": ms}
+        if action == "screen_device_status":
+            # Read-only device-state aggregate. Strict contract
+            # mirroring ScreenDeviceTools.parseStatusSections:
+            # only an optional sections list, non-empty,
+            # duplicate-free, string-only, within the known set;
+            # unknown keys/sections reject here, never silently
+            # dropped. Default (no sections) is every
+            # non-sensitive section; "location" is opt-in and the
+            # device permission-gates it (coordinates redacted,
+            # REJECTED_PERMISSION_REQUIRED without a runtime
+            # grant). iOS has no screen leg: NOT_IMPLEMENTED.
+            _STATUS_SECTIONS = (
+                "battery", "network", "radios", "storage",
+                "memory", "cpu", "screen", "foreground", "apps",
+                "brightness", "location")
+            raw = {} if args is None else (
+                args if isinstance(args, dict) else None)
+            if raw is None or set(raw) - {"sections"}:
+                raise PlatformError(
+                    "screen_device_status 参数不合法", 400,
+                    "screen_bad_args")
+            if "sections" not in raw:
+                args = {}
+            else:
+                sections = raw["sections"]
+                if not isinstance(sections, list) or not sections \
+                        or any(not isinstance(x, str)
+                               for x in sections):
+                    raise PlatformError(
+                        "sections 须为非空字符串数组", 400,
+                        "screen_bad_args")
+                names = [x.strip().lower() for x in sections]
+                if any(x not in _STATUS_SECTIONS for x in names) \
+                        or len(set(names)) != len(names):
+                    raise PlatformError(
+                        "sections 含未知或重复项: " + ",".join(
+                            x for x in names
+                            if x not in _STATUS_SECTIONS), 400,
+                        "screen_bad_args")
+                args = {"sections": [x for x in _STATUS_SECTIONS
+                                     if x in names]}
         if action == "screen_app_list":
             _lraw = _raw(); _keys(_lraw, {"limit"})
             limit = _lraw.get("limit", 200)
@@ -10521,6 +10635,75 @@ class Store:
                 if "delta_percent" in raw:
                     args["delta_percent"] = _int_arg(
                         "delta_percent", 1, 100)
+        # Input system (Android only; iOS NOT_IMPLEMENTED): strict
+        # validation here so malformed element/text/mode never
+        # reaches the device to be coerced by optInt/optString.
+        # clear queues with confirm as given; the device refuses
+        # clear without confirm=true (same pattern as clear_cache),
+        # and an empty set/append/insert is rejected here so it
+        # cannot bypass that gate. Text is never logged server-side
+        # beyond the queued command args the device claims.
+        if action in ("screen_input", "screen_text_action",
+                      "screen_ime"):
+            raw = args if isinstance(args, dict) else None
+            if raw is None:
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            def _bad_input(msg):
+                raise PlatformError(msg, 400, "screen_bad_args")
+            if action == "screen_input":
+                if set(raw) - {"element", "text", "mode", "confirm"}:
+                    _bad_input("screen_input 参数不合法")
+                element = raw.get("element")
+                if not isinstance(element, int) \
+                        or isinstance(element, bool) or element < 1:
+                    _bad_input("element 须为正整数")
+                mode = raw.get("mode", "set")
+                if not isinstance(mode, str):
+                    _bad_input("mode 须为字符串")
+                mode = mode.strip().lower() or "set"
+                if mode == "insert":
+                    mode = "insert_at_cursor"
+                if mode not in ("set", "append",
+                                "insert_at_cursor", "clear"):
+                    _bad_input(
+                        "mode 须为 set/append/insert_at_cursor/clear")
+                confirm = raw.get("confirm", False)
+                if not isinstance(confirm, bool):
+                    _bad_input("confirm 须为布尔")
+                text = raw.get("text")
+                if mode == "clear":
+                    if text not in (None, ""):
+                        _bad_input("mode=clear 不带 text")
+                    args = {"element": element, "mode": mode,
+                            "confirm": confirm}
+                else:
+                    if not isinstance(text, str) or not text:
+                        _bad_input("text 须为非空字符串")
+                    if len(text) > 4000 or any(
+                            ord(ch) < 0x20 and ch not in "\n\r\t"
+                            for ch in text):
+                        _bad_input("text 过长或含控制字符")
+                    args = {"element": element, "text": text,
+                            "mode": mode, "confirm": confirm}
+            elif action == "screen_text_action":
+                if set(raw) - {"op"}:
+                    _bad_input("screen_text_action 参数不合法")
+                op = raw.get("op")
+                op = op.strip().lower() if isinstance(op, str) else ""
+                if op not in ("paste", "copy", "cut", "select_all"):
+                    _bad_input("op 须为 paste/copy/cut/select_all")
+                args = {"op": op}
+            else:
+                if set(raw) - {"op"}:
+                    _bad_input("screen_ime 参数不合法")
+                op = raw.get("op", "status")
+                if not isinstance(op, str):
+                    _bad_input("op 须为字符串")
+                op = op.strip().lower() or "status"
+                if op not in ("status", "show", "hide"):
+                    _bad_input("op 须为 status/show/hide")
+                args = {"op": op}
         # Gesture/key actions (Android only; iOS NOT_IMPLEMENTED --
         # no accessibility gesture injection for other Apps).
         # Validate + sanitize here so malformed coordinates never
@@ -10571,8 +10754,17 @@ class Store:
                 op = raw.get("op")
                 op = op.strip().lower() if isinstance(op, str) else ""
                 if op not in ("enter", "backspace", "tab",
-                              "delete", "space"):
-                    _bad("op 须为 enter/backspace/tab/delete/space")
+                              "delete", "space", "cursor_left",
+                              "cursor_right", "line_home",
+                              "line_end", "select_all", "paste",
+                              "copy", "cut", "dpad_up", "dpad_down",
+                              "dpad_left", "dpad_right",
+                              "dpad_center"):
+                    _bad("op 须为 enter/backspace/tab/delete/space/"
+                         "cursor_left/cursor_right/line_home/"
+                         "line_end/select_all/paste/copy/cut/"
+                         "dpad_up/dpad_down/dpad_left/dpad_right/"
+                         "dpad_center")
                 args = {"op": op}
             else:
                 op = raw.get("op")
@@ -10625,7 +10817,6 @@ class Store:
         # Android ScreenLegHost/ScreenClipboardFiles pre-validation.
         if action in ("screen_status", "screen_observe",
                       "screen_stop", "screen_reset",
-                      "screen_device_status",
                       "screen_clipboard_get"):
             _keys(_raw(), set())
             args = {}
@@ -10648,13 +10839,6 @@ class Store:
             if direction not in ("up", "down", "left", "right"):
                 _bad("direction 须为 up/down/left/right")
             args = {"element": element, "direction": direction}
-        elif action == "screen_input":
-            _iraw = _raw(); _keys(_iraw, {"element", "text"})
-            element = _int(_iraw, "element", 1, 500)
-            if element is None or "text" not in _iraw:
-                _bad("element/text 必填")
-            args = {"element": element,
-                    "text": _str(_iraw, "text", "", 4000)}
         elif action == "screen_ocr_locate":
             _oraw = _raw(); _keys(_oraw, {"text", "query", "exact"})
             if ("text" in _oraw) == ("query" in _oraw):
@@ -16399,36 +16583,33 @@ AGENT_TOOL_DEFS = [
     {"name": "agent_screen_command",
      "description": "P0 屏幕腿内部桥：把屏幕命令下发到机主 App，App 内部直调"
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
-                    "action: screen_status/screen_set_target/screen_observe/"
-                    "screen_click/screen_swipe/screen_input/"
-                    "screen_multi_swipe/screen_gesture/screen_key/"
-                    "screen_global/"
-                    "screen_stop/screen_reset/screen_ocr_locate/screen_volume/"
-                    "screen_brightness/screen_app_list/screen_app_kill_background/"
-                    "screen_app_uninstall/screen_app_info/"
-                    "screen_app_clear_cache/screen_app_open_settings/"
-                    "screen_wifi/screen_bluetooth/"
-                    "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
-                    "screen_file_read/screen_file_write/screen_file_mkdir/"
-                    "screen_file_delete/screen_file_move/screen_file_share/"
-                    "screen_dialog/screen_airplane_mode/screen_dnd/"
-                    "screen_location/screen_hotspot/screen_nfc/"
-                    "screen_auto_rotate/screen_screen_timeout/"
-                    "screen_font_scale/"
-                    "screen_media/screen_keep_awake/"
-                    "screen_notification_list/"
-                    "screen_notification_action/"
-                    "screen_torch/screen_vibrate/screen_device_status/"
-                    "screen_screenshot/screen_record_start/"
-                    "screen_record_stop/screen_capture_status/"
-                    "screen_capture_release。开关类 state=on/off/status"
+                    "action（56 个规范动作）: "
+                    + "/".join(SCREEN_ACTIONS)
+                    + "。别名（非规范动作，下发即归一到 screen_global）: "
+                    + "/".join(SCREEN_ACTION_ALIASES)
+                    + "（wake_front→name=wake_front，screen_rotate 须 "
+                    "direction，screen_lock→name=lock，"
+                    "screen_wake→name=wake_screen）。"
+                    "iOS 目标全部 NOT_IMPLEMENTED：平台以目标设备席位"
+                    "新鲜登记（seat_instances）为准，登记为 iOS 或无"
+                    "新鲜 Android 登记时服务端入队前显式拒绝"
+                    "（screen_not_implemented_ios / "
+                    "screen_platform_unconfirmed），省略或伪造 "
+                    "target_platform 不能绕过，不排队不造结果；"
+                    "screen_file_* 在 iOS 仅有沙盒内 ScreenFileOps "
+                    "半成品逻辑、无命令桥不可下发。统一清单见 "
+                    + SCREEN_CAPABILITY_DOC + "。开关类 state=on/off/status"
                     "（勿扰另 mode=priority/none/alarms）；"
                     "args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
-                    "notifications/quick_settings/dismiss_shade/"
-                    "power_menu/split_screen/take_screenshot/"
-                    "accessibility_button（后四者需人工武装或自家App前台，"
+                    "back/home/recents/notifications/quick_settings/"
+                    "dismiss_shade/power_menu/split_screen/"
+                    "take_screenshot/accessibility_button/"
+                    "accessibility_button_chooser/"
+                    "accessibility_shortcut/accessibility_all_apps/"
+                    "dpad_up/dpad_down/dpad_left/dpad_right/"
+                    "dpad_center（统一人工武装或自家App前台，wake 除外；"
                     "系统不支持/版本过低显式 REJECTED_UNSUPPORTED_*，"
                     "不假报成功）；volume "
                     "op=get/set/up/down/mute/unmute+stream/percent/steps；"
@@ -16454,6 +16635,12 @@ AGENT_TOOL_DEFS = [
                     "delete 非空目录须 recursive，move 用 dest_path/overwrite，"
                     "share/delete 恒需 confirm=true、move/write 覆盖已有"
                     "内容需 confirm=true，share 打开系统分享面板由机主选目标；"
+                    "device_status 只读设备状态，可选 sections 数组"
+                    "（battery/network/radios/storage/memory/cpu/"
+                    "screen/foreground/apps/brightness，location 须"
+                    "显式请求且设备权限门拒绝无授权坐标、坐标恒脱敏，"
+                    "未知/重复 sections 拒绝；iOS 无屏幕腿 "
+                    "NOT_IMPLEMENTED）；"
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮；"
                     "media 用 op=status/play/pause/play_pause/next/"
                     "previous/stop/fast_forward/rewind，DONE 只表示"
@@ -16462,9 +16649,7 @@ AGENT_TOOL_DEFS = [
                     "op=status/on/off，on 可带 minutes(1..240,默认30)，"
                     "PARTIAL_WAKE_LOCK 只保 CPU 不保屏幕常亮，"
                     "到期自动释放、screen_stop 急停释放；"
-                    "media/keep_awake 变更需人工武装，iOS NOT_IMPLEMENTED"
-                    "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
-                    "识别与点击，点击需 App 内人工武装；"
+                    "media/keep_awake 变更需人工武装，iOS NOT_IMPLEMENTED；"
                     "notification_list 用 limit(1..100，可选)，回"
                     "key/package/title/text(截断脱敏)/post_time_ms/"
                     "clearable/has_click_action，须用户在系统设置授予"
@@ -16489,7 +16674,7 @@ AGENT_TOOL_DEFS = [
                     "REJECTED_PERMISSION_REQUIRED 并打开授权引导；以上六项"
                     "变更均需 App 内人工武装，iOS NOT_IMPLEMENTED；"
                     "device_status 只读电量/网络/存储/亮度；"
-                    "screenshot 用 max_dimension(320..2560)；"
+                    "screenshot/screen_capture 用 max_dimension(320..2560)，同为截屏；"
                     "record_start 用 max_dimension/fps(5..30)/"
                     "max_duration_ms(1000..120000，到时自动停)，"
                     "回文件路径；record_stop 用 include_base64，"
@@ -16498,7 +16683,6 @@ AGENT_TOOL_DEFS = [
                     "capture_release 查/释放录屏授权（Android "
                     "MediaProjection 系统授权+前台通知，iOS 无屏幕腿"
                     "如实报错不造文件）；"
-                    "识别与点击，点击需 App 内人工武装）；"
                     "multi_swipe 用 strokes=[[x1,y1,x2,y2],...]（2-10 条，"
                     "坐标有限、设备端按真实屏幕复验）+可选 duration_ms"
                     "（钳制 50..3000）；gesture 用 op=long_press/"
@@ -16507,20 +16691,31 @@ AGENT_TOOL_DEFS = [
                     "duration_ms 按 op 钳制（long_press 保持 400..3000、"
                     "double_tap 间隔 50..500、drag 移动 100..5000、"
                     "pinch 100..3000）；key 用 op=enter/backspace/tab/"
-                    "delete/space，作用于目标窗口焦点字段（密码字段"
-                    "一律拒绝，单行 enter 走 IME 动作）；multi_swipe/"
+                    "delete/space/cursor_left/cursor_right/line_home/"
+                    "line_end/select_all/paste/copy/cut/dpad_*，"
+                    "作用于目标窗口焦点字段（密码字段"
+                    "一律拒绝，单行 enter 走 IME 动作）；"
+                    "input 用 element+text+mode=set/append/"
+                    "insert_at_cursor/clear，clear 须 confirm=true、"
+                    "空 set 拒绝防绕过，审计不记文本；"
+                    "text_action 用 op=paste/copy/cut/select_all；"
+                    "ime 用 op=status/show/hide，status 只读回"
+                    "show_mode/IME 窗口可见/默认 IME 包，show/hide "
+                    "需人工武装或自家App前台，hide 持久到 show；"
+                    "硬件键（音量/电源/相机）无公开 API 不能注入，"
+                    "不伪造；multi_swipe/"
                     "gesture/key 与坐标 tap/swipe 同门控：实测前台须与"
                     "目标包一致、非自家 App 需 App 内人工武装、急停清"
                     "武装、不可逆确认待决时拒绝，不绕确认门。"
                     "multi_swipe/gesture/key 仅 Android，iOS "
                     "NOT_IMPLEMENTED（无跨 App 手势注入），下发 iOS "
                     "席位如实无执行端、不伪造结果。"
-                    "如实报错不造文件）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),
          "args": {"type": "object", "description": "操作参数"},
          "device_seat_id": _string("目标设备席位 app/local-app（可选，默认 app）", 60),
+         "target_platform": _string("目标平台声明 android/ios（可选；仅声明不作依据，平台以目标设备新鲜登记为准，iOS/未确认入队前拒绝）", 20),
          "idempotency_key": _string("防重发编号（可选）", 120),
          "wait_seconds": _integer("同步等待结果秒数（可选，默认 25，上限 55）")},
         ["action"])},
@@ -18680,7 +18875,8 @@ class MCPService:
                 agent_id, a.get("action"), a.get("args"),
                 device_seat_id=a.get("device_seat_id") or "app",
                 idempotency_key=a.get("idempotency_key"),
-                wait_seconds=a.get("wait_seconds", 25))
+                wait_seconds=a.get("wait_seconds", 25),
+                target_platform=a.get("target_platform"))
         if name == "agent_screen_command_claim":
             return s.screen_command_claim(agent_id, a.get('instance_id'), a.get('wait_seconds', 0))
         if name == "agent_screen_command_result":
