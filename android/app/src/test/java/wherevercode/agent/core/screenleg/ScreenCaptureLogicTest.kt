@@ -135,6 +135,27 @@ class ScreenCaptureLogicTest {
         assertTrue(gate.onServiceReady(current, true))
     }
 
+    @Test fun recordingElapsedAndRemaining() {
+        assertEquals(0L, ScreenCaptureLogic.recordingElapsedMs(0L, 5_000L))
+        assertEquals(0L, ScreenCaptureLogic.recordingElapsedMs(5_000L, 4_000L))
+        assertEquals(3_000L,
+            ScreenCaptureLogic.recordingElapsedMs(2_000L, 5_000L))
+        assertEquals(27_000L, ScreenCaptureLogic
+            .recordingRemainingMs(2_000L, 30_000L, 5_000L))
+        // Past the auto-stop cap: remaining floors at 0, never negative.
+        assertEquals(0L, ScreenCaptureLogic
+            .recordingRemainingMs(2_000L, 30_000L, 99_000L))
+        assertEquals(0L, ScreenCaptureLogic
+            .recordingRemainingMs(2_000L, 0L, 5_000L))
+    }
+
+    @Test fun recordingRemainingAtExactCap() {
+        assertEquals(0L, ScreenCaptureLogic
+            .recordingRemainingMs(1_000L, 30_000L, 31_000L))
+        assertEquals(1L, ScreenCaptureLogic
+            .recordingRemainingMs(1_000L, 30_000L, 30_999L))
+    }
+
     @Test fun systemStopCleanupPlan() {
         val recording = CaptureCleanupLogic.onSystemStop(
             recording = true, displayCreated = true)
