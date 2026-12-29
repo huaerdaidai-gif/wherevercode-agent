@@ -284,6 +284,39 @@ class ScreenNotificationsTest {
                 "dismiss", "a\nb", false, true, true, fake).outcome)
     }
 
+    @Test fun parseLimitArgRejectsLongOverflow() {
+        // Absent defaults; Int-range integers pass through.
+        assertEquals(true to null,
+            ScreenNotifications.parseLimitArg(null))
+        assertEquals(true to 50,
+            ScreenNotifications.parseLimitArg(50))
+        assertEquals(true to 50,
+            ScreenNotifications.parseLimitArg(50L))
+        assertEquals(true to Int.MAX_VALUE,
+            ScreenNotifications.parseLimitArg(
+                Int.MAX_VALUE.toLong()))
+        assertEquals(true to Int.MIN_VALUE,
+            ScreenNotifications.parseLimitArg(
+                Int.MIN_VALUE.toLong()))
+        // Present but out of Int range: invalid, never the
+        // default. This is the 2147483648 regression.
+        assertEquals(false to null,
+            ScreenNotifications.parseLimitArg(2147483648L))
+        assertEquals(false to null,
+            ScreenNotifications.parseLimitArg(
+                Int.MAX_VALUE.toLong() + 1))
+        assertEquals(false to null,
+            ScreenNotifications.parseLimitArg(
+                Int.MIN_VALUE.toLong() - 1))
+        // Wrong JSON types are invalid too.
+        assertEquals(false to null,
+            ScreenNotifications.parseLimitArg("50"))
+        assertEquals(false to null,
+            ScreenNotifications.parseLimitArg(50.0))
+        assertEquals(false to null,
+            ScreenNotifications.parseLimitArg(true))
+    }
+
     @Test fun deviceArgKeysRejectExtraFields() {
         assertTrue(ScreenNotifications.argKeysValid(
             ScreenNotifications.LIST_ACTION, setOf("limit")))
