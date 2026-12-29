@@ -1120,6 +1120,115 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         }
     }
 
+    /**
+     * Airplane-mode toggle (screen_airplane_mode). Reading
+     * Settings.Global.AIRPLANE_MODE_ON is free; writing it is
+     * system-only, so the normal non-system path opens the
+     * airplane-mode settings with PENDING_USER_CONFIRM (never a
+     * fake DONE), mirroring the WiFi/Bluetooth fallback. Human
+     * arm required: airplane mode drops the control channel
+     * itself. Semantics in ScreenPhoneToggles (fake-tested).
+     */
+    fun airplaneControl(state: String): JSONObject {
+        val req = ScreenPhoneToggles.parseToggle(state)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val resolver = contentResolver
+        val backend = object : ScreenPhoneToggles.AirplaneBackend {
+            override fun read(): Boolean? = try {
+                Settings.Global.getInt(
+                    resolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+            } catch (_: Exception) { null }
+            override fun write(on: Boolean): Boolean =
+                Settings.Global.putInt(
+                    resolver, Settings.Global.AIRPLANE_MODE_ON,
+                    if (on) 1 else 0)
+            override fun launchSettings(): Boolean = try {
+                startActivity(Intent(
+                    ScreenPhoneToggles.AIRPLANE_SETTINGS_ACTION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) { false }
+        }
+        val out = ScreenPhoneToggles.executeAirplane(
+            req, rawControlArmed(), backend)
+        auditLog.add("airplane_mode", state.trim().lowercase(),
+            out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("radio", "airplane_mode")
+            .put("enabled_before",
+                out.enabledBefore ?: JSONObject.NULL)
+            .put("enabled", out.enabledAfter ?: JSONObject.NULL)
+            .put("guidance_launched", out.guidanceLaunched)
+        if (out.outcome == "PENDING_USER_CONFIRM") {
+            json.put("settings_action",
+                ScreenPhoneToggles.AIRPLANE_SETTINGS_ACTION)
+                .put("message",
+                    "系统限制：非系统应用不能直接切换飞行模式，" +
+                    "已打开系统飞行模式设置，请手动切换后用 " +
+                    "state=status 复核")
+        }
+        return json
+    }
+
+    /**
+     * Do Not Disturb toggle (screen_dnd). Changing the
+     * interruption filter needs user-granted notification-policy
+     * access; without it the outcome is
+     * REJECTED_PERMISSION_REQUIRED and the policy-access settings
+     * guidance is launched, never a fake DONE. Human arm
+     * required (device-global). Semantics in ScreenPhoneToggles.
+     */
+    fun dndControl(state: String, mode: String): JSONObject {
+        val req = ScreenPhoneToggles.parseDnd(state, mode)
+            ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE)
+            as? android.app.NotificationManager
+        val backend = object : ScreenPhoneToggles.DndBackend {
+            override fun policyAccessGranted(): Boolean =
+                nm?.isNotificationPolicyAccessGranted == true
+            override fun filter(): Int =
+                nm?.currentInterruptionFilter
+                    ?: ScreenPhoneToggles.FILTER_UNKNOWN
+            override fun setFilter(filter: Int) {
+                val manager = nm
+                    ?: throw IllegalStateException("no NotificationManager")
+                manager.setInterruptionFilter(filter)
+            }
+            override fun launchPolicySettings(): Boolean = try {
+                startActivity(Intent(
+                    ScreenPhoneToggles.POLICY_ACCESS_SETTINGS_ACTION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) { false }
+        }
+        val out = ScreenPhoneToggles.executeDnd(
+            req, rawControlArmed(), backend)
+        auditLog.add("dnd",
+            state.trim().lowercase() + ":" + mode.trim().lowercase(),
+            out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("radio", "dnd")
+            .put("enabled", ScreenPhoneToggles.dndEnabled(
+                out.filterAfter) ?: JSONObject.NULL)
+            .put("mode", ScreenPhoneToggles.dndModeName(
+                out.filterAfter))
+            .put("mode_before", ScreenPhoneToggles.dndModeName(
+                out.filterBefore))
+            .put("policy_access", out.policyAccess)
+            .put("guidance_launched", out.guidanceLaunched)
+        if (out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action",
+                ScreenPhoneToggles.POLICY_ACCESS_SETTINGS_ACTION)
+                .put("message", if (out.guidanceLaunched)
+                    "已打开系统设置引导：请授予 WhereverCode " +
+                    "勿扰模式访问权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode " +
+                    "勿扰模式访问权限")
+        }
+        return json
+    }
 
     data class DialogButton(
         val label: String,
@@ -1471,8 +1580,10 @@ class ScreenLegAccessibilityService : AccessibilityService() {
      * Execution semantics live in
      * ScreenDeviceControls.executeBrightness (fake-backend tested).
      */
-    fun brightnessControl(op: String, percent: Int?): JSONObject {
-        val req = ScreenDeviceControls.parseBrightness(op, percent)
+    fun brightnessControl(
+        op: String, percent: Int?, deltaPercent: Int? = null,
+    ): JSONObject {
+        val req = ScreenDeviceControls.parseBrightness(op, percent, deltaPercent)
             ?: return JSONObject().put("outcome", "REJECTED_BAD_ARGS")
         val resolver = contentResolver
         val backend = object : ScreenDeviceControls.BrightnessBackend {

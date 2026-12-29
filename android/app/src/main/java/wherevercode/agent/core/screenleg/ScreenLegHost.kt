@@ -12,6 +12,9 @@ import org.json.JSONObject
  * screen_app_kill_background (background processes only, NOT
  * force-stop -- that is Hand app_force_stop), screen_app_uninstall
  * and screen_wifi/screen_bluetooth (state=on/off/status).
+ * Phone toggles screen_airplane_mode/screen_dnd
+ * (state=on/off/status, DND mode=priority/none/alarms) live in
+ * ScreenPhoneToggles; system limits report explicitly.
  * Clipboard/file actions live in ScreenClipboardFiles.
  */
 object ScreenLegHost {
@@ -31,6 +34,8 @@ object ScreenLegHost {
                 .put("capture", ScreenCaptureManager.statusJson())
                 .put("clipboard_file_actions",
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
+                .put("phone_toggle_actions",
+                    JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -130,7 +135,9 @@ object ScreenLegHost {
                     if (args.has("steps")) args.optInt("steps") else null)
                 "screen_brightness" -> svc.brightnessControl(
                     args.optString("op", "get"),
-                    if (args.has("percent")) args.optInt("percent") else null)
+                    if (args.has("percent")) args.optInt("percent") else null,
+                    if (args.has("delta_percent"))
+                        args.optInt("delta_percent") else null)
                 // App management + radio toggles. Mutations are gated
                 // in the service (human arm; own package refused);
                 // outcomes that need the user on screen report
@@ -156,6 +163,10 @@ object ScreenLegHost {
                 "screen_bluetooth" -> radioJson("bluetooth",
                     args.optString("state"), svc.bluetoothEnabled()) {
                     svc.setBluetooth(it) }
+                "screen_airplane_mode" -> svc.airplaneControl(
+                    args.optString("state"))
+                "screen_dnd" -> svc.dndControl(
+                    args.optString("state"), args.optString("mode"))
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)
