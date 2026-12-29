@@ -76,6 +76,20 @@ object ScreenGlobalApp {
             "storage_clear_storage"
 
     /** Canonical global name, or null when not one of ours. */
+    /** Exact device-side argument keys; unknown keys fail closed. */
+    fun argKeysValid(action: String, keys: Set<String>): Boolean =
+        when (action) {
+            "screen_global" ->
+                keys.all { it in setOf("name", "action") } &&
+                    keys.size == 1
+            "screen_app_info", "screen_app_open_settings" ->
+                keys.all { it == "package" }
+            "screen_app_clear_cache" -> keys.all {
+                it in setOf("package", "mode", "confirm")
+            }
+            else -> false
+        }
+
     fun parseGlobalName(raw: String): String? =
         raw.trim().lowercase().takeIf { it in GLOBAL_NAMES }
 

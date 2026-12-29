@@ -255,4 +255,18 @@ class ScreenGlobalAppTest {
                 "com.termux", own, humanArmed = true, own,
                 FakeSettings(launchResult = false)).outcome)
     }
+
+    @Test fun deviceArgKeysRejectExtraFields() {
+        assertTrue(ScreenGlobalApp.argKeysValid(
+            "screen_global", setOf("name")))
+        assertTrue(!ScreenGlobalApp.argKeysValid(
+            "screen_global", setOf("name", "evil")))
+        assertTrue(!ScreenGlobalApp.argKeysValid(
+            "screen_global", setOf("name", "action")))
+        assertTrue(ScreenGlobalApp.argKeysValid(
+            "screen_app_clear_cache",
+            setOf("package", "mode", "confirm")))
+        assertTrue(!ScreenGlobalApp.argKeysValid(
+            "screen_app_info", setOf("package", "confirm")))
+    }
 }

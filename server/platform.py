@@ -9940,7 +9940,11 @@ class Store:
         # explicitly; the server never fakes a result.
         if action == "screen_global":
             raw = args if isinstance(args, dict) else {}
-            name = str(raw.get("name", raw.get("action", ""))).strip()
+            name = raw.get("name", raw.get("action", ""))
+            if not isinstance(name, str) or set(raw) - {"name", "action"} or len(raw) > 1:
+                raise PlatformError("screen_global 参数不合法", 400,
+                                    "screen_bad_args")
+            name = name.strip()
             _GLOBAL_NAMES = (
                 "back", "home", "recents", "notifications",
                 "notification_shade", "quick_settings",
@@ -9969,7 +9973,11 @@ class Store:
         if action in ("screen_app_info", "screen_app_clear_cache",
                       "screen_app_open_settings"):
             raw = args if isinstance(args, dict) else {}
-            pkg = str(raw.get("package", "")).strip()
+            pkg = raw.get("package", "")
+            if not isinstance(pkg, str):
+                raise PlatformError("package 须为字符串", 400,
+                                    "screen_bad_args")
+            pkg = pkg.strip()
             if not re.fullmatch(
                     r"[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+",
                     pkg) or len(pkg) > 200:
@@ -9980,7 +9988,11 @@ class Store:
                 if not isinstance(confirm, bool):
                     raise PlatformError("confirm 须为布尔", 400,
                                         "screen_bad_args")
-                mode = str(raw.get("mode", "cache")).strip().lower()
+                mode = raw.get("mode", "cache")
+                if not isinstance(mode, str):
+                    raise PlatformError("mode 须为字符串", 400,
+                                        "screen_bad_args")
+                mode = mode.strip().lower()
                 if mode not in ("cache", "data", "storage"):
                     raise PlatformError("mode 须为 cache/data", 400,
                                         "screen_bad_args")
