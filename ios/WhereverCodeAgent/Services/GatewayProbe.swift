@@ -588,7 +588,124 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         }
     }
 
+
+    /// 开本地固定端口（与安卓 startLocal 同口径）：HTTP
+    /// （CONNECT/绝对 URI，无凭证）+ SOCKS5（无认证 CONNECT），
+    /// 同一 routeHandler 判定、fail-closed。两端口任一绑定失败
+    /// 即全关并抛错，不留半开、不换随机端口。须主代理先启动。
+    public func startLocal(
+        httpPort: UInt16 = GatewayLocalProxy.httpPort,
+        socksPort: UInt16 = GatewayLocalProxy.socksPort
+    ) async throws -> (httpPort: UInt16, socksPort: UInt16) {
+        lock.lock()
+        if let localHttpPort, let localSocksPort {
+            lock.unlock()
+            return (localHttpPort, localSocksPort)
+        }
+        guard port != nil, credential != nil, !localStarting else {
+            lock.unlock()
+            throw GatewayProbeError.localNotStarted
+        }
+        localStarting = true
+        lock.unlock()
+        var http: NWListener?
+        do {
+            http = try await Self.startListener(
+                port: httpPort, queue: queue
+            ) { [weak self] connection in
+                self?.accept(connection, mode: .http(requireAuth: false))
+            }
+            let socks = try await Self.startListener(
+                port: socksPort, queue: queue
+            ) { [weak self] connection in
+                self?.accept(connection, mode: .socks)
+            }
+            lock.lock()
+            localHttpListener = http
+            localSocksListener = socks
+            localHttpPort = http?.port?.rawValue ?? httpPort
+            localSocksPort = socks.port?.rawValue ?? socksPort
+            localError = nil
+            localStarting = false
+            let result = (localHttpPort!, localSocksPort!)
+            lock.unlock()
+            emit("本地固定代理已监听 HTTP 127.0.0.1:\(result.0) "
+                + "SOCKS5 127.0.0.1:\(result.1)（仅回环、无凭证）")
+            return result
+        } catch {
+            http?.cancel()
+            lock.lock()
+            localHttpListener = nil
+            localSocksListener = nil
+            localHttpPort = nil
+            localSocksPort = nil
+            localStarting = false
+            localError = GatewayLocalProxy.failureReason(
+                httpPort: httpPort, socksPort: socksPort, error: error)
+            let reason = localError!
+            lock.unlock()
+            emit(reason)
+            throw error
+        }
+    }
+
+    public func stopLocal() {
+        lock.lock()
+        let http = localHttpListener
+        let socks = localSocksListener
+        localHttpListener = nil
+        localSocksListener = nil
+        localHttpPort = nil
+        localSocksPort = nil
+        lock.unlock()
+        http?.cancel()
+        socks?.cancel()
+    }
+
+    /// 在 127.0.0.1:port 起监听并等 ready；占用/失败抛错。
+    /// allowLocalEndpointReuse=false：端口被占必须失败，
+    /// 不与未知监听共享固定端口。
+    private static func startListener(
+        port: UInt16, queue: DispatchQueue,
+        handler: @escaping (NWConnection) -> Void
+    ) async throws -> NWListener {
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            throw GatewayProbeError.noPort
+        }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(
+            host: NWEndpoint.Host("127.0.0.1"), port: nwPort)
+        parameters.allowLocalEndpointReuse = false
+        let listener = try NWListener(using: parameters)
+        listener.newConnectionHandler = handler
+        return try await withCheckedThrowingContinuation { continuation in
+            let gate = NSLock()
+            var resumed = false
+            func resume(_ result: Result<NWListener, Error>) {
+                gate.lock()
+                if resumed { gate.unlock(); return }
+                resumed = true
+                gate.unlock()
+                continuation.resume(with: result)
+            }
+            listener.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    resume(.success(listener))
+                case .failed(let error):
+                    resume(.failure(error))
+                case .cancelled:
+                    resume(.failure(GatewayProbeError.noPort))
+                default:
+                    break
+                }
+            }
+            listener.start(queue: queue)
+        }
+    }
+
     public func stop() {
+        stopLocal()
         listener?.cancel()
         listener = nil
         lock.lock()
@@ -601,10 +718,14 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
         emit("loopback 代理已停止")
     }
 
-    private func accept(_ connection: NWConnection) {
+    private func accept(
+        _ connection: NWConnection,
+        mode: GatewayProxyConnectionMode = .http(requireAuth: true)
+    ) {
         guard let credential else { connection.cancel(); return }
         let handler = GatewayProxyConnection(
             client: connection, queue: queue, credential: credential,
+            mode: mode,
             routeHandler: routeHandler,
             onNodeFailure: onNodeFailure,
             onNodeSuccess: onNodeSuccess,
@@ -648,6 +769,7 @@ public final class GatewayLoopbackProxy: @unchecked Sendable {
 
 public enum GatewayProbeError: Error {
     case noPort
+    case localNotStarted
 }
 
 enum GatewayProxyEvent {
