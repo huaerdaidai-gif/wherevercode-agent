@@ -34,6 +34,34 @@ class PlatformTasksDialogTest {
     }
 
     @Test
+    fun `platform task updated_at is parsed for stale and pending-merge labels`() {
+        val task = PlatformTaskSummary.from(
+            JSONObject("""{"task_id":"platform-9","state":"approved","updated_at":1800000000}"""),
+        )!!
+        assertEquals(1800000000L, task.updatedAtEpochSeconds)
+        // 新近 approved 也标待合，不等超 24h。
+        assertEquals("待合", TaskCenterFilter.staleLabel(task.status, task.updatedAtEpochSeconds, 1800003600L))
+        val noTime = PlatformTaskSummary.from(JSONObject("""{"task_id":"platform-10","state":"approved"}"""))!!
+        assertEquals(0L, noTime.updatedAtEpochSeconds)
+        assertEquals("待合", TaskCenterFilter.staleLabel(noTime.status, noTime.updatedAtEpochSeconds, 1800003600L))
+        // 旧 created_at + 缺失 updated_at：创建时间不能证明最后推进，
+        // 不得标陈旧；created_at 只作排序兜底。approved 仍始终标待合。
+        val oldCreatedOnly = PlatformTaskSummary.from(
+            JSONObject("""{"task_id":"platform-11","state":"queued","created_at":1799000000}"""),
+        )!!
+        assertEquals(0L, oldCreatedOnly.updatedAtEpochSeconds)
+        assertEquals(1799000000L, oldCreatedOnly.createdAtEpochSeconds)
+        assertEquals(1799000000L, oldCreatedOnly.sortAtEpochSeconds)
+        org.junit.Assert.assertNull(
+            TaskCenterFilter.staleLabel(oldCreatedOnly.status, oldCreatedOnly.updatedAtEpochSeconds, 1800000000L))
+        val oldCreatedApproved = PlatformTaskSummary.from(
+            JSONObject("""{"task_id":"platform-12","state":"approved","created_at":1799000000}"""),
+        )!!
+        assertEquals("待合", TaskCenterFilter.staleLabel(
+            oldCreatedApproved.status, oldCreatedApproved.updatedAtEpochSeconds, 1800000000L))
+    }
+
+    @Test
     fun `pending approvals use WhereverCode state filter and bounded list`() {
         val args = PlatformTaskQueryArguments.pendingApprovals()
         assertEquals("needs_decision", args.getString("state"))

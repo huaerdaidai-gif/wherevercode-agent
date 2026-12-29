@@ -191,7 +191,15 @@ data class PlatformTaskSummary(
     val version: Int? = null,
     val worktreePath: String? = null,
     val isolationStatus: String? = null,
+    /** 服务端 updated_at（epoch 秒）；陈旧时长标识用，缺失为 0 不猜，
+     * 绝不回退 created_at（创建时间不能证明最后推进时间）。 */
+    val updatedAtEpochSeconds: Long = 0,
+    /** 服务端 created_at（epoch 秒）；仅作排序兜底，不参与陈旧判断。 */
+    val createdAtEpochSeconds: Long = 0,
 ) {
+    /** 排序时间：真实 updated_at 优先，缺失才用 created_at 兜底。 */
+    val sortAtEpochSeconds: Long
+        get() = if (updatedAtEpochSeconds > 0) updatedAtEpochSeconds else createdAtEpochSeconds
     val displayTitle: String get() = title.ifBlank { id }
     fun worktreePathLabel(): String = worktreePath?.trim()?.takeIf(String::isNotEmpty) ?: "未提供"
     fun isolationLabel(): String = isolationStatus?.trim()?.takeIf(String::isNotEmpty) ?: "未提供"
@@ -213,6 +221,8 @@ data class PlatformTaskSummary(
                 version = json.opt("version").toIntOrNull(),
                 worktreePath = json.firstString("worktree_path", "worktreePath", "worktree"),
                 isolationStatus = isolation,
+                updatedAtEpochSeconds = (json.opt("updated_at") as? Number)?.toLong() ?: 0,
+                createdAtEpochSeconds = (json.opt("created_at") as? Number)?.toLong() ?: 0,
             )
         }
     }

@@ -79,6 +79,9 @@ struct TaskRow: View {
                     .background(Color.secondary.opacity(0.15))
                     .clipShape(Capsule())
             }
+            if let stale = TaskStaleLabel.label(status: task.status, updatedAt: task.updatedAt, now: Date().timeIntervalSince1970) {
+                Text(stale).font(.caption).foregroundStyle(.orange)
+            }
             Text(task.id)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -134,10 +137,31 @@ enum TaskCenterFilter: String, CaseIterable, Identifiable {
     func matchesPlatform(status: String) -> Bool {
         switch self {
         case .all: return true
-        case .pendingApproval: return ["needs_decision", "reviewing", "blocked"].contains(status)
+        // approved = 已批准未合 main（待合），归待审批突出，不埋历史。
+        case .pendingApproval: return ["needs_decision", "reviewing", "blocked", "approved"].contains(status)
         case .queue: return ["queued", "claimed", "working", "in_progress"].contains(status)
-        case .history: return ["completed", "done", "approved", "failed", "cancelled"].contains(status)
+        case .history: return ["completed", "done", "failed", "cancelled"].contains(status)
         }
+    }
+}
+
+/// 标识（与 Android TaskCenterFilter.staleLabel 同口径）：approved 待合状态
+/// 始终可见（未超 24h、无时间戳也标待合），超 24h 再叠陈旧；queued/
+/// reviewing/needs_decision 仅超 24h 未推进时标陈旧。
+enum TaskStaleLabel {
+    static let staleAfterSeconds: Double = 24 * 60 * 60
+    static func isStale(status: String, updatedAt: Double?, now: Double) -> Bool {
+        guard ["queued", "reviewing", "needs_decision", "approved"].contains(status),
+              let updatedAt, updatedAt > 0 else { return false }
+        return now - updatedAt > staleAfterSeconds
+    }
+    static func label(status: String, updatedAt: Double?, now: Double) -> String? {
+        guard isStale(status: status, updatedAt: updatedAt, now: now), let updatedAt else {
+            return status == "approved" ? "待合" : nil
+        }
+        let days = Int((now - updatedAt) / 86400)
+        let age = days >= 1 ? "陈旧 \(days)天" : "陈旧超24h"
+        return status == "approved" ? "待合 · \(age)" : age
     }
 }
 
@@ -160,7 +184,12 @@ struct TasksView: View {
     @State private var filter: TaskCenterFilter = .all
     private var pendingApprovals: Bool { filter == .pendingApproval }
     private var filteredLocalTasks: [LocalTask] { localTasks.filter { filter.matchesLocal(state: $0.state) } }
-    private var filteredPlatformTasks: [AgentTask] { tasks.filter { filter.matchesPlatform(status: $0.status) } }
+    private var filteredPlatformTasks: [AgentTask] {
+        let shown = tasks.filter { filter.matchesPlatform(status: $0.status) }
+        // 陈旧单不沉底：队列/待审批最旧优先（无时间戳排后），历史最新优先。
+        if filter == .history { return shown.sorted { ($0.sortAt ?? 0) > ($1.sortAt ?? 0) } }
+        return shown.sorted { ($0.sortAt ?? .greatestFiniteMagnitude) < ($1.sortAt ?? .greatestFiniteMagnitude) }
+    }
     @State private var localTasks: [LocalTask] = []
     @State private var localError: String?
     @State private var tasks: [AgentTask] = []

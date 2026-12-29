@@ -821,7 +821,7 @@ class ConsoleScreenController(
                         ),
                     )
                     if (taskCenterFilter == TaskCenterRules.Filter.HISTORY) {
-                        modulesContainer.addView(note("平台历史总数服务端汇总未提供，暂不显示。"))
+                        modulesContainer.addView(note("平台历史总数与 approved 待合数服务端汇总未提供，暂不显示；待合单在待审批筛选内标识。"))
                     }
                     modulesContainer.addView(
                         UiKit.text(context, "去监督页处理平台任务", 13f, R.color.accent, bold = true).apply {
@@ -1100,7 +1100,11 @@ class ConsoleScreenController(
             },
             LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
         )
-        row.addView(UiKit.text(context, taskStateLabel(task.state), 11f, R.color.text_secondary))
+        val stale = TaskCenterFilter.staleLabel(
+            when (task.state) { "review" -> "reviewing"; else -> task.state },
+            task.updatedAt, System.currentTimeMillis() / 1000,
+        )
+        row.addView(UiKit.text(context, listOfNotNull(taskStateLabel(task.state), stale).joinToString(" · "), 11f, R.color.text_secondary))
         return row
     }
 

@@ -238,14 +238,14 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "completed"))
         XCTAssertTrue(TaskCenterFilter.history.matchesLocal(state: "cancelled"))
         XCTAssertTrue(TaskCenterFilter.queue.matchesPlatform(status: "claimed"))
-        XCTAssertTrue(TaskCenterFilter.history.matchesPlatform(status: "approved"))
+        XCTAssertFalse(TaskCenterFilter.history.matchesPlatform(status: "approved"))
+        XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "approved"))
         // 270 返工：平台待审批只认 WhereverCode 真实待决状态，不得恒真显示全部。
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "needs_decision"))
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "reviewing"))
         XCTAssertTrue(TaskCenterFilter.pendingApproval.matchesPlatform(status: "blocked"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "queued"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "claimed"))
-        XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "approved"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "completed"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "cancelled"))
         XCTAssertFalse(TaskCenterFilter.pendingApproval.matchesPlatform(status: "working"))
@@ -254,6 +254,29 @@ final class FlagshipRoutesParityTests: XCTestCase {
         XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "working"))
         XCTAssertTrue(TaskCenterFilter.all.matchesPlatform(status: "done"))
         XCTAssertEqual(TaskCenterFilter.allCases.map(\.rawValue), ["全部", "队列", "待审批", "历史"])
+        let now = 1_800_000_000.0
+        XCTAssertEqual(TaskStaleLabel.label(status: "queued", updatedAt: now - 3 * 86400, now: now), "陈旧 3天")
+        XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: now - 3 * 86400, now: now), "待合 · 陈旧 3天")
+        // approved 待合始终可见：新近、无时间戳也标待合，不等超 24h。
+        XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: now - 3600, now: now), "待合")
+        XCTAssertEqual(TaskStaleLabel.label(status: "approved", updatedAt: nil, now: now), "待合")
+        XCTAssertNil(TaskStaleLabel.label(status: "claimed", updatedAt: now - 3 * 86400, now: now))
+        XCTAssertNil(TaskStaleLabel.label(status: "queued", updatedAt: now - 3600, now: now))
+        // 旧 created_at + 缺失 updated_at：创建时间不能证明最后推进，
+        // 不得标陈旧；created_at 只作排序兜底。approved 仍始终标待合。
+        let oldCreatedOnly = AgentTask.from(dict: [
+            "task_id": "platform-11", "state": "queued", "created_at": now - 3 * 86400,
+        ])
+        XCTAssertNil(oldCreatedOnly?.updatedAt)
+        XCTAssertEqual(oldCreatedOnly?.createdAt, now - 3 * 86400)
+        XCTAssertEqual(oldCreatedOnly?.sortAt, now - 3 * 86400)
+        XCTAssertNil(TaskStaleLabel.label(status: "queued", updatedAt: oldCreatedOnly?.updatedAt, now: now))
+        let oldCreatedApproved = AgentTask.from(dict: [
+            "task_id": "platform-12", "state": "approved", "created_at": now - 3 * 86400,
+        ])
+        XCTAssertEqual(
+            TaskStaleLabel.label(status: "approved", updatedAt: oldCreatedApproved?.updatedAt, now: now),
+            "待合")
     }
 
     func test270DefaultConversationClearsRecordsNotDelete() throws {
