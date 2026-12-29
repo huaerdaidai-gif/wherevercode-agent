@@ -186,6 +186,52 @@ MACHINE_OWNER_SEAT_IDS = frozenset(("app", "local-app"))
 MACHINE_OWNER_CANONICAL_ID = "app"
 MACHINE_OWNER_DISPLAY_NAME = "机主"
 
+# --- phone capability registry (single source of truth) ------------------
+# The 54 canonical screen actions. Android dispatch
+# (core/screenleg), the agent_screen_command MCP description below and
+# docs/phone-capability-registry-20261229.md must all match this tuple
+# exactly; server/test_phone_capability_registry.py enforces it.
+SCREEN_ACTIONS = (
+    "screen_status", "screen_set_target", "screen_observe",
+    "screen_click", "screen_swipe", "screen_input",
+    "screen_multi_swipe", "screen_gesture", "screen_key",
+    "screen_global", "screen_stop", "screen_reset",
+    "screen_ocr_locate", "screen_volume", "screen_brightness",
+    "screen_app_list", "screen_app_kill_background", "screen_app_uninstall",
+    "screen_wifi", "screen_bluetooth", "screen_app_info",
+    "screen_app_clear_cache", "screen_app_open_settings", "screen_clipboard_get",
+    "screen_clipboard_set", "screen_file_list", "screen_file_read",
+    "screen_file_write", "screen_file_mkdir", "screen_file_delete",
+    "screen_file_move", "screen_file_share", "screen_dialog",
+    "screen_airplane_mode", "screen_dnd", "screen_location",
+    "screen_hotspot", "screen_nfc", "screen_auto_rotate",
+    "screen_screen_timeout", "screen_font_scale", "screen_media",
+    "screen_keep_awake", "screen_notification_list", "screen_notification_action",
+    "screen_torch", "screen_vibrate", "screen_device_status",
+    "screen_screenshot", "screen_capture", "screen_record_start",
+    "screen_record_stop", "screen_capture_status", "screen_capture_release",
+)
+# Aliases are NOT canonical actions: each normalizes to screen_global
+# with the given name (screen_rotate appends its direction argument).
+SCREEN_ACTION_ALIASES = {
+    "wake_front": ("screen_global", "wake_front", None),
+    "screen_rotate": ("screen_global", "rotate:", "direction"),
+    "screen_lock": ("screen_global", "lock", None),
+    "screen_wake": ("screen_global", "wake_screen", None),
+}
+# iOS has no screen-command bridge: every canonical action (and alias)
+# is NOT_IMPLEMENTED for an iOS target. screen_command_create rejects
+# target_platform="ios" explicitly instead of queueing a command no
+# device can claim. The screen_file_* subset has sandbox-only logic in
+# ios ScreenFileOps (no shared root, share is a validated plan only,
+# nothing dispatchable) -- partial, never reported as working.
+SCREEN_IOS_NOT_IMPLEMENTED_ACTIONS = frozenset(SCREEN_ACTIONS)
+SCREEN_IOS_PARTIAL_ACTIONS = frozenset((
+    "screen_file_list", "screen_file_read", "screen_file_write",
+    "screen_file_mkdir", "screen_file_delete", "screen_file_move",
+    "screen_file_share"))
+SCREEN_CAPABILITY_DOC = "docs/phone-capability-registry-20261229.md"
+
 
 def merge_owner_participants(participants):
     """Collapse app/local-app channel members into one owner entry.
@@ -9937,36 +9983,15 @@ class Store:
             return {"state": new_state, "attempts": row["attempts"]}
 
 
-    _SCREEN_ACTIONS = frozenset((
-        "screen_status", "screen_set_target", "screen_observe",
-        "screen_click", "screen_swipe", "screen_input",
-        "screen_multi_swipe", "screen_gesture", "screen_key",
-        "screen_global", "screen_stop", "screen_reset",
-        "screen_ocr_locate", "screen_volume", "screen_brightness",
-        "screen_app_list", "screen_app_kill_background",
-        "screen_app_uninstall", "screen_wifi", "screen_bluetooth",
-        "screen_app_info", "screen_app_clear_cache",
-        "screen_app_open_settings",
-        "screen_clipboard_get", "screen_clipboard_set",
-        "screen_file_list", "screen_file_read",
-        "screen_file_write", "screen_file_mkdir",
-        "screen_file_delete", "screen_file_move",
-        "screen_file_share",
-        "screen_dialog", "screen_airplane_mode", "screen_dnd",
-        "screen_location", "screen_hotspot", "screen_nfc",
-        "screen_auto_rotate", "screen_screen_timeout",
-        "screen_font_scale",
-        "screen_media", "screen_keep_awake",
-        "screen_notification_list", "screen_notification_action",
-        "screen_dialog",
-        "screen_torch", "screen_vibrate", "screen_device_status",
-        "screen_screenshot", "screen_capture",
-        "screen_record_start", "screen_record_stop",
-        "screen_capture_status", "screen_capture_release"))
+    _SCREEN_ACTIONS = frozenset(SCREEN_ACTIONS)
+    _SCREEN_ACTION_ALIASES = SCREEN_ACTION_ALIASES
+    _SCREEN_IOS_NOT_IMPLEMENTED = SCREEN_IOS_NOT_IMPLEMENTED_ACTIONS
+    _SCREEN_IOS_PARTIAL = SCREEN_IOS_PARTIAL_ACTIONS
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
-                              idempotency_key=None, wait_seconds=25):
+                              idempotency_key=None, wait_seconds=25,
+                              target_platform=None):
         # P0 Native Tool Bridge: coordinator seat queues a screen-leg
         # command; the App claims it over its existing platform
         # connection and executes ScreenLegHost internally. No relay,
@@ -9981,25 +10006,33 @@ class Store:
         if agent_id not in ("muse", "owner"):
             raise PlatformError("只有协调者席位可下发屏幕命令", 403,
                                 "screen_dispatch_forbidden")
-        if action == "wake_front":
-            action, args = "screen_global", {"name": "wake_front"}
-        # Display actions ride the same screen_global channel; the
-        # App-side ScreenDisplayGate enforces fail-closed tiering
-        # (rotate/lock need measured-foreground match or a human arm;
-        # wake only turns the screen on, never bypasses PIN locks).
-        _DISPLAY_ALIASES = {
-            "screen_rotate": ("rotate:", "direction"),
-            "screen_lock": ("lock", None),
-            "screen_wake": ("wake_screen", None),
-        }
-        if action in _DISPLAY_ALIASES:
-            _prefix, _arg_key = _DISPLAY_ALIASES[action]
+        # iOS target: no screen-command bridge exists there, so every
+        # canonical action and alias is NOT_IMPLEMENTED. Reject here,
+        # explicitly, instead of queueing a command no iOS device can
+        # claim (screen_file_* has sandbox-only ScreenFileOps logic,
+        # still not dispatchable). Unknown platforms fail closed too.
+        _platform = str(target_platform or "").strip().lower()
+        if _platform in ("ios", "iphone", "ipad"):
+            raise PlatformError(
+                "iOS 屏幕腿 NOT_IMPLEMENTED：无命令桥，不排队不造结果"
+                "（清单见 " + SCREEN_CAPABILITY_DOC + "）",
+                501, "screen_not_implemented_ios")
+        if _platform not in ("", "android"):
+            raise PlatformError("target_platform 须为 android/ios", 400,
+                                "screen_bad_args")
+        # Aliases (wake_front/screen_rotate/screen_lock/screen_wake)
+        # ride the screen_global channel; the App-side
+        # ScreenDisplayGate enforces fail-closed tiering (rotate/lock
+        # need measured-foreground match or a human arm; wake only
+        # turns the screen on, never bypasses PIN locks).
+        if action in SCREEN_ACTION_ALIASES:
+            _canonical, _prefix, _arg_key = SCREEN_ACTION_ALIASES[action]
             _extra = (args or {}).get(_arg_key) if _arg_key else None
             if _arg_key and not str(_extra or "").strip():
                 raise PlatformError("screen_rotate 需要 direction 参数", 400,
                                     "screen_bad_args")
             _name = _prefix + str(_extra).strip() if _arg_key else _prefix
-            action, args = "screen_global", {"name": _name}
+            action, args = _canonical, {"name": _name}
         # App management + radio toggles: validate args here so a
         # malformed package/state never reaches the device. The
         # App-side AppManageGate still enforces human-arm tiering
@@ -16242,29 +16275,19 @@ AGENT_TOOL_DEFS = [
     {"name": "agent_screen_command",
      "description": "P0 屏幕腿内部桥：把屏幕命令下发到机主 App，App 内部直调"
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
-                    "action: screen_status/screen_set_target/screen_observe/"
-                    "screen_click/screen_swipe/screen_input/"
-                    "screen_multi_swipe/screen_gesture/screen_key/"
-                    "screen_global/"
-                    "screen_stop/screen_reset/screen_ocr_locate/screen_volume/"
-                    "screen_brightness/screen_app_list/screen_app_kill_background/"
-                    "screen_app_uninstall/screen_app_info/"
-                    "screen_app_clear_cache/screen_app_open_settings/"
-                    "screen_wifi/screen_bluetooth/"
-                    "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
-                    "screen_file_read/screen_file_write/screen_file_mkdir/"
-                    "screen_file_delete/screen_file_move/screen_file_share/"
-                    "screen_dialog/screen_airplane_mode/screen_dnd/"
-                    "screen_location/screen_hotspot/screen_nfc/"
-                    "screen_auto_rotate/screen_screen_timeout/"
-                    "screen_font_scale/"
-                    "screen_media/screen_keep_awake/"
-                    "screen_notification_list/"
-                    "screen_notification_action/"
-                    "screen_torch/screen_vibrate/screen_device_status/"
-                    "screen_screenshot/screen_record_start/"
-                    "screen_record_stop/screen_capture_status/"
-                    "screen_capture_release。开关类 state=on/off/status"
+                    "action（54 个规范动作）: "
+                    + "/".join(SCREEN_ACTIONS)
+                    + "。别名（非规范动作，下发即归一到 screen_global）: "
+                    + "/".join(SCREEN_ACTION_ALIASES)
+                    + "（wake_front→name=wake_front，screen_rotate 须 "
+                    "direction，screen_lock→name=lock，"
+                    "screen_wake→name=wake_screen）。"
+                    "iOS 目标全部 NOT_IMPLEMENTED：传 "
+                    "target_platform=ios 服务端显式拒绝"
+                    "（screen_not_implemented_ios），不排队不造结果；"
+                    "screen_file_* 在 iOS 仅有沙盒内 ScreenFileOps "
+                    "半成品逻辑、无命令桥不可下发。统一清单见 "
+                    + SCREEN_CAPABILITY_DOC + "。开关类 state=on/off/status"
                     "（勿扰另 mode=priority/none/alarms）；"
                     "args 与屏幕腿同名参数"
                     "（click 用 element，global 用 name，set_target 用 package，"
@@ -16305,9 +16328,7 @@ AGENT_TOOL_DEFS = [
                     "op=status/on/off，on 可带 minutes(1..240,默认30)，"
                     "PARTIAL_WAKE_LOCK 只保 CPU 不保屏幕常亮，"
                     "到期自动释放、screen_stop 急停释放；"
-                    "media/keep_awake 变更需人工武装，iOS NOT_IMPLEMENTED"
-                    "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
-                    "识别与点击，点击需 App 内人工武装；"
+                    "media/keep_awake 变更需人工武装，iOS NOT_IMPLEMENTED；"
                     "notification_list 用 limit(1..100，可选)，回"
                     "key/package/title/text(截断脱敏)/post_time_ms/"
                     "clearable/has_click_action，须用户在系统设置授予"
@@ -16332,7 +16353,7 @@ AGENT_TOOL_DEFS = [
                     "REJECTED_PERMISSION_REQUIRED 并打开授权引导；以上六项"
                     "变更均需 App 内人工武装，iOS NOT_IMPLEMENTED；"
                     "device_status 只读电量/网络/存储/亮度；"
-                    "screenshot 用 max_dimension(320..2560)；"
+                    "screenshot/screen_capture 用 max_dimension(320..2560)，同为截屏；"
                     "record_start 用 max_dimension/fps(5..30)/"
                     "max_duration_ms(1000..120000，到时自动停)，"
                     "回文件路径；record_stop 用 include_base64，"
@@ -16341,7 +16362,6 @@ AGENT_TOOL_DEFS = [
                     "capture_release 查/释放录屏授权（Android "
                     "MediaProjection 系统授权+前台通知，iOS 无屏幕腿"
                     "如实报错不造文件）；"
-                    "识别与点击，点击需 App 内人工武装）；"
                     "multi_swipe 用 strokes=[[x1,y1,x2,y2],...]（2-10 条，"
                     "坐标有限、设备端按真实屏幕复验）+可选 duration_ms"
                     "（钳制 50..3000）；gesture 用 op=long_press/"
@@ -16358,12 +16378,12 @@ AGENT_TOOL_DEFS = [
                     "multi_swipe/gesture/key 仅 Android，iOS "
                     "NOT_IMPLEMENTED（无跨 App 手势注入），下发 iOS "
                     "席位如实无执行端、不伪造结果。"
-                    "如实报错不造文件）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),
          "args": {"type": "object", "description": "操作参数"},
          "device_seat_id": _string("目标设备席位 app/local-app（可选，默认 app）", 60),
+         "target_platform": _string("目标平台 android/ios（可选；ios 全部 NOT_IMPLEMENTED 显式拒绝）", 20),
          "idempotency_key": _string("防重发编号（可选）", 120),
          "wait_seconds": _integer("同步等待结果秒数（可选，默认 25，上限 55）")},
         ["action"])},
@@ -18523,7 +18543,8 @@ class MCPService:
                 agent_id, a.get("action"), a.get("args"),
                 device_seat_id=a.get("device_seat_id") or "app",
                 idempotency_key=a.get("idempotency_key"),
-                wait_seconds=a.get("wait_seconds", 25))
+                wait_seconds=a.get("wait_seconds", 25),
+                target_platform=a.get("target_platform"))
         if name == "agent_screen_command_claim":
             return s.screen_command_claim(agent_id, a.get('instance_id'), a.get('wait_seconds', 0))
         if name == "agent_screen_command_result":
