@@ -16,6 +16,12 @@ import org.json.JSONObject
  * (state=on/off/status, DND mode=priority/none/alarms) live in
  * ScreenPhoneToggles; system limits report explicitly.
  * Clipboard/file actions live in ScreenClipboardFiles.
+ * Notification list/click/dismiss live in ScreenNotifications
+ * and need the user-granted notification access on top of this
+ * service; without it they report REJECTED_PERMISSION_REQUIRED
+ * with settings guidance, never a fake empty list. iOS has no
+ * equivalent: NOT_IMPLEMENTED there (no public API to list,
+ * click or dismiss other apps' notifications).
  */
 object ScreenLegHost {
 
@@ -36,6 +42,10 @@ object ScreenLegHost {
                     JSONArray(ScreenClipboardFiles.ACTIONS.sorted()))
                 .put("phone_toggle_actions",
                     JSONArray(ScreenPhoneToggles.ACTIONS.sorted()))
+                .put("notification_actions",
+                    JSONArray(ScreenNotifications.ACTIONS.sorted()))
+                .put("notification_listener_connected",
+                    ScreenNotificationListenerService.instance != null)
                 .put("audit", auditJson(svc))
         }
         if (action == "screen_capture_status") {
@@ -167,6 +177,31 @@ object ScreenLegHost {
                     args.optString("state"))
                 "screen_dnd" -> svc.dndControl(
                     args.optString("state"), args.optString("mode"))
+                ScreenNotifications.LIST_ACTION -> {
+                    // limit must be a JSON number when present;
+                    // optInt would silently coerce strings.
+                    val rawLimit = args.opt("limit")
+                    if (rawLimit != null && rawLimit !is Number) {
+                        JSONObject().put("outcome",
+                            "REJECTED_BAD_ARGS")
+                    } else {
+                        svc.notificationList(
+                            (rawLimit as? Number)?.toInt())
+                    }
+                }
+                ScreenNotifications.ACTION_ACTION -> {
+                    val rawConfirm = args.opt("confirm")
+                    if (rawConfirm != null &&
+                        rawConfirm !is Boolean) {
+                        JSONObject().put("outcome",
+                            "REJECTED_BAD_ARGS")
+                    } else {
+                        svc.notificationAction(
+                            args.optString("op"),
+                            args.optString("key"),
+                            rawConfirm as? Boolean ?: false)
+                    }
+                }
                 "screen_torch" -> svc.torchControl(args.optString("state"))
                 "screen_vibrate" -> svc.vibrateControl(
                     if (args.has("duration_ms")) args.optLong("duration_ms") else null)

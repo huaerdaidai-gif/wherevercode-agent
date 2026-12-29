@@ -9872,6 +9872,7 @@ class Store:
         "screen_file_delete", "screen_file_move",
         "screen_file_share",
         "screen_dialog", "screen_airplane_mode", "screen_dnd",
+        "screen_notification_list", "screen_notification_action",
         "screen_dialog",
         "screen_torch", "screen_vibrate", "screen_device_status",
         "screen_screenshot", "screen_capture",
@@ -9965,6 +9966,69 @@ class Store:
                     "mode 仅在 state=on 时可用", 400,
                     "screen_bad_args")
             args = {"state": state, "mode": mode}
+        if action == "screen_notification_list":
+            # Read-only, but still coordinator-only like every
+            # screen action. The device additionally needs the
+            # user-granted notification access; without it the
+            # App reports REJECTED_PERMISSION_REQUIRED with
+            # settings guidance (never a fake empty list).
+            raw = args if isinstance(args, dict) else None
+            if raw is None or set(raw) - {"limit"}:
+                raise PlatformError(
+                    "screen_notification_list 参数不合法", 400,
+                    "screen_bad_args")
+            args = {}
+            if "limit" in raw:
+                limit = raw["limit"]
+                if not isinstance(limit, int) \
+                        or isinstance(limit, bool) \
+                        or not 1 <= limit <= 100:
+                    raise PlatformError(
+                        "limit 须为 1..100 整数", 400,
+                        "screen_bad_args")
+                args = {"limit": limit}
+        if action == "screen_notification_action":
+            # Mirror the device contract (ScreenNotifications):
+            # op=click/dismiss/dismiss_all; key required and
+            # bounded for click/dismiss, forbidden for
+            # dismiss_all; click/dismiss_all need confirm=true
+            # here and a human arm on the device. Reject rather
+            # than silently ignore a stray key/confirm.
+            raw = args if isinstance(args, dict) else None
+            if raw is None or set(raw) - {"op", "key", "confirm"}:
+                raise PlatformError(
+                    "screen_notification_action 参数不合法", 400,
+                    "screen_bad_args")
+            op = str(raw.get("op", "")).strip().lower()
+            if op not in ("click", "dismiss", "dismiss_all"):
+                raise PlatformError(
+                    "op 须为 click/dismiss/dismiss_all", 400,
+                    "screen_bad_args")
+            key = raw.get("key", "")
+            if not isinstance(key, str):
+                raise PlatformError("key 须为字符串", 400,
+                                    "screen_bad_args")
+            key = key.strip()
+            confirm = raw.get("confirm", False)
+            if not isinstance(confirm, bool):
+                raise PlatformError("confirm 须为布尔", 400,
+                                    "screen_bad_args")
+            if op == "dismiss_all":
+                if key:
+                    raise PlatformError(
+                        "dismiss_all 不接受 key", 400,
+                        "screen_bad_args")
+            elif not key or len(key) > 512 or any(
+                    ord(ch) < 32 or ord(ch) == 127 for ch in key):
+                raise PlatformError("key 不合法", 400,
+                                    "screen_bad_args")
+            if op in ("click", "dismiss_all") and not confirm:
+                raise PlatformError(
+                    "click/dismiss_all 须 confirm=true", 400,
+                    "screen_bad_args")
+            args = {"op": op, "confirm": confirm}
+            if op != "dismiss_all":
+                args["key"] = key
         if action == "screen_torch":
             state = str((args or {}).get("state", "")).strip().lower()
             if state not in ("on", "off"):
@@ -15766,6 +15830,8 @@ AGENT_TOOL_DEFS = [
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
                     "screen_file_delete/screen_file_move/screen_file_share/"
                     "screen_dialog/screen_airplane_mode/screen_dnd/"
+                    "screen_notification_list/"
+                    "screen_notification_action/"
                     "screen_torch/screen_vibrate/screen_device_status/"
                     "screen_screenshot/screen_record_start/"
                     "screen_record_stop/screen_capture_status/"
@@ -15789,6 +15855,19 @@ AGENT_TOOL_DEFS = [
                     "share/delete 恒需 confirm=true、move/write 覆盖已有"
                     "内容需 confirm=true，share 打开系统分享面板由机主选目标；"
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
+                    "识别与点击，点击需 App 内人工武装；"
+                    "notification_list 用 limit(1..100，可选)，回"
+                    "key/package/title/text(截断脱敏)/post_time_ms/"
+                    "clearable/has_click_action，须用户在系统设置授予"
+                    "WhereverCode 通知访问，未授权回 "
+                    "REJECTED_PERMISSION_REQUIRED 并打开授权设置引导，"
+                    "不回假空列表；notification_action 用 "
+                    "op=click/dismiss/dismiss_all，click/dismiss 用 "
+                    "list 回的 key，click/dismiss_all 须 confirm=true，"
+                    "三者均需 App 内人工武装，dismiss_all 不接受 key，"
+                    "不可清除/无点击动作/找不到分别如实报错；"
+                    "iOS 无公开 API 读/点/清其他 App 通知，"
+                    "NOT_IMPLEMENTED，不伪造结果；"
                     "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
                     "device_status 只读电量/网络/存储/亮度；"
                     "screenshot 用 max_dimension(320..2560)；"
@@ -15799,8 +15878,7 @@ AGENT_TOOL_DEFS = [
                     "省略 Base64 只回路径与元数据；capture_status/"
                     "capture_release 查/释放录屏授权（Android "
                     "MediaProjection 系统授权+前台通知，iOS 无屏幕腿"
-                    "如实报错不造文件）；"
-                    "识别与点击，点击需 App 内人工武装）。"
+                    "如实报错不造文件）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
          "action": _string("屏幕腿操作名", 60),

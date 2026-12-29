@@ -1230,6 +1230,127 @@ class ScreenLegAccessibilityService : AccessibilityService() {
         return json
     }
 
+    /**
+     * Notification list (screen_notification_list). Read-only,
+     * no human arm, but it needs the user-granted notification
+     * access for ScreenNotificationListenerService: without it
+     * the outcome is REJECTED_PERMISSION_REQUIRED and the
+     * notification-access settings guidance is launched, never
+     * an empty list pretending success. Title/text leave the
+     * device truncated and redacted (ScreenNotifications).
+     */
+    fun notificationList(limit: Int?): JSONObject {
+        val out = ScreenNotifications.executeList(
+            limit, notificationAccessGranted(), notificationBackend())
+        auditLog.add("notification_list",
+            "limit=${limit ?: ScreenNotifications.DEFAULT_LIMIT}",
+            out.outcome)
+        val arr = org.json.JSONArray()
+        out.entries.forEach { e ->
+            arr.put(JSONObject()
+                .put("key", e.key)
+                .put("package", e.packageName)
+                .put("title", e.title)
+                .put("text", e.text)
+                .put("post_time_ms", e.postTimeMs)
+                .put("clearable", e.clearable)
+                .put("has_click_action", e.hasClickAction))
+        }
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("access_granted", out.accessGranted)
+            .put("listener_connected",
+                ScreenNotificationListenerService.instance != null)
+            .put("guidance_launched", out.guidanceLaunched)
+            .put("count", arr.length())
+            .put("total", out.total)
+            .put("notifications", arr)
+        return notificationGuidance(json, out.outcome,
+            out.guidanceLaunched)
+    }
+
+    /**
+     * Notification click/dismiss/dismiss_all
+     * (screen_notification_action). Mutations need the human
+     * arm; click and dismiss_all additionally need
+     * confirm=true. Semantics and refusals live in
+     * ScreenNotifications (fake-tested); audit records
+     * op + package + outcome, never notification content.
+     */
+    fun notificationAction(
+        op: String, key: String, confirm: Boolean,
+    ): JSONObject {
+        val out = ScreenNotifications.executeAction(
+            op, key, confirm, rawControlArmed(),
+            notificationAccessGranted(), notificationBackend())
+        auditLog.add("notification_action",
+            op.trim().lowercase() + ":" +
+                (out.packageName ?: "-"), out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("op", op.trim().lowercase())
+            .put("key", out.key ?: JSONObject.NULL)
+            .put("package", out.packageName ?: JSONObject.NULL)
+            .put("affected", out.affected)
+            .put("access_granted", out.accessGranted)
+            .put("listener_connected",
+                ScreenNotificationListenerService.instance != null)
+            .put("guidance_launched", out.guidanceLaunched)
+        return notificationGuidance(json, out.outcome,
+            out.guidanceLaunched)
+    }
+
+    private fun notificationGuidance(
+        json: JSONObject, outcome: String, launched: Boolean,
+    ): JSONObject {
+        when (outcome) {
+            "REJECTED_PERMISSION_REQUIRED" -> json
+                .put("settings_action",
+                    ScreenNotifications.LISTENER_SETTINGS_ACTION)
+                .put("message", if (launched)
+                    "已打开系统设置引导：请授予 WhereverCode " +
+                    "通知访问权限后重试"
+                    else "需要用户在系统设置授予 WhereverCode " +
+                    "通知访问权限")
+            "REJECTED_NOT_CONNECTED" -> json.put("message",
+                "通知访问已授予但监听服务尚未连接：" +
+                "请在系统设置关闭再打开 WhereverCode 通知访问后重试")
+        }
+        return json
+    }
+
+    private fun notificationAccessGranted(): Boolean = try {
+        ScreenNotifications.accessGranted(
+            Settings.Secure.getString(
+                contentResolver, "enabled_notification_listeners"),
+            packageName,
+            ScreenNotificationListenerService::class.java.name)
+    } catch (_: Exception) { false }
+
+    private fun notificationBackend():
+        ScreenNotifications.Backend =
+        object : ScreenNotifications.Backend {
+            override fun entries():
+                List<ScreenNotifications.RawEntry>? =
+                ScreenNotificationListenerService.instance
+                    ?.snapshot()
+            override fun click(key: String): Boolean =
+                ScreenNotificationListenerService.instance
+                    ?.clickNotification(key) ?: false
+            override fun dismiss(key: String): Boolean =
+                ScreenNotificationListenerService.instance
+                    ?.dismissNotification(key) ?: false
+            override fun dismissAll(): Boolean =
+                ScreenNotificationListenerService.instance
+                    ?.dismissAllNotifications() ?: false
+            override fun launchListenerSettings(): Boolean = try {
+                startActivity(Intent(
+                    ScreenNotifications.LISTENER_SETTINGS_ACTION)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: Exception) { false }
+        }
+
     data class DialogButton(
         val label: String,
         val role: ScreenSystemDialog.Role,
