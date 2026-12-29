@@ -168,6 +168,32 @@ class GatewayB2Test {
         assertTrue(lines.contains("出口 IP：未实测（NOT_RUN"))
     }
 
+    @Test
+    fun diagnosticsTruthfulSubscriptionAndReadiness() {
+        val unset = GatewayB2Diagnostics(enabled = false)
+            .lines().joinToString("\n")
+        assertTrue(unset.contains("订阅：未设置（无订阅节点）"))
+        assertTrue(unset.contains("网关关：不经网关"))
+        val stale = GatewayB2Diagnostics(
+            enabled = false, proxyPort = 18080, proxyApplied = true,
+        ).lines().joinToString("\n")
+        assertTrue(stale.contains("状态不一致"))
+        val invalid = GatewayB2Diagnostics(
+            enabled = true, proxyPort = 18080, proxyApplied = true,
+            nodeValidationError = "节点 port 无效",
+            subscriptionConfigured = true, subscriptionNodeCount = 0,
+            subscriptionError = "订阅拉取 HTTP 500",
+        ).lines().joinToString("\n")
+        assertTrue(invalid.contains("已存但无效：节点 port 无效"))
+        assertTrue(invalid.contains("未导入到节点"))
+        assertTrue(invalid.contains("订阅最近错误：订阅拉取 HTTP 500"))
+        assertTrue(invalid.contains("未就绪 fail-closed"))
+        val half = GatewayB2Diagnostics(
+            enabled = true, localHttpPort = 18080,
+        ).lines().joinToString("\n")
+        assertTrue(half.contains("半开不一致"))
+    }
+
     private fun connectViaProxy(port: Int, credential: GatewayCallerCredential?,
                                   authority: String): String {
         Socket("127.0.0.1", port).use { socket ->
