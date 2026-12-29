@@ -1555,6 +1555,8 @@ object GatewayB2Runtime {
     fun diagnostics(): GatewayB2Diagnostics {
         val ctx = appContext
         val node = ctx?.let { currentNodeConfig(it) }
+        val subscription = ctx?.let { GatewaySubscriptionStore.load(it) }
+        val subscriptionUi = ctx?.let { GatewaySubUiStore.load(it).subscription }
         val p = proxy
         return GatewayB2Diagnostics(
             enabled = isEnabled(),
@@ -1583,6 +1585,17 @@ object GatewayB2Runtime {
             localSocksPort = p?.localSocksPort,
             localProxyError = localProxyError ?: p?.localError,
             coreOutput = core.lastCoreOutput,
+            nodeValidationError = node?.validate(),
+            subscriptionConfigured =
+                !subscription?.url.isNullOrBlank() ||
+                    !subscriptionUi?.url.isNullOrBlank(),
+            subscriptionNodeCount = subscription?.nodes?.size ?: 0,
+            subscriptionUpdatedAtMs = maxOf(
+                subscription?.updatedAtMs ?: 0,
+                subscriptionUi?.lastUpdatedAtMs ?: 0,
+            ),
+            subscriptionError =
+                subscription?.lastError ?: subscriptionUi?.lastError,
         )
     }
 
