@@ -57,6 +57,17 @@ class ScreenDeviceControlsTest {
         assertNull(ScreenDeviceControls.parseBrightness("dim", null))
     }
 
+    @Test fun brightnessStepContract() {
+        // Default delta is 10 percent points; explicit delta 1..100.
+        assertEquals(ScreenDeviceControls.BrightnessRequest.Step(true, 10),
+            ScreenDeviceControls.parseBrightness("up", null))
+        assertEquals(ScreenDeviceControls.BrightnessRequest.Step(false, 25),
+            ScreenDeviceControls.parseBrightness("down", null, 25))
+        assertNull(ScreenDeviceControls.parseBrightness("up", null, 0))
+        assertNull(ScreenDeviceControls.parseBrightness("down", null, 101))
+        assertNull(ScreenDeviceControls.parseBrightness("up", null, -5))
+    }
+
     @Test fun percentConversionRoundTrips() {
         assertEquals(0, ScreenDeviceControls.percentToIndex(0, 15))
         assertEquals(15, ScreenDeviceControls.percentToIndex(100, 15))
@@ -196,6 +207,45 @@ class ScreenDeviceControlsTest {
         val auto = ScreenDeviceControls.executeBrightness(
             ScreenDeviceControls.BrightnessRequest.SetAuto(true), fake)
         assertEquals("DONE", auto.outcome); assertTrue(auto.auto)
+    }
+
+    @Test fun brightnessStepClampsAtBoundariesAndReadsBack() {
+        // Near-max up-step clamps to 255 / 100%, switches to manual.
+        val hi = FakeBrightness(value = 250, auto = true)
+        val up = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.Step(true, 10), hi)
+        assertEquals("DONE", up.outcome); assertEquals(255, up.value)
+        assertEquals(100, up.percent); assertFalse(up.auto)
+        // Near-min down-step clamps to 0 / 0%.
+        val lo = FakeBrightness(value = 5, auto = false)
+        val down = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.Step(false, 10), lo)
+        assertEquals("DONE", down.outcome); assertEquals(0, down.value)
+        assertEquals(0, down.percent)
+        // Mid-range step moves by the delta in percent points:
+        // 128/255 = 50%, +10 -> 60% -> 153/255.
+        val mid = FakeBrightness(value = 128, auto = false)
+        val stepped = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.Step(true, 10), mid)
+        assertEquals("DONE", stepped.outcome); assertEquals(153, stepped.value)
+        assertEquals(60, stepped.percent)
+    }
+
+    @Test fun brightnessStepDeniedAndNoOpAreRefusals() {
+        val denied = FakeBrightness(canWrite = false)
+        val out = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.Step(true, 10), denied)
+        assertEquals("REJECTED_PERMISSION_REQUIRED", out.outcome)
+        assertTrue(out.guidanceLaunched); assertEquals(0, denied.puts)
+        val noOp = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.Step(true, 10),
+            FakeBrightness(applyPuts = false))
+        assertEquals("REJECTED_WRITE_FAILED", noOp.outcome)
+        // Unreadable current value: explicit failure, no invented base.
+        val unreadable = ScreenDeviceControls.executeBrightness(
+            ScreenDeviceControls.BrightnessRequest.Step(false, 10),
+            FakeBrightness(value = -1))
+        assertEquals("REJECTED_WRITE_FAILED", unreadable.outcome)
     }
 
     @Test fun brightnessWriteFailureAndSilentNoOpAreRefusals() {

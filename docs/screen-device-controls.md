@@ -15,8 +15,13 @@ Android screen-leg tools (branch `feat/screen-device-controls-20261228`):
 - `screen_volume` needs the `MODIFY_AUDIO_SETTINGS` manifest
   declaration; a `SecurityException` from AudioManager returns
   `REJECTED_PERMISSION_REQUIRED` with readable state, never DONE.
-- `screen_brightness` args: `op=get|set|auto_on|auto_off`,
-  `percent` 0-100 for set (switches to manual mode). Writing needs
+- `screen_brightness` args: `op=get|set|up|down|auto_on|auto_off`,
+  `percent` 0-100 for set (switches to manual mode), `delta_percent`
+  1-100 for up/down (default 10 percent points; the stepped result
+  is clamped to 0-100% / 0-255 and switches to manual mode, with
+  readback verification; an unreadable current value is
+  `REJECTED_WRITE_FAILED`, never a step from an invented default).
+  Writing needs
   the user-granted WRITE_SETTINGS special access (declared in the
   manifest); without it the outcome is
   `REJECTED_PERMISSION_REQUIRED`, the
@@ -27,7 +32,11 @@ Android screen-leg tools (branch `feat/screen-device-controls-20261228`):
   fake Volume/Brightness backends plus a manifest-declaration test.
 
 Invalid arguments return `REJECTED_BAD_ARGS`; nothing falls back to a
-default action silently.
+default action silently. The server validates and normalizes
+`screen_volume` / `screen_brightness` arguments (op/stream enums,
+integer percent/steps/delta_percent ranges, bool/string rejection,
+unknown-key rejection) before queueing, mirroring the Android
+contract, so malformed values never reach the device.
 
 iOS: NOT implemented. iOS has no accessibility screen leg and no
 public API for another app to open the notification shade / quick

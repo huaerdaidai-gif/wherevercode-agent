@@ -20,7 +20,9 @@
   `screen-recordings/`。
 - `screen_capture_status`：授权/录制状态（也并入 `screen_status`
   的 `capture` 字段），无障碍服务未开启时仍可查询；含
-  `display_created` 与最近录制文件/错误。
+  `display_created`、录制中 `recording_elapsed_ms`/
+  `recording_max_duration_ms`/`recording_remaining_ms`，与最近
+  录制文件/字节/时长/有效性/错误。
 - `screen_capture_release`：停录并释放授权与前台服务。
 
 授权：首次截图/录屏弹出系统 MediaProjection 授权框，动作回
@@ -32,6 +34,19 @@ display 并切换 surface（Android 14+ 单次限制），连续
 截图→截图、截图→录屏、录屏停止→截图不重复弹授权。系统停止
 投屏时统一停录、释放 display、清理状态并停前台服务，状态不再
 误报录制中。不绕过系统授权与锁屏：锁屏时截到的是锁屏界面。
+
+服务端注册（2026-12-29 补齐）：上述动作已注册进平台
+`agent_screen_command` 白名单并做参数校验/清洗（范围与
+`ScreenCaptureLogic` 钳制一致，越界/类型错回
+`screen_bad_args` 不下发设备）；结果超 60000 字符上限时只省略
+`*_base64` 载荷并明示 `base64_omitted`，文件路径/字节/时长/
+有效性元数据保留，不再整单替换成错误。
+
+双端口径：Android 为 MediaProjection 系统授权 + mediaProjection
+前台服务通知（`POST_NOTIFICATIONS` 已声明），文件落 App 外部
+专属目录 `screen-recordings/`。iOS 暂无屏幕腿（无 ReplayKit
+扩展），录屏动作在 iOS 上如实不可用、不造文件；补齐需单独的
+Broadcast Upload Extension 任务，不在本单范围冒充完成。
 
 真机 NOT_RUN：本分支只过 CI 编译/单测/Lint，授权弹窗、截图
 内容、录屏文件可播性须真机验收后才算通。

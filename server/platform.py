@@ -9871,7 +9871,11 @@ class Store:
         "screen_file_write", "screen_file_mkdir",
         "screen_file_delete", "screen_file_move",
         "screen_dialog", "screen_airplane_mode", "screen_dnd",
-        "screen_torch", "screen_vibrate", "screen_device_status"))
+        "screen_dialog",
+        "screen_torch", "screen_vibrate", "screen_device_status",
+        "screen_screenshot", "screen_capture",
+        "screen_record_start", "screen_record_stop",
+        "screen_capture_status", "screen_capture_release"))
 
     def screen_command_create(self, agent_id, action, args=None,
                               device_seat_id="app",
@@ -9986,6 +9990,102 @@ class Store:
                 raise PlatformError("op 须为 observe/allow/deny/dismiss",
                                     400, "screen_bad_args")
             args = {"op": op}
+        # Screenshot / recording (MediaProjection on Android; iOS has
+        # no screen leg yet and must report that, never fake a file).
+        # Validate + sanitize here so malformed capture args never
+        # reach the device; the App still clamps to the same ranges
+        # and owns consent, foreground-service notification and the
+        # recording file. Ranges mirror ScreenCaptureLogic.
+        if action in ("screen_screenshot", "screen_capture",
+                      "screen_record_start"):
+            raw = args if isinstance(args, dict) else {}
+            clean = {}
+            specs = [("max_dimension", 1280, 320, 2560)]
+            if action == "screen_record_start":
+                specs += [("fps", 15, 5, 30),
+                          ("max_duration_ms", 30000, 1000, 120000)]
+            for key, default, lo, hi in specs:
+                value = raw.get(key, default)
+                if not isinstance(value, int) or isinstance(value, bool) \
+                        or not lo <= value <= hi:
+                    raise PlatformError(
+                        f"{key} 须为 {lo}..{hi} 整数", 400,
+                        "screen_bad_args")
+                clean[key] = value
+            args = clean
+        if action == "screen_record_stop":
+            raw = args if isinstance(args, dict) else {}
+            include = raw.get("include_base64", False)
+            if not isinstance(include, bool):
+                raise PlatformError("include_base64 须为布尔", 400,
+                                    "screen_bad_args")
+            args = {"include_base64": include}
+        if action in ("screen_capture_status",
+                      "screen_capture_release"):
+            args = {}
+        if action in ("screen_volume", "screen_brightness"):
+            # Validate/normalize here, mirroring the Android contract
+            # (ScreenDeviceControls), so malformed percent/steps never
+            # reach the device to be swallowed by optInt defaults.
+            # Only provided keys are kept (op/stream lowercased), so
+            # existing well-formed callers see identical claimed args.
+            raw = args or {}
+            if not isinstance(raw, dict):
+                raise PlatformError("args 须为对象", 400,
+                                    "screen_bad_args")
+            def _int_arg(key, lo, hi):
+                value = raw.get(key)
+                if not isinstance(value, int) \
+                        or isinstance(value, bool) \
+                        or not lo <= value <= hi:
+                    raise PlatformError(
+                        f"{key} 须为 {lo}..{hi} 整数", 400,
+                        "screen_bad_args")
+                return value
+            if action == "screen_volume":
+                if set(raw) - {"op", "stream", "percent", "steps"}:
+                    raise PlatformError("screen_volume 参数不合法", 400,
+                                        "screen_bad_args")
+                op = str(raw.get("op", "get")).strip().lower() or "get"
+                stream = str(raw.get("stream", "music")).strip().lower() \
+                    or "music"
+                if op not in ("get", "set", "up", "down", "mute",
+                              "unmute"):
+                    raise PlatformError(
+                        "op 须为 get/set/up/down/mute/unmute", 400,
+                        "screen_bad_args")
+                if stream not in ("music", "ring", "notification",
+                                  "alarm", "call"):
+                    raise PlatformError(
+                        "stream 须为 music/ring/notification/alarm/call",
+                        400, "screen_bad_args")
+                args = {}
+                if "op" in raw:
+                    args["op"] = op
+                if "stream" in raw:
+                    args["stream"] = stream
+                if op == "set" or "percent" in raw:
+                    args["percent"] = _int_arg("percent", 0, 100)
+                if "steps" in raw:
+                    args["steps"] = _int_arg("steps", 1, 20)
+            else:
+                if set(raw) - {"op", "percent", "delta_percent"}:
+                    raise PlatformError("screen_brightness 参数不合法",
+                                        400, "screen_bad_args")
+                op = str(raw.get("op", "get")).strip().lower() or "get"
+                if op not in ("get", "set", "up", "down", "auto_on",
+                              "auto_off"):
+                    raise PlatformError(
+                        "op 须为 get/set/up/down/auto_on/auto_off", 400,
+                        "screen_bad_args")
+                args = {}
+                if "op" in raw:
+                    args["op"] = op
+                if op == "set" or "percent" in raw:
+                    args["percent"] = _int_arg("percent", 0, 100)
+                if "delta_percent" in raw:
+                    args["delta_percent"] = _int_arg(
+                        "delta_percent", 1, 100)
         if device_seat_id not in MACHINE_OWNER_SEAT_IDS:
             raise PlatformError("目标设备席位无效", 400,
                                 "screen_bad_device")
@@ -10078,6 +10178,17 @@ class Store:
             raise PlatformError("只有设备 App 席位可回屏幕命令结果", 403,
                                 "screen_result_forbidden")
         result_json = json.dumps(result, ensure_ascii=False)
+        if len(result_json) > 60000 and isinstance(result, dict):
+            # Capture payloads (png/mp4 Base64) routinely exceed the
+            # result cap; dropping only the payload keeps the file
+            # path / bytes / duration / valid metadata visible
+            # instead of replacing the whole result with an error.
+            stripped = {k: v for k, v in result.items()
+                        if not k.endswith("_base64")}
+            if len(stripped) != len(result):
+                stripped["base64_omitted"] = (
+                    "结果超过 60000 字符，Base64 已省略，只回文件路径与元数据")
+                result_json = json.dumps(stripped, ensure_ascii=False)
         if len(result_json) > 60000:
             result_json = json.dumps(
                 {"error": "screen_result_too_large",
@@ -15653,6 +15764,10 @@ AGENT_TOOL_DEFS = [
                     "screen_clipboard_get/screen_clipboard_set/screen_file_list/"
                     "screen_file_read/screen_file_write/screen_file_mkdir/"
                     "screen_file_delete/screen_file_move/screen_dialog/"
+                    "screen_torch/screen_vibrate/screen_device_status/"
+                    "screen_screenshot/screen_record_start/"
+                    "screen_record_stop/screen_capture_status/"
+                    "screen_capture_release。args 与屏幕腿同名参数"
                     "screen_airplane_mode/screen_dnd/"
                     "screen_torch/screen_vibrate/screen_device_status。"
                     "开关类 state=on/off/status（勿扰另 mode=priority/"
@@ -15661,7 +15776,7 @@ AGENT_TOOL_DEFS = [
                     "ocr_locate 用 text 查询、可选 exact；global name 可用 "
                     "notifications/quick_settings/dismiss_shade；volume "
                     "op=get/set/up/down/mute/unmute+stream/percent/steps；"
-                    "brightness op=get/set/auto_on/auto_off+percent；"
+                    "brightness op=get/set/up/down/auto_on/auto_off+percent/delta_percent；"
                     "app_kill_background/app_uninstall 用 package，"
                     "kill_background 只杀后台进程、不能停前台 App，"
                     "真强停走 Hand app_force_stop，wifi/bluetooth 用 "
@@ -15674,6 +15789,15 @@ AGENT_TOOL_DEFS = [
                     "dialog 用 op=observe/allow/deny/dismiss，系统弹窗按钮"
                     "torch 用 state=on/off；vibrate 用 duration_ms(1..10000)；"
                     "device_status 只读电量/网络/存储/亮度；"
+                    "screenshot 用 max_dimension(320..2560)；"
+                    "record_start 用 max_dimension/fps(5..30)/"
+                    "max_duration_ms(1000..120000，到时自动停)，"
+                    "回文件路径；record_stop 用 include_base64，"
+                    "回 file/bytes/duration_ms/valid，超结果上限时"
+                    "省略 Base64 只回路径与元数据；capture_status/"
+                    "capture_release 查/释放录屏授权（Android "
+                    "MediaProjection 系统授权+前台通知，iOS 无屏幕腿"
+                    "如实报错不造文件）；"
                     "识别与点击，点击需 App 内人工武装）。"
                     "确认门与急停在 App 内；PIN 锁屏结果为等待用户认证，不绕过。",
      "inputSchema": _schema({
