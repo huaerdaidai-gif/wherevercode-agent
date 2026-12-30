@@ -700,6 +700,35 @@ object ScreenLegHost {
         }
     }
 
+    /** screen_permission: strict raw-JSON parse, then service. */
+    private fun permissionDispatch(
+        svc: ScreenLegAccessibilityService,
+        args: JSONObject,
+    ): JSONObject {
+        val raw = mutableMapOf<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = args.get(key)
+            raw[key] = if (value === JSONObject.NULL) null else value
+        }
+        return when (val parsed =
+            ScreenPermissions.parseRawArgs(raw)) {
+            is ScreenPermissions.RawParse.Invalid -> {
+                svc.auditLog.add("permission",
+                    "invalid:" + parsed.field, "REJECTED_BAD_ARGS")
+                JSONObject()
+                    .put("outcome", "REJECTED_BAD_ARGS")
+                    .put("error", "screen_bad_args")
+                    .put("message",
+                        "screen_permission 参数类型不合法：" +
+                            parsed.field)
+            }
+            is ScreenPermissions.RawParse.Valid ->
+                svc.permissionControl(parsed.args)
+        }
+    }
+
     /** Second-wave device toggles: strict raw-JSON type check
      *  before dispatch (no optInt/optDouble/optBoolean/optString
      *  coercion). Illegal types are uniformly rejected and
