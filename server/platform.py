@@ -6735,6 +6735,22 @@ class Store:
                 (task_id,))
             self._event(task_id, agent_id, "cancelled",
                         f"关闭任务（重复/误派清理）：{reason}")
+            # Cancelling a review child directly (instead of via
+            # cancel_review) must not orphan its parent in REVIEWING:
+            # requeue the parent in the same transaction, mirroring
+            # mcp_top3.cancel_review. Only a parent still awaiting
+            # that review moves; a decided parent is untouched.
+            if row.get("kind") == "review" and row.get("parent_id"):
+                parent = self._row(row["parent_id"])
+                if parent is not None and parent["state"] in (
+                        REVIEWING, SUBMITTED):
+                    self._update(parent["task_id"], state=QUEUED,
+                                 reviewer_id=None, reviewer_name=None,
+                                 lease_until=None, claimed_by_id=None,
+                                 claimed_by_name=None, cancel_pending=0)
+                    self._event(parent["task_id"], agent_id,
+                                "review_requeued",
+                                "审查子单已取消，父单回到待审：" + reason)
             self._conn.commit()
         return {"ok": True, "task": owner_view(self._row(task_id), self),
                 "state": CANCELLED}

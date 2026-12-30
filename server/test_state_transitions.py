@@ -463,5 +463,28 @@ class TestStateTransitions(ServerMixin, unittest.TestCase):
         self.assertEqual(self.store._row(task_id)["round"], 2)
         self.assertEqual(len(self.events(task_id, "rework_started")), 1)
 
+    def test_cancel_task_review_child_requeues_parent(self):
+        # Direct cancel_task on a review child (not cancel_review)
+        # must not orphan the parent in reviewing.
+        task_id = self.submitted_task()
+        _, _, mine = self.client.tool_text(self.rev, "list_my_tasks", {})
+        review_id = mine["tasks"][0]["task_id"]
+        self.store._update(task_id, state="reviewing")
+        self.store._conn.commit()
+        is_err, res = self.call(self.coord, "cancel_task", {
+            "task_id": review_id, "reason": "redundant review cleanup"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(review_id)["state"], "cancelled")
+        parent = self.store._row(task_id)
+        self.assertEqual(parent["state"], "queued")
+        self.assertIsNone(parent["reviewer_id"])
+        self.assertEqual(len(self.events(task_id, "review_requeued")), 1)
+        # Parent is cancellable again (no orphan reviewing deadlock).
+        is_err, res = self.call(self.coord, "cancel_task", {
+            "task_id": task_id, "reason": "redundant cleanup"})
+        self.assertFalse(is_err, self.msg(res))
+        self.assertEqual(self.store._row(task_id)["state"], "cancelled")
+
+
 if __name__ == "__main__":
     unittest.main()
