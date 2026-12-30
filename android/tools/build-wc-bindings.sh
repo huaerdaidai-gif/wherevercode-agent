@@ -83,32 +83,30 @@ for path in files:
     text = path.read_text(encoding="utf-8")
     if "CoreHandle" not in text:
         continue
-    # Exported impl: @Throws(BindingException::class) override fun close()
-    text, impl_count = re.subn(
-        r"(@Throws\(BindingException::class\)\s*\n\s*override fun )close(\(\))",
-        r"\1closeHandle\2",
+    # Exported declarations (interface + impl) carry the generated
+    # @Throws(BindingException::class) prefix and backticked name:
+    #   @Throws(BindingException::class)fun `close`()
+    #   @Throws(BindingException::class)override fun `close`()
+    # The Disposable close() has neither, so it is left untouched.
+    text, count = re.subn(
+        r"(@Throws\(BindingException::class\)\s*(?:override\s+)?fun\s+)`close`(\(\))",
+        r"\1`closeHandle`\2",
         text,
     )
-    # Exported interface declaration: @Throws(BindingException::class) fun close()
-    text, iface_count = re.subn(
-        r"(@Throws\(BindingException::class\)\s*\n\s*fun )close(\(\))",
-        r"\1closeHandle\2",
-        text,
-    )
-    if impl_count == 0 and iface_count == 0:
-        # Diagnostic: show the actual close() declarations so the patch
+    if count == 0:
+        # Diagnostic: show the actual close declarations so the patch
         # shape can be corrected from CI evidence, not guessed.
         for line in text.splitlines():
-            if "fun close" in line or "BindingException" in line and "Throws" in line:
+            if "close" in line and "fun" in line:
                 print(f"wc-bindings: generated declaration: {line.strip()}")
         continue
-    if impl_count != 1 or iface_count != 1:
+    if count != 2:
         sys.exit(
             f"wc-bindings: unexpected close() shape in {path}: "
-            f"impl={impl_count} interface={iface_count}, expected 1/1; "
+            f"exported declarations={count}, expected 2; "
             "refusing to patch generated bindings"
         )
-    if text.count("closeHandle()") != 2:
+    if text.count("`closeHandle`()") != 2:
         sys.exit(f"wc-bindings: closeHandle patch incomplete in {path}")
     path.write_text(text, encoding="utf-8")
     patched += 1
