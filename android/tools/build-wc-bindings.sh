@@ -88,8 +88,10 @@ for path in files:
     #   @Throws(BindingException::class)fun `close`()
     #   @Throws(BindingException::class)override fun `close`()
     # The Disposable close() has neither, so it is left untouched.
+    # Both exported declarations (interface + impl) use the backticked
+    # name; the Disposable close() does not, so it is left untouched.
     text, count = re.subn(
-        r"(@Throws\(BindingException::class\)\s*(?:override\s+)?fun\s+)`close`(\(\))",
+        r"(fun\s+)`close`(\(\))",
         r"\1`closeHandle`\2",
         text,
     )
