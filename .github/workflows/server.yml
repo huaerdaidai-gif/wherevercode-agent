@@ -103,7 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           cd server
-          python -m unittest test_screen_command test_mcp_top3 -v
+          python -m unittest test_screen_command test_mcp_top3 test_rsi_gate -v
           python -m unittest test_platform.TestTaskFlow.test_pack_flow -v
       - name: Run channel attachment tests (blocking, channel-19)
         run: |

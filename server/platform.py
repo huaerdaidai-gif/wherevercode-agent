@@ -147,6 +147,7 @@ import session_live
 import seat_pool
 import seat_governance_wiring
 import platform_status
+import rsi_gate
 import supervision_stream
 import web_seat_sites
 from oauth import MCP_RESOURCE, OAUTH_ISSUER, PlatformOAuth
@@ -451,11 +452,12 @@ def _token_shape(token):
 class PlatformError(Exception):
     """A tool-level or protocol error with a Chinese message for the caller."""
 
-    def __init__(self, message, http_status=409, code=None):
+    def __init__(self, message, http_status=409, code=None, extra=None):
         super().__init__(message)
         self.message = message
         self.http_status = http_status
         self.code = code or "platform_error"
+        self.extra = extra or {}
 
 
 # --- separate webhook listener (fix/webhook-port-local-20261212) ----------
@@ -697,12 +699,17 @@ _ERROR_CONTRACT = {
 }
 
 
-def _error_payload(code, message):
-    """Build the structured business-error payload for an isError result."""
+def _error_payload(code, message, extra=None):
+    """Build the structured business-error payload for an isError result.
+    RSI gate rejections carry gate/reason/hint (+existing_task_id) as
+    top-level fields so old callers can parse error/gate/reason."""
     retryable, next_action = _ERROR_CONTRACT.get(
         code, (False, "See the message and retry with corrected arguments."))
-    return {"code": code, "message": message,
-            "retryable": retryable, "next_action": next_action}
+    payload = {"code": code, "message": message,
+               "retryable": retryable, "next_action": next_action}
+    if extra:
+        payload.update(extra)
+    return payload
 
 
 def _text(value, field, max_len, required=True):
@@ -1427,6 +1434,12 @@ class Store:
             # ledger rows and task state writes commit together.
             self._flow = TaskFlow(self)
             seat_pool.ensure_schema(self)
+            # RSI gate (Funk 2026-12-30): schema + startup audit-chain
+            # verification. A broken chain fails critical gates closed
+            # until repaired; it never silently passes.
+            rsi_gate.ensure_schema(self._conn)
+            self._rsi_chain_ok = rsi_gate.verify_chain_conn(self._conn)
+            self._conn.commit()
             # P0-2: idempotency-key tables for the write interfaces
             # that can duplicate on retry. Same shape as
             # task_idempotency: the key is claimed inside the write
@@ -3709,6 +3722,41 @@ class Store:
         if pending_claim:
             self._audit_claim_refused(**pending_claim)
 
+    # -- RSI gate helpers -------------------------------------------
+    def _rsi_guard_chain(self, gate):
+        if not getattr(self, "_rsi_chain_ok", True):
+            raise rsi_gate.GateRejected(
+                gate, "rsi audit chain broken (fail-closed)",
+                "审计链断裂，修复后重启验证")
+
+    def _rsi_reject_audit(self, actor, gate, task_id, reason,
+                          request_id=None, key=None):
+        """Persist a rejection audit row in its own transaction after
+        the business transaction rolled back (no partial state)."""
+        try:
+            with self._lock:
+                if self._txn_depth == 0:
+                    self._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        rsi_gate.audit_append(
+                            self._conn, actor, gate, task_id or "",
+                            "reject", reason, request_id, key)
+                        self._conn.execute("COMMIT")
+                    except BaseException:
+                        self._conn.execute("ROLLBACK")
+                        raise
+        except Exception as exc:
+            # Audit failure is fail-closed and surfaced, never
+            # silently swallowed or reported as audited.
+            raise PlatformError(
+                f"rsi拒绝审计写入失败（fail-closed）: {exc}",
+                503, "rsi_audit_failed") from exc
+
+    @staticmethod
+    def _rsi_platform_error(exc):
+        return PlatformError(exc.reason, exc.status,
+                             "rsi_gate_rejected", extra=exc.payload)
+
     def attach_wake_outbox(self, wake_outbox):
         """Bind the webhook-seat auto-wake outbox.
 
@@ -4082,6 +4130,52 @@ class Store:
                             " request_hash, created_at) VALUES (?,?,?,?,?)",
                             (created_by, idempotency_key, task_id,
                              request_hash, now))
+                    # RSI dispatch gate: unconditional audit +
+                    # canonical idempotency key in the create
+                    # transaction; dev dispatches must carry
+                    # repo/branch/full base SHA/acceptance.
+                    if kind == "work":
+                        _rsi_req = uuid.uuid4().hex
+                        try:
+                            self._rsi_guard_chain("dispatch")
+                            _gate_on = rsi_gate.gate_enabled_conn(
+                                self._conn, project_id, "dispatch")
+                            if _gate_on:
+                                rsi_gate.dispatch_validate(
+                                    goal, title, reviewer=reviewer_id)
+                            # Idempotency claim runs regardless of
+                            # gate switch: gate_off skips field policy
+                            # only, never duplicate prevention.
+                            _rsi_key = rsi_gate.canonical_dispatch_key(
+                                project_id, title, goal,
+                                assignee_id, reviewer_id)
+                            _existing = rsi_gate.claim_dispatch_key(
+                                self._conn, _rsi_key, task_id,
+                                project_id)
+                            if _existing and _existing != task_id:
+                                _erow = self._row(_existing)
+                                if _erow is not None and _erow["state"] != CANCELLED:
+                                    raise rsi_gate.GateRejected(
+                                        "dispatch", "duplicate dispatch",
+                                        "复用已有单", 409,
+                                        {"existing_task_id": _existing,
+                                         "key": _rsi_key})
+                                self._conn.execute(
+                                    "UPDATE rsi_dispatch_keys SET "
+                                    "task_id=? WHERE key=?",
+                                    (task_id, _rsi_key))
+                            rsi_gate.audit_append(
+                                self._conn, created_by, "dispatch",
+                                task_id,
+                                "pass" if _gate_on else "gate_off",
+                                "", _rsi_req, _rsi_key)
+                        except rsi_gate.GateRejected as _ge:
+                            if self._txn_depth == 0:
+                                self._conn.rollback()
+                            self._rsi_reject_audit(
+                                created_by, "dispatch", task_id,
+                                _ge.reason, _rsi_req)
+                            raise self._rsi_platform_error(_ge)
                     if dispatch_route is None:
                         # The route is decided here, once, from the
                         # assignee's declared seats at creation time,
@@ -6002,6 +6096,21 @@ class Store:
                                   409, "use_attach_for_pack_tasks")
                 if row["kind"] != "work":
                     raise PlatformError("审查任务请用 verdict 交结论", 409, "use_verdict_for_review_tasks")
+                # RSI submit gate (same transaction as state change).
+                self._rsi_guard_chain("submit")
+                if rsi_gate.gate_enabled_conn(
+                        self._conn, row["project_id"], "submit"):
+                    rsi_gate.submit_validate(
+                        commit, summary, branch=branch,
+                        reviewer=row.get("reviewer_id"),
+                        goal=row.get("goal") or "")
+                    rsi_gate.audit_append(
+                        self._conn, agent_id, "submit", task_id,
+                        "pass", commit or "")
+                else:
+                    rsi_gate.audit_append(
+                        self._conn, agent_id, "submit", task_id,
+                        "gate_off", commit or "")
                 self.record_pool_outcome(row, True, used_units=1)
                 pack_agent = self._find_pack_agent()
                 pack_lane = pack_agent is not None and bool(branch)
@@ -6096,6 +6205,11 @@ class Store:
                           "recovered": recovered}
                 self._record_attempt(task_id, "submit_result", attempt_id, result)
                 self._commit()
+            except rsi_gate.GateRejected as _ge:
+                self._end_atomic(ok=False)
+                self._rsi_reject_audit(agent_id, "submit", task_id,
+                                       _ge.reason)
+                raise self._rsi_platform_error(_ge)
             except BaseException:
                 self._end_atomic(ok=False)
                 raise
@@ -6212,6 +6326,39 @@ class Store:
                     raise PlatformError(
                         "父任务不在审查中，审查结论无法落账（未记录）",
                         409, "parent_not_reviewing")
+                # RSI review gate: self-review ban is non-disableable;
+                # dev APPROVE binds delivery/review/pack SHA three-way
+                # and records server-side CI status (merge gate is
+                # the fail-closed CI enforcement point).
+                self._rsi_guard_chain("review")
+                _impl = (work or {}).get("assignee_id") or \
+                    (work or {}).get("claimed_by_id")
+                _dev = bool(work and (rsi_gate.is_dev_goal(
+                    work.get("goal") or "") or
+                    (work.get("branch") and rsi_gate.BRANCH_RE.match(
+                        work["branch"]))))
+                _commit = (work or {}).get("commit_sha") or ""
+                rsi_gate.review_validate(
+                    agent_id, _impl, verdict,
+                    _commit if _dev else (_commit or "0" * 40),
+                    review_commit=row.get("commit_sha"),
+                    pack_commit=_commit or None)
+                _ci = "not_applicable"
+                if verdict == "approve" and _dev:
+                    _fields = rsi_gate.extract_dev_fields(
+                        work.get("goal") or "")
+                    if rsi_gate.github_configured() and _fields["repo"]:
+                        _ci = "verified" if rsi_gate.ci_verified_github(
+                            _fields["repo"], _commit,
+                            branch=(work.get("branch")
+                                    or _fields["branch"] or "main")
+                            ) else "unverified"
+                    else:
+                        _ci = "unverified_no_source"
+                rsi_gate.audit_append(
+                    self._conn, agent_id, "review", task_id,
+                    "pass", f"verdict={verdict} dev={_dev} ci={_ci} "
+                    f"sha={_commit}")
                 reviewed_at = _now()
                 self._update(task_id, expected_version=row["version"],
                              state=DONE, verdict=verdict, feedback=summary,
@@ -6303,6 +6450,12 @@ class Store:
                 result = {"ok": True, "state": DONE, "note": note}
                 self._record_attempt(task_id, "submit_result", attempt_id, result)
                 self._commit()
+            except rsi_gate.GateRejected as _ge:
+                if not refusal_committed:
+                    self._end_atomic(ok=False)
+                self._rsi_reject_audit(agent_id, "review", task_id,
+                                       _ge.reason)
+                raise self._rsi_platform_error(_ge)
             except BaseException:
                 if not refusal_committed:
                     self._end_atomic(ok=False)
@@ -6397,6 +6550,15 @@ class Store:
                 task_id, "attach_delivery_diff", attempt_id)
             if stored is not None:
                 return stored
+            if truncated or (work is not None and work.get(
+                    "delivery_truncated")):
+                # Any page, any path: truncated pack never advances.
+                _ge = rsi_gate.GateRejected(
+                    "submit", "pack truncated",
+                    "截断pack不得完成，须完整重附")
+                self._rsi_reject_audit(agent_id, "submit", work_id,
+                                       _ge.reason)
+                raise self._rsi_platform_error(_ge)
             self._begin_atomic()
             try:
                 row = self._load_delivery_target(task_id, agent_id)
@@ -6454,6 +6616,58 @@ class Store:
                             "pages_received": received,
                             "total_pages": total_pages, "complete": False}
                     else:
+                        # RSI pack gate: digest + file set audited in
+                        # the attach transaction; when GitHub is
+                        # configured, pack must match compare(base,
+                        # commit) file set + patch content, and the
+                        # branch HEAD must not have drifted.
+                        _pack_text = "".join(
+                            pg["text"] for pg in pages)
+                        self._rsi_guard_chain("submit")
+                        _work_now = self._row(work_id) or {}
+                        if truncated or _work_now.get(
+                                "delivery_truncated"):
+                            raise rsi_gate.GateRejected(
+                                "submit", "pack truncated",
+                                "截断pack不得完成，须完整重附")
+                        _fields = rsi_gate.extract_dev_fields(
+                            (work or {}).get("goal") or "")
+                        _pack_note = "not_checked_no_source"
+                        if rsi_gate.github_configured() and \
+                                _fields["repo"] and _fields["base_sha"] \
+                                and (work or {}).get("commit_sha"):
+                            _cmp = rsi_gate.compare_files_github(
+                                _fields["repo"], _fields["base_sha"],
+                                work["commit_sha"])
+                            if _cmp is None:
+                                raise rsi_gate.GateRejected(
+                                    "submit", "compare API failed "
+                                    "(fail-closed)", "")
+                            rsi_gate.verify_pack_against_compare(
+                                _pack_text, _cmp)
+                            _head = rsi_gate.branch_head_github(
+                                _fields["repo"],
+                                work.get("branch") or "")
+                            if _head != work["commit_sha"]:
+                                raise rsi_gate.GateRejected(
+                                    "submit", "branch HEAD drifted "
+                                    "(stale pack)",
+                                    "须新头新pack新审查轮")
+                            _pack_note = "compare_verified"
+                        elif rsi_gate.github_required():
+                            raise rsi_gate.GateRejected(
+                                "submit", "github source required but "
+                                "not configured (fail-closed)", "")
+                        _page_hashes = [
+                            rsi_gate.pack_digest(pg["text"])
+                            for pg in pages]
+                        rsi_gate.audit_append(
+                            self._conn, agent_id, "submit", work_id,
+                            "pack_complete",
+                            f"sha256={rsi_gate.pack_digest(_pack_text)} "
+                            f"pages={len(pages)}/{total_pages} "
+                            f"page_sha256={_page_hashes} "
+                            f"files={files} {_pack_note}")
                         self._update(
                             row["task_id"], expected_version=opened_version,
                             state=DONE, lease_until=None,
@@ -6498,6 +6712,11 @@ class Store:
                 else:
                     result = stored
                 self._commit()
+            except rsi_gate.GateRejected as _ge:
+                self._end_atomic(ok=False)
+                self._rsi_reject_audit(agent_id, "submit", task_id,
+                                       _ge.reason)
+                raise self._rsi_platform_error(_ge)
             except BaseException:
                 self._end_atomic(ok=False)
                 raise
@@ -6724,6 +6943,24 @@ class Store:
                 raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能取消",
                     409, "task_state_" + row["state"])
+            # RSI cancel gate + audit in the cancel transaction.
+            try:
+                self._rsi_guard_chain("cancel")
+                if rsi_gate.gate_enabled_conn(
+                        self._conn, row["project_id"], "cancel"):
+                    rsi_gate.cancel_validate(row.get("kind"), reason)
+                    rsi_gate.audit_append(
+                        self._conn, agent_id, "cancel", task_id,
+                        "pass", reason)
+                else:
+                    rsi_gate.audit_append(
+                        self._conn, agent_id, "cancel", task_id,
+                        "gate_off", reason)
+            except rsi_gate.GateRejected as _ge:
+                self._conn.rollback()
+                self._rsi_reject_audit(agent_id, "cancel", task_id,
+                                       _ge.reason)
+                raise self._rsi_platform_error(_ge)
             self._update(task_id, state=CANCELLED, decision_reason=None,
                          lease_until=None, claimed_by_id=None,
                          claimed_by_name=None, reserved_for_id=None,
@@ -17956,6 +18193,37 @@ COORDINATOR_TOOL_DEFS = [
          "reason": _string("重排理由", 2000),
          "expected_version": _integer("期望的任务版本号（围栏；needs_decision(released) 必填，其他场景可选）")},
         ["task_id", "reason"])},
+    {"name": "rsi_merge_check",
+     "description": "（coordinator 专用）RSI 合并门校验：服务端回查同头 CI"
+                    "（Rulesets+protection required checks，fail-closed），"
+                    "自审/批准SHA漂移拒绝，审计落账。调用方 ci_verified"
+                    " 不被信任。合并前必须调用，拒绝即停。",
+     "inputSchema": _schema({
+         "project_id": _string("项目编号", 120),
+         "repo": _string("仓库 owner/name", 120),
+         "branch": _string("目标分支（默认 main）", 120),
+         "approver": _string("审查人 id", 120),
+         "implementer": _string("执行者 id", 120),
+         "approved_sha": _string("批准绑定的完整 40 位 SHA", 40),
+         "head_sha": _string("当前固定头完整 40 位 SHA", 40)},
+        ["repo", "approver", "implementer", "approved_sha", "head_sha"])},
+    {"name": "rsi_gate_confirm_token",
+     "description": "（机主专用）签发一次性 RSI 门开关确认令牌，绑"
+                    "机主+项目+门，5 分钟有效，用后作废。",
+     "inputSchema": _schema({
+         "project_id": _string("项目编号", 120),
+         "gate": _string("门类别 dispatch/submit/cancel/merge", 20)},
+        ["gate"])},
+    {"name": "rsi_gate_switch",
+     "description": "（机主专用）开关 RSI 门（按项目+门，限时自动恢复）。"
+                    "关门须带一次性 confirm_token；自审/审计不可关。",
+     "inputSchema": _schema({
+         "project_id": _string("项目编号", 120),
+         "gate": _string("门类别 dispatch/submit/cancel/merge", 20),
+         "enabled": _boolean("true 开 / false 关"),
+         "confirm_token": _string("关门一次性确认令牌", 120),
+         "ttl": _integer("关闭时长秒（默认 3600）")},
+        ["gate", "enabled"])},
 ]
 
 
@@ -18497,7 +18765,9 @@ class MCPService:
             # The code that used to ride only in exc.http_status is now
             # surfaced in the payload; the HTTP status stays 200.
             return self._tool_result(
-                req_id, _error_payload(exc.code, exc.message), is_error=True)
+                req_id, _error_payload(exc.code, exc.message,
+                                       getattr(exc, "extra", None)),
+                    is_error=True)
         except PermissionError as exc:
             # Authorization refusal is a business rejection, not a handler
             # crash: return isError, never a top-level -32603.
@@ -18682,8 +18952,13 @@ class MCPService:
             from mcp_top3 import inbox_poll
             return inbox_poll(s, agent, a.get("since_cursor", 0), a.get("wait_seconds", 0))
         if name == "cancel_review":
+            if not a.get("reason"):
+                raise PlatformError("cancel_review须带reason", 422, "rsi_gate_rejected")
             from mcp_top3 import cancel_review
-            return cancel_review(s, agent, task_id, a.get("reason"))
+            try:
+                return cancel_review(s, agent, task_id, a.get("reason"))
+            except rsi_gate.GateRejected as _ge:
+                raise s._rsi_platform_error(_ge)
         if task_id is not None and not isinstance(task_id, str):
             raise PlatformError("task_id 格式无效")
         if name == "list_my_tasks":
@@ -19902,6 +20177,52 @@ class MCPService:
                                 quotas_more=quotas_more,
                                 device_turns_more=turns_more)
                 return result
+        if name in ("rsi_merge_check", "rsi_gate_confirm_token",
+                    "rsi_gate_switch"):
+            # RSI gate platform entries. Owner identity comes only
+            # from the authenticated session scopes, never arguments.
+            is_owner = "owner" in agent["scopes"]
+            try:
+                with s._lock:
+                    s._conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        if name == "rsi_merge_check":
+                            result = rsi_gate.merge_check_entry(
+                                s._conn, agent_id, a.get("project_id"),
+                                a.get("repo"), a.get("branch") or "main",
+                                a.get("approver"), a.get("implementer"),
+                                a.get("approved_sha"), a.get("head_sha"))
+                        elif name == "rsi_gate_confirm_token":
+                            if not is_owner:
+                                raise rsi_gate.GateRejected(
+                                    "switch", "only owner can issue "
+                                    "confirm_token", "", 403)
+                            raw = rsi_gate.issue_confirm_token(
+                                s._conn, agent_id, a.get("project_id"),
+                                a.get("gate"))
+                            rsi_gate.audit_append(
+                                s._conn, agent_id, "switch",
+                                a.get("project_id") or "",
+                                "confirm_issued", a.get("gate") or "")
+                            result = {"ok": True, "confirm_token": raw,
+                                      "expires_in": rsi_gate.CONFIRM_TTL}
+                        else:
+                            result = rsi_gate.set_gate_conn(
+                                s._conn, agent_id, is_owner,
+                                a.get("project_id"), a.get("gate"),
+                                bool(a.get("enabled")),
+                                confirm_token=a.get("confirm_token"),
+                                ttl=int(a.get("ttl") or
+                                        rsi_gate.SWITCH_TTL))
+                        s._conn.execute("COMMIT")
+                    except BaseException:
+                        s._conn.execute("ROLLBACK")
+                        raise
+                return result
+            except rsi_gate.GateRejected as _ge:
+                s._rsi_reject_audit(agent_id, _ge.gate, "",
+                                    _ge.reason)
+                raise s._rsi_platform_error(_ge)
         if name == "cancel_task":
             result = s.coordinator_cancel_task(
                 agent_id, task_id, a.get("reason"),
