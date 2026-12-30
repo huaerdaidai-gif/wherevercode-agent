@@ -70,6 +70,7 @@ Android dispatch（`android/.../core/screenleg/`）、MCP `agent_screen_command`
 | `screen_record_stop` | 截图/录屏 | ScreenLegHost.kt + ScreenCaptureManager | NOT_IMPLEMENTED |
 | `screen_capture_status` | 截图/录屏 | ScreenLegHost.kt + ScreenCaptureManager | NOT_IMPLEMENTED |
 | `screen_capture_release` | 截图/录屏 | ScreenLegHost.kt + ScreenCaptureManager | NOT_IMPLEMENTED |
+| `screen_permission` | 权限（通知/WRITE_SETTINGS/定位/热点/NFC，op=status/request） | ScreenLegHost.kt + ScreenPermissions.kt | NOT_IMPLEMENTED |
 
 ## 别名（非规范动作，下发即归一）
 
