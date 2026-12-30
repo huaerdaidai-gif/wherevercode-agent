@@ -47,3 +47,11 @@ server/test_rsi_gate.py：dispatch缺字段/短SHA/重复inflight/已merged/积�
 3. 审计链并发：DB单调sequence（AUTOINCREMENT）+唯一约束，追加事务内SELECT链头FOR UPDATE（SQLite BEGIN IMMEDIATE串行写），canonical JSON（sort_keys,ensure_ascii=False）sha256(prev_hash+event)。启动+每日全链验证，断链报警且关键门fail-closed。测试并发追加不分叉、篡改/删除检出、回滚无残留。
 4. confirm_token：服务端签发，绑owner_id+project+gate_scope+action+nonce，5分钟有效，一次性消费（DB标记used），撤销即失效；执行事务内重查owner ACL。开关读取与门校验同事务快照，过期判断用服务端时钟，缓存不跨请求。
 5. 入口矩阵：start_task(字段goal/title/agent/reviewer→dispatch门→建单事务)、submit_result work(commit/summary→submit门→pack排队)、submit_result review(verdict→review门→裁定落账)、cancel_task(reason→cancel门)、cancel_review(reason→授权+父子事务)、merge_check API(approver/head→merge门→审计)、开关API(owner+token→403/422)。每入口错误信封顶层字段，旧调用方解析测试逐入口断言。未列写入口默认拒绝新功能接入直至纳入矩阵。
+
+## 实现 round4（2026-12-30 返修）
+- 门进 Store 层真实入口：create_task（dispatch 无条件审计+canonical 幂等键 DB 唯一约束，重复 409+existing_task_id；dev 派单强信号触发 repo/branch/完整基线SHA/验收/report_progress 必填）、submit_work、submit_verdict（自审不可关、dev APPROVE 三方 SHA 绑定、CI 状态落审计）、coordinator_cancel_task、cancel_review（mcp_top3 同事务审计）、attach_delivery（pack digest/文件集审计；GitHub 配置时 compare 文件集+patch 内容+HEAD 漂移校验，RSI_GATE_REQUIRE_GITHUB=1 时无源 fail-closed）。
+- 新工具 rsi_merge_check（服务端回查 Rulesets+protection required contexts/app_id、statuses、check-runs 分页最新 rerun，空集/API 失败 fail-closed，调用方 ci_verified 不信任）、rsi_gate_confirm_token（机主签发一次性绑作用域 5 分钟）、rsi_gate_switch（机主+token、按项目+门、限时自动恢复、自审/审计不可关）。owner 身份只取会话 scopes。
+- 审计：request_id+idempotency_key+prev_hash 哈希链，状态变更与审计同事务，拒绝审计独立事务落账，启动 verify_chain 断链关键门 fail-closed。ensure_schema 不在事务内 executescript（防隐式提交分叉）。
+- 拒绝信封顶层 gate/reason/hint/existing_task_id，HTTP 422/409/403。
+- 测试 server/test_rsi_gate.py 34 例（CI 分页/rerun/status/app_id/空集、幂等并发、审计篡改/删除/回滚/并发、token 重放/过期/作用域、pack compare、Store 集成），已加入 Hand Server Tests 阻断步。
+- 残余：GitHub 未配置时 pack compare/HEAD 记 not_checked_no_source（merge 门仍 fail-closed）；部署时设 RSI_GATE_GITHUB_TOKEN（只读 checks+contents）+ RSI_GATE_REQUIRE_GITHUB=1 全闭环。真机 NOT_RUN，部署等 Funk 批。

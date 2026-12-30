@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import time
 
+import rsi_gate
+
 
 _MAX_WAIT = 60
 _MAX_EVENTS = 200
@@ -119,6 +121,9 @@ def cancel_review(store, agent, task_id, reason):
                 "INSERT INTO task_events(task_id,at,who,kind,text,actor_id,generation) VALUES(?,?,?,?,?,?,?)",
                 (parent["task_id"], now, agent.get("name") or agent["id"], "review_requeued",
                  "审查子单已取消，父单回到待审：" + reason, agent["id"], parent["attempt"]))
+            rsi_gate.audit_append(
+                store._conn, agent["id"], "cancel", task_id, "pass",
+                "cancel_review: " + reason)
             store._conn.commit()
         except Exception:
             store._conn.rollback()
