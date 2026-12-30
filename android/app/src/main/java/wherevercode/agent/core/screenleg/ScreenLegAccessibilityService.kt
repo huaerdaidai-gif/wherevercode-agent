@@ -3,7 +3,6 @@ package wherevercode.agent.core.screenleg
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
 import android.app.NotificationManager
-import android.content.pm.PackageManager as PmCheck
 import android.app.usage.StorageStatsManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -2000,6 +1999,111 @@ class ScreenLegAccessibilityService : AccessibilityService() {
             ScreenDeviceToggles2.NFC_SETTINGS_ACTION,
             "系统限制：非系统应用不能直接切换 NFC，已打开" +
             "系统 NFC 设置，请手动切换后用 state=status 复核")
+    }
+
+
+    /**
+     * screen_permission: real grant read-back for notification /
+     * WRITE_SETTINGS / location / hotspot / NFC. op=request only
+     * opens the system grant surface (PENDING_USER_CONFIRM); the
+     * grant itself is the user's, re-read with op=status.
+     * Hotspot has no public permission/state API: granted=null
+     * (undisclosed), request opens tether settings. Location
+     * here is the runtime permission, distinct from the
+     * screen_location system toggle.
+     */
+    fun permissionControl(
+        args: ScreenPermissions.Args,
+    ): JSONObject {
+        fun permGranted(perm: String): Boolean =
+            checkSelfPermission(perm) ==
+                PackageManager.PERMISSION_GRANTED
+        fun launchAppDetails(): Boolean = try {
+            startActivity(Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:$packageName"))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            true
+        } catch (_: Exception) { false }
+        val settingsAction = when (args.name) {
+            "notification" ->
+                ScreenPermissions.NOTIFICATION_SETTINGS_ACTION
+            "write_settings" ->
+                ScreenPermissions.WRITE_SETTINGS_ACTION
+            "hotspot" -> ScreenDeviceToggles2.TETHER_SETTINGS_ACTION
+            "nfc" -> ScreenDeviceToggles2.NFC_SETTINGS_ACTION
+            else -> ScreenPermissions.APP_DETAILS_SETTINGS_ACTION
+        }
+        val backend = object : ScreenPermissions.Backend {
+            override fun available(): Boolean =
+                if (args.name == "nfc") try {
+                    NfcAdapter.getDefaultAdapter(
+                        this@ScreenLegAccessibilityService) != null
+                } catch (_: Exception) { false } else true
+            override fun granted(): Boolean? = when (args.name) {
+                "notification" -> {
+                    val nm = getSystemService(
+                        NOTIFICATION_SERVICE) as NotificationManager
+                    nm.areNotificationsEnabled() &&
+                        (Build.VERSION.SDK_INT < 33 ||
+                            permGranted(
+                                "android.permission.POST_NOTIFICATIONS"))
+                }
+                "write_settings" -> Settings.System.canWrite(
+                    this@ScreenLegAccessibilityService)
+                "location" -> permGranted(
+                    "android.permission.ACCESS_FINE_LOCATION") ||
+                    permGranted(
+                        "android.permission.ACCESS_COARSE_LOCATION")
+                // No public API discloses tethering grant/state.
+                "hotspot" -> null
+                "nfc" -> permGranted("android.permission.NFC") &&
+                    (NfcAdapter.getDefaultAdapter(
+                        this@ScreenLegAccessibilityService)
+                        ?.isEnabled == true)
+                else -> null
+            }
+            override fun launchGrantSettings(): Boolean =
+                when (args.name) {
+                    "notification" -> try {
+                        startActivity(Intent(
+                            Settings
+                                .ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(
+                                Settings.EXTRA_APP_PACKAGE,
+                                packageName)
+                            .addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK))
+                        true
+                    } catch (_: Exception) { launchAppDetails() }
+                    "write_settings" ->
+                        launchWriteSettingsGuidance()
+                    "location" -> launchAppDetails()
+                    else -> launchSettingsAction(settingsAction)
+                }
+        }
+        val out = ScreenPermissions.execute(
+            args, rawControlArmed(), backend)
+        auditLog.add("permission",
+            args.name + ":" + args.op, out.outcome)
+        val json = JSONObject()
+            .put("outcome", out.outcome)
+            .put("permission", args.name)
+            .put("granted", out.granted ?: JSONObject.NULL)
+            .put("guidance_launched", out.guidanceLaunched)
+            .put("needs_confirmation", out.needsConfirmation)
+        if (out.outcome == "PENDING_USER_CONFIRM" ||
+            out.outcome == "REJECTED_PERMISSION_REQUIRED") {
+            json.put("settings_action", settingsAction)
+                .put("message",
+                    "已打开系统设置引导：请用户授予后用 " +
+                    "op=status 复核，授予前不算已授权")
+        }
+        if (out.needsConfirmation) {
+            json.put("message",
+                "危险项：请求授权需武装且带 confirm=true 重发")
+        }
+        return json
     }
 
     fun autoRotateControl(state: String): JSONObject {
