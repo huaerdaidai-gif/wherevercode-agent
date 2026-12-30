@@ -42,6 +42,12 @@ object SandboxDns {
     @Volatile
     private var lastStateDir: File? = null
 
+    @Volatile
+    private var currentUpstreams: List<String> = emptyList()
+
+    @Volatile
+    private var currentUpstreamPort: Int = 53
+
     /** 系统 DNS 优先、去重、只留 IP 字面；空则退 fallback。 */
     fun pickUpstreams(systemServers: List<String>): List<String> {
         val cleaned = systemServers.map { it.trim() }
@@ -133,10 +139,24 @@ object SandboxDns {
         lastStateDir = stateDir
         val existing = forwarder
         if (existing != null && existing.isRunning()) {
-            runCatching { writeEndpoint(stateDir, existing.port) }
-            return "sandbox_dns already_running port=${existing.port} " +
-                "degraded=$degraded " +
-                "upstreams=${upstreams.joinToString(",")}"
+            if (upstreams == currentUpstreams &&
+                upstreamPort == currentUpstreamPort) {
+                runCatching { writeEndpoint(stateDir, existing.port) }
+                return "sandbox_dns already_running " +
+                    "port=${existing.port} degraded=$degraded " +
+                    "upstreams=${upstreams.joinToString(",")}"
+            }
+            // Network changed: the running forwarder still points at
+            // the old network's DNS servers. Restart it on the new
+            // upstreams instead of silently forwarding to stale
+            // servers (root cause of EAI_AGAIN after a network
+            // switch); the bind below re-degrades 53 -> fallback.
+            existing.stop()
+            forwarder = null
+            P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
+                "enabled" to true, "event" to "upstream_changed",
+                "from" to currentUpstreams.joinToString(","),
+                "to" to upstreams.joinToString(",")))
         }
         val candidates = listOf(
             primaryPort to false, fallbackPort to true, 0 to true,
@@ -150,6 +170,8 @@ object SandboxDns {
                 val bound = started.start()
                 forwarder = started
                 degraded = isFallback
+                currentUpstreams = upstreams
+                currentUpstreamPort = upstreamPort
                 runCatching { writeEndpoint(stateDir, bound) }
                 val line = if (!isFallback) {
                     "sandbox_dns listening 127.0.0.1:$bound " +
@@ -177,6 +199,7 @@ object SandboxDns {
         }
         forwarder = null
         degraded = false
+        currentUpstreams = emptyList()
         runCatching { endpointFile(stateDir).delete() }
         P3Native.appendDiag(stateDir, "sandbox_dns", mapOf(
             "enabled" to false, "degraded" to false,
@@ -193,6 +216,7 @@ object SandboxDns {
         forwarder?.stop()
         forwarder = null
         degraded = false
+        currentUpstreams = emptyList()
         lastStateDir?.let { runCatching { endpointFile(it).delete() } }
     }
 
