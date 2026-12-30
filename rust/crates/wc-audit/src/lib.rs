@@ -24,12 +24,13 @@
 
 mod checkpoint;
 mod codec;
+mod decode;
 mod entry;
 mod hash;
 mod log;
 
 pub use checkpoint::CheckpointError;
-pub use codec::DecodeError;
+pub use decode::DecodeError;
 pub use entry::AuditEntry;
 pub use hash::{compute_entry_hash, FNV1A64_OFFSET_BASIS, FNV1A64_PRIME, GENESIS_PREV_HASH};
 pub use log::AuditLog;
