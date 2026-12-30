@@ -2,6 +2,8 @@ package wherevercode.agent.core.screenleg
 
 import android.accessibilityservice.AccessibilityService
 import android.app.ActivityManager
+import android.app.NotificationManager
+import android.content.pm.PackageManager as PmCheck
 import android.app.usage.StorageStatsManager
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
