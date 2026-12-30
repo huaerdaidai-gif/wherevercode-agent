@@ -16,6 +16,7 @@ mod constants;
 mod crc32;
 mod error;
 mod frame;
+mod header;
 mod message_type;
 
 pub use constants::{
