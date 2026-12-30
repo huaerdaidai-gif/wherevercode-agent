@@ -15,3 +15,11 @@
 新增类型为纯增量，现有构造与判定语义不变。
 
 License: Apache-2.0
+
+模块布局（一文件一职责，公开面只经 `lib.rs` 重导出）：`mention`
+（MentionSignal）、`wake`（WakeEvent/WakeReason）、`presence`
+（Presence/PresenceState）、`dedup_key`/`dedup_ledger`（去重键与
+幂等账本）、`sequence_position`/`sequence_tracker`（序号位置与
+单调跟踪）、`member`（MemberSet）、`error`（SignalError）、
+`id`（ID/时间戳校验，crate 内私有）。单元测试按职责拆在
+`src/tests/`，边界负例在 `tests/boundary.rs`。
