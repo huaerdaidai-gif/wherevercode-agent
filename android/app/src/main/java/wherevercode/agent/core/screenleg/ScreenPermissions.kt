@@ -135,3 +135,5 @@ object ScreenPermissions {
 // Registry: server SCREEN_ACTIONS 57, iOS NOT_IMPLEMENTED.
 
 // Registry: server SCREEN_ACTIONS 57, iOS NOT_IMPLEMENTED.
+
+// Registry: server SCREEN_ACTIONS 57, iOS NOT_IMPLEMENTED.

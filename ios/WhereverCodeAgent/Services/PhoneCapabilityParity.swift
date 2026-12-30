@@ -250,3 +250,5 @@ public struct LoopbackDiagnostic: Equatable, Codable {
 // screen_permission: Android only, iOS NOT_IMPLEMENTED.
 
 // screen_permission: Android only, iOS NOT_IMPLEMENTED.
+
+// screen_permission: Android only, iOS NOT_IMPLEMENTED.
