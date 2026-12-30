@@ -104,6 +104,12 @@ def cancel_review(store, agent, task_id, reason):
         now = time.time()
         store._conn.execute("BEGIN IMMEDIATE")
         try:
+            # Audit-chain integrity gate inside the same transaction:
+            # broken chain fails closed, parent/child unchanged.
+            if not rsi_gate.verify_chain_conn(store._conn):
+                raise rsi_gate.GateRejected(
+                    "cancel", "rsi audit chain broken (fail-closed)",
+                    "审计链断裂，修复后重启验证")
             store._conn.execute(
                 "UPDATE tasks SET state='cancelled', reviewer_id=NULL, reviewer_name=NULL, "
                 "lease_until=NULL, claimed_by_id=NULL, claimed_by_name=NULL, version=version+1, updated_at=? "

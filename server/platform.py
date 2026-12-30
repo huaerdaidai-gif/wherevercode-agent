@@ -6612,6 +6612,12 @@ class Store:
                         _pack_text = "".join(
                             pg["text"] for pg in pages)
                         self._rsi_guard_chain("submit")
+                        _work_now = self._row(work_id) or {}
+                        if truncated or _work_now.get(
+                                "delivery_truncated"):
+                            raise rsi_gate.GateRejected(
+                                "submit", "pack truncated",
+                                "截断pack不得完成，须完整重附")
                         _fields = rsi_gate.extract_dev_fields(
                             (work or {}).get("goal") or "")
                         _pack_note = "not_checked_no_source"
@@ -6640,10 +6646,15 @@ class Store:
                             raise rsi_gate.GateRejected(
                                 "submit", "github source required but "
                                 "not configured (fail-closed)", "")
+                        _page_hashes = [
+                            rsi_gate.pack_digest(pg["text"])
+                            for pg in pages]
                         rsi_gate.audit_append(
                             self._conn, agent_id, "submit", work_id,
                             "pack_complete",
                             f"sha256={rsi_gate.pack_digest(_pack_text)} "
+                            f"pages={len(pages)}/{total_pages} "
+                            f"page_sha256={_page_hashes} "
                             f"files={files} {_pack_note}")
                         self._update(
                             row["task_id"], expected_version=opened_version,
@@ -18932,7 +18943,10 @@ class MCPService:
             if not a.get("reason"):
                 raise PlatformError("cancel_review须带reason", 422, "rsi_gate_rejected")
             from mcp_top3 import cancel_review
-            return cancel_review(s, agent, task_id, a.get("reason"))
+            try:
+                return cancel_review(s, agent, task_id, a.get("reason"))
+            except rsi_gate.GateRejected as _ge:
+                raise s._rsi_platform_error(_ge)
         if task_id is not None and not isinstance(task_id, str):
             raise PlatformError("task_id 格式无效")
         if name == "list_my_tasks":

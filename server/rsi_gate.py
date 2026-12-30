@@ -408,8 +408,12 @@ def submit_validate(commit, summary="", branch=None, reviewer=None,
         if not commit or not FULL_SHA.match(commit):
             raise GateRejected("submit", "commit not full 40-hex",
                                "开发交付须带结构化commit完整SHA")
-        m = re.search(r"head:\s*([0-9a-f]{40})", summary or "")
-        if m and m.group(1) != commit:
+        heads = re.findall(r"head:\s*([0-9a-f]{40})\b", summary or "")
+        if len(heads) != 1:
+            raise GateRejected(
+                "submit", "summary must carry exactly one head SHA",
+                "summary须含恰一个 head: <40hex>")
+        if heads[0] != commit:
             raise GateRejected("submit", "summary head != commit",
                                "summary head须与commit一致")
     return dev

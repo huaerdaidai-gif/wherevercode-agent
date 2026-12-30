@@ -101,8 +101,8 @@ class SubmitReviewCancelTest(unittest.TestCase):
             rsi_gate.submit_validate("", "s", branch="feat/x")
         with self.assertRaises(GateRejected):
             rsi_gate.submit_validate("abc123", "s", branch="feat/x")
-        self.assertTrue(rsi_gate.submit_validate(SHA, "s",
-                                                 branch="feat/x"))
+        self.assertTrue(rsi_gate.submit_validate(
+            SHA, f"done head: {SHA}", branch="feat/x"))
 
     def test_submit_summary_head_mismatch(self):
         with self.assertRaises(GateRejected):
@@ -532,6 +532,111 @@ class StoreRound5Test(StoreIntegrationTest):
         self.assertEqual(e.exception.code, "rsi_audit_failed")
         conn.execute("DROP TRIGGER rsi_fail_audit")
         conn.commit()
+
+class Round6Test(unittest.TestCase):
+    def test_summary_head_missing_dup_bad(self):
+        for summary in ("done", f"head: {SHA} head: {SHA}",
+                        "head: abc123"):
+            with self.assertRaises(GateRejected):
+                rsi_gate.submit_validate(SHA, summary,
+                                         branch="feat/x")
+
+
+class StoreRound6Test(StoreIntegrationTest):
+    def _pack_task(self):
+        # work task with pack lane: reviewer + branch submit
+        t = self.store.create_task(
+            "p", GOAL, "muse1", "M1", reviewer_id="gpt",
+            reviewer_name="GPT", title="dev task", created_by="muse")
+        # simulate pack child directly (pack agent lane setup is
+        # covered elsewhere); attach_delivery operates on pack row.
+        import time as _t
+        now = _t.time()
+        self.store._conn.execute(
+            "INSERT INTO tasks(task_id,project_id,kind,parent_id,"
+            "assignee_id,assignee_name,title,goal,state,round,"
+            "max_rounds,summary,branch,commit_sha,created_at,"
+            "updated_at,channel_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,"
+            "?,?,?,?,?)",
+            ("pack1", "p", "pack", t["task_id"], "muse", "Muse",
+             "pack", GOAL, "queued", 1, 10, "s", "feat/x-1", SHA,
+             now, now, None))
+        self.store._conn.execute(
+            "INSERT OR REPLACE INTO agents(id,name,token_hash,scopes,"
+            "roles,created_at) VALUES('muse','Muse','h1','agent',"
+            "'pack',?)", (now,))
+        self.store._conn.execute(
+            "UPDATE tasks SET state='reviewing',branch='feat/x-1',"
+            "commit_sha=? WHERE task_id=?", (SHA, t["task_id"]))
+        self.store._conn.commit()
+        cl = self.store.claim_task("pack1", "muse", "Muse")
+        self._gen = cl["execution_generation"]
+        self._nonce = cl["execution_nonce"]
+        return t
+
+    def test_attach_truncated_rejected_no_advance(self):
+        t = self._pack_task()
+        diff = PackTest.PACK
+        with self.assertRaises(self.platform.PlatformError):
+            self.store.attach_delivery(
+                "pack1", "muse", "Muse", 1, 1, diff, truncated=True,
+                execution_generation=self._gen,
+                execution_nonce=self._nonce)
+        row = self.store._row("pack1")
+        self.assertEqual(row["state"], "claimed")
+        rows = self.store._conn.execute(
+            "SELECT verdict,reason FROM rsi_gate_audit "
+            "WHERE gate='submit'").fetchall()
+        self.assertTrue(any(r[0] == "reject" and
+                            "truncated" in r[1] for r in rows))
+
+    def test_attach_complete_page_hashes_audited(self):
+        t = self._pack_task()
+        r = self.store.attach_delivery(
+            "pack1", "muse", "Muse", 1, 1, PackTest.PACK,
+            execution_generation=self._gen,
+            execution_nonce=self._nonce)
+        self.assertTrue(r["complete"])
+        rows = self.store._conn.execute(
+            "SELECT reason FROM rsi_gate_audit "
+            "WHERE verdict='pack_complete'").fetchall()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("page_sha256=", rows[0][0])
+        self.assertIn(rsi_gate.pack_digest(PackTest.PACK), rows[0][0])
+
+    def test_cancel_review_broken_chain_fail_closed(self):
+        import mcp_top3
+        t = self.store.create_task("p", "do thing", "muse1", "M1",
+                                   reviewer_id="gpt",
+                                   reviewer_name="GPT", title="w",
+                                   created_by="muse")
+        import time as _t
+        now = _t.time()
+        self.store._conn.execute(
+            "INSERT INTO tasks(task_id,project_id,kind,parent_id,"
+            "assignee_id,assignee_name,title,goal,state,round,"
+            "max_rounds,created_at,updated_at) VALUES(?,?,?,?,?,?,?,"
+            "?,?,?,?,?,?)",
+            ("rev1", "p", "review", t["task_id"], "gpt", "GPT",
+             "review", "g", "queued", 1, 10, now, now))
+        self.store._conn.execute(
+            "UPDATE tasks SET state='reviewing' WHERE task_id=?",
+            (t["task_id"],))
+        # break chain: tamper an existing audit row
+        rsi_gate.audit_append(self.store._conn, "m", "dispatch",
+                              t["task_id"], "pass", "")
+        self.store._conn.commit()
+        self.store._conn.execute(
+            "UPDATE rsi_gate_audit SET reason='tampered' "
+            "WHERE seq=(SELECT MAX(seq) FROM rsi_gate_audit)")
+        self.store._conn.commit()
+        agent = {"id": "owner", "name": "Owner", "scopes": ["owner"]}
+        with self.assertRaises(GateRejected):
+            mcp_top3.cancel_review(self.store, agent, "rev1", "dup")
+        self.assertEqual(self.store._row("rev1")["state"], "queued")
+        self.assertEqual(self.store._row(t["task_id"])["state"],
+                         "reviewing")
+
 
 if __name__ == "__main__":
     unittest.main()
