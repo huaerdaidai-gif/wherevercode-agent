@@ -8,13 +8,13 @@ description = "Std-only mutational fuzz harness for the workspace byte parsers (
 publish = false
 
 [dependencies]
-wc-audit = { path = "../wc-audit" }
-wc-channel = { path = "../wc-channel" }
-wc-gateway = { path = "../wc-gateway" }
-wc-protocol = { path = "../wc-protocol" }
-wc-runtime = { path = "../wc-runtime" }
-wc-storage = { path = "../wc-storage" }
-wc-task-server = { path = "../wc-task-server" }
+wc-audit.workspace = true
+wc-channel.workspace = true
+wc-gateway.workspace = true
+wc-protocol.workspace = true
+wc-runtime.workspace = true
+wc-storage.workspace = true
+wc-task-server.workspace = true
 
 [lints]
 workspace = true
