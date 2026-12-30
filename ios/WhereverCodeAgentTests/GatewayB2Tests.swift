@@ -48,6 +48,24 @@ final class GatewayB2Tests: XCTestCase {
         XCTAssertEqual(result.nodes[1].region, "香港")
     }
 
+    func testDuplicateQueryRejectedAndNegativeLatencyInvalid() {
+        let dup = GatewayB2SubscriptionParser.parse(
+            "anytls://secret-pass@jp.example.com:443"
+                + "?insecure=0&insecure=1#JP")
+        XCTAssertEqual(dup.nodes.count, 0)
+        XCTAssertTrue(dup.errors.first?.contains("重复") == true)
+        let bad = GatewayB2NodeLatency(
+            nodeName: "bad", latencyMs: -1, error: nil)
+        let good = GatewayB2NodeLatency(
+            nodeName: "good", latencyMs: 50, error: nil)
+        XCTAssertFalse(bad.ok)
+        XCTAssertEqual(
+            GatewayB2NodeSelection.pickFastest([bad, good]), "good")
+        XCTAssertEqual(
+            GatewayB2NodeSpeedTest.sortResults([bad, good]).first?.nodeName,
+            "good")
+    }
+
     func testParseBase64SubscriptionMissingPadding() {
         let plain = anyTLSLink() + "\n" + vlessLink()
         var encoded = Data(plain.utf8).base64EncodedString()

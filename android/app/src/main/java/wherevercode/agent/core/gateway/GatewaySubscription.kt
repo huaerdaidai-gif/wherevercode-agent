@@ -230,12 +230,19 @@ object GatewaySubscriptionParser {
 
     private fun parseQuery(raw: String?): Map<String, String> {
         if (raw.isNullOrEmpty()) return emptyMap()
-        return raw.split('&').mapNotNull { pair ->
+        val out = mutableMapOf<String, String>()
+        for (pair in raw.split('&')) {
             val i = pair.indexOf('=')
-            if (i <= 0) null
-            else percentDecode(pair.substring(0, i)) to
-                percentDecode(pair.substring(i + 1))
-        }.toMap()
+            if (i <= 0) continue
+            val key = percentDecode(pair.substring(0, i)).lowercase()
+            // 重复参数不得后值覆盖身份/安全字段（如 security/insecure）：
+            // 整条节点拒绝，避免订阅用重复键翻转校验口径。
+            if (key in out) {
+                throw IllegalArgumentException("链接参数重复：$key")
+            }
+            out[key] = percentDecode(pair.substring(i + 1))
+        }
+        return out
     }
 
     private fun percentDecode(value: String): String =
@@ -397,6 +404,11 @@ object GatewaySubscriptionParser {
                     } else {
                         key
                     }
+                    if (fullKey in out) {
+                        throw IllegalArgumentException(
+                            "Clash 条目字段重复：$fullKey",
+                        )
+                    }
                     out[fullKey] = unquote(stripYamlComment(value))
                     if (key in TOP_LEVEL_KEYS) prefix = null
                 }
@@ -419,6 +431,11 @@ object GatewaySubscriptionParser {
             if (value.startsWith("{") && value.endsWith("}")) {
                 flattenFlowMap(value, "$prefix$key.", out)
             } else {
+                if (prefix + key in out) {
+                    throw IllegalArgumentException(
+                        "Clash 条目字段重复：${prefix + key}",
+                    )
+                }
                 out[prefix + key] = unquote(value)
             }
         }
@@ -648,12 +665,26 @@ fun interface GatewayLatencyProber {
 }
 
 object GatewayLatency {
+    /**
+     * 有效测速：延迟须非负；同一节点重复结果视为歧义整条作废，
+     * 不许后值覆盖先值把不可达翻成最快。未知节点结果忽略。
+     */
+    fun validById(
+        results: List<GatewayNodeLatency>,
+    ): Map<String, GatewayNodeLatency> {
+        val grouped = results.groupBy { it.entryId }
+        return grouped.entries.mapNotNull { (id, list) ->
+            val only = list.singleOrNull() ?: return@mapNotNull null
+            if ((only.latencyMs ?: -1L) < 0L) null else id to only
+        }.toMap()
+    }
+
     /** 可达按延迟升序在前，不可达垫后；同延迟按名称稳定排序。 */
     fun sort(
         entries: List<GatewayNodeEntry>,
         results: List<GatewayNodeLatency>,
     ): List<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
-        val byId = results.associateBy { it.entryId }
+        val byId = validById(results)
         return entries.map { it to byId[it.id] }.sortedWith(
             compareBy<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
                 it.second?.latencyMs ?: Long.MAX_VALUE
@@ -675,8 +706,20 @@ object GatewayLatency {
         return try {
             entries.map { entry ->
                 pool.submit(Callable {
-                    runCatching { prober.probe(entry, timeoutMs) }
-                        .getOrElse {
+                    runCatching {
+                        val result = prober.probe(entry, timeoutMs)
+                        // prober 返回错节点/负延迟不得冒充本节点可达。
+                        if (result.entryId != entry.id ||
+                            (result.latencyMs ?: -1L) < 0L
+                        ) {
+                            GatewayNodeLatency(
+                                entry.id, null, "测速结果无效",
+                                System.currentTimeMillis(),
+                            )
+                        } else {
+                            result
+                        }
+                    }.getOrElse {
                             GatewayNodeLatency(
                                 entry.id, null, "测速异常", System.currentTimeMillis(),
                             )
@@ -763,7 +806,7 @@ class GatewayNodeSelector(
 
     /** 喂一轮测速结果，返回当前节点（可能不变）。 */
     fun applyLatencies(results: List<GatewayNodeLatency>): GatewayNodeEntry? {
-        val byId = results.associateBy { it.entryId }
+        val byId = GatewayLatency.validById(results)
         fun reachable(id: String?): Long? =
             id?.let { byId[it]?.latencyMs }
         val fastest = entries
@@ -829,7 +872,7 @@ class GatewayNodeSelector(
         val next = entries
             .filter { it.id != failed }
             .mapNotNull { e ->
-                results.firstOrNull { it.entryId == e.id }
+                GatewayLatency.validById(results)[e.id]
                     ?.latencyMs?.let { e to it }
             }
             .minByOrNull { it.second }
@@ -887,6 +930,10 @@ class GatewayNodeFailoverCoordinator(
     clock: () -> Long = System::currentTimeMillis,
 ) {
     val selector = GatewayNodeSelector(entries, manualId, currentId, clock)
+    @Volatile private var lastLatencies: List<GatewayNodeLatency> = emptyList()
+
+    /** 最近一轮有效测速（展示读回；无凭据）。 */
+    fun latencies(): List<GatewayNodeLatency> = lastLatencies
     // 串行化故障处理与状态读取：切换与 onApplyNode 应用在同一临界区
     // 内完成，外部读到新 currentId 时应用回调必已完成，不出现
     // current 已切但持久化/重启尚未应用的中间态。重入锁允许
@@ -947,6 +994,7 @@ class GatewayNodeFailoverCoordinator(
                     GatewayNodeLatency(it, null, "隧道中断", System.currentTimeMillis())
                 },
             )
+            lastLatencies = GatewayLatency.validById(results).values.toList()
             val next = selector.onTunnelInterrupted(results, detail = reason.take(160))
             selector.diagnosticLog.takeLast(2).forEach { onEvent(it) }
             if (next != null && next.id != before) {
@@ -959,6 +1007,34 @@ class GatewayNodeFailoverCoordinator(
                 onEvent("failover 无可达备选，保持当前 fail-closed 不直连")
             }
             return selector.current()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /**
+     * 主动测速全部订阅节点并按手动优先/自动最快/故障切换裁定；
+     * 切换成功经 onApplyNode 应用。全部不可达保持当前 fail-closed。
+     * 同步阻塞，调用方须在后台线程执行。
+     */
+    fun speedTestAndSelect(): List<GatewayNodeLatency> {
+        lock.lock()
+        try {
+            val before = selector.currentId
+            val measured = GatewayLatency.measureAll(selector.entries, prober)
+            val valid = GatewayLatency.validById(measured).values.toList()
+            lastLatencies = valid
+            val next = selector.applyLatencies(measured)
+            if (next != null && next.id != before) {
+                onApplyNode(next, selector.manualId, selector.currentId)
+                onEvent(
+                    "测速选节点 ${before ?: "-"} -> ${next.id}" +
+                        "（手动偏好=${selector.manualId ?: "-"}）",
+                )
+            } else if (valid.isEmpty() && selector.entries.isNotEmpty()) {
+                onEvent("测速全部不可达，保持当前 fail-closed 不直连")
+            }
+            return valid
         } finally {
             lock.unlock()
         }

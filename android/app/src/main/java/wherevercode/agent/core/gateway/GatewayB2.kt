@@ -535,6 +535,12 @@ data class GatewayB2Diagnostics(
     val subscriptionNodeCount: Int = 0,
     val subscriptionUpdatedAtMs: Long = 0,
     val subscriptionError: String? = null,
+    val tunMode: String = "OFF",
+    val tunState: String = "STOPPED",
+    val tunError: String? = null,
+    val currentNodeId: String? = null,
+    val manualNodeId: String? = null,
+    val measuredNodeCount: Int = 0,
 ) {
     fun lines(): List<String> {
         val readiness = when {
@@ -582,6 +588,10 @@ data class GatewayB2Diagnostics(
         "网关开关：${if (enabled) "开" else "关（默认）"}",
         "就绪判定：$readiness",
         subscription,
+        "当前节点 id=${currentNodeId ?: "-"} 手动=${manualNodeId ?: "-"} " +
+            "已测速节点=$measuredNodeCount",
+        "TUN：mode=$tunMode state=$tunState" +
+            (tunError?.let { " 最近错误：$it" } ?: ""),
         "本地代理：${proxyPort?.let { "127.0.0.1:$it" } ?: "未启动"}，覆盖已设置=$proxyApplied",
             "节点：${when {
                 nodeValidationError != null -> "已存但无效：$nodeValidationError"
@@ -1386,6 +1396,24 @@ class GatewayFailoverRuntimeCore(
 
     fun currentId(): String? = coordinator?.currentId()
     fun manualId(): String? = coordinator?.manualId()
+    fun latencies(): List<GatewayNodeLatency> =
+        coordinator?.latencies().orEmpty()
+
+    /** 后台测速并选节点；完成回调只带有效结果数，不带凭据。 */
+    fun speedTest(onDone: (Int) -> Unit = {}) {
+        executor.execute {
+            synchronized(lock) {
+                currentNodeConfig()
+                val coord = coordinator
+                if (coord == null) {
+                    log("测速无订阅节点，保持当前 fail-closed 不直连")
+                    onDone(0)
+                } else {
+                    onDone(coord.speedTestAndSelect().size)
+                }
+            }
+        }
+    }
 
     fun currentNodeConfig(): GatewayNodeConfig? {
         val state = loadState()
@@ -1598,6 +1626,14 @@ object GatewayB2Runtime {
             ),
             subscriptionError =
                 subscription?.lastError ?: subscriptionUi?.lastError,
+            tunMode = GatewayTunRuntime.mode.name,
+            tunState = GatewayTunRuntime.state.name,
+            tunError = GatewayTunRuntime.lastError,
+            currentNodeId = failoverCore.currentId()
+                ?: subscription?.currentId,
+            manualNodeId = failoverCore.manualId()
+                ?: subscription?.manualId,
+            measuredNodeCount = failoverCore.latencies().size,
         )
     }
 
@@ -1711,6 +1747,12 @@ object GatewayB2Runtime {
      * 时按当前节点重启内核生效；关着只更新状态待开启流程。
      * 保留 A 的 onNodeFailure runtime 接线不变。
      */
+    fun nodeLatencies(): List<GatewayNodeLatency> = failoverCore.latencies()
+
+    /** 设置页测速入口：后台测速/自动选最快/故障切换，回调有效数。 */
+    fun speedTestNodes(onDone: (Int) -> Unit = {}) =
+        failoverCore.speedTest(onDone)
+
     fun refreshSubscriptionNodes() {
         val ctx = appContext ?: return
         val node = currentNodeConfig(ctx)

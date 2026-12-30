@@ -175,6 +175,75 @@ class GatewaySubscriptionTest {
     }
 
     @Test
+    fun duplicateQueryAndClashFieldsRejected() {
+        val dupQuery = GatewaySubscriptionParser.parse(
+            "anytls://fake@jp.example.com:443?insecure=0&insecure=1#JP",
+        )
+        assertEquals(0, dupQuery.nodes.size)
+        assertTrue(dupQuery.errors.single().reason.contains("重复"))
+        val dupClash = GatewaySubscriptionParser.parse(
+            """
+            proxies:
+              - name: JP
+                type: anytls
+                server: jp.example.com
+                server: evil.example.com
+                port: 443
+                password: fake
+            """.trimIndent(),
+        )
+        assertEquals(0, dupClash.nodes.size)
+        assertTrue(dupClash.errors.single().reason.contains("重复"))
+    }
+
+    @Test
+    fun invalidAndDuplicateLatenciesNeverSelect() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        val selector = GatewayNodeSelector(
+            listOf(a, b), currentId = a.id, clock = { 0L },
+        )
+        // 负延迟与重复结果（后值翻可达）都不得把 B 选为最快。
+        selector.applyLatencies(
+            listOf(
+                latency(a.id, 100), latency(b.id, -1),
+            ),
+        )
+        assertEquals(a.id, selector.currentId)
+        selector.applyLatencies(
+            listOf(
+                latency(a.id, 100), latency(b.id, null),
+                latency(b.id, 1),
+            ),
+        )
+        assertEquals(a.id, selector.currentId)
+        val measured = GatewayLatency.measureAll(
+            listOf(b),
+            GatewayLatencyProber { _, _ -> latency(a.id, 1) },
+        )
+        assertNull(measured.single().latencyMs)
+    }
+
+    @Test
+    fun coordinatorSpeedTestSelectsAndExposesLatencies() {
+        val a = entry("A", "a.example.com")
+        val b = entry("B", "b.example.com")
+        var applied: String? = null
+        val coordinator = GatewayNodeFailoverCoordinator(
+            listOf(a, b), currentId = a.id,
+            prober = GatewayLatencyProber { e, _ ->
+                latency(e.id, if (e.id == b.id) 20 else 200)
+            },
+            onApplyNode = { entry, _, _ -> applied = entry.id },
+        )
+        val results = coordinator.speedTestAndSelect()
+        assertEquals(2, results.size)
+        assertEquals(b.id, coordinator.currentId())
+        assertEquals(b.id, applied)
+        assertEquals(2, coordinator.latencies().size)
+    }
+
+    @Test
     fun measureAllIsolatesFailures() {
         val a = entry("A", "a.example.com")
         val b = entry("B", "b.example.com")
