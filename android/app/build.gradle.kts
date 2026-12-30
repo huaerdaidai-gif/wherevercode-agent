@@ -100,6 +100,44 @@ if (signingKeystoreFile.isNotEmpty()) {
 
 
 
+// Rust core (wc-bindings) shell integration: UniFFI Kotlin bindings are
+// generated at build time from the host-built library and
+// libwc_bindings.so is cross-compiled for arm64-v8a into a generated
+// jniLibs tree (see android/tools/build-wc-bindings.sh). Nothing
+// generated is committed; a missing cargo/NDK fails the build closed
+// with an explicit message instead of shipping an unloadable core.
+// On-device loading remains NOT_RUN.
+val wcKotlinBindingsDir = layout.buildDirectory.dir("generated/wc-bindings/kotlin")
+val wcJniLibsDir = layout.buildDirectory.dir("generated/wc-bindings/jniLibs")
+val buildWcBindings = tasks.register<Exec>("buildWcBindings") {
+    description = "Generate UniFFI Kotlin bindings and build libwc_bindings.so (arm64-v8a)"
+    inputs.dir(rootProject.projectDir.resolve("../rust/crates/wc-bindings"))
+    inputs.dir(rootProject.projectDir.resolve("../rust/crates/wc-task-core"))
+    inputs.file(rootProject.projectDir.resolve("../rust/Cargo.toml"))
+    inputs.file(rootProject.projectDir.resolve("../rust/Cargo.lock"))
+    inputs.file(rootProject.projectDir.resolve("tools/build-wc-bindings.sh"))
+    outputs.dir(wcKotlinBindingsDir)
+    outputs.dir(wcJniLibsDir)
+    commandLine(
+        "bash",
+        rootProject.projectDir.resolve("tools/build-wc-bindings.sh").absolutePath,
+        wcKotlinBindingsDir.get().asFile.absolutePath,
+        wcJniLibsDir.get().asFile.absolutePath,
+    )
+}
+
+tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+    dependsOn(buildWcBindings)
+}
+tasks.matching { it.name.startsWith("ksp") }.configureEach {
+    dependsOn(buildWcBindings)
+}
+tasks.matching {
+    it.name.startsWith("merge") && it.name.endsWith("JniLibFolders")
+}.configureEach {
+    dependsOn(buildWcBindings)
+}
+
 android {
     namespace = "wherevercode.agent"
     compileSdk = 34
@@ -206,6 +244,14 @@ android {
             isIncludeAndroidResources = true
         }
     }
+
+    // Generated UniFFI Kotlin sources + generated jniLibs (libwc_bindings.so).
+    sourceSets {
+        getByName("main") {
+            java.srcDir(wcKotlinBindingsDir)
+            jniLibs.srcDir(wcJniLibsDir)
+        }
+    }
 }
 
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
@@ -258,6 +304,9 @@ tasks.register<org.gradle.testing.jacoco.tasks.JacocoReport>("jacocoTestDebugUni
 
 
 dependencies {
+    // JNA runtime for the generated UniFFI Kotlin bindings
+    // (com.wherevercode.bindings loads libwc_bindings.so through JNA).
+    implementation("net.java.dev.jna:jna:5.14.0@aar")
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     // 监督卡：Compose BOM 统一版本；仅 ui/ui-graphics/
