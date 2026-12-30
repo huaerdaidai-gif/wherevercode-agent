@@ -1908,22 +1908,37 @@ object P3Native {
                     .matchEntire(range.trim())
                     ?: throw P3Error(
                         "download bad Content-Range: $range")
-                val start = match.groupValues[1].toLong()
+                val start = match.groupValues[1].toLongOrNull()
+                    ?: throw P3Error(
+                        "download bad Content-Range: $range")
                 if (start != offset) {
                     throw P3Error(
                         "download resume offset mismatch: server " +
                             "start $start, partial $offset")
                 }
-                val end = match.groupValues[2].toLong()
+                val end = match.groupValues[2].toLongOrNull()
+                    ?: throw P3Error(
+                        "download bad Content-Range: $range")
                 if (end < start) {
                     throw P3Error(
                         "download bad Content-Range: $range")
                 }
-                total = match.groupValues[3].toLongOrNull() ?: -1L
-                if (total > 0 && end >= total) {
+                // Only "*" means unknown length. A parsed total is
+                // authoritative: zero (or end at/past it) is an
+                // invalid range and must not reach the partial file.
+                val knownTotal = if (match.groupValues[3] == "*") {
+                    null
+                } else {
+                    match.groupValues[3].toLongOrNull()
+                        ?: throw P3Error(
+                            "download bad Content-Range: $range")
+                }
+                if (knownTotal != null &&
+                    (knownTotal <= 0 || end >= knownTotal)) {
                     throw P3Error(
                         "download bad Content-Range: $range")
                 }
+                total = knownTotal ?: -1L
                 if (conn.contentLengthLong >= 0 &&
                     conn.contentLengthLong != end - start + 1) {
                     throw P3Error(
