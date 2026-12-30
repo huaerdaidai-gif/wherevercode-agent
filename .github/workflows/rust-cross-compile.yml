@@ -1,0 +1,224 @@
+name: rust-cross-compile
+defaults:
+  run:
+    working-directory: rust
+# FFI shell-prep evidence: UniFFI binding generation plus cross-compiled
+# wc-bindings artifacts for Android, iOS, macOS, Windows and Linux.
+# This proves the artifacts build and the bindings generate; it does not
+# link any app shell and is not on-device verification (NOT_RUN).
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - ".github/workflows/rust-cross-compile.yml"
+      - "rust/Cargo.toml"
+      - "rust/crates/wc-bindings/**"
+      - "rust/crates/wc-task-core/**"
+  pull_request:
+    paths:
+      - ".github/workflows/rust-cross-compile.yml"
+      - "rust/Cargo.toml"
+      - "rust/crates/wc-bindings/**"
+      - "rust/crates/wc-task-core/**"
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cross-compile-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  bindings-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl, aarch64-unknown-linux-gnu
+      - name: Install cross linkers
+        run: sudo apt-get update && sudo apt-get install -y musl-tools gcc-aarch64-linux-gnu
+      - name: Generate Kotlin and Swift bindings
+        run: bash crates/wc-bindings/scripts/generate-bindings.sh target/bindings
+      - name: Assert generated surface
+        run: |
+          set -euo pipefail
+          find target/bindings -type f | sort
+          ls target/bindings/swift/*.h target/bindings/swift/*.modulemap
+      # Structural declaration check (not a grep): every exported
+      # CoreHandle method, TaskSnapshot field, enum variant with its
+      # wire value and BindingError variant must be declared in both
+      # generated languages; comments/strings do not count.
+      - name: Check generated bindings carry the full surface
+        run: bash crates/wc-bindings/scripts/check-bindings-consistency.sh target/bindings-consistency
+      - name: Check artifact symbols (self-test + host library)
+        run: |
+          set -euo pipefail
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh --self-test
+          cargo build -p wc-bindings --release
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
+            target/release/libwc_bindings.so target/release/libwc_bindings.a
+      - name: Build Linux musl and aarch64 gnu
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+        run: |
+          set -euo pipefail
+          cargo build -p wc-bindings --release --target x86_64-unknown-linux-musl
+          cargo build -p wc-bindings --release --target aarch64-unknown-linux-gnu
+          file target/x86_64-unknown-linux-musl/release/libwc_bindings.*
+          file target/aarch64-unknown-linux-gnu/release/libwc_bindings.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-generated-and-linux
+          path: |
+            rust/target/bindings
+            rust/target/x86_64-unknown-linux-musl/release/libwc_bindings.a
+            rust/target/aarch64-unknown-linux-gnu/release/libwc_bindings.so
+          retention-days: 30
+          if-no-files-found: error
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi, x86_64-linux-android
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+      - name: Build Android cdylib per ABI
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_NDK_LATEST_HOME}"
+          test -d "$ANDROID_NDK_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 \
+            -o target/android-jniLibs build -p wc-bindings --release
+          find target/android-jniLibs -type f | sort
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            test -f "target/android-jniLibs/$abi/libwc_bindings.so"
+            file "target/android-jniLibs/$abi/libwc_bindings.so"
+          done
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
+            target/android-jniLibs/arm64-v8a/libwc_bindings.so \
+            target/android-jniLibs/armeabi-v7a/libwc_bindings.so \
+            target/android-jniLibs/x86_64/libwc_bindings.so
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-android-jniLibs
+          path: target/android-jniLibs
+          retention-days: 30
+          if-no-files-found: error
+  apple:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, x86_64-apple-ios, aarch64-apple-darwin, x86_64-apple-darwin
+      - name: Generate Swift bindings
+        run: bash crates/wc-bindings/scripts/generate-bindings.sh target/bindings
+      - name: Build iOS and macOS libraries
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios \
+                        aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build -p wc-bindings --release --target "$target"
+            file "target/$target/release/libwc_bindings.a"
+          done
+      # Split with per-step timeouts: this combined step hung twice
+      # for the full 20-minute job timeout (attempt3/4 of run
+      # 52694510806) with no log line naming the stuck command.
+      # Each step now fails fast and identifies itself; stdin is
+      # closed so no tool can block reading it.
+      - name: Package XCFramework (device + simulator)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          echo "package: headers"
+          mkdir -p target/xcframework-headers
+          cp target/bindings/swift/*.h target/bindings/swift/*.modulemap \
+            target/xcframework-headers/
+          echo "package: lipo simulator fat library"
+          lipo -create \
+            target/aarch64-apple-ios-sim/release/libwc_bindings.a \
+            target/x86_64-apple-ios/release/libwc_bindings.a \
+            -output target/libwc_bindings-sim.a </dev/null
+          echo "package: xcodebuild -create-xcframework"
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libwc_bindings.a \
+            -headers target/xcframework-headers \
+            -library target/libwc_bindings-sim.a \
+            -headers target/xcframework-headers \
+            -output target/WhereverCodeBindings.xcframework </dev/null
+          find target/WhereverCodeBindings.xcframework -type f | sort
+          echo "package: done"
+      # Type-check, not parse-only: emit the generated bindings as
+      # the WhereverCodeBindings module (with their FFI modulemap),
+      # then type-check the shell example against that module, so a
+      # throwing call inside a non-throwing autoclosure or a wrong
+      # generated signature fails CI. This still does not link an
+      # app target or load the staticlib on a device (NOT_RUN).
+      - name: Type-check Swift bindings and shell example
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          mkdir -p target/swift-typecheck
+          module_map_args=()
+          for modulemap in target/bindings/swift/*.modulemap; do
+            module_map_args+=(-Xcc "-fmodule-map-file=$modulemap")
+          done
+          echo "swiftc -emit-module generated bindings (WhereverCodeBindings)"
+          swiftc -emit-module -module-name WhereverCodeBindings \
+            -emit-module-path target/swift-typecheck/WhereverCodeBindings.swiftmodule \
+            -I target/bindings/swift \
+            "${module_map_args[@]}" \
+            target/bindings/swift/*.swift </dev/null
+          echo "swiftc -typecheck shell example against WhereverCodeBindings"
+          swiftc -typecheck \
+            -I target/swift-typecheck \
+            -I target/bindings/swift \
+            "${module_map_args[@]}" \
+            crates/wc-bindings/examples/shell/ios/CoreHandleSmoke.swift \
+            </dev/null
+          echo "swiftc type-check: done"
+      - name: Check Apple artifact symbols
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bash crates/wc-bindings/scripts/check-artifact-symbols.sh \
+            target/aarch64-apple-ios/release/libwc_bindings.a \
+            target/aarch64-apple-darwin/release/libwc_bindings.dylib \
+            </dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-apple
+          path: |
+            rust/target/WhereverCodeBindings.xcframework
+            rust/target/bindings/swift
+            rust/target/aarch64-apple-darwin/release/libwc_bindings.dylib
+            rust/target/x86_64-apple-darwin/release/libwc_bindings.dylib
+          retention-days: 30
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Build Windows cdylib
+        shell: pwsh
+        run: |
+          cargo build -p wc-bindings --release --target x86_64-pc-windows-msvc
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $dll = "target/x86_64-pc-windows-msvc/release/wc_bindings.dll"
+          if (-not (Test-Path $dll)) { throw "missing $dll" }
+          Get-Item $dll | Format-List FullName, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wc-bindings-windows
+          path: target/x86_64-pc-windows-msvc/release/wc_bindings.dll
+          retention-days: 30
+          if-no-files-found: error

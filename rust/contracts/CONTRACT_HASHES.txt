@@ -1,0 +1,4 @@
+source: huaerdaidai-gif/wherevercode-agent contracts/task-dispatch/
+copied: 2026-12-20
+2ff1372d8223a35fad0515523f4586790361fae6044a7369c33327ca784f5679  spec.md
+472e9eab4bd91eeb972bab8a595e77c1c43025cd0a64a3d7738e11890da7d82e  transitions.json

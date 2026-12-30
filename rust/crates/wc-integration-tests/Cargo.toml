@@ -1,0 +1,23 @@
+[package]
+name = "wc-integration-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Workspace-level cross-crate integration tests (tests only, no production semantics)"
+publish = false
+
+[dev-dependencies]
+wc-audit.workspace = true
+wc-bindings.workspace = true
+wc-channel.workspace = true
+wc-gateway.workspace = true
+wc-runtime = { path = "../wc-runtime" }
+wc-hand.workspace = true
+wc-protocol.workspace = true
+wc-storage.workspace = true
+wc-task-core.workspace = true
+wc-task-server.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,355 @@
+//! Unit tests for the FFI boundary (moved verbatim from `lib.rs`).
+//!
+//! SPDX-License-Identifier: Apache-2.0
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::handle::allocate_id_from;
+use crate::*;
+
+#[test]
+fn state_wire_values_round_trip() {
+    for value in 0..=4 {
+        let state = TaskState::try_from_i32(value).expect("valid discriminant");
+        assert_eq!(state.to_i32(), value);
+    }
+}
+
+#[test]
+fn invalid_state_maps_to_stable_error_code() {
+    let error = TaskState::try_from_i32(42).expect_err("invalid discriminant");
+    assert_eq!(error, BindingError::InvalidTaskState);
+    assert_eq!(error.code_i32(), 2);
+    assert_eq!(
+        BindingErrorCode::from_i32(2),
+        Ok(BindingErrorCode::InvalidTaskState)
+    );
+}
+
+#[test]
+fn new_handle_is_active_and_non_zero() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_ne!(handle.handle_id().expect("valid handle"), 0);
+    assert_eq!(handle.state(), Ok(HandleState::Active));
+    assert_eq!(handle.is_closed(), Ok(false));
+    assert!(handle.validate().is_ok());
+}
+
+#[test]
+fn close_is_one_way_and_rejects_reuse() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(handle.state(), Ok(HandleState::Closed));
+    assert_eq!(handle.close(), Err(BindingError::AlreadyClosed));
+    assert_eq!(handle.validate(), Err(BindingError::HandleClosed));
+    assert_eq!(handle.health_check(), Err(BindingError::HandleClosed));
+    assert_eq!(
+        handle.echo_task_state_checked(0),
+        Err(BindingError::HandleClosed)
+    );
+}
+
+#[test]
+fn valid_checked_call_preserves_wire_value() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(handle.echo_task_state_checked(3), Ok(3));
+    assert_eq!(handle.echo_task_state(4), Ok(4));
+}
+
+#[test]
+fn legacy_string_errors_remain_available() {
+    assert!(TaskState::from_i32(-1)
+        .expect_err("invalid discriminant")
+        .contains("invalid task state"));
+    assert!(CoreHandle::new()
+        .expect("id available")
+        .echo_task_state(99)
+        .expect_err("invalid discriminant")
+        .contains("invalid task state"));
+}
+
+#[test]
+fn health_check_contains_name_and_version() {
+    let handle = CoreHandle::new().expect("id available");
+    let msg = handle.health_check().expect("active handle");
+    assert!(msg.contains("wc-bindings"));
+    assert!(msg.contains(env!("CARGO_PKG_VERSION")));
+}
+
+#[test]
+fn id_allocator_enters_permanent_exhaustion_without_reuse() {
+    let test_counter = AtomicU64::new(u64::MAX);
+    let last = allocate_id_from(&test_counter).expect("maximum id is still allocatable");
+    assert_eq!(last, u64::MAX);
+    assert!(matches!(
+        allocate_id_from(&test_counter),
+        Err(BindingError::HandleIdExhausted)
+    ));
+    assert!(matches!(
+        allocate_id_from(&test_counter),
+        Err(BindingError::HandleIdExhausted)
+    ));
+    assert_eq!(test_counter.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn core_states_round_trip_with_appended_wire_values() {
+    // Legacy values 0-4 are frozen; core states appended at 5-10,
+    // with Cancelled shared at 4.
+    let cases = [
+        (wc_task_core::State::Queued, TaskState::Queued, 5),
+        (wc_task_core::State::Claimed, TaskState::Claimed, 6),
+        (wc_task_core::State::Reviewing, TaskState::Reviewing, 7),
+        (wc_task_core::State::Approved, TaskState::Approved, 8),
+        (
+            wc_task_core::State::NeedsDecision,
+            TaskState::NeedsDecision,
+            9,
+        ),
+        (wc_task_core::State::Done, TaskState::Done, 10),
+        (wc_task_core::State::Cancelled, TaskState::Cancelled, 4),
+    ];
+    for (core, shell, wire) in cases {
+        assert_eq!(TaskState::from(core), shell);
+        assert_eq!(shell.to_i32(), wire);
+        assert_eq!(TaskState::try_from_i32(wire), Ok(shell));
+        assert_eq!(shell.to_core(), Ok(core));
+        assert_eq!(wc_task_core::State::try_from(shell), Ok(core));
+    }
+    assert_eq!(
+        TaskState::try_from_i32(11),
+        Err(BindingError::InvalidTaskState)
+    );
+}
+
+#[test]
+fn legacy_states_have_no_core_counterpart() {
+    for legacy in [
+        TaskState::Pending,
+        TaskState::Running,
+        TaskState::Succeeded,
+        TaskState::Failed,
+    ] {
+        assert_eq!(legacy.to_core(), Err(BindingError::InvalidTaskState));
+    }
+    // Legacy wire values themselves are unchanged.
+    assert_eq!(TaskState::Pending.to_i32(), 0);
+    assert_eq!(TaskState::Running.to_i32(), 1);
+    assert_eq!(TaskState::Succeeded.to_i32(), 2);
+    assert_eq!(TaskState::Failed.to_i32(), 3);
+}
+
+#[test]
+fn task_kinds_round_trip_with_stable_wire_values() {
+    let cases = [
+        (wc_task_core::Kind::Work, TaskKind::Work, 0),
+        (wc_task_core::Kind::Review, TaskKind::Review, 1),
+        (wc_task_core::Kind::Pack, TaskKind::Pack, 2),
+    ];
+    for (core, shell, wire) in cases {
+        assert_eq!(TaskKind::from(core), shell);
+        assert_eq!(wc_task_core::Kind::from(shell), core);
+        assert_eq!(shell.to_i32(), wire);
+        assert_eq!(TaskKind::try_from_i32(wire), Ok(shell));
+    }
+    assert_eq!(
+        TaskKind::try_from_i32(3),
+        Err(BindingError::InvalidArgument)
+    );
+}
+
+#[test]
+fn legal_transitions_delegate_to_core() {
+    let handle = CoreHandle::new().expect("id available");
+    // Creation row: only work tasks start into Queued.
+    assert_eq!(
+        handle.validate_task_transition(TaskKind::Work, None, "start_task".into()),
+        Ok(TaskState::Queued)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Ok(TaskState::Claimed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Claimed),
+            "submit_result (work, no reviewer)".into()
+        ),
+        Ok(TaskState::NeedsDecision)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::NeedsDecision),
+            "decide_task done".into()
+        ),
+        Ok(TaskState::Done)
+    );
+    // Kind-specific rows keep their core meaning across the boundary.
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Review,
+            Some(TaskState::Claimed),
+            "release_task".into()
+        ),
+        Ok(TaskState::Cancelled)
+    );
+}
+
+#[test]
+fn illegal_transitions_return_structured_error() {
+    let handle = CoreHandle::new().expect("id available");
+    for (kind, from, action) in [
+        (TaskKind::Review, None, "start_task"),
+        (TaskKind::Work, Some(TaskState::Queued), "decide_task done"),
+        (TaskKind::Work, Some(TaskState::Done), "claim_task"),
+        (TaskKind::Pack, Some(TaskState::Queued), "no_such_action"),
+    ] {
+        let error = handle
+            .validate_task_transition(kind, from, action.into())
+            .expect_err("illegal transition");
+        assert_eq!(error, BindingError::InvalidTransition);
+        assert_eq!(error.code_i32(), 7);
+    }
+    assert_eq!(
+        BindingErrorCode::from_i32(7),
+        Ok(BindingErrorCode::InvalidTransition)
+    );
+    assert_eq!(
+        BindingErrorCode::from_i32(8),
+        Err(BindingError::InvalidArgument)
+    );
+    // Legacy shell states are rejected before the core table is read.
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Pending),
+            "claim_task".into()
+        ),
+        Err(BindingError::InvalidTaskState)
+    );
+}
+
+#[test]
+fn terminal_check_delegates_to_core() {
+    let handle = CoreHandle::new().expect("id available");
+    for state in [TaskState::Approved, TaskState::Done, TaskState::Cancelled] {
+        assert_eq!(handle.is_terminal_task_state(state), Ok(true));
+    }
+    for state in [
+        TaskState::Queued,
+        TaskState::Claimed,
+        TaskState::Reviewing,
+        TaskState::NeedsDecision,
+    ] {
+        assert_eq!(handle.is_terminal_task_state(state), Ok(false));
+    }
+    assert_eq!(
+        handle.is_terminal_task_state(TaskState::Failed),
+        Err(BindingError::InvalidTaskState)
+    );
+}
+
+#[test]
+fn core_calls_reject_closed_handle() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.is_terminal_task_state(TaskState::Done),
+        Err(BindingError::HandleClosed)
+    );
+}
+
+#[test]
+fn all_lists_are_complete_unique_and_contiguous() {
+    // The ALL lists are the completeness contract: every variant appears
+    // exactly once, in wire order, with no gaps a shell could fall into.
+    for (index, state) in TaskState::ALL.iter().enumerate() {
+        assert_eq!(state.to_i32(), index as i32);
+        assert_eq!(TaskState::try_from_i32(index as i32), Ok(*state));
+    }
+    for (index, kind) in TaskKind::ALL.iter().enumerate() {
+        assert_eq!(kind.to_i32(), index as i32);
+        assert_eq!(TaskKind::try_from_i32(index as i32), Ok(*kind));
+    }
+    for (index, state) in HandleState::ALL.iter().enumerate() {
+        assert_eq!(state.to_i32(), index as i32);
+        assert_eq!(HandleState::try_from_i32(index as i32), Ok(*state));
+    }
+    for (index, code) in BindingErrorCode::ALL.iter().enumerate() {
+        assert_eq!(code.to_i32(), index as i32);
+        assert_eq!(BindingErrorCode::from_i32(index as i32), Ok(*code));
+    }
+    // Every BindingError maps to a distinct non-Ok code, and Ok has no
+    // BindingError counterpart.
+    let mut codes: Vec<i32> = BindingError::ALL.iter().map(|e| e.code_i32()).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    assert_eq!(codes.len(), BindingError::ALL.len());
+    assert!(!codes.contains(&BindingErrorCode::Ok.to_i32()));
+    for error in BindingError::ALL {
+        assert_eq!(
+            BindingErrorCode::from_i32(error.code_i32()),
+            Ok(error.code())
+        );
+        assert!(!error.to_string().is_empty());
+    }
+}
+
+#[test]
+fn wire_parsers_reject_out_of_range_extremes() {
+    for value in [i32::MIN, -1, 11, 42, i32::MAX] {
+        assert_eq!(
+            TaskState::try_from_i32(value),
+            Err(BindingError::InvalidTaskState)
+        );
+    }
+    for value in [i32::MIN, -1, 3, i32::MAX] {
+        assert_eq!(
+            TaskKind::try_from_i32(value),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+    for value in [i32::MIN, -1, 2, i32::MAX] {
+        assert_eq!(
+            HandleState::try_from_i32(value),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+    for value in [i32::MIN, -1, 8, i32::MAX] {
+        assert_eq!(
+            BindingErrorCode::from_i32(value),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+}
+
+#[test]
+fn poisoned_lifecycle_mutex_maps_to_invalid_handle() {
+    // A panic while holding the lifecycle lock must surface as a
+    // structured error on every later call, never as a panic across the
+    // FFI boundary or a silently half-closed handle.
+    let handle = CoreHandle::new().expect("id available");
+    handle.poison_lifecycle_for_test();
+    assert_eq!(handle.handle_id(), Err(BindingError::InvalidHandle));
+    assert_eq!(handle.state(), Err(BindingError::InvalidHandle));
+    assert_eq!(handle.close(), Err(BindingError::InvalidHandle));
+    assert_eq!(handle.health_check(), Err(BindingError::InvalidHandle));
+    assert_eq!(
+        handle.validate_task_transition(TaskKind::Work, None, "start_task".into()),
+        Err(BindingError::InvalidHandle)
+    );
+}

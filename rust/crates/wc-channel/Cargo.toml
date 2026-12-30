@@ -1,0 +1,14 @@
+[package]
+name = "wc-channel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Channel realtime signaling type layer: mention/wake/presence, dedup keys, idempotency. Pure types + validation, no IO."
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "perf"
+harness = false

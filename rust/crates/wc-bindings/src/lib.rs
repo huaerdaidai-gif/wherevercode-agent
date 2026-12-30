@@ -1,0 +1,45 @@
+//! UniFFI FFI boundary for the Android and iOS shells.
+//!
+//! The public surface uses primitives, owned strings, and small enums so it
+//! can be generated directly into Kotlin and Swift bindings. Handle methods
+//! serialize lifecycle validation and use through one mutex-protected state.
+//!
+//! Task-state validation delegates to `wc-task-core`, which is the single
+//! source of truth for the transition table; this crate only maps wire
+//! values to and from the core types and never re-implements the rules.
+//!
+//! # Surface completeness
+//!
+//! Every `wc-task-core` capability is reachable from the shell:
+//! `transition` via [`CoreHandle::validate_task_transition`] and
+//! [`CoreHandle::apply_task_transition`], `is_terminal` via
+//! [`CoreHandle::is_terminal_task_state`], `State::as_str`/`State::parse`
+//! via [`CoreHandle::task_state_name`]/[`CoreHandle::parse_task_state`],
+//! and the encapsulated `Task` value via the by-value [`TaskSnapshot`]
+//! record (the core has no rehydration constructor, so snapshots apply
+//! through the same transition table instead of a second stateful
+//! object). The other workspace crates (`wc-audit`, `wc-channel`,
+//! `wc-gateway`, `wc-hand`, `wc-protocol`, `wc-storage`,
+//! `wc-task-server`) are deliberately not exposed yet: they are stateful,
+//! I/O-bearing, or server-side, and each needs its own shell contract
+//! before it crosses this boundary. The crate README carries the full
+//! per-crate matrix, the error-mapping table, and the memory/ownership
+//! contract; `scripts/check-bindings-consistency.sh` verifies the
+//! generated Kotlin/Swift bindings declare this whole surface
+//! (structural declaration check inside each type's block, with a
+//! mutation self-test; it does not compile the bindings).
+//!
+//! SPDX-License-Identifier: Apache-2.0
+
+uniffi::setup_scaffolding!();
+
+mod error;
+mod handle;
+mod task;
+
+pub use error::{BindingError, BindingErrorCode};
+pub use handle::{CoreHandle, HandleState};
+pub use task::{TaskKind, TaskSnapshot, TaskState};
+
+#[cfg(test)]
+mod tests;

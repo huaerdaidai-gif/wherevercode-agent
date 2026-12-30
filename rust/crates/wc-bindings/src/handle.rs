@@ -1,0 +1,281 @@
+//! Lifecycle-checked opaque handle exposed as a UniFFI object.
+//!
+//! SPDX-License-Identifier: Apache-2.0
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+
+use crate::error::BindingError;
+use crate::task::{TaskKind, TaskSnapshot, TaskState};
+
+/// The next unallocated handle ID. Zero is a permanent exhausted sentinel.
+static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
+
+/// State of a [`CoreHandle`] at the FFI boundary.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HandleState {
+    Active = 0,
+    Closed = 1,
+}
+
+impl HandleState {
+    /// Every variant, in wire order (Rust-side completeness helper, not
+    /// exported across the FFI boundary).
+    pub const ALL: [Self; 2] = [Self::Active, Self::Closed];
+
+    /// Return the stable wire representation used at the FFI boundary.
+    pub fn to_i32(self) -> i32 {
+        self as i32
+    }
+
+    /// Parse a wire value while preserving the structured error code.
+    /// Unknown values map to [`BindingError::InvalidArgument`], the same
+    /// category as an unknown `TaskKind` wire value.
+    pub fn try_from_i32(v: i32) -> Result<Self, BindingError> {
+        match v {
+            0 => Ok(Self::Active),
+            1 => Ok(Self::Closed),
+            _ => Err(BindingError::InvalidArgument),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Lifecycle {
+    handle_id: u64,
+    closed: bool,
+}
+
+/// Opaque lifecycle-checked handle exposed as a UniFFI object.
+///
+/// All state observations and transitions use the same mutex. Therefore a
+/// successful operation cannot validate an active handle and then race with
+/// `close()` before it performs its operation.
+///
+/// # Ownership and threading contract (shell side)
+///
+/// - The generated Kotlin/Swift object owns one reference-counted Rust
+///   handle. The shell must keep that object alive for as long as it
+///   calls methods on it and must let the generated bindings release it
+///   (Kotlin `close()`/`destroy()`, Swift deinit, per the generated
+///   code); it must never free Rust memory itself, and no raw pointer
+///   crosses this boundary.
+/// - Dropping the shell object without calling [`CoreHandle::close`]
+///   first is safe: it releases the Rust handle with no leak and no
+///   panic. `close()` is a logical invalidation, not a memory operation;
+///   call it when the shell wants later use to fail loudly with
+///   [`BindingError::HandleClosed`] / [`BindingError::AlreadyClosed`]
+///   instead of silently succeeding on a stale reference.
+/// - Methods may be called concurrently from multiple shell threads on
+///   the same handle: every method serializes on the lifecycle mutex, so
+///   exactly one concurrent `close()` succeeds and no call can observe a
+///   half-closed handle. Returned strings, enums and records are owned
+///   copies; the shell may keep them after the handle is closed or
+///   dropped.
+/// - Error precedence is fixed: lifecycle errors win over argument
+///   errors. A call on a closed handle returns `HandleClosed` even if
+///   its arguments are also invalid, so shells check lifecycle first
+///   when diagnosing a failure.
+#[derive(Debug, uniffi::Object)]
+pub struct CoreHandle {
+    lifecycle: Mutex<Lifecycle>,
+}
+
+pub(crate) fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
+    loop {
+        let current = next_id.load(Ordering::Acquire);
+        if current == 0 {
+            return Err(BindingError::HandleIdExhausted);
+        }
+        let next = if current == u64::MAX { 0 } else { current + 1 };
+        match next_id.compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return Ok(current),
+            Err(_) => continue,
+        }
+    }
+}
+
+fn allocate_id() -> Result<u64, BindingError> {
+    allocate_id_from(&NEXT_HANDLE_ID)
+}
+
+fn lock_lifecycle(
+    handle: &CoreHandle,
+) -> Result<std::sync::MutexGuard<'_, Lifecycle>, BindingError> {
+    handle
+        .lifecycle
+        .lock()
+        .map_err(|_| BindingError::InvalidHandle)
+}
+
+fn with_active<T>(handle: &CoreHandle, operation: impl FnOnce() -> T) -> Result<T, BindingError> {
+    let lifecycle = lock_lifecycle(handle)?;
+    if lifecycle.handle_id == 0 {
+        return Err(BindingError::InvalidHandle);
+    }
+    if lifecycle.closed {
+        return Err(BindingError::HandleClosed);
+    }
+    Ok(operation())
+}
+
+#[uniffi::export]
+impl CoreHandle {
+    /// Construct an active handle. ID exhaustion is returned to the FFI caller
+    /// instead of panicking or wrapping to an already-issued ID.
+    #[uniffi::constructor]
+    pub fn new() -> Result<Self, BindingError> {
+        allocate_id().map(|handle_id| Self {
+            lifecycle: Mutex::new(Lifecycle {
+                handle_id,
+                closed: false,
+            }),
+        })
+    }
+
+    /// Return the non-zero opaque identifier used by shell-side diagnostics.
+    pub fn handle_id(&self) -> Result<u64, BindingError> {
+        let lifecycle = lock_lifecycle(self)?;
+        if lifecycle.handle_id == 0 {
+            return Err(BindingError::InvalidHandle);
+        }
+        Ok(lifecycle.handle_id)
+    }
+
+    pub fn state(&self) -> Result<HandleState, BindingError> {
+        let lifecycle = lock_lifecycle(self)?;
+        Ok(if lifecycle.closed {
+            HandleState::Closed
+        } else {
+            HandleState::Active
+        })
+    }
+
+    pub fn is_closed(&self) -> Result<bool, BindingError> {
+        Ok(self.state()? == HandleState::Closed)
+    }
+
+    /// Explicitly invalidate the handle. A second close is reported rather
+    /// than silently accepted, making double-dispose bugs visible to callers.
+    pub fn close(&self) -> Result<(), BindingError> {
+        let mut lifecycle = lock_lifecycle(self)?;
+        if lifecycle.handle_id == 0 {
+            return Err(BindingError::InvalidHandle);
+        }
+        if lifecycle.closed {
+            return Err(BindingError::AlreadyClosed);
+        }
+        lifecycle.closed = true;
+        Ok(())
+    }
+
+    /// Return a diagnostic string only while the handle is active.
+    pub fn health_check(&self) -> Result<String, BindingError> {
+        with_active(self, || {
+            format!("wc-bindings v{}", env!("CARGO_PKG_VERSION"))
+        })
+    }
+
+    /// Lifecycle-checked state echo with structured error mapping.
+    pub fn echo_task_state_checked(&self, state: i32) -> Result<i32, BindingError> {
+        with_active(self, || {
+            TaskState::try_from_i32(state).map(TaskState::to_i32)
+        })?
+    }
+
+    /// Validate one task state transition against the `wc-task-core`
+    /// transition table and return the resulting state.
+    ///
+    /// `from` is `None` for task creation (the `start_task` row) and a
+    /// core-backed [`TaskState`] otherwise; legacy shell variants without
+    /// a core counterpart return [`BindingError::InvalidTaskState`]. An
+    /// illegal (kind, from, action) triple returns
+    /// [`BindingError::InvalidTransition`]. This only validates: it does
+    /// not mutate any task, so callers apply the returned state through
+    /// their own storage path.
+    pub fn validate_task_transition(
+        &self,
+        kind: TaskKind,
+        from: Option<TaskState>,
+        action: String,
+    ) -> Result<TaskState, BindingError> {
+        with_active(self, || {
+            let from = from.map(TaskState::to_core).transpose()?;
+            wc_task_core::transition(kind.into(), from, &action)
+                .map(TaskState::from)
+                .ok_or(BindingError::InvalidTransition)
+        })?
+    }
+
+    /// Report whether a core-backed task state is terminal, per
+    /// `wc-task-core`. Legacy shell variants without a core counterpart
+    /// return [`BindingError::InvalidTaskState`].
+    pub fn is_terminal_task_state(&self, state: TaskState) -> Result<bool, BindingError> {
+        with_active(self, || state.to_core().map(wc_task_core::is_terminal))?
+    }
+
+    /// Canonical `wc-task-core` wire name for a core-backed state (for
+    /// example `"needs_decision"`), for shells that persist or display
+    /// state names. Legacy shell variants return
+    /// [`BindingError::InvalidTaskState`]; see [`TaskState::name`].
+    pub fn task_state_name(&self, state: TaskState) -> Result<String, BindingError> {
+        with_active(self, || state.name())?
+    }
+
+    /// Parse a canonical `wc-task-core` wire name back to a state.
+    /// Matching is exact (no trimming or case folding); unknown names
+    /// return [`BindingError::InvalidTaskState`] without echoing the
+    /// input. See [`TaskState::parse_name`].
+    pub fn parse_task_state(&self, name: String) -> Result<TaskState, BindingError> {
+        with_active(self, || TaskState::parse_name(&name))?
+    }
+
+    /// Snapshot of a freshly queued task of `kind`, mirroring
+    /// `wc-task-core`'s `Task::queued`. The returned record is an owned
+    /// value copy; see [`TaskSnapshot`] for the ownership contract.
+    pub fn queued_task(&self, kind: TaskKind) -> Result<TaskSnapshot, BindingError> {
+        with_active(self, || TaskSnapshot::queued(kind))
+    }
+
+    /// Advance a task snapshot by one contract action and return the next
+    /// snapshot, leaving the caller's copy unchanged. Illegal actions
+    /// return [`BindingError::InvalidTransition`] and legacy shell states
+    /// in the snapshot return [`BindingError::InvalidTaskState`]; see
+    /// [`TaskSnapshot::apply`].
+    pub fn apply_task_transition(
+        &self,
+        task: TaskSnapshot,
+        action: String,
+    ) -> Result<TaskSnapshot, BindingError> {
+        with_active(self, || task.apply(&action))?
+    }
+}
+
+impl CoreHandle {
+    /// Test-only: poison the lifecycle mutex the way a panic while
+    /// holding it would, so tests can pin the `InvalidHandle` mapping.
+    #[cfg(test)]
+    pub(crate) fn poison_lifecycle_for_test(&self) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = self.lifecycle.lock().expect("lock before poison");
+            panic!("poison the lifecycle mutex");
+        }));
+    }
+
+    pub fn validate(&self) -> Result<(), BindingError> {
+        let lifecycle = lock_lifecycle(self)?;
+        if lifecycle.handle_id == 0 {
+            return Err(BindingError::InvalidHandle);
+        }
+        if lifecycle.closed {
+            return Err(BindingError::HandleClosed);
+        }
+        Ok(())
+    }
+
+    pub fn echo_task_state(&self, state: i32) -> Result<i32, String> {
+        self.echo_task_state_checked(state)
+            .map_err(|error| error.to_string())
+    }
+}
