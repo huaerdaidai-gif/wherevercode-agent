@@ -195,8 +195,11 @@ jobs:
       - name: Build and run iOS smoke app (app-target link)
         timeout-minutes: 10
         run: |
+          set -x
+          echo "smoke: pwd=$(pwd)"
+          ls target/bindings/swift/ || true
+          ls WhereverCodeWorker/WcBindingsSmoke/ || true
           set -euo pipefail
-          ls target/bindings/swift/
           test -f target/bindings/swift/WhereverCodeBindings.swift
           test -d target/WhereverCodeBindings.xcframework
           xcodebuild -project WhereverCodeWorker/WcBindingsSmoke/WcBindingsSmoke.xcodeproj \
