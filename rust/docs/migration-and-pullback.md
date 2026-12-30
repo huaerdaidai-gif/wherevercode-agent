@@ -2,7 +2,7 @@
 
 > **2026-12-31 owner批准拉回**：workspace已拉回主仓`rust/`（源rust-lab main `0c681ca5`）。真机验收仍NOT_RUN、双跑未开始；下文拉回门为历史口径，真机/双跑门在接壳前继续有效。
 
-**未 100% 不拉回。** Rust 全部工作只在
+**历史默认门：未 100% 不拉回；2026-12-31 owner豁免批准本次提前拉回，不代表100%门满足，真机与双跑门仍未通过。** Rust 全部工作只在
 `huaerdaidai-gif/wherevercode-rust-lab` 沙盒内推进；主仓
 `wherevercode-agent` 在拉回门全部通过前不引入任何 Rust 代码、
 不混编、不双跑。100% 的口径见

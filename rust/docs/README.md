@@ -4,7 +4,7 @@
 
 本目录是 rust-lab 沙盒的架构、API、迁移与完成度核账文档。
 
-**硬规则：未 100% 不拉回。** 本仓全部 crate 只留在
+**历史默认门：未 100% 不拉回；2026-12-31 owner豁免批准本次提前拉回，不代表100%门满足，真机与双跑门仍未通过。** 本仓全部 crate 只留在
 `huaerdaidai-gif/wherevercode-rust-lab` 开发验证；在
 [剩余清单与百分比依据](remaining-checklist.md) 的 100% 口径全部达成、
 并经外部审查 APPROVE 与 owner 批准之前，不把任何 crate 拉回主仓
