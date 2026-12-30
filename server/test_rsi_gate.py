@@ -536,7 +536,9 @@ class StoreRound5Test(StoreIntegrationTest):
 class Round6Test(unittest.TestCase):
     def test_summary_head_missing_dup_bad(self):
         for summary in ("done", f"head: {SHA} head: {SHA}",
-                        "head: abc123"):
+                        "head: abc123", f"head: {SHA} head: garbage",
+                        "head:", f"head: {SHA.upper()}",
+                        f"head: {SHA}a"):
             with self.assertRaises(GateRejected):
                 rsi_gate.submit_validate(SHA, summary,
                                          branch="feat/x")
@@ -584,6 +586,26 @@ class StoreRound6Test(StoreIntegrationTest):
                 execution_nonce=self._nonce)
         row = self.store._row("pack1")
         self.assertEqual(row["state"], "claimed")
+        rows = self.store._conn.execute(
+            "SELECT verdict,reason FROM rsi_gate_audit "
+            "WHERE gate='submit'").fetchall()
+        self.assertTrue(any(r[0] == "reject" and
+                            "truncated" in r[1] for r in rows))
+
+
+    def test_attach_truncated_middle_page_rejected(self):
+        t = self._pack_task()
+        with self.assertRaises(self.platform.PlatformError):
+            self.store.attach_delivery(
+                "pack1", "muse", "Muse", 1, 2, PackTest.PACK,
+                truncated=True, execution_generation=self._gen,
+                execution_nonce=self._nonce)
+        self.assertEqual(self.store._row("pack1")["state"],
+                         "claimed")
+        pages = self.store._conn.execute(
+            "SELECT COUNT(*) FROM delivery_pages WHERE task_id=?",
+            (t["task_id"],)).fetchone()[0]
+        self.assertEqual(pages, 0)
         rows = self.store._conn.execute(
             "SELECT verdict,reason FROM rsi_gate_audit "
             "WHERE gate='submit'").fetchall()

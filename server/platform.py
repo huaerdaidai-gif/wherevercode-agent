@@ -6547,6 +6547,15 @@ class Store:
                 task_id, "attach_delivery_diff", attempt_id)
             if stored is not None:
                 return stored
+            if truncated or (work is not None and work.get(
+                    "delivery_truncated")):
+                # Any page, any path: truncated pack never advances.
+                _ge = rsi_gate.GateRejected(
+                    "submit", "pack truncated",
+                    "截断pack不得完成，须完整重附")
+                self._rsi_reject_audit(agent_id, "submit", work_id,
+                                       _ge.reason)
+                raise self._rsi_platform_error(_ge)
             self._begin_atomic()
             try:
                 row = self._load_delivery_target(task_id, agent_id)
