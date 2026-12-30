@@ -246,3 +246,5 @@ public struct LoopbackDiagnostic: Equatable, Codable {
             state: reachable ? .tcpReachable : .tcpUnreachable)
     }
 }
+
+// screen_permission: Android only, iOS NOT_IMPLEMENTED.

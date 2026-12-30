@@ -277,3 +277,5 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+# screen_permission is canonical action 57.
