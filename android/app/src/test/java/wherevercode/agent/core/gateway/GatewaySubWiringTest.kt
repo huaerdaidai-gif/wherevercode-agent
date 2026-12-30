@@ -107,6 +107,27 @@ class GatewaySubWiringTest {
     }
 
     @Test
+    fun tunStartFailureRollsBackHostAndEntriesShowLatency() {
+        var stops = 0
+        val h = Harness(fetchBody = line1)
+        assertNull(h.core.importSubscription("https://sub.example.com/x"))
+        val id = h.state!!.nodes.single().id
+        val core = GatewaySubWiringCore(
+            loadState = { h.state },
+            saveState = { h.state = it },
+            fetch = { line1 },
+            tunStart = { "VPN 授权被拒绝" },
+            tunStop = { stops++; null },
+            latencies = {
+                listOf(GatewayNodeLatency(id, 33, null, 1_000))
+            },
+        )
+        assertEquals("VPN 授权被拒绝", core.applyTun(true))
+        assertEquals(1, stops)
+        assertEquals(33, core.nodeEntries().single().latencyMs)
+    }
+
+    @Test
     fun autoUpdateTriggersWhenDueAndSyncsSettings() {
         val h = Harness(fetchBody = "$line1\n$line2")
         var saved: GatewaySubscriptionSettings? = null
