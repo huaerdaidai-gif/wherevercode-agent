@@ -72,4 +72,3 @@ pub fn scaled_iters(default: u64, quick: bool) -> u64 {
         default.max(1)
     }
 }
-

@@ -354,6 +354,3 @@ fn run_gateway_record(input: &[u8]) -> Result<u64, String> {
     }
 }
 
-/// Deterministic PRNG (xorshift64*), same family as the seeded
-/// property suites: a seed fully determines a run.
-#[derive(Debug, Clone)]
