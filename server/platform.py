@@ -18826,9 +18826,13 @@ class MCPService:
             return s.session_live_ack_input(agent_id, a.get("input_id"))
         if name == "submit_result":
             try:
-                from rsi_gate import submit_check, GateRejected, audit_persist
-                if a.get("commit"):
-                    submit_check(a.get("commit"), a.get("summary") or "")
+                from rsi_gate import submit_check, review_check, GateRejected, audit_persist
+                if a.get("verdict"):
+                    _t=s.get_task(task_id) or {}
+                    _parent=s.get_task(_t.get("parent_id")) if _t.get("parent_id") else _t
+                    review_check(agent_id, (_parent or {}).get("assignee_id"), a.get("verdict"), (_parent or {}).get("commit") or a.get("commit") or "")
+                else:
+                    submit_check(a.get("commit") or "", a.get("summary") or "")
                 audit_persist(s.db_path, agent_id, "submit", task_id or "", "pass", "")
             except GateRejected as _ge:
                 raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
@@ -19123,8 +19127,7 @@ class MCPService:
                     dispatch_check(a.get("goal") or "", a.get("title") or "")
                     audit_persist(s.db_path, agent_id, "dispatch", "", "pass", "")
             except GateRejected as _ge:
-                try: audit_persist(s.db_path, agent_id, "dispatch", "", "reject", _ge.payload["reason"])
-                except Exception: pass
+                audit_persist(s.db_path, agent_id, "dispatch", "", "reject", _ge.payload["reason"])
                 raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
             is_owner = "owner" in agent["scopes"]
             if not is_owner:
@@ -19923,8 +19926,13 @@ class MCPService:
                                 device_turns_more=turns_more)
                 return result
         if name == "cancel_task":
-            if not a.get("reason"):
-                raise PlatformError("cancel须带reason", 422, "rsi_gate_rejected")
+            try:
+                from rsi_gate import cancel_check, GateRejected, audit_persist
+                _t=s.get_task(task_id) or {}
+                cancel_check(_t.get("kind"), a.get("reason"))
+                audit_persist(s.db_path, agent_id, "cancel", task_id or "", "pass", a.get("reason") or "")
+            except GateRejected as _ge:
+                raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
             result = s.coordinator_cancel_task(
                 agent_id, task_id, a.get("reason"),
                 a.get("expected_version"),
