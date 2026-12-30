@@ -4,8 +4,9 @@ defaults:
     working-directory: rust
 # FFI shell-prep evidence: UniFFI binding generation plus cross-compiled
 # wc-bindings artifacts for Android, iOS, macOS, Windows and Linux.
-# This proves the artifacts build and the bindings generate; it does not
-# link any app shell and is not on-device verification (NOT_RUN).
+# This proves the artifacts build, the bindings generate, and a minimal
+# iOS app target links the XCFramework and runs the CoreHandle smoke
+# sequence on a simulator. It is not on-device verification (NOT_RUN).
 on:
   push:
     branches: ["**"]
@@ -14,12 +15,14 @@ on:
       - "rust/Cargo.toml"
       - "rust/crates/wc-bindings/**"
       - "rust/crates/wc-task-core/**"
+      - "rust/WhereverCodeWorker/**"
   pull_request:
     paths:
       - ".github/workflows/rust-cross-compile.yml"
       - "rust/Cargo.toml"
       - "rust/crates/wc-bindings/**"
       - "rust/crates/wc-task-core/**"
+      - "rust/WhereverCodeWorker/**"
   workflow_dispatch:
 permissions:
   contents: read
@@ -182,6 +185,38 @@ jobs:
             crates/wc-bindings/examples/shell/ios/CoreHandleSmoke.swift \
             </dev/null
           echo "swiftc type-check: done"
+      # Real app-target link + simulator runtime smoke: build the
+      # minimal WcBindingsSmoke app (generated Swift sources compiled
+      # into the app target, WhereverCodeBindings.xcframework linked),
+      # assert FFI symbols in the app binary, then install and launch
+      # on a simulator; the app runs coreHandleSmoke() at launch,
+      # prints WC_BINDINGS_SMOKE_OK and exits 0 (exit 1 on failure).
+      # Device loading remains NOT_RUN.
+      - name: Build and run iOS smoke app (app-target link)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          ls target/bindings/swift/
+          test -f target/bindings/swift/WhereverCodeBindings.swift
+          test -d target/WhereverCodeBindings.xcframework
+          xcodebuild -project WhereverCodeWorker/WcBindingsSmoke/WcBindingsSmoke.xcodeproj \
+            -target WcBindingsSmoke -sdk iphonesimulator \
+            -configuration Debug \
+            -derivedDataPath target/wc-smoke-derived \
+            CODE_SIGNING_ALLOWED=NO build </dev/null
+          APP=$(find target/wc-smoke-derived/Build/Products -maxdepth 2 -name 'WcBindingsSmoke.app' | head -1)
+          test -d "$APP"
+          echo "smoke app: $APP"
+          nm -gU "$APP/WcBindingsSmoke" | grep -i uniffi | head -5
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(dev["udid"] for rt,devs in d["devices"].items() if "iOS" in rt for dev in devs if dev.get("isAvailable") and "iPhone" in dev["name"]))')
+          echo "simulator: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install booted "$APP"
+          perl -e 'alarm 90; exec @ARGV' xcrun simctl launch --console-pty booted \
+            org.wherevercode.wc-bindings-smoke </dev/null | tee target/wc-smoke.log
+          grep -q WC_BINDINGS_SMOKE_OK target/wc-smoke.log
+          echo "iOS smoke app: link + simulator runtime OK"
       - name: Check Apple artifact symbols
         timeout-minutes: 5
         run: |
