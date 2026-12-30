@@ -866,13 +866,20 @@ fn accept_loop(
                         guard.insert(id, tracked);
                     }
                 }
+                // Bounded reads: shutdown joins connection
+                // threads, and a socket shutdown does not
+                // reliably wake a blocked recv on every
+                // platform, so readers poll the stopping flag
+                // at least this often.
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
                 let frame_tx = frame_tx.clone();
                 let skipped = Arc::clone(&skipped);
                 let registry = Arc::clone(&connections);
+                let conn_stopping = Arc::clone(&stopping);
                 let spawned = std::thread::Builder::new()
                     .name("wc-tcp-frame-conn".to_string())
                     .spawn(move || {
-                        connection_loop(stream, &frame_tx, &skipped);
+                        connection_loop(stream, &frame_tx, &skipped, &conn_stopping);
                         // Recycle this connection's record (and
                         // its socket clone) as soon as it ends.
                         if let Ok(mut guard) = registry.lock() {
@@ -907,7 +914,12 @@ fn accept_loop(
     }
 }
 
-fn connection_loop(stream: TcpStream, frame_tx: &SyncSender<Frame>, skipped: &AtomicU64) {
+fn connection_loop(
+    stream: TcpStream,
+    frame_tx: &SyncSender<Frame>,
+    skipped: &AtomicU64,
+    stopping: &AtomicBool,
+) {
     let Ok(mut connection) = TcpFrameConnection::from_stream(stream) else {
         return;
     };
@@ -925,7 +937,27 @@ fn connection_loop(stream: TcpStream, frame_tx: &SyncSender<Frame>, skipped: &At
                     return;
                 }
             }
-            Ok(None) | Err(_) => {
+            Ok(None) => {
+                let total = connection.skipped_bytes();
+                skipped.fetch_add(total - counted, Ordering::SeqCst);
+                return;
+            }
+            Err(RuntimeError::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                // Read timeout tick (buffered partial bytes are
+                // kept by the reader): exit promptly once the
+                // server is stopping so shutdown can join us.
+                if stopping.load(Ordering::SeqCst) {
+                    let total = connection.skipped_bytes();
+                    skipped.fetch_add(total - counted, Ordering::SeqCst);
+                    return;
+                }
+            }
+            Err(_) => {
                 let total = connection.skipped_bytes();
                 skipped.fetch_add(total - counted, Ordering::SeqCst);
                 return;
