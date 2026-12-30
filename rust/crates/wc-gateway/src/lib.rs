@@ -22,6 +22,9 @@ mod rule;
 mod suffix;
 mod table;
 
+#[cfg(test)]
+mod engine_tests;
+
 pub mod subscription;
 pub mod validation;
 
