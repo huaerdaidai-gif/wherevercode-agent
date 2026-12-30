@@ -428,3 +428,37 @@ fn async_host_partial_factory_panic_rolls_back() {
     assert!(started.elapsed() < Duration::from_secs(10));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn async_host_completion_does_not_advance_dispatch_clock_to_deadline() {
+    // Regression: a completed job's future deadline must not
+    // become the dispatch clock. One worker: job A (deadline
+    // 10_000) runs gated while job B (deadline 5_000) queues.
+    // When A completes, caller time is still 100, so B is
+    // unexpired and must execute, not finish TimedOut.
+    let gate = Gate::default();
+    let factory_gate = gate.clone();
+    let host = AsyncExecutorHost::open(SharedStore::default(), 8, 1, 100, move || GatedExecutor {
+        gate: factory_gate.clone(),
+    })
+    .unwrap();
+    host.submit(job("future-deadline", b"a").deadline_ms(10_000), 100)
+        .unwrap();
+    gate.wait_entered(1);
+    host.submit(job("queued", b"b").deadline_ms(5_000), 100)
+        .unwrap();
+    gate.release();
+    assert_eq!(
+        wait_finished(&host, "future-deadline"),
+        HostOutcome::Completed {
+            output: b"a".to_vec()
+        }
+    );
+    assert_eq!(
+        wait_finished(&host, "queued"),
+        HostOutcome::Completed {
+            output: b"b".to_vec()
+        }
+    );
+    assert_eq!(host.shutdown(), 0);
+}
