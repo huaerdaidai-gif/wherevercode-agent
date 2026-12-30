@@ -122,8 +122,7 @@ Apache-2.0
 
 Architecture, API surface, migration/pullback plan and the full
 remaining-work checklist live in [`docs/`](docs/README.md).
-**Nothing is pulled back into the main repo until the checklist
-reaches 100%** — see `docs/migration-and-pullback.md`.
+Pullback exception: the owner approved pulling this workspace into the main repo on 2026-12-31 before the checklist reached 100%. That approval does not mean the 100% gate is satisfied; real-device and dual-run gates remain unpassed and still apply before shell linking — see `docs/migration-and-pullback.md`.
 Real-device verification: NOT_RUN. No package has been shipped.
 
 <!-- pullback CI trigger: rust.yml push run -->
