@@ -359,3 +359,72 @@ fn async_host_rejects_zero_workers() {
     let stopped = Arc::new(AtomicBool::new(false));
     assert!(!stopped.load(Ordering::SeqCst));
 }
+
+#[test]
+fn tcp_server_connection_records_are_recycled() {
+    let server = TcpFrameServer::bind("127.0.0.1:0", 4).unwrap();
+    let addr = server.local_addr();
+    // Several rounds of connect/send/disconnect: each round's
+    // record must be removed when its reader thread ends, so
+    // the tracked count falls back to zero every time instead
+    // of accumulating socket clones.
+    for round in 0..5u8 {
+        let mut client = TcpFrameConnection::connect(addr).unwrap();
+        let frame = Frame::new(MessageType::Task, vec![round]).unwrap();
+        client.send_frame(&frame).unwrap();
+        let received = server
+            .recv_frame_timeout(Duration::from_secs(10))
+            .expect("frame forwarded");
+        assert_eq!(received.payload(), &[round]);
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while server.connection_count() != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "connection record not recycled after round {round}: {} left",
+                server.connection_count()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    // Shutdown with a live idle connection closes it and joins
+    // its thread (and the accept thread) without hanging.
+    let _idle = TcpStream::connect(addr).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while server.connection_count() != 1 {
+        assert!(Instant::now() < deadline, "idle connection not tracked");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let started = Instant::now();
+    assert_eq!(server.shutdown(), 0);
+    assert!(started.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn async_host_factory_panic_is_open_error() {
+    // Every worker factory call panics: open must fail
+    // synchronously, not return a host that never consumes.
+    let result = AsyncExecutorHost::open(SharedStore::default(), 4, 2, 100, || -> EchoExecutor {
+        panic!("injected factory panic")
+    });
+    assert!(matches!(result, Err(RuntimeError::HostInvalid(_))));
+}
+
+#[test]
+fn async_host_partial_factory_panic_rolls_back() {
+    // First worker starts, second factory call panics: open
+    // fails and the started worker is rolled back (joined),
+    // so open returns promptly with nothing detached.
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = Arc::clone(&calls);
+    let started = Instant::now();
+    let result = AsyncExecutorHost::open(SharedStore::default(), 4, 2, 100, move || {
+        if factory_calls.fetch_add(1, Ordering::SeqCst) == 1 {
+            panic!("injected second-worker factory panic");
+        }
+        EchoExecutor
+    });
+    assert!(matches!(result, Err(RuntimeError::HostInvalid(_))));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}

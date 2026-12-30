@@ -38,8 +38,10 @@
 //! frames through a bounded channel — a slow consumer applies
 //! backpressure to the socket instead of buffering without
 //! limit. Shutdown wakes the accept loop, shuts down every
-//! tracked connection socket, and joins the accept thread, so
-//! stopping never hangs on an idle peer.
+//! tracked connection socket, and joins the accept and every
+//! connection thread, so stopping never hangs on an idle peer.
+//! Connection records are removed as each connection ends, so
+//! a long-lived server does not accumulate socket clones.
 //!
 //! No new dependency is introduced: threads and channels are
 //! `std::thread` and `std::sync::mpsc` only. No clock is read;
@@ -47,7 +49,7 @@
 //! clock supplied at open / submit is also the dispatch clock
 //! for jobs claimed as a result, and for recovered jobs.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -216,7 +218,7 @@ impl AsyncExecutorHost {
         capacity: usize,
         workers: usize,
         now_ms: u64,
-        make_executor: F,
+        mut make_executor: F,
     ) -> Result<Self, RuntimeError>
     where
         S: Store + Send + 'static,
@@ -234,19 +236,64 @@ impl AsyncExecutorHost {
         let bound = capacity.saturating_add(workers).saturating_add(16);
         let (command_tx, command_rx) = sync_channel::<Command>(bound);
         let completion_tx = command_tx.clone();
-        let dispatcher = std::thread::Builder::new()
+        // Start every worker synchronously, before `open`
+        // returns: a factory panic or a failed thread spawn is
+        // an `open` error here, never a silently non-consuming
+        // host whose jobs would sit Queued forever. Any
+        // startup failure rolls back the workers already
+        // started (work channel closed, threads joined).
+        let (work_tx, work_rx) = sync_channel::<HostClaim>(workers);
+        let work_rx = Arc::new(Mutex::new(work_rx));
+        let mut pool: Vec<JoinHandle<()>> = Vec::new();
+        let mut startup_error: Option<RuntimeError> = None;
+        for index in 0..workers {
+            let mut executor = match catch_unwind(AssertUnwindSafe(&mut make_executor)) {
+                Ok(executor) => executor,
+                Err(_) => {
+                    startup_error = Some(RuntimeError::HostInvalid(
+                        "executor factory panicked during worker startup",
+                    ));
+                    break;
+                }
+            };
+            let work_rx = Arc::clone(&work_rx);
+            let completions = completion_tx.clone();
+            match std::thread::Builder::new()
+                .name(format!("wc-async-host-worker-{index}"))
+                .spawn(move || worker_loop(&mut executor, &work_rx, &completions))
+            {
+                Ok(handle) => pool.push(handle),
+                Err(error) => {
+                    startup_error = Some(RuntimeError::Io(error));
+                    break;
+                }
+            }
+        }
+        if pool.is_empty() && startup_error.is_none() {
+            startup_error = Some(RuntimeError::HostInvalid(
+                "no worker thread could be started",
+            ));
+        }
+        if let Some(error) = startup_error {
+            drop(work_tx);
+            for handle in pool {
+                let _ = handle.join();
+            }
+            return Err(error);
+        }
+        let dispatcher = match std::thread::Builder::new()
             .name("wc-async-host-dispatch".to_string())
             .spawn(move || {
-                dispatch_loop(
-                    host,
-                    workers,
-                    now_ms,
-                    make_executor,
-                    command_rx,
-                    completion_tx,
-                );
-            })
-            .map_err(RuntimeError::Io)?;
+                dispatch_loop(host, now_ms, command_rx, work_tx, pool);
+            }) {
+            Ok(dispatcher) => dispatcher,
+            Err(error) => {
+                // The closure (and with it the work sender and
+                // pool handles) was dropped by the failed spawn;
+                // workers see the closed work channel and exit.
+                return Err(RuntimeError::Io(error));
+            }
+        };
         Ok(Self {
             handle: AsyncHostHandle {
                 commands: command_tx,
@@ -344,33 +391,17 @@ impl std::fmt::Debug for AsyncExecutorHost {
 /// Dispatcher: sole owner of the ledger. Claims jobs to free
 /// workers, settles completions, and answers commands, so
 /// ledger mutations never race however many workers execute.
-fn dispatch_loop<S, E, F>(
+fn dispatch_loop<S>(
     mut host: ExecutorHost<S>,
-    workers: usize,
     open_now_ms: u64,
-    mut make_executor: F,
     commands: Receiver<Command>,
-    completions: SyncSender<Command>,
+    work_tx: SyncSender<HostClaim>,
+    pool: Vec<JoinHandle<()>>,
 ) where
     S: Store + Send + 'static,
-    E: HostExecutor + Send + 'static,
-    F: FnMut() -> E + Send + 'static,
 {
-    let (work_tx, work_rx) = sync_channel::<HostClaim>(workers);
-    let work_rx = Arc::new(Mutex::new(work_rx));
-    let mut pool: Vec<JoinHandle<()>> = Vec::new();
-    for index in 0..workers {
-        let work_rx = Arc::clone(&work_rx);
-        let completions = completions.clone();
-        let mut executor = make_executor();
-        let spawned = std::thread::Builder::new()
-            .name(format!("wc-async-host-worker-{index}"))
-            .spawn(move || worker_loop(&mut executor, &work_rx, &completions));
-        match spawned {
-            Ok(handle) => pool.push(handle),
-            Err(_) => break,
-        }
-    }
+    // Workers were all started synchronously by `open`, so
+    // the pool is never empty here.
     let worker_count = pool.len();
     let mut running: HashSet<String> = HashSet::new();
     let mut last_now_ms = open_now_ms;
@@ -657,7 +688,8 @@ pub struct TcpFrameServer {
     frames: Option<Receiver<Frame>>,
     skipped: Arc<AtomicU64>,
     stopping: Arc<AtomicBool>,
-    connections: Arc<Mutex<Vec<TcpStream>>>,
+    connections: Arc<Mutex<HashMap<u64, TcpStream>>>,
+    connection_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
     accept_thread: Option<JoinHandle<()>>,
 }
 
@@ -673,15 +705,24 @@ impl TcpFrameServer {
         let (frame_tx, frame_rx) = sync_channel::<Frame>(capacity);
         let skipped = Arc::new(AtomicU64::new(0));
         let stopping = Arc::new(AtomicBool::new(false));
-        let connections: Arc<Mutex<Vec<TcpStream>>> = Arc::new(Mutex::new(Vec::new()));
+        let connections: Arc<Mutex<HashMap<u64, TcpStream>>> = Arc::new(Mutex::new(HashMap::new()));
+        let connection_threads: Arc<Mutex<Vec<JoinHandle<()>>>> = Arc::new(Mutex::new(Vec::new()));
         let accept_thread = {
             let skipped = Arc::clone(&skipped);
             let stopping = Arc::clone(&stopping);
             let connections = Arc::clone(&connections);
+            let connection_threads = Arc::clone(&connection_threads);
             std::thread::Builder::new()
                 .name("wc-tcp-frame-accept".to_string())
                 .spawn(move || {
-                    accept_loop(listener, frame_tx, skipped, stopping, connections);
+                    accept_loop(
+                        listener,
+                        frame_tx,
+                        skipped,
+                        stopping,
+                        connections,
+                        connection_threads,
+                    );
                 })
                 .map_err(RuntimeError::Io)?
         };
@@ -691,6 +732,7 @@ impl TcpFrameServer {
             skipped,
             stopping,
             connections,
+            connection_threads,
             accept_thread: Some(accept_thread),
         })
     }
@@ -720,10 +762,22 @@ impl TcpFrameServer {
         self.skipped.load(Ordering::SeqCst)
     }
 
+    /// Connections currently tracked. A connection's record
+    /// is removed when its reader thread ends, so this falls
+    /// back as peers disconnect instead of only growing.
+    #[must_use]
+    pub fn connection_count(&self) -> usize {
+        self.connections
+            .lock()
+            .map(|guard| guard.len())
+            .unwrap_or(0)
+    }
+
     /// Stop accepting, shut down every tracked connection
     /// socket (idle peers see EOF, blocked readers wake), and
-    /// join the accept thread. Returns total skipped bytes.
-    /// Never hangs on an idle connection.
+    /// join the accept thread and every connection thread.
+    /// Returns total skipped bytes. Never hangs on an idle
+    /// connection.
     pub fn shutdown(mut self) -> u64 {
         self.stop();
         self.skipped_bytes()
@@ -735,17 +789,29 @@ impl TcpFrameServer {
         }
         // Wake the blocking accept with a throwaway connection.
         let _ = TcpStream::connect(self.local_addr);
-        if let Ok(connections) = self.connections.lock() {
-            for stream in connections.iter() {
-                let _ = stream.shutdown(Shutdown::Both);
-            }
-        }
         if let Some(handle) = self.accept_thread.take() {
             let _ = handle.join();
+        }
+        // No new connections can register now. Shut down every
+        // tracked socket so blocked readers wake with EOF.
+        if let Ok(connections) = self.connections.lock() {
+            for stream in connections.values() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
         }
         // Dropping the receiver unblocks connection threads
         // parked on a full frame channel.
         self.frames = None;
+        // Join every connection thread: shutdown returns with
+        // nothing detached and no socket clone left tracked.
+        let threads = self
+            .connection_threads
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default();
+        for handle in threads {
+            let _ = handle.join();
+        }
     }
 }
 
@@ -769,8 +835,10 @@ fn accept_loop(
     frame_tx: SyncSender<Frame>,
     skipped: Arc<AtomicU64>,
     stopping: Arc<AtomicBool>,
-    connections: Arc<Mutex<Vec<TcpStream>>>,
+    connections: Arc<Mutex<HashMap<u64, TcpStream>>>,
+    connection_threads: Arc<Mutex<Vec<JoinHandle<()>>>>,
 ) {
+    let mut next_id = 0u64;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -778,18 +846,53 @@ fn accept_loop(
                     let _ = stream.shutdown(Shutdown::Both);
                     return;
                 }
+                // Reap finished connection threads so their
+                // handles do not accumulate either.
+                if let Ok(mut guard) = connection_threads.lock() {
+                    let mut index = 0;
+                    while index < guard.len() {
+                        if guard[index].is_finished() {
+                            let handle = guard.swap_remove(index);
+                            let _ = handle.join();
+                        } else {
+                            index += 1;
+                        }
+                    }
+                }
+                let id = next_id;
+                next_id += 1;
                 if let Ok(tracked) = stream.try_clone() {
                     if let Ok(mut guard) = connections.lock() {
-                        guard.push(tracked);
+                        guard.insert(id, tracked);
                     }
                 }
                 let frame_tx = frame_tx.clone();
                 let skipped = Arc::clone(&skipped);
+                let registry = Arc::clone(&connections);
                 let spawned = std::thread::Builder::new()
                     .name("wc-tcp-frame-conn".to_string())
-                    .spawn(move || connection_loop(stream, &frame_tx, &skipped));
-                if spawned.is_err() {
-                    return;
+                    .spawn(move || {
+                        connection_loop(stream, &frame_tx, &skipped);
+                        // Recycle this connection's record (and
+                        // its socket clone) as soon as it ends.
+                        if let Ok(mut guard) = registry.lock() {
+                            guard.remove(&id);
+                        }
+                    });
+                match spawned {
+                    Ok(handle) => {
+                        if let Ok(mut guard) = connection_threads.lock() {
+                            guard.push(handle);
+                        }
+                    }
+                    Err(_) => {
+                        if let Ok(mut guard) = connections.lock() {
+                            if let Some(tracked) = guard.remove(&id) {
+                                let _ = tracked.shutdown(Shutdown::Both);
+                            }
+                        }
+                        return;
+                    }
                 }
             }
             Err(_) => {
