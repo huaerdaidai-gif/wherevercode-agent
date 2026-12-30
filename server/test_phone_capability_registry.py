@@ -1,4 +1,4 @@
-"""Phone capability registry consistency (56 canonical actions).
+"""Phone capability registry consistency (57 canonical actions).
 
 Registry (server/platform.py SCREEN_ACTIONS) == Android dispatch
 (core/screenleg) == iOS parity table
@@ -56,9 +56,9 @@ def android_dispatch_actions():
 
 
 class PhoneCapabilityRegistryTest(unittest.TestCase):
-    def test_registry_is_56_unique(self):
-        self.assertEqual(len(pf.SCREEN_ACTIONS), 56)
-        self.assertEqual(len(set(pf.SCREEN_ACTIONS)), 56)
+    def test_registry_is_57_unique(self):
+        self.assertEqual(len(pf.SCREEN_ACTIONS), 57)
+        self.assertEqual(len(set(pf.SCREEN_ACTIONS)), 57)
         self.assertEqual(pf.Store._SCREEN_ACTIONS,
                          frozenset(pf.SCREEN_ACTIONS))
 
@@ -89,7 +89,7 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
         tool = next(t for t in pf.AGENT_TOOL_DEFS
                     if t["name"] == "agent_screen_command")
         desc = tool["description"]
-        listed = desc.split("action（56 个规范动作）: ", 1)[1] \
+        listed = desc.split("action（57 个规范动作）: ", 1)[1] \
                      .split("。", 1)[0].split("/")
         self.assertEqual(listed, list(pf.SCREEN_ACTIONS))
         # dialog guidance appears exactly once (was duplicated)
@@ -101,7 +101,7 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
             doc = fh.read()
         canonical = doc.split("## 别名", 1)[0]
         table = re.findall(r'(?m)^\| `(screen_[a-z_]+)` \|', canonical)
-        self.assertEqual(len(table), 56)
+        self.assertEqual(len(table), 57)
         self.assertEqual(set(table), set(pf.SCREEN_ACTIONS))
         for alias in pf.SCREEN_ACTION_ALIASES:
             self.assertIn("`%s`" % alias, doc)
