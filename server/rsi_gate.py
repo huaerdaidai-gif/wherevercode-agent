@@ -45,3 +45,55 @@ def gate_enabled(config,now=None):
     if config.get('enabled',True): return True
     exp=config.get('expires_at')
     return bool(exp and (now or time.time())>=exp)  # expired off -> back on
+
+import os, sqlite3
+def _db(db_path):
+    conn=sqlite3.connect(db_path,timeout=10); conn.execute("CREATE TABLE IF NOT EXISTS rsi_gate_audit(seq INTEGER PRIMARY KEY AUTOINCREMENT,id TEXT UNIQUE,ts REAL,actor TEXT,gate TEXT,task_id TEXT,verdict TEXT,reason TEXT,prev_hash TEXT,hash TEXT)")
+    conn.execute("CREATE TABLE IF NOT EXISTS rsi_gate_config(project TEXT,gate TEXT,enabled INTEGER,expires_at REAL,updated_by TEXT,PRIMARY KEY(project,gate))")
+    return conn
+def audit_persist(db_path,actor,gate,task_id,verdict,reason):
+    conn=_db(db_path)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row=conn.execute("SELECT hash FROM rsi_gate_audit ORDER BY seq DESC LIMIT 1").fetchone()
+        ev=audit_event(actor,gate,task_id,verdict,reason,row[0] if row else '')
+        conn.execute("INSERT INTO rsi_gate_audit(id,ts,actor,gate,task_id,verdict,reason,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?,?)",(ev['id'],ev['ts'],actor,gate,task_id,verdict,reason,ev['prev_hash'],ev['hash']))
+        conn.commit(); return ev
+    except Exception:
+        conn.rollback(); raise
+    finally: conn.close()
+def verify_chain(db_path):
+    conn=_db(db_path); prev=''
+    for r in conn.execute("SELECT id,ts,actor,gate,task_id,verdict,reason,prev_hash,hash FROM rsi_gate_audit ORDER BY seq"):
+        if r[7]!=prev: return False
+        ev={'id':r[0],'ts':r[1],'actor':r[2],'gate':r[3],'task_id':r[4],'verdict':r[5],'reason':r[6],'prev_hash':r[7]}
+        if hashlib.sha256((prev+json.dumps(ev,sort_keys=True,ensure_ascii=False)).encode()).hexdigest()!=r[8]: return False
+        prev=r[8]
+    conn.close(); return True
+def set_gate(db_path,actor,is_owner,project,gate,enabled,confirm_ok,ttl=3600):
+    if not is_owner: raise GateRejected('switch','only owner can toggle gate','',403)
+    if not enabled and not confirm_ok: raise GateRejected('switch','confirm_token required to disable','',422)
+    conn=_db(db_path); exp=time.time()+ttl if not enabled else None
+    conn.execute("INSERT OR REPLACE INTO rsi_gate_config VALUES(?,?,?,?,?)",(project,gate,1 if enabled else 0,exp,actor)); conn.commit(); conn.close()
+    audit_persist(db_path,actor,'switch',project,'on' if enabled else 'off',gate)
+def is_dev_goal(goal,args):
+    g=(goal or '')
+    return bool(args.get('reviewer') or args.get('branch') or re.search(r'仓库|分支|commit|merge|APPROVE|feat/|fix/',g))
+def ci_verified_github(repo,head_sha):
+    """Fail-closed: no token/source -> False. Caller ci_verified never trusted."""
+    token=os.environ.get('RSI_GITHUB_TOKEN')
+    if not token or not repo or not head_sha: return False
+    import urllib.request
+    def get(path):
+        req=urllib.request.Request(f'https://api.github.com{path}',headers={'Authorization':f'Bearer {token}','Accept':'application/vnd.github+json'})
+        with urllib.request.urlopen(req,timeout=15) as r: return json.load(r)
+    try:
+        prot=get(f'/repos/{repo}/branches/main/protection')
+        required=[c['context'] for c in prot.get('required_status_checks',{}).get('checks',[])]
+        if not required: return False
+        runs=get(f'/repos/{repo}/commits/{head_sha}/check-runs?per_page=100')['check_runs']
+        latest={}
+        for r in runs: latest[r['name']]=r
+        return all(latest.get(c,{}).get('conclusion')=='success' for c in required)
+    except Exception:
+        return False
