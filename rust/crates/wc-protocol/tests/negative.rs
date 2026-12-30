@@ -2,7 +2,8 @@
 //! and exhaustive error-type coverage.
 
 use wc_protocol::{
-    crc32, Error, Frame, MessageType, CRC_LEN, HEADER_LEN, MAGIC, MAX_PAYLOAD, VERSION,
+    crc32, Error, Frame, MessageType, CRC_LEN, HEADER_LEN, MAGIC, MAX_FRAME_LEN, MAX_PAYLOAD,
+    VERSION,
 };
 
 fn valid_frame(payload: &[u8]) -> Vec<u8> {
@@ -264,5 +265,51 @@ fn oversized_declared_length_checked_before_full_body_needed() {
     assert_eq!(
         Frame::decode(&header),
         Err(Error::PayloadTooLarge(MAX_PAYLOAD + 1))
+    );
+}
+
+fn header_only(declared: u32) -> Vec<u8> {
+    let mut header = Vec::with_capacity(HEADER_LEN);
+    header.extend_from_slice(&MAGIC);
+    header.push(VERSION);
+    header.push(MessageType::Task.to_byte());
+    header.extend_from_slice(&declared.to_be_bytes());
+    header
+}
+
+#[test]
+fn extreme_declared_length_rejected_from_header_alone() {
+    // Any declared length above the limit — including the largest
+    // value the u32 field can hold — is PayloadTooLarge from the
+    // 8-byte header alone: never Incomplete (which would make a
+    // streaming caller wait for, or allocate for, a body that can
+    // never be accepted), and the same for decode_exact.
+    for declared in [MAX_PAYLOAD as u32 + 1, u32::MAX - 1, u32::MAX] {
+        let header = header_only(declared);
+        assert_eq!(header.len(), HEADER_LEN);
+        assert_eq!(
+            Frame::decode(&header),
+            Err(Error::PayloadTooLarge(declared as usize)),
+            "declared {declared}"
+        );
+        assert_eq!(
+            Frame::decode_exact(&header),
+            Err(Error::PayloadTooLarge(declared as usize)),
+            "declared {declared}"
+        );
+    }
+}
+
+#[test]
+fn declared_length_at_max_is_incomplete_not_too_large() {
+    // The boundary itself is legal: a header declaring exactly
+    // MAX_PAYLOAD waits for the body instead of being rejected.
+    let header = header_only(MAX_PAYLOAD as u32);
+    assert_eq!(
+        Frame::decode(&header),
+        Err(Error::Incomplete {
+            needed: MAX_FRAME_LEN,
+            have: HEADER_LEN,
+        })
     );
 }
