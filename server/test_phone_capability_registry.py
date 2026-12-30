@@ -157,7 +157,7 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
     def test_ios_registration_rejects_all_actions_undeclared(self):
         # Trusted registration says iOS: omitting target_platform,
         # passing an empty value, or forging "android" must not queue
-        # any of the 56 canonical actions or the 4 aliases (the
+        # any of the 57 canonical actions or the 4 aliases (the
         # screen_file_* subset included).
         with tempfile.TemporaryDirectory() as tmp:
             store = pf.Store(os.path.join(tmp, "v5.db"))
@@ -250,6 +250,29 @@ class PhoneCapabilityRegistryTest(unittest.TestCase):
                 target_platform="android")
             self.assertEqual(r2["state"], "queued")
             self.assertEqual(self._queue_count(store), 2)
+
+    def test_screen_permission_args_strict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = pf.Store(os.path.join(tmp, "v5.db"))
+            store.seat_register("app", "inst-a", platform="android")
+            ok = store.screen_command_create(
+                "muse", "screen_permission",
+                {"name": "write-settings", "op": "request",
+                 "confirm": True}, wait_seconds=0)
+            self.assertEqual(ok["state"], "queued")
+            for bad in ({}, {"name": "camera"},
+                        {"name": "nfc", "op": "grant"},
+                        {"name": "nfc", "confirm": "true"},
+                        {"name": "nfc", "extra": 1},
+                        {"name": "nfc", "op": "status",
+                         "confirm": True}):
+                with self.assertRaises(pf.PlatformError) as ctx:
+                    store.screen_command_create(
+                        "muse", "screen_permission", bad,
+                        wait_seconds=0)
+                self.assertEqual(ctx.exception.code,
+                                 "screen_bad_args", bad)
+            self.assertEqual(self._queue_count(store), 1)
 
 
 if __name__ == "__main__":
