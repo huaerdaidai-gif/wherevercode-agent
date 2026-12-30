@@ -1386,6 +1386,59 @@ class P3NativeTest {
     }
 
     @Test
+    fun `download rejects zero total 206 but accepts wildcard total`() {
+        val payload = ByteArray(10) { it.toByte() }
+        val (badServer, _) = httpServer { _, _ ->
+            httpResponse("206 Partial Content", mapOf(
+                "Content-Range" to "bytes 0-9/0",
+                "Content-Length" to payload.size.toString()),
+                payload)
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            try {
+                P3Native.downloadTarball(
+                    "http://127.0.0.1:${badServer.localPort}/opencode.tar.gz",
+                    dest, state, expectedSha256 = sha256Hex(payload),
+                    maxAttempts = 1, retryDelayMs = 1)
+                error("expected zero-total Content-Range rejection")
+            } catch (e: P3Native.P3Error) {
+                assertTrue(e.message!!.contains("bad Content-Range"))
+            }
+            // Rejected before opening the partial: nothing accepted
+            // or written to disk, and the failure stays visible.
+            assertFalse(dest.exists())
+            assertFalse(File(dest.path + ".tmp").exists())
+            val status = P3Native.readStatus(state)
+            assertEquals("error", status.optString("state"))
+            assertEquals("download_range",
+                status.optString("error_code"))
+            assertEquals(0L, status.optLong("bytes_done"))
+        } finally {
+            badServer.close()
+        }
+
+        val (wildcardServer, _) = httpServer { _, _ ->
+            httpResponse("206 Partial Content", mapOf(
+                "Content-Range" to "bytes 0-9/*",
+                "Content-Length" to payload.size.toString()),
+                payload)
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            P3Native.downloadTarball(
+                "http://127.0.0.1:${wildcardServer.localPort}/opencode.tar.gz",
+                dest, state, expectedSha256 = sha256Hex(payload),
+                maxAttempts = 1, retryDelayMs = 1)
+            assertTrue(dest.readBytes().contentEquals(payload))
+        } finally {
+            wildcardServer.close()
+        }
+    }
+
+    @Test
     fun `install state machine rejects unknown state and classifies errors`() {
         assertTrue(P3Native.isInstallState("downloading"))
         assertFalse(P3Native.isInstallState("bogus"))
