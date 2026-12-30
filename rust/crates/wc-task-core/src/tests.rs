@@ -1,4 +1,4 @@
-//! Unit tests for the task value (moved verbatim from `lib.rs`).
+//! Unit tests for the task value.
 
 use crate::{Kind, State, Task};
 

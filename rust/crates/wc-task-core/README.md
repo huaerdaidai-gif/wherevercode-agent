@@ -18,3 +18,12 @@ only; end-to-end dispatch on a real device is proven (or not) by the
 shells and server that embed it.
 
 License: Apache-2.0
+
+Module layout (one file per responsibility; the public surface is
+re-exported only from `lib.rs`): `kind` (Kind), `state` (State and
+its single wire-name table), `task` (Task), `transition` (entry
+points) with `transition/table` (the contract rows as data),
+`error/state_parse` and `error/transition_error` (fields private,
+crate-private constructors). Transition integration tests are
+split under `tests/transitions/`; boundary negative cases live in
+`tests/boundary.rs`.

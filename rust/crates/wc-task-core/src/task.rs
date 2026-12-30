@@ -1,4 +1,4 @@
-//! Encapsulated task value (moved verbatim from `lib.rs`).
+//! Encapsulated task value.
 
 use crate::{transition, Kind, State, TransitionError};
 
@@ -45,11 +45,11 @@ impl Task {
                 self.state = next;
                 Ok(next)
             }
-            None => Err(TransitionError {
-                kind: self.kind,
-                from: self.state,
-                action: action.to_owned(),
-            }),
+            None => Err(TransitionError::new(
+                self.kind,
+                self.state,
+                action.to_owned(),
+            )),
         }
     }
 }
