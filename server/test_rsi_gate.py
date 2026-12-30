@@ -626,6 +626,47 @@ class StoreRound6Test(StoreIntegrationTest):
         self.assertIn("page_sha256=", rows[0][0])
         self.assertIn(rsi_gate.pack_digest(PackTest.PACK), rows[0][0])
 
+
+    def test_verdict_ci_uses_target_branch(self):
+        t = self.store.create_task(
+            "p", GOAL, "muse1", "M1", reviewer_id="gpt",
+            reviewer_name="GPT", title="dev task", created_by="muse")
+        import time as _t
+        now = _t.time()
+        self.store._conn.execute(
+            "INSERT INTO tasks(task_id,project_id,kind,parent_id,"
+            "assignee_id,assignee_name,title,goal,state,round,"
+            "max_rounds,commit_sha,created_at,updated_at) VALUES(?,"
+            "?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("rev9", "p", "review", t["task_id"], "gpt", "GPT",
+             "review", GOAL, "queued", 1, 10, SHA, now, now))
+        self.store._conn.execute(
+            "UPDATE tasks SET state='reviewing',branch='feat/x-1',"
+            "commit_sha=? WHERE task_id=?", (SHA, t["task_id"]))
+        self.store._conn.execute(
+            "UPDATE tasks SET bound_generation=(SELECT attempt FROM "
+            "tasks WHERE task_id=?) WHERE task_id='rev9'",
+            (t["task_id"],))
+        self.store._conn.commit()
+        cl = self.store.claim_task("rev9", "gpt", "GPT")
+        seen = {}
+        orig_ci = rsi_gate.ci_verified_github
+        orig_cfg = rsi_gate.github_configured
+        rsi_gate.github_configured = lambda: True
+        rsi_gate.ci_verified_github = (
+            lambda repo, sha, branch="main", fetch=None:
+            seen.update(repo=repo, sha=sha, branch=branch) or True)
+        try:
+            self.store.submit_verdict(
+                "rev9", "gpt", "GPT", "approve", "ok",
+                execution_generation=cl["execution_generation"],
+                execution_nonce=cl["execution_nonce"])
+        finally:
+            rsi_gate.ci_verified_github = orig_ci
+            rsi_gate.github_configured = orig_cfg
+        self.assertEqual(seen["branch"], "feat/x-1")
+        self.assertEqual(seen["sha"], SHA)
+
     def test_cancel_review_broken_chain_fail_closed(self):
         import mcp_top3
         t = self.store.create_task("p", "do thing", "muse1", "M1",

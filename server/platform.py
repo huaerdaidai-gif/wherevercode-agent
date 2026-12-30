@@ -6349,7 +6349,10 @@ class Store:
                         work.get("goal") or "")
                     if rsi_gate.github_configured() and _fields["repo"]:
                         _ci = "verified" if rsi_gate.ci_verified_github(
-                            _fields["repo"], _commit) else "unverified"
+                            _fields["repo"], _commit,
+                            branch=(work.get("branch")
+                                    or _fields["branch"] or "main")
+                            ) else "unverified"
                     else:
                         _ci = "unverified_no_source"
                 rsi_gate.audit_append(
