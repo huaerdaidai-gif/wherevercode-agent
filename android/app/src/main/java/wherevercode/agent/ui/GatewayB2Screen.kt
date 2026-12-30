@@ -509,6 +509,17 @@ fun GatewayB2Screen(
                             Text(entry.displayLine())
                         }
                     }
+                    Button(onClick = {
+                        status = "测速中（后台；手动优先，全部不可达保持当前）…"
+                        GatewayB2Runtime.speedTestNodes { count ->
+                            status = if (count > 0) {
+                                "测速完成：$count 个节点可达，已按规则选节点"
+                            } else {
+                                "测速无可达节点，保持当前 fail-closed 不直连"
+                            }
+                            refreshDiag()
+                        }
+                    }) { Text("测速并选节点") }
                     Text(
                         if (existing != null) {
                             "手填节点已配置（密钥不回显；密钥留空保存保留已存密钥）"
