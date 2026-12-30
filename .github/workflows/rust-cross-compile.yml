@@ -203,7 +203,7 @@ jobs:
           test -f target/bindings/swift/WhereverCodeBindings.swift
           test -d target/WhereverCodeBindings.xcframework
           xcodebuild -project WhereverCodeWorker/WcBindingsSmoke/WcBindingsSmoke.xcodeproj \
-            -target WcBindingsSmoke -sdk iphonesimulator \
+            -scheme WcBindingsSmoke -sdk iphonesimulator \
             -configuration Debug \
             -derivedDataPath target/wc-smoke-derived \
             CODE_SIGNING_ALLOWED=NO build </dev/null
