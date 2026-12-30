@@ -665,12 +665,26 @@ fun interface GatewayLatencyProber {
 }
 
 object GatewayLatency {
+    /**
+     * 有效测速：延迟须非负；同一节点重复结果视为歧义整条作废，
+     * 不许后值覆盖先值把不可达翻成最快。未知节点结果忽略。
+     */
+    fun validById(
+        results: List<GatewayNodeLatency>,
+    ): Map<String, GatewayNodeLatency> {
+        val grouped = results.groupBy { it.entryId }
+        return grouped.entries.mapNotNull { (id, list) ->
+            val only = list.singleOrNull() ?: return@mapNotNull null
+            if ((only.latencyMs ?: -1L) < 0L) null else id to only
+        }.toMap()
+    }
+
     /** 可达按延迟升序在前，不可达垫后；同延迟按名称稳定排序。 */
     fun sort(
         entries: List<GatewayNodeEntry>,
         results: List<GatewayNodeLatency>,
     ): List<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
-        val byId = results.associateBy { it.entryId }
+        val byId = validById(results)
         return entries.map { it to byId[it.id] }.sortedWith(
             compareBy<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
                 it.second?.latencyMs ?: Long.MAX_VALUE
@@ -692,8 +706,20 @@ object GatewayLatency {
         return try {
             entries.map { entry ->
                 pool.submit(Callable {
-                    runCatching { prober.probe(entry, timeoutMs) }
-                        .getOrElse {
+                    runCatching {
+                        val result = prober.probe(entry, timeoutMs)
+                        // prober 返回错节点/负延迟不得冒充本节点可达。
+                        if (result.entryId != entry.id ||
+                            (result.latencyMs ?: -1L) < 0L
+                        ) {
+                            GatewayNodeLatency(
+                                entry.id, null, "测速结果无效",
+                                System.currentTimeMillis(),
+                            )
+                        } else {
+                            result
+                        }
+                    }.getOrElse {
                             GatewayNodeLatency(
                                 entry.id, null, "测速异常", System.currentTimeMillis(),
                             )
@@ -780,7 +806,7 @@ class GatewayNodeSelector(
 
     /** 喂一轮测速结果，返回当前节点（可能不变）。 */
     fun applyLatencies(results: List<GatewayNodeLatency>): GatewayNodeEntry? {
-        val byId = results.associateBy { it.entryId }
+        val byId = GatewayLatency.validById(results)
         fun reachable(id: String?): Long? =
             id?.let { byId[it]?.latencyMs }
         val fastest = entries
@@ -846,7 +872,7 @@ class GatewayNodeSelector(
         val next = entries
             .filter { it.id != failed }
             .mapNotNull { e ->
-                results.firstOrNull { it.entryId == e.id }
+                GatewayLatency.validById(results)[e.id]
                     ?.latencyMs?.let { e to it }
             }
             .minByOrNull { it.second }
