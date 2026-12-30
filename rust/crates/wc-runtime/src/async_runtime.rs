@@ -93,11 +93,13 @@ enum Command {
         reply: SyncSender<usize>,
     },
     /// A worker settled a claim; the dispatcher records the
-    /// outcome in the ledger and dispatches the next job.
+    /// outcome in the ledger and dispatches the next job at
+    /// its last caller-supplied clock. A completion carries
+    /// no timestamp of its own: a job deadline is not a
+    /// completion time and must never advance that clock.
     Completed {
         key: String,
         outcome: HostOutcome,
-        now_ms: u64,
     },
     Shutdown {
         reply: SyncSender<usize>,
@@ -281,16 +283,36 @@ impl AsyncExecutorHost {
             }
             return Err(error);
         }
+        // Keep the work sender and pool handles recoverable
+        // if the dispatcher spawn itself fails: the closure
+        // takes them out of the shared slot, so on failure
+        // `open` can close the work channel and explicitly
+        // join every worker instead of detaching their
+        // handles with the dropped closure.
+        let dispatch_state = Arc::new(Mutex::new(Some((work_tx, pool))));
+        let closure_state = Arc::clone(&dispatch_state);
         let dispatcher = match std::thread::Builder::new()
             .name("wc-async-host-dispatch".to_string())
             .spawn(move || {
+                let (work_tx, pool) = closure_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                    .expect("dispatch state present at spawn");
                 dispatch_loop(host, now_ms, command_rx, work_tx, pool);
             }) {
             Ok(dispatcher) => dispatcher,
             Err(error) => {
-                // The closure (and with it the work sender and
-                // pool handles) was dropped by the failed spawn;
-                // workers see the closed work channel and exit.
+                if let Some((work_tx, pool)) = dispatch_state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .take()
+                {
+                    drop(work_tx);
+                    for handle in pool {
+                        let _ = handle.join();
+                    }
+                }
                 return Err(RuntimeError::Io(error));
             }
         };
@@ -436,11 +458,7 @@ fn dispatch_loop<S>(
             Ok(Command::Pending { reply }) => {
                 let _ = reply.send(host.pending_len());
             }
-            Ok(Command::Completed {
-                key,
-                outcome,
-                now_ms,
-            }) => {
+            Ok(Command::Completed { key, outcome }) => {
                 running.remove(&key);
                 // A duplicate/late settlement is refused by the
                 // ledger and writes nothing; there is no caller
@@ -453,7 +471,7 @@ fn dispatch_loop<S>(
                         &work_tx,
                         worker_count,
                         &mut running,
-                        now_ms.max(last_now_ms),
+                        last_now_ms,
                     );
                 }
             }
@@ -545,7 +563,6 @@ fn worker_loop<E: HostExecutor>(
         };
         let (dispatch, token) = claim.into_parts();
         let key = dispatch.key().to_string();
-        let now_ms = dispatch.deadline().unwrap_or(0);
         let outcome = if token.is_cancelled() {
             HostOutcome::Cancelled
         } else {
@@ -561,11 +578,7 @@ fn worker_loop<E: HostExecutor>(
         // for every worker; a blocking send here is the
         // backpressure that keeps settlement ordered.
         if completions
-            .send(Command::Completed {
-                key,
-                outcome,
-                now_ms,
-            })
+            .send(Command::Completed { key, outcome })
             .is_err()
         {
             return;
