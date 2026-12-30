@@ -7,7 +7,7 @@ use wc_protocol::{crc32, Frame, MessageType};
 use wc_storage::{MemoryStore, Store};
 use wc_task_core::{transition, Kind, State};
 
-use crate::harness::{run_bench, scaled_iters, Bench};
+use crate::harness::Bench;
 
 fn bench_crc32_1kib(iters: u64) -> u64 {
     let data = vec![0xA5u8; 1024];
@@ -230,6 +230,7 @@ pub fn all_benches() -> Vec<Bench> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::{run_bench, scaled_iters};
 
     #[test]
     fn scaled_iters_quick_divides_by_ten_with_floor() {
