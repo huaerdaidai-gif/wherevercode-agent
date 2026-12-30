@@ -5739,6 +5739,11 @@ class Store:
                                      attempt_id, result)
                 self._end_atomic(ok=True)
                 return result
+            # Rebind opens a fresh review on the new SHA: an
+            # already-approved head must not be reviewed again
+            # (non-disableable, Funk 2026-12-31).
+            rsi_gate.assert_head_not_approved(
+                self._conn, row["project_id"], commit)
             old_sha = row["commit_sha"]
             open_pack = self._conn.execute(
                 "SELECT task_id FROM tasks WHERE parent_id=? AND kind='pack'"
@@ -5802,6 +5807,11 @@ class Store:
                               "须按新 SHA 独立复审后才能关闭。"}
             self._record_attempt(task_id, "rebind_submission",
                                  attempt_id, result)
+        except rsi_gate.GateRejected as _ge:
+            self._end_atomic(ok=False)
+            self._rsi_reject_audit(agent_id, "review", task_id,
+                                   _ge.reason)
+            raise self._rsi_platform_error(_ge)
         except BaseException:
             self._end_atomic(ok=False)
             raise
@@ -6098,6 +6108,10 @@ class Store:
                     raise PlatformError("审查任务请用 verdict 交结论", 409, "use_verdict_for_review_tasks")
                 # RSI submit gate (same transaction as state change).
                 self._rsi_guard_chain("submit")
+                # Already-approved head: never send for review again
+                # (non-disableable, Funk 2026-12-31).
+                rsi_gate.assert_head_not_approved(
+                    self._conn, row["project_id"], commit)
                 if rsi_gate.gate_enabled_conn(
                         self._conn, row["project_id"], "submit"):
                     rsi_gate.submit_validate(
@@ -6571,6 +6585,14 @@ class Store:
                     execution_generation, execution_nonce,
                     agent_id, agent_name)
                 if stored is None:
+                    # Pack completion opens the review: an already-
+                    # approved head must not open a second one, even
+                    # when this pack was submitted before the APPROVE
+                    # landed (non-disableable, Funk 2026-12-31).
+                    if work is not None:
+                        rsi_gate.assert_head_not_approved(
+                            self._conn, work["project_id"],
+                            work.get("commit_sha"))
                     opened_version = row["version"]
                     existing = self._conn.execute(
                         "SELECT page, total_pages, text FROM delivery_pages"

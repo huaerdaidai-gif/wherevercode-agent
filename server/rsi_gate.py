@@ -446,6 +446,45 @@ def review_check(approver, implementer, verdict, commit):
     return review_validate(approver, implementer, verdict, commit)
 
 
+def approved_head_task(conn, project, commit):
+    """Task that already carries an APPROVE verdict for this exact
+    head SHA in this project, or None. A head that already passed
+    external review must never be sent for review again (Funk
+    2026-12-31, after the same FFI head was reviewed twice via the
+    original task and a carry-over task)."""
+    if not commit or not FULL_SHA.match(commit):
+        return None
+    have = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+    if "tasks" not in have:
+        return None
+    if project:
+        row = conn.execute(
+            "SELECT task_id FROM tasks WHERE project_id=? "
+            "AND commit_sha=? AND verdict='approve' "
+            "ORDER BY created_at LIMIT 1",
+            (project, commit)).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT task_id FROM tasks WHERE commit_sha=? "
+            "AND verdict='approve' ORDER BY created_at LIMIT 1",
+            (commit,)).fetchone()
+    return row[0] if row else None
+
+
+def assert_head_not_approved(conn, project, commit):
+    """Non-disableable review-integrity check (like the self-review
+    ban): re-submitting an already-approved head for review is
+    rejected 409, naming the task that holds the APPROVE."""
+    existing = approved_head_task(conn, project, commit)
+    if existing:
+        raise GateRejected(
+            "review", "duplicate review: head already approved",
+            "同头已APPROVE，禁止重复送审；复用已批准结论",
+            409, {"existing_task_id": existing, "commit": commit})
+    return True
+
+
 def cancel_validate(kind, reason):
     if not reason or not str(reason).strip():
         raise GateRejected("cancel", "missing reason",
