@@ -14,6 +14,10 @@
 //! 4. 内置国内域名（Direct）
 //! 5. 兜底：直连
 
+// unsafe 审计：本 crate 为纯决策逻辑，禁止引入任何 unsafe 代码，
+// 由编译器在编译期强制保证（cargo-geiger / unsafe 审计的根因修复）。
+#![forbid(unsafe_code)]
+
 mod builtin;
 mod config;
 mod decision;
