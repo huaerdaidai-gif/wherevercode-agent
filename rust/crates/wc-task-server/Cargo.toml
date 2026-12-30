@@ -1,0 +1,13 @@
+[package]
+name = "wc-task-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Task dispatch / claim / review service layer: lease + idempotency types and validation over wc-task-core. Pure types + in-memory service, no IO."
+
+[dependencies]
+wc-task-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,10 @@
+# RustSec advisory ignores for `cargo audit` (CI job "RustSec
+# advisory audit" in .github/workflows/rust.yml).
+#
+# Policy (docs/rustsec-audit.md): this list starts empty. An entry
+# may be added only with the advisory ID, why it does not affect
+# this workspace, and a re-check date <= 90 days out, all in the
+# same commit. Reachable vulnerabilities are fixed by bumping the
+# dependency, never by ignoring.
+[advisories]
+ignore = []

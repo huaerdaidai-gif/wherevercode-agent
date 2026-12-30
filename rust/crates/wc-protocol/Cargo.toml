@@ -1,0 +1,16 @@
+[package]
+name = "wc-protocol"
+version.workspace = true
+edition.workspace = true
+description = "WhereverCode agent wire protocol: framed messages with CRC32 integrity"
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "perf"
+harness = false

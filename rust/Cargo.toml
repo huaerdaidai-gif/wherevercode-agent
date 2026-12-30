@@ -1,0 +1,30 @@
+[workspace]
+resolver = "2"
+members = ["crates/wc-task-core", "crates/wc-storage", "crates/wc-gateway", "crates/wc-bindings", "crates/wc-audit", "crates/wc-hand", "crates/wc-channel", "crates/wc-protocol", "crates/wc-task-server", "crates/wc-integration-tests", "crates/wc-runtime", "crates/wc-bench", "crates/wc-fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.87"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# Public-API narrowing guardrails: no pub item that is unreachable from
+# the crate root, and every public type implements Debug. CI runs
+# clippy with -D warnings, so these warn levels are hard gates there.
+unreachable_pub = "warn"
+missing_debug_implementations = "warn"
+
+[workspace.dependencies]
+wc-audit = { path = "crates/wc-audit" }
+wc-bindings = { path = "crates/wc-bindings" }
+wc-channel = { path = "crates/wc-channel" }
+wc-gateway = { path = "crates/wc-gateway" }
+wc-hand = { path = "crates/wc-hand" }
+wc-protocol = { path = "crates/wc-protocol" }
+wc-storage = { path = "crates/wc-storage" }
+wc-task-core = { path = "crates/wc-task-core" }
+wc-task-server = { path = "crates/wc-task-server" }
+camino = "1"
+uniffi = "0.28"

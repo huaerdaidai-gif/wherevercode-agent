@@ -1,0 +1,32 @@
+[package]
+name = "wc-bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle"
+
+[lib]
+# cdylib: Android .so loaded by the Kotlin/JNA bindings.
+# staticlib: iOS .a linked into the XCFramework used by the Swift bindings.
+# rlib: host-side cargo test/clippy and Rust consumers.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# Enables the uniffi-bindgen binary used to generate Kotlin/Swift bindings
+# from the built library. Off by default so shell builds do not compile the
+# bindgen dependency tree into the shipped library.
+bindgen = ["uniffi/bindgen", "dep:camino"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+uniffi.workspace = true
+wc-task-core.workspace = true
+camino = { workspace = true, optional = true }
+
+[lints]
+workspace = true

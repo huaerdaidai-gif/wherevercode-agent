@@ -1,0 +1,20 @@
+[package]
+name = "wc-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Real IO runtime: frame streams with resync, persistent audit and task-ledger recovery, persistent channel dedup"
+publish = false
+
+[dependencies]
+wc-audit = { path = "../wc-audit" }
+wc-channel = { path = "../wc-channel" }
+wc-gateway = { path = "../wc-gateway" }
+wc-hand = { path = "../wc-hand" }
+wc-protocol = { path = "../wc-protocol" }
+wc-storage = { path = "../wc-storage" }
+wc-task-server = { path = "../wc-task-server" }
+
+[lints]
+workspace = true

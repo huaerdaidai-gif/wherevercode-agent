@@ -1,0 +1,12 @@
+[package]
+name = "wc-audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Append-only audit log hash chain: pure types and verification, no IO, zero dependencies"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,76 @@
+name: rust
+defaults:
+  run:
+    working-directory: rust
+on:
+  push:
+    branches: ["**"]
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+  # Weekly RustSec re-check on the default branch: a new advisory
+  # against an unchanged lockfile must surface without a push.
+  schedule:
+    - cron: "17 3 * * 1"
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unsafe and dependency audit
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 scripts/audit-unsafe-deps.py
+          python3 -m unittest discover -s scripts -p 'test_*.py'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - run: cargo fmt --all -- --check
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+      # Structural declaration check of the generated Kotlin/Swift
+      # bindings, including its mutation self-test. Ubuntu only: the
+      # script needs bash + python3, and one OS proves the surface;
+      # it does not compile the bindings in a real shell (NOT_RUN).
+      - if: runner.os == 'Linux'
+        run: bash crates/wc-bindings/scripts/check-bindings-consistency.sh --self-test
+      # Deterministic perf benches (std-only harness, fixed
+      # workloads; timing reported, never asserted). The seeded
+      # fuzz/property suites run inside `cargo test` above.
+      - run: cargo bench --locked -p wc-protocol -p wc-channel -p wc-task-core -p wc-storage --benches
+      # Mutational fuzz harness (std-only, deterministic seed):
+      # replays the committed corpus, then runs bounded mutants
+      # against every byte parser on all three platforms. A crash
+      # or broken invariant fails the job; the seed in the log
+      # plus the corpus reproduces it exactly.
+      - run: cargo run --locked -p wc-fuzz -- --corpus crates/wc-fuzz/corpus --iterations 5000 --artifact-dir target/fuzz-artifacts
+
+  # RustSec advisory audit over the full transitive dependency graph
+  # (the unsafe/direct-dependency gate in the test job covers direct
+  # dependencies only). Fails on any known vulnerability; unmaintained
+  # / notice advisories are reported as warnings. Ignores, if ever
+  # needed, live in .cargo/audit.toml with a written justification
+  # per advisory -- see docs/rustsec-audit.md.
+  audit:
+    name: RustSec advisory audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Audit the committed lockfile: CI builds --locked, and a fresh
+      # resolve would change the graph (syn 3 returns via
+      # serde_derive 1.0.230; see docs/dependency-audit.md).
+      - run: cargo audit

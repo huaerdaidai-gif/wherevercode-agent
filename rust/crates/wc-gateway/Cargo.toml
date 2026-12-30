@@ -1,0 +1,12 @@
+[package]
+name = "wc-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Outbound gateway rule engine: pure routing decisions, subscription node selection/failover and config validation, no network IO"
+
+[dependencies]
+
+[lints]
+workspace = true
