@@ -58,6 +58,59 @@ grep -R -q '^package com\.wherevercode\.bindings' "$KOTLIN_OUT" || {
   echo "wc-bindings: generated Kotlin is not in package com.wherevercode.bindings" >&2; exit 1; }
 grep -R -q 'CoreHandle' "$KOTLIN_OUT" || {
   echo "wc-bindings: generated Kotlin does not declare CoreHandle" >&2; exit 1; }
+
+# Known upstream naming collision, found by really compiling the shell:
+# the Rust-exported CoreHandle.close() (logical invalidation, throws
+# BindingException) collides with the UniFFI-generated Disposable
+# close() (destroy) in the same class, so the generated file does not
+# compile as-is ("Conflicting overloads: close()"). The file domain of
+# this integration is android/** only, so instead of touching rust/**
+# the generated source is patched deterministically here: the exported
+# interface+impl close() become closeHandle(), the Disposable close()
+# keeps its name. Exact occurrence counts are asserted; if a future
+# UniFFI/Rust change alters the shape (e.g. the upstream method is
+# renamed), this fails closed and the patch must be revisited rather
+# than silently misapplied.
+python3 - "$KOTLIN_OUT" <<'PYEOF'
+import pathlib
+import re
+import sys
+
+root = pathlib.Path(sys.argv[1])
+files = sorted(root.rglob("*.kt"))
+patched = 0
+for path in files:
+    text = path.read_text(encoding="utf-8")
+    if "CoreHandle" not in text:
+        continue
+    # Exported impl: @Throws(BindingException::class) override fun close()
+    text, impl_count = re.subn(
+        r"(@Throws\(BindingException::class\)\s*\n\s*override fun )close(\(\))",
+        r"\1closeHandle\2",
+        text,
+    )
+    # Exported interface declaration: @Throws(BindingException::class) fun close()
+    text, iface_count = re.subn(
+        r"(@Throws\(BindingException::class\)\s*\n\s*fun )close(\(\))",
+        r"\1closeHandle\2",
+        text,
+    )
+    if impl_count == 0 and iface_count == 0:
+        continue
+    if impl_count != 1 or iface_count != 1:
+        sys.exit(
+            f"wc-bindings: unexpected close() shape in {path}: "
+            f"impl={impl_count} interface={iface_count}, expected 1/1; "
+            "refusing to patch generated bindings"
+        )
+    if text.count("closeHandle()") != 2:
+        sys.exit(f"wc-bindings: closeHandle patch incomplete in {path}")
+    path.write_text(text, encoding="utf-8")
+    patched += 1
+if patched != 1:
+    sys.exit(f"wc-bindings: expected to patch exactly 1 generated file, patched {patched}")
+print("wc-bindings: renamed exported CoreHandle.close() -> closeHandle() in generated Kotlin")
+PYEOF
 echo "wc-bindings: generated $generated_count Kotlin file(s) in $KOTLIN_OUT"
 
 # 2. Android cdylib for arm64-v8a via the NDK clang linker. cargo-ndk is

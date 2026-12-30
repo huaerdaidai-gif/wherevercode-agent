@@ -1,6 +1,6 @@
 package wherevercode.agent.rustcore
 
-import com.wherevercode.bindings.BindingError
+import com.wherevercode.bindings.BindingException
 import com.wherevercode.bindings.CoreHandle
 import com.wherevercode.bindings.HandleState
 import com.wherevercode.bindings.TaskKind
@@ -27,7 +27,7 @@ sealed interface RustCoreSmokeResult {
  * - native library missing/unloadable ([LinkageError], e.g.
  *   [UnsatisfiedLinkError] from the JNA load of `libwc_bindings.so`)
  *   -> `RUST_CORE_LOAD_FAILED`
- * - generated [BindingError] from the Rust side
+ * - generated [BindingException] from the Rust side
  *   -> `RUST_CORE_BINDING_ERROR`
  * - any other smoke-check failure -> `RUST_CORE_SMOKE_FAILED`
  *
@@ -43,7 +43,7 @@ fun coreHandleSmoke(
         code = "RUST_CORE_LOAD_FAILED",
         message = "libwc_bindings.so failed to load: ${e.message ?: e.javaClass.simpleName}",
     )
-} catch (e: BindingError) {
+} catch (e: BindingException) {
     RustCoreSmokeResult.Failed(
         code = "RUST_CORE_BINDING_ERROR",
         message = "Rust core returned a binding error: ${e.message ?: e.javaClass.simpleName}",
@@ -71,10 +71,15 @@ fun runCoreHandleSmoke(): String {
         val queued = handle.queuedTask(TaskKind.WORK)
         check(queued.state == TaskState.QUEUED) { "fresh task must be queued" }
         check(handle.isTerminalTaskState(TaskState.DONE)) { "done must be terminal" }
+        // Explicit logical close invalidates the handle; a second one
+        // throws BindingException.AlreadyClosed rather than being
+        // silently accepted. (Named closeHandle in the generated
+        // bindings: see build-wc-bindings.sh for the Disposable
+        // close() collision this avoids.)
+        handle.closeHandle()
         return health
     } finally {
-        // Explicit close invalidates the handle; a second close throws
-        // BindingError.AlreadyClosed rather than being silently accepted.
+        // UniFFI Disposable close(): releases the Rust handle.
         handle.close()
     }
 }
