@@ -16,6 +16,15 @@ pub(crate) fn validate_id(field: &'static str, value: &str) -> Result<(), Signal
     Ok(())
 }
 
+/// Validate several id fields in order, returning the first
+/// failure. Field order is the caller's error precedence.
+pub(crate) fn validate_ids(fields: &[(&'static str, &str)]) -> Result<(), SignalError> {
+    for (field, value) in fields {
+        validate_id(field, value)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_ts(field: &'static str, value: u64) -> Result<(), SignalError> {
     if value == 0 {
         return Err(SignalError::ZeroTimestamp(field));

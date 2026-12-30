@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::error::SignalError;
 use crate::id::validate_id;
-use crate::signal::MentionSignal;
+use crate::mention::MentionSignal;
 
 /// The current member seats of one channel. Pure state, no IO;
 /// persistence/transport belong to the caller.

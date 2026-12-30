@@ -14,21 +14,27 @@
 //! All fields are private with read-only accessors; construction goes
 //! through validating constructors so invalid signals cannot exist.
 
-mod dedup;
+mod dedup_key;
+mod dedup_ledger;
 mod error;
 mod id;
 mod member;
-mod sequence;
-mod signal;
+mod mention;
+mod presence;
+mod sequence_position;
+mod sequence_tracker;
+mod wake;
 
-pub use dedup::{DedupKey, DedupLedger, DedupVerdict};
+pub use dedup_key::DedupKey;
+pub use dedup_ledger::{DedupLedger, DedupVerdict};
 pub use error::SignalError;
 pub use id::MAX_ID_LEN;
 pub use member::MemberSet;
-pub use sequence::{ChannelSequence, SequenceTracker, MAX_TRACKED_SEQUENCES_PER_CHANNEL};
-pub use signal::{
-    MentionSignal, Presence, PresenceState, WakeEvent, WakeReason, MAX_MENTION_TARGETS,
-};
+pub use mention::{MentionSignal, MAX_MENTION_TARGETS};
+pub use presence::{Presence, PresenceState};
+pub use sequence_position::ChannelSequence;
+pub use sequence_tracker::{SequenceTracker, MAX_TRACKED_SEQUENCES_PER_CHANNEL};
+pub use wake::{WakeEvent, WakeReason};
 
 #[cfg(test)]
 mod tests;
