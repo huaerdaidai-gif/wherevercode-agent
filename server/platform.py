@@ -18682,6 +18682,8 @@ class MCPService:
             from mcp_top3 import inbox_poll
             return inbox_poll(s, agent, a.get("since_cursor", 0), a.get("wait_seconds", 0))
         if name == "cancel_review":
+            if not a.get("reason"):
+                raise PlatformError("cancel_review须带reason", 422, "rsi_gate_rejected")
             from mcp_top3 import cancel_review
             return cancel_review(s, agent, task_id, a.get("reason"))
         if task_id is not None and not isinstance(task_id, str):
@@ -18823,6 +18825,13 @@ class MCPService:
         if name == "session_live_ack_input":
             return s.session_live_ack_input(agent_id, a.get("input_id"))
         if name == "submit_result":
+            try:
+                from rsi_gate import submit_check, GateRejected, audit_persist
+                if a.get("commit"):
+                    submit_check(a.get("commit"), a.get("summary") or "")
+                audit_persist(s.db_path, agent_id, "submit", task_id or "", "pass", "")
+            except GateRejected as _ge:
+                raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
             verdict = a.get("verdict")
             if verdict is not None:
                 if verdict not in ("approve", "changes_requested"):
@@ -19108,12 +19117,15 @@ class MCPService:
         if name == "start_task":
             # RSI gate (Funk 2026-12-30): dev dispatch must carry full SHA,
             # target branch and blocker report_progress; reject fail-closed.
-            if a.get("reviewer") or a.get("branch"):
-                try:
-                    from rsi_gate import dispatch_check, GateRejected
+            try:
+                from rsi_gate import dispatch_check, GateRejected, is_dev_goal, audit_persist
+                if is_dev_goal(a.get("goal") or "", a):
                     dispatch_check(a.get("goal") or "", a.get("title") or "")
-                except GateRejected as _ge:
-                    raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
+                    audit_persist(s.db_path, agent_id, "dispatch", "", "pass", "")
+            except GateRejected as _ge:
+                try: audit_persist(s.db_path, agent_id, "dispatch", "", "reject", _ge.payload["reason"])
+                except Exception: pass
+                raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
             is_owner = "owner" in agent["scopes"]
             if not is_owner:
                 # Coordinator path: the _call guard has already established
@@ -19911,6 +19923,8 @@ class MCPService:
                                 device_turns_more=turns_more)
                 return result
         if name == "cancel_task":
+            if not a.get("reason"):
+                raise PlatformError("cancel须带reason", 422, "rsi_gate_rejected")
             result = s.coordinator_cancel_task(
                 agent_id, task_id, a.get("reason"),
                 a.get("expected_version"),
