@@ -28,6 +28,7 @@ class GatewaySubWiringCore(
     private val tunStop: () -> String? = { null },
     private val log: (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    private val latencies: () -> List<GatewayNodeLatency> = { emptyList() },
 ) {
     /**
      * 导入/更新订阅。成功返回 null；失败返回错误文案且旧节点
@@ -52,8 +53,16 @@ class GatewaySubWiringCore(
         )
         return when (val result = GatewaySubscriptionUpdater(fetch, clock).update(base)) {
             is GatewaySubscriptionUpdater.Result.Updated -> {
-                saveState(result.state)
-                refreshCoordinator()
+                try {
+                    saveState(result.state)
+                } catch (e: Exception) {
+                    return "订阅导入保存失败，保留旧节点：${e.message ?: "存储异常"}"
+                }
+                try {
+                    refreshCoordinator()
+                } catch (e: Exception) {
+                    return "订阅已导入但协调器刷新失败：${e.message ?: "异常"}"
+                }
                 log(
                     "订阅已导入 ${result.state.nodes.size} 个节点" +
                         if (result.parseErrors.isEmpty()) "" else
@@ -63,7 +72,7 @@ class GatewaySubWiringCore(
             }
             is GatewaySubscriptionUpdater.Result.Failed -> {
                 // 保留旧节点与 updatedAt，只把错误记入状态供 UI 显示。
-                saveState(result.state)
+                runCatching { saveState(result.state) }
                 result.state.lastError ?: "订阅更新失败，保留旧节点"
             }
         }
@@ -96,18 +105,23 @@ class GatewaySubWiringCore(
     }
 
     /** 订阅节点展示项（不含密钥/凭据字段）。 */
-    fun nodeEntries(): List<GatewayUiNodeEntry> =
-        loadState()?.nodes.orEmpty().map { entry ->
+    fun nodeEntries(): List<GatewayUiNodeEntry> {
+        val measured = GatewayLatency.validById(
+            runCatching { latencies() }.getOrDefault(emptyList()),
+        )
+        return loadState()?.nodes.orEmpty().map { entry ->
             GatewayUiNodeEntry(
                 id = entry.id,
                 name = entry.name,
                 typeLabel = entry.config.type.name,
                 server = entry.config.server,
                 port = entry.config.port,
-                latencyMs = null,
+                latencyMs = measured[entry.id]?.latencyMs
+                    ?.coerceAtMost(Int.MAX_VALUE.toLong())?.toInt(),
                 source = "订阅",
             )
         }
+    }
 
     /**
      * 手动选择订阅节点：偏好落 A 状态并刷新协调器（手动优先，
@@ -116,9 +130,13 @@ class GatewaySubWiringCore(
     fun selectManual(id: String): String? {
         val state = loadState() ?: return "尚无订阅节点"
         if (state.nodes.none { it.id == id }) return "手动选择的节点不存在"
-        saveState(state.copy(manualId = id, currentId = id))
-        refreshCoordinator()
-        return null
+        try {
+            saveState(state.copy(manualId = id, currentId = id))
+        } catch (e: Exception) {
+            return "手动选择保存失败：${e.message ?: "存储异常"}"
+        }
+        return runCatching { refreshCoordinator(); null }
+            .getOrElse { "手动选择已保存但刷新失败：${it.message ?: "异常"}" }
     }
 
     /** 回自动选择：清手动偏好，当前节点保留待测速/failover 裁定。 */
@@ -131,10 +149,22 @@ class GatewaySubWiringCore(
         return null
     }
 
-    /** TUN 开关委托 C 宿主；错误文案原样透出供 D 页回滚。 */
-    fun applyTun(on: Boolean): String? =
-        runCatching { if (on) tunStart() else tunStop() }
+    /**
+     * TUN 开关委托 C 宿主；开启失败时尽力停宿主回滚半开状态，
+     * 错误文案原样透出供 D 页回滚设置。关闭失败不擅自重开。
+     */
+    fun applyTun(on: Boolean): String? {
+        val error = runCatching { if (on) tunStart() else tunStop() }
             .getOrElse { it.message ?: "TUN 宿主异常" }
+        if (on && error != null) {
+            val rollbackError = runCatching { tunStop() }
+                .getOrElse { it.message ?: "TUN 回滚异常" }
+            if (rollbackError != null) {
+                return "$error；回滚停 TUN 亦失败：$rollbackError"
+            }
+        }
+        return error
+    }
 }
 
 /** 生产注册：Activity onCreate 调用（TUN 授权须 Activity 拉起）。 */
@@ -168,6 +198,7 @@ object GatewaySubWiring {
             tunStart = tunStart,
             tunStop = tunStop,
             log = { GatewayB2Runtime.logTunEvent(it) },
+            latencies = { GatewayB2Runtime.nodeLatencies() },
         )
         // D 页钩子为同步签名：fetch 在后台线程跑，调用方等待
         // 结果（网络不走主线程；超时明说失败保留旧节点）。
