@@ -35,10 +35,12 @@ uniffi::setup_scaffolding!();
 
 mod error;
 mod handle;
+mod lifecycle;
 mod task;
 
 pub use error::{BindingError, BindingErrorCode};
-pub use handle::{CoreHandle, HandleState};
+pub use handle::CoreHandle;
+pub use lifecycle::HandleState;
 pub use task::{TaskKind, TaskSnapshot, TaskState};
 
 #[cfg(test)]
