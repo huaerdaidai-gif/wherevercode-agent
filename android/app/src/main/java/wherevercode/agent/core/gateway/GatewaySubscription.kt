@@ -230,12 +230,19 @@ object GatewaySubscriptionParser {
 
     private fun parseQuery(raw: String?): Map<String, String> {
         if (raw.isNullOrEmpty()) return emptyMap()
-        return raw.split('&').mapNotNull { pair ->
+        val out = mutableMapOf<String, String>()
+        for (pair in raw.split('&')) {
             val i = pair.indexOf('=')
-            if (i <= 0) null
-            else percentDecode(pair.substring(0, i)) to
-                percentDecode(pair.substring(i + 1))
-        }.toMap()
+            if (i <= 0) continue
+            val key = percentDecode(pair.substring(0, i)).lowercase()
+            // 重复参数不得后值覆盖身份/安全字段（如 security/insecure）：
+            // 整条节点拒绝，避免订阅用重复键翻转校验口径。
+            if (key in out) {
+                throw IllegalArgumentException("链接参数重复：$key")
+            }
+            out[key] = percentDecode(pair.substring(i + 1))
+        }
+        return out
     }
 
     private fun percentDecode(value: String): String =
@@ -397,6 +404,11 @@ object GatewaySubscriptionParser {
                     } else {
                         key
                     }
+                    if (fullKey in out) {
+                        throw IllegalArgumentException(
+                            "Clash 条目字段重复：$fullKey",
+                        )
+                    }
                     out[fullKey] = unquote(stripYamlComment(value))
                     if (key in TOP_LEVEL_KEYS) prefix = null
                 }
@@ -419,6 +431,11 @@ object GatewaySubscriptionParser {
             if (value.startsWith("{") && value.endsWith("}")) {
                 flattenFlowMap(value, "$prefix$key.", out)
             } else {
+                if (prefix + key in out) {
+                    throw IllegalArgumentException(
+                        "Clash 条目字段重复：${prefix + key}",
+                    )
+                }
                 out[prefix + key] = unquote(value)
             }
         }
