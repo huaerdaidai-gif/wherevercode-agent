@@ -11,9 +11,10 @@
 //! 8+N     4     CRC32 (IEEE) of bytes [0, 8+N)
 //! ```
 
-mod codec;
 mod constants;
 mod crc32;
+mod decode;
+mod encode;
 mod error;
 mod frame;
 mod header;
