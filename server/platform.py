@@ -19106,6 +19106,14 @@ class MCPService:
                 return s.list_webhooks(agent_id, channel_id)
             return s.delete_webhook(agent_id, channel_id, a.get("webhook_id"))
         if name == "start_task":
+            # RSI gate (Funk 2026-12-30): dev dispatch must carry full SHA,
+            # target branch and blocker report_progress; reject fail-closed.
+            if a.get("reviewer") or a.get("branch"):
+                try:
+                    from rsi_gate import dispatch_check, GateRejected
+                    dispatch_check(a.get("goal") or "", a.get("title") or "")
+                except GateRejected as _ge:
+                    raise PlatformError(_ge.payload["reason"], _ge.status, "rsi_gate_rejected")
             is_owner = "owner" in agent["scopes"]
             if not is_owner:
                 # Coordinator path: the _call guard has already established
