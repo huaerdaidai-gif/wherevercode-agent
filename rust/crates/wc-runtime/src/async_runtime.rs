@@ -466,13 +466,7 @@ fn dispatch_loop<S>(
                 // stands.
                 let _ = host.complete_claimed(&key, outcome);
                 if shutdown_reply.is_none() {
-                    dispatch_ready(
-                        &mut host,
-                        &work_tx,
-                        worker_count,
-                        &mut running,
-                        last_now_ms,
-                    );
+                    dispatch_ready(&mut host, &work_tx, worker_count, &mut running, last_now_ms);
                 }
             }
             Ok(Command::Shutdown { reply }) => {
