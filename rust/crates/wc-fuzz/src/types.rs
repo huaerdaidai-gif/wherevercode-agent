@@ -121,4 +121,3 @@ pub struct Crash {
     /// Panic payload or invariant description.
     pub reason: String,
 }
-

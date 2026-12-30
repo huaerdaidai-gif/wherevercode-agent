@@ -353,4 +353,3 @@ fn run_gateway_record(input: &[u8]) -> Result<u64, String> {
         }
     }
 }
-
