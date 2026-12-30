@@ -930,6 +930,10 @@ class GatewayNodeFailoverCoordinator(
     clock: () -> Long = System::currentTimeMillis,
 ) {
     val selector = GatewayNodeSelector(entries, manualId, currentId, clock)
+    @Volatile private var lastLatencies: List<GatewayNodeLatency> = emptyList()
+
+    /** 最近一轮有效测速（展示读回；无凭据）。 */
+    fun latencies(): List<GatewayNodeLatency> = lastLatencies
     // 串行化故障处理与状态读取：切换与 onApplyNode 应用在同一临界区
     // 内完成，外部读到新 currentId 时应用回调必已完成，不出现
     // current 已切但持久化/重启尚未应用的中间态。重入锁允许
@@ -990,6 +994,7 @@ class GatewayNodeFailoverCoordinator(
                     GatewayNodeLatency(it, null, "隧道中断", System.currentTimeMillis())
                 },
             )
+            lastLatencies = GatewayLatency.validById(results).values.toList()
             val next = selector.onTunnelInterrupted(results, detail = reason.take(160))
             selector.diagnosticLog.takeLast(2).forEach { onEvent(it) }
             if (next != null && next.id != before) {
@@ -1002,6 +1007,34 @@ class GatewayNodeFailoverCoordinator(
                 onEvent("failover 无可达备选，保持当前 fail-closed 不直连")
             }
             return selector.current()
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /**
+     * 主动测速全部订阅节点并按手动优先/自动最快/故障切换裁定；
+     * 切换成功经 onApplyNode 应用。全部不可达保持当前 fail-closed。
+     * 同步阻塞，调用方须在后台线程执行。
+     */
+    fun speedTestAndSelect(): List<GatewayNodeLatency> {
+        lock.lock()
+        try {
+            val before = selector.currentId
+            val measured = GatewayLatency.measureAll(selector.entries, prober)
+            val valid = GatewayLatency.validById(measured).values.toList()
+            lastLatencies = valid
+            val next = selector.applyLatencies(measured)
+            if (next != null && next.id != before) {
+                onApplyNode(next, selector.manualId, selector.currentId)
+                onEvent(
+                    "测速选节点 ${before ?: "-"} -> ${next.id}" +
+                        "（手动偏好=${selector.manualId ?: "-"}）",
+                )
+            } else if (valid.isEmpty() && selector.entries.isNotEmpty()) {
+                onEvent("测速全部不可达，保持当前 fail-closed 不直连")
+            }
+            return valid
         } finally {
             lock.unlock()
         }
