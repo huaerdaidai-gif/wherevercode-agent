@@ -23,6 +23,7 @@ wc-channel = { path = "crates/wc-channel" }
 wc-gateway = { path = "crates/wc-gateway" }
 wc-hand = { path = "crates/wc-hand" }
 wc-protocol = { path = "crates/wc-protocol" }
+wc-runtime = { path = "crates/wc-runtime" }
 wc-storage = { path = "crates/wc-storage" }
 wc-task-core = { path = "crates/wc-task-core" }
 wc-task-server = { path = "crates/wc-task-server" }

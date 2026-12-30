@@ -51,3 +51,28 @@ no longer needs it. Any future lockfile update must re-check
 same commit. If a serde security fix lands in a release that still
 requires syn 3, taking the fix (and the duplicate) wins over this
 deduplication.
+## Re-audit 2026-12-31 (main `b8194db9`)
+
+Full duplicate check over the committed `Cargo.lock` (the
+`cargo tree -d` equivalent available to this seat; local cargo
+was NOT_RUN): 69 packages, zero names with more than one
+version. The syn deduplication above still holds, and no other
+duplicate version exists to remove without dropping a feature
+or a public API, so no dependency was removed in this round.
+
+Internal references are now uniform: `wc-runtime` joined
+`[workspace.dependencies]`, and every internal crate reference
+in `wc-bench`, `wc-fuzz`, `wc-runtime` and
+`wc-integration-tests` switched from a direct `path = "../..."`
+to `<crate>.workspace = true`, matching the crates that
+already did. No `path = "../"` internal reference remains in
+any member manifest. This is manifest-only: resolved versions,
+features and public APIs are unchanged, so `Cargo.lock` is
+unchanged.
+
+Modularization in the same round (behaviour unchanged, public
+API re-exported from each crate root): `wc-fuzz`'s 1008-line
+`lib.rs` split into `types` / `seeds` / `runners` / `engine`,
+and `wc-bench`'s 368-line `lib.rs` split into `harness` /
+`workloads`. Both were the largest remaining `lib.rs` files
+outside the `wc-runtime` / `wc-bindings` freeze.

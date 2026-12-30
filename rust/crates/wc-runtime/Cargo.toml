@@ -8,13 +8,13 @@ description = "Real IO runtime: frame streams with resync, persistent audit and 
 publish = false
 
 [dependencies]
-wc-audit = { path = "../wc-audit" }
-wc-channel = { path = "../wc-channel" }
-wc-gateway = { path = "../wc-gateway" }
-wc-hand = { path = "../wc-hand" }
-wc-protocol = { path = "../wc-protocol" }
-wc-storage = { path = "../wc-storage" }
-wc-task-server = { path = "../wc-task-server" }
+wc-audit.workspace = true
+wc-channel.workspace = true
+wc-gateway.workspace = true
+wc-hand.workspace = true
+wc-protocol.workspace = true
+wc-storage.workspace = true
+wc-task-server.workspace = true
 
 [lints]
 workspace = true

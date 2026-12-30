@@ -8,12 +8,12 @@ description = "Std-only performance benchmarks for the workspace hot paths (no c
 publish = false
 
 [dependencies]
-wc-audit = { path = "../wc-audit" }
-wc-channel = { path = "../wc-channel" }
-wc-gateway = { path = "../wc-gateway" }
-wc-protocol = { path = "../wc-protocol" }
-wc-storage = { path = "../wc-storage" }
-wc-task-core = { path = "../wc-task-core" }
+wc-audit.workspace = true
+wc-channel.workspace = true
+wc-gateway.workspace = true
+wc-protocol.workspace = true
+wc-storage.workspace = true
+wc-task-core.workspace = true
 
 [lints]
 workspace = true
