@@ -701,5 +701,175 @@ class StoreRound6Test(StoreIntegrationTest):
                          "reviewing")
 
 
+class ApprovedDuplicateTest(unittest.TestCase):
+    """Funk 2026-12-31: an already-APPROVE head must never be sent
+    for review again (same FFI head was reviewed twice)."""
+
+    def _conn_with_approved(self):
+        conn = memdb()
+        conn.execute(
+            "CREATE TABLE tasks(task_id TEXT, project_id TEXT, "
+            "commit_sha TEXT, verdict TEXT, created_at REAL)")
+        conn.execute(
+            "INSERT INTO tasks VALUES('t-approved','p',?,'approve',1)",
+            (SHA,))
+        conn.execute(
+            "INSERT INTO tasks VALUES('t-rework','p',?,"
+            "'changes_requested',2)", (SHA2,))
+        conn.commit()
+        return conn
+
+    def test_approved_head_rejected_409_existing(self):
+        conn = self._conn_with_approved()
+        with self.assertRaises(GateRejected) as e:
+            rsi_gate.assert_head_not_approved(conn, "p", SHA)
+        self.assertEqual(e.exception.status, 409)
+        self.assertEqual(e.exception.payload["existing_task_id"],
+                         "t-approved")
+
+    def test_other_head_and_rework_head_pass(self):
+        conn = self._conn_with_approved()
+        self.assertTrue(
+            rsi_gate.assert_head_not_approved(conn, "p", SHA2))
+        self.assertTrue(
+            rsi_gate.assert_head_not_approved(conn, "p", "c" * 40))
+
+    def test_other_project_passes(self):
+        conn = self._conn_with_approved()
+        self.assertTrue(
+            rsi_gate.assert_head_not_approved(conn, "other", SHA))
+
+    def test_no_tasks_table_or_bad_sha_passes(self):
+        conn = memdb()
+        self.assertTrue(
+            rsi_gate.assert_head_not_approved(conn, "p", SHA))
+        conn = self._conn_with_approved()
+        self.assertTrue(
+            rsi_gate.assert_head_not_approved(conn, "p", None))
+        self.assertTrue(
+            rsi_gate.assert_head_not_approved(conn, "p", "abc123"))
+
+
+class StoreApprovedDuplicateTest(StoreRound6Test):
+    def _insert_approved(self, task_id="approved1"):
+        import time as _t
+        now = _t.time()
+        self.store._conn.execute(
+            "INSERT INTO tasks(task_id,project_id,kind,parent_id,"
+            "assignee_id,assignee_name,title,goal,state,round,"
+            "max_rounds,commit_sha,verdict,created_at,updated_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (task_id, "p", "work", None, "muse1", "M1", "done", GOAL,
+             "approved", 1, 10, SHA, "approve", now, now))
+        self.store._conn.commit()
+
+    def test_submit_approved_head_rejected_no_review(self):
+        t = self.store.create_task(
+            "p", GOAL, "muse1", "M1", reviewer_id="gpt",
+            reviewer_name="GPT", title="carry over",
+            created_by="muse")
+        self._insert_approved()
+        cl = self.store.claim_task(t["task_id"], "muse1", "M1")
+        with self.assertRaises(self.platform.PlatformError) as e:
+            self.store.submit_work(
+                t["task_id"], "muse1", "M1",
+                f"done head: {SHA}", branch="feat/x-1", commit=SHA,
+                execution_generation=cl["execution_generation"],
+                execution_nonce=cl["execution_nonce"])
+        self.assertEqual(e.exception.http_status, 409)
+        self.assertEqual(self.store._row(t["task_id"])["state"],
+                         "claimed")
+        n = self.store._conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE parent_id=?",
+            (t["task_id"],)).fetchone()[0]
+        self.assertEqual(n, 0)
+        rows = self.store._conn.execute(
+            "SELECT verdict,reason FROM rsi_gate_audit "
+            "WHERE gate='submit'").fetchall()
+        self.assertTrue(any(
+            r[0] == "reject" and "already approved" in r[1]
+            for r in rows))
+
+    def test_attach_approved_head_rejected_no_review(self):
+        t = self._pack_task()
+        self._insert_approved()
+        with self.assertRaises(self.platform.PlatformError) as e:
+            self.store.attach_delivery(
+                "pack1", "muse", "Muse", 1, 1, PackTest.PACK,
+                execution_generation=self._gen,
+                execution_nonce=self._nonce)
+        self.assertEqual(e.exception.http_status, 409)
+        self.assertEqual(self.store._row("pack1")["state"],
+                         "claimed")
+        n = self.store._conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE parent_id=? "
+            "AND kind='review'", (t["task_id"],)).fetchone()[0]
+        self.assertEqual(n, 0)
+        rows = self.store._conn.execute(
+            "SELECT verdict,reason FROM rsi_gate_audit "
+            "WHERE gate='submit'").fetchall()
+        self.assertTrue(any(
+            r[0] == "reject" and "already approved" in r[1]
+            for r in rows))
+
+    def test_rebind_approved_head_rejected_unapproved_passes(self):
+        import hashlib
+        t = self.store.create_task(
+            "p", GOAL, "muse1", "M1", reviewer_id="gpt",
+            reviewer_name="GPT", title="rebind carry over",
+            created_by="muse")
+        self._insert_approved()
+        cl = self.store.claim_task(t["task_id"], "muse1", "M1")
+        summary = f"done head: {SHA2}"
+        self.store.submit_work(
+            t["task_id"], "muse1", "M1", summary,
+            branch="feat/x-1", commit=SHA2,
+            execution_generation=cl["execution_generation"],
+            execution_nonce=cl["execution_nonce"])
+        row = self.store._row(t["task_id"])
+        self.assertEqual(row["state"], "reviewing")
+        anchor = hashlib.sha256(summary.encode("utf-8")).hexdigest()
+        with self.assertRaises(self.platform.PlatformError) as e:
+            self.store.rebind_submission(
+                t["task_id"], "muse1", "M1",
+                expected_version=row["version"], commit=SHA,
+                reason="correct evidence", evidence_anchor=anchor,
+                attempt_id="rebind-approved-1",
+                execution_generation=cl["execution_generation"],
+                execution_nonce=cl["execution_nonce"])
+        self.assertEqual(e.exception.http_status, 409)
+        after = self.store._row(t["task_id"])
+        self.assertEqual(after["state"], "reviewing")
+        self.assertEqual(after["commit_sha"], SHA2)
+        self.assertEqual(after["version"], row["version"])
+        n_review = self.store._conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE parent_id=? "
+            "AND kind='review'", (t["task_id"],)).fetchone()[0]
+        self.assertEqual(n_review, 1)
+        n_corr = self.store._conn.execute(
+            "SELECT COUNT(*) FROM submission_corrections "
+            "WHERE task_id=?", (t["task_id"],)).fetchone()[0]
+        self.assertEqual(n_corr, 0)
+        rows = self.store._conn.execute(
+            "SELECT verdict,reason FROM rsi_gate_audit "
+            "WHERE gate='review'").fetchall()
+        self.assertTrue(any(
+            r[0] == "reject" and "already approved" in r[1]
+            for r in rows))
+        # Unapproved head still passes the gate and rebinds.
+        sha3 = "c" * 40
+        result = self.store.rebind_submission(
+            t["task_id"], "muse1", "M1",
+            expected_version=after["version"], commit=sha3,
+            reason="correct evidence", evidence_anchor=anchor,
+            attempt_id="rebind-unapproved-1",
+            execution_generation=cl["execution_generation"],
+            execution_nonce=cl["execution_nonce"])
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["commit_sha"], sha3)
+        self.assertEqual(
+            self.store._row(t["task_id"])["commit_sha"], sha3)
+
+
 if __name__ == "__main__":
     unittest.main()
