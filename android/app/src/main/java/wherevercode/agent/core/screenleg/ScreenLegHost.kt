@@ -86,6 +86,10 @@ object ScreenLegHost {
                     JSONArray(ScreenGlobalApp.GLOBAL_NAMES.sorted()))
                 .put("device_toggle_actions",
                     JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
+                .put("permission_actions",
+                    JSONArray(listOf(ScreenPermissions.ACTION)))
+                .put("permission_names",
+                    JSONArray(ScreenPermissions.NAMES.sorted()))
                 .put("gesture_actions",
                     JSONArray(ScreenGestures.ACTIONS.sorted()))
                 .put("input_actions",
@@ -455,6 +459,7 @@ object ScreenLegHost {
                     args.optString("state"), args.optString("mode"))
                 in ScreenDeviceToggles2.ACTIONS ->
                     deviceToggleDispatch(svc, action, args)
+                "screen_permission" -> permissionDispatch(svc, args)
                 "screen_media" -> mediaJson(svc, args)
                 "screen_keep_awake" -> keepAwakeJson(svc, args)
                 ScreenNotifications.LIST_ACTION -> {
