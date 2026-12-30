@@ -105,7 +105,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wc-bindings-android-jniLibs
-          path: target/android-jniLibs
+          path: rust/target/android-jniLibs
           retention-days: 30
           if-no-files-found: error
   apple:
@@ -219,6 +219,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: wc-bindings-windows
-          path: target/x86_64-pc-windows-msvc/release/wc_bindings.dll
+          path: rust/target/x86_64-pc-windows-msvc/release/wc_bindings.dll
           retention-days: 30
           if-no-files-found: error
