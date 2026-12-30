@@ -22,8 +22,16 @@ losslessly via the explicit operator marking path
 `migrate_namespace_marking_legacy` /
 `rollback_namespace_marking_legacy` (identify the named key, verify
 it is legacy raw out of band, re-run naming it; same marking rolls
-back byte-for-byte and re-runs idempotently). See `src/migrate.rs`
+back byte-for-byte and re-runs idempotently). See `src/migrate/`
 module docs for the format and semantics.
+
+The migration code is split by concern under `src/migrate/`
+(envelope codec, error type, namespace migration/rollback, unit
+tests); the public API and the `WCS1` byte format are unchanged by
+that split. Reserved-prefix negative cases (near-miss magic,
+unsupported versions, truncated/trailing/oversized lengths,
+checksum corruption, fail-closed no-write behaviour) are covered
+through the public API in `tests/wcs_negative.rs`.
 
 Dependencies: none.
 
