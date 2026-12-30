@@ -170,6 +170,12 @@ impl<W: Write> FrameWriter<W> {
     pub fn into_inner(self) -> W {
         self.inner
     }
+
+    /// Borrow the underlying writer (e.g. to shut down a
+    /// socket without consuming the frame writer).
+    pub fn inner_ref(&self) -> &W {
+        &self.inner
+    }
 }
 
 impl<R: Read> std::fmt::Debug for FrameReader<R> {
