@@ -273,6 +273,38 @@ impl HostReceipt {
     }
 }
 
+/// One claimed (`Running`, durable) job handed to an executor
+/// outside the host lock, for thread-pool dispatch. The claim
+/// must be settled with [`ExecutorHost::complete_claimed`]; if
+/// the process crashes first, the job stays `Running` in the
+/// ledger and replays on the next [`ExecutorHost::open`]
+/// (at-least-once, deduped by idempotency key).
+#[derive(Clone, Debug)]
+pub struct HostClaim {
+    dispatch: HostDispatch,
+    token: HostCancelToken,
+}
+
+impl HostClaim {
+    /// What the executor receives for this attempt.
+    #[must_use]
+    pub fn dispatch(&self) -> &HostDispatch {
+        &self.dispatch
+    }
+
+    /// Cooperative cancellation token for this attempt.
+    #[must_use]
+    pub fn cancel_token(&self) -> &HostCancelToken {
+        &self.token
+    }
+
+    /// Split into the dispatch and its cancel token.
+    #[must_use]
+    pub fn into_parts(self) -> (HostDispatch, HostCancelToken) {
+        (self.dispatch, self.token)
+    }
+}
+
 #[derive(Clone)]
 struct Record {
     seq: u64,
@@ -861,6 +893,127 @@ impl<S: Store> ExecutorHost<S> {
         let next_seq = self.next_seq;
         self.persist(records, next_seq)?;
         Ok(Some(self.records[index].receipt(false)))
+    }
+
+    /// Claim the oldest queued job for execution outside the
+    /// host: `Running` (attempt incremented) is durable before
+    /// the claim returns, exactly as in [`Self::run_next`], but
+    /// the executor callback runs wherever the caller puts it
+    /// (a thread pool), and the outcome lands through
+    /// [`Self::complete_claimed`]. Queued jobs already at/past
+    /// their deadline, or whose cancel token is already set,
+    /// finish `TimedOut`/`Cancelled` durably and are skipped
+    /// (their outcome stays readable via [`Self::get`]); the
+    /// next claimable job is claimed instead. Returns
+    /// `Ok(None)` when nothing is claimable.
+    pub fn claim_next(&mut self, now_ms: u64) -> Result<Option<HostClaim>, RuntimeError> {
+        self.check_live()?;
+        loop {
+            let Some(index) = self
+                .records
+                .iter()
+                .position(|record| record.state == HostState::Queued)
+            else {
+                return Ok(None);
+            };
+            let token = self
+                .tokens
+                .get(&self.records[index].key)
+                .cloned()
+                .unwrap_or_default();
+            let settled = if self.records[index].expired(now_ms) {
+                Some(HostOutcome::TimedOut)
+            } else if token.is_cancelled() {
+                Some(HostOutcome::Cancelled)
+            } else {
+                None
+            };
+            if let Some(outcome) = settled {
+                let mut records = self.records.clone();
+                records[index].state = HostState::Finished;
+                records[index].outcome = Some(outcome);
+                let next_seq = self.next_seq;
+                self.persist(records, next_seq)?;
+                continue;
+            }
+            let mut records = self.records.clone();
+            records[index].state = HostState::Running;
+            records[index].attempts = records[index].attempts.saturating_add(1);
+            let dispatch = HostDispatch {
+                key: records[index].key.clone(),
+                payload: records[index].payload.clone(),
+                attempt: records[index].attempts,
+                deadline_ms: records[index].deadline_ms,
+            };
+            let next_seq = self.next_seq;
+            self.persist(records, next_seq)?;
+            return Ok(Some(HostClaim { dispatch, token }));
+        }
+    }
+
+    /// Settle a job claimed with [`Self::claim_next`]: the
+    /// outcome is durable before the receipt returns. A cancel
+    /// token set before settlement wins over a completed or
+    /// failed outcome, and an oversized output is recorded
+    /// `Failed`, mirroring [`Self::run_next`]. Settling a key
+    /// that is not `Running` (unknown, queued, or already
+    /// finished — a duplicate settlement) is refused and
+    /// writes nothing, so a late worker can never overwrite a
+    /// recorded outcome.
+    pub fn complete_claimed(
+        &mut self,
+        key: &str,
+        outcome: HostOutcome,
+    ) -> Result<HostReceipt, RuntimeError> {
+        self.check_live()?;
+        let Some(index) = self
+            .records
+            .iter()
+            .position(|record| record.key == key && record.state == HostState::Running)
+        else {
+            return Err(RuntimeError::HostInvalid("job not running"));
+        };
+        let token = self.tokens.get(key).cloned().unwrap_or_default();
+        let outcome = if token.is_cancelled()
+            && matches!(
+                outcome,
+                HostOutcome::Completed { .. } | HostOutcome::Failed { .. }
+            ) {
+            HostOutcome::Cancelled
+        } else if let HostOutcome::Completed { output } = &outcome {
+            if output.len() > MAX_HOST_OUTPUT_LEN {
+                HostOutcome::Failed {
+                    error: "executor output exceeds limit".to_string(),
+                }
+            } else {
+                outcome
+            }
+        } else if let HostOutcome::Failed { error } = outcome {
+            HostOutcome::Failed {
+                error: truncate_error(error),
+            }
+        } else {
+            outcome
+        };
+        let mut records = self.records.clone();
+        records[index].state = HostState::Finished;
+        records[index].outcome = Some(outcome);
+        let next_seq = self.next_seq;
+        self.persist(records, next_seq)?;
+        Ok(self.records[index].receipt(false))
+    }
+
+    /// Keys of every pending (queued or running) job, oldest
+    /// first — the reconciliation view a dispatcher uses after
+    /// recovery or before shutdown to account for every job it
+    /// still owes an outcome.
+    #[must_use]
+    pub fn pending_keys(&self) -> Vec<String> {
+        self.records
+            .iter()
+            .filter(|record| record.state != HostState::Finished)
+            .map(|record| record.key.clone())
+            .collect()
     }
 
     /// Dispatch up to `max_jobs` queued jobs at the same

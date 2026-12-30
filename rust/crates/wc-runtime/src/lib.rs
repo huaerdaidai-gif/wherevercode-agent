@@ -74,9 +74,18 @@
 //!   [`wc_channel::SequenceTracker`] and dedup it through
 //!   [`ChannelInbox`] (replay and re-delivery both fail closed).
 //!
-//! No clock is read and no network address is chosen here: callers
-//! supply timestamps and already-connected streams.
+//! - [`AsyncExecutorHost`]: the [`ExecutorHost`] ledger behind a
+//!   bounded channel, one dispatcher thread owning the ledger
+//!   and a worker pool executing concurrently; crash-left
+//!   `Running` jobs re-queue and dispatch again on open.
+//! - [`TcpFrameListener`] / [`TcpFrameConnection`] /
+//!   [`TcpFrameServer`]: real TCP frame transport with resync,
+//!   bounded-channel backpressure and non-hanging shutdown.
+//!
+//! No clock is read here: callers supply timestamps. Network
+//! addresses are supplied by the caller to the TCP types.
 
+mod async_runtime;
 mod audit_store;
 mod error;
 mod gateway_store;
@@ -88,6 +97,9 @@ mod signal_frame;
 mod stream;
 mod task_store;
 
+pub use async_runtime::{
+    AsyncExecutorHost, AsyncHostHandle, TcpFrameConnection, TcpFrameListener, TcpFrameServer,
+};
 pub use audit_store::PersistentAudit;
 pub use error::RuntimeError;
 pub use gateway_store::{
@@ -95,8 +107,9 @@ pub use gateway_store::{
 };
 pub use hand_store::PersistentHand;
 pub use host::{
-    ExecutorHost, HostCancelToken, HostDispatch, HostExecutor, HostJob, HostJobView, HostOutcome,
-    HostReceipt, HostState, MAX_HOST_KEY_LEN, MAX_HOST_OUTPUT_LEN, MAX_HOST_PAYLOAD_LEN,
+    ExecutorHost, HostCancelToken, HostClaim, HostDispatch, HostExecutor, HostJob, HostJobView,
+    HostOutcome, HostReceipt, HostState, MAX_HOST_KEY_LEN, MAX_HOST_OUTPUT_LEN,
+    MAX_HOST_PAYLOAD_LEN,
 };
 pub use inbox::ChannelInbox;
 pub use mention_codec::{decode_mention, encode_mention, MENTION_MAGIC};
