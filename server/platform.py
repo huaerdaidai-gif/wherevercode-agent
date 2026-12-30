@@ -188,7 +188,7 @@ MACHINE_OWNER_CANONICAL_ID = "app"
 MACHINE_OWNER_DISPLAY_NAME = "机主"
 
 # --- phone capability registry (single source of truth) ------------------
-# The 56 canonical screen actions. Android dispatch
+# The 57 canonical screen actions. Android dispatch
 # (core/screenleg), the agent_screen_command MCP description below and
 # docs/phone-capability-registry-20261229.md must all match this tuple
 # exactly; server/test_phone_capability_registry.py enforces it.
@@ -212,6 +212,7 @@ SCREEN_ACTIONS = (
     "screen_torch", "screen_vibrate", "screen_device_status",
     "screen_screenshot", "screen_capture", "screen_record_start",
     "screen_record_stop", "screen_capture_status", "screen_capture_release",
+    "screen_permission",
 )
 # Aliases are NOT canonical actions: each normalizes to screen_global
 # with the given name (screen_rotate appends its direction argument).
@@ -10505,6 +10506,47 @@ class Store:
                     "mode 仅在 state=on 时可用", 400,
                     "screen_bad_args")
             args = {"state": state, "mode": mode}
+
+        # screen_permission: name/op/confirm strict mirror of
+        # device ScreenPermissions.parseRawArgs. op=request only
+        # opens the system grant surface on device
+        # (PENDING_USER_CONFIRM, arm+confirm gated there);
+        # granted state is read back with op=status. iOS
+        # NOT_IMPLEMENTED via the registry rejection above.
+        if action == "screen_permission":
+            raw = {} if args is None else (
+                args if isinstance(args, dict) else None)
+            if raw is None or set(raw) - {"name", "op", "confirm"}:
+                raise PlatformError("screen_permission 参数不合法",
+                                    400, "screen_bad_args")
+            name = raw.get("name")
+            if not isinstance(name, str):
+                raise PlatformError("name 须为字符串", 400,
+                                    "screen_bad_args")
+            name = name.strip().lower().replace("-", "_")
+            if name == "notifications":
+                name = "notification"
+            if name not in ("notification", "write_settings",
+                            "location", "hotspot", "nfc"):
+                raise PlatformError(
+                    "name 须为 notification/write_settings/"
+                    "location/hotspot/nfc", 400, "screen_bad_args")
+            op = raw.get("op", "status")
+            if not isinstance(op, str):
+                raise PlatformError("op 须为字符串", 400,
+                                    "screen_bad_args")
+            op = op.strip().lower() or "status"
+            if op not in ("status", "request"):
+                raise PlatformError("op 须为 status/request", 400,
+                                    "screen_bad_args")
+            confirm = raw.get("confirm", False)
+            if not isinstance(confirm, bool):
+                raise PlatformError("confirm 须为布尔", 400,
+                                    "screen_bad_args")
+            if op == "status" and confirm:
+                raise PlatformError("op=status 不带 confirm", 400,
+                                    "screen_bad_args")
+            args = {"name": name, "op": op, "confirm": confirm}
         # Second-wave device toggles (ScreenDeviceToggles2):
         # validate/normalize here mirroring the device contract.
         # location/hotspot/nfc/auto_rotate use state=on/off/status
@@ -16836,7 +16878,7 @@ AGENT_TOOL_DEFS = [
     {"name": "agent_screen_command",
      "description": "P0 屏幕腿内部桥：把屏幕命令下发到机主 App，App 内部直调"
                     "屏幕腿执行并回结果（不经中继/Hand 入站端口）。"
-                    "action（56 个规范动作）: "
+                    "action（57 个规范动作）: "
                     + "/".join(SCREEN_ACTIONS)
                     + "。别名（非规范动作，下发即归一到 screen_global）: "
                     + "/".join(SCREEN_ACTION_ALIASES)
