@@ -3,7 +3,7 @@ import Foundation
 /// Phone-control capability parity (2026-12-29).
 ///
 /// Canonical action list = server `platform.py` `SCREEN_ACTIONS`
-/// (56 unique actions, incl. `screen_text_action`/`screen_ime`
+/// (57 unique actions, incl. `screen_text_action`/`screen_ime`
 /// from the input system; registry union on main).
 /// Android dispatch wiring is verified separately by
 /// `server/test_phone_capability_registry.py`, which parses the
@@ -85,7 +85,7 @@ public enum PhoneCapabilityParity {
                         blocker: .sandboxLogicNotWired)
     }
 
-    /// All 56 canonical actions, server order.
+    /// All 57 canonical actions, server order.
     public static let all: [PhoneCapability] = [
         cap("screen_status", .noScreenBridge),
         cap("screen_set_target", .loopbackPairingRequired),
@@ -146,6 +146,7 @@ public enum PhoneCapabilityParity {
         cap("screen_record_stop", .loopbackPairingRequired),
         cap("screen_capture_status", .noScreenBridge),
         cap("screen_capture_release", .noScreenBridge),
+        cap("screen_permission", .noPublicSystemAPI),
     ]
 
     public static func capability(for action: String) -> PhoneCapability? {
