@@ -1,12 +1,13 @@
 use std::collections::HashSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
-/// Deterministic PRNG (xorshift64*), same family as the seeded
-/// property suites: a seed fully determines a run.
-#[derive(Debug, Clone)]
 use crate::runners::run_once;
 use crate::seeds::seeds;
 use crate::types::{Crash, FuzzConfig, FuzzReport, Target, MAX_POOL};
+
+/// Deterministic PRNG (xorshift64*), same family as the seeded
+/// property suites: a seed fully determines a run.
+#[derive(Debug, Clone)]
 
 struct Rng(u64);
 
