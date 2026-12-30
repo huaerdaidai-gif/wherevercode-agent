@@ -436,5 +436,102 @@ class StoreIntegrationTest(unittest.TestCase):
                          [("dispatch", "pass")])
 
 
+
+
+class Round5Test(unittest.TestCase):
+    def test_key_ignores_assignee_reviewer(self):
+        k1 = rsi_gate.canonical_dispatch_key("p", "t", GOAL, "muse1",
+                                             "gpt")
+        k2 = rsi_gate.canonical_dispatch_key("p", "t", GOAL, "muse2",
+                                             "doubao")
+        self.assertEqual(k1, k2)
+
+    def test_pack_extra_hunk_rejected(self):
+        pack = PackTest.PACK + "@@ -5 +5 @@\n-x\n+evil\n"
+        with self.assertRaises(GateRejected):
+            rsi_gate.verify_pack_against_compare(
+                pack, [{"filename": "x.py",
+                        "patch": "@@ -1 +1 @@\n-old\n+new"}])
+
+    def test_pack_truncated_rejected(self):
+        pack = ("diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n"
+                "@@ -1 +1 @@\n-old\n")
+        with self.assertRaises(GateRejected):
+            rsi_gate.verify_pack_against_compare(
+                pack, [{"filename": "x.py",
+                        "patch": "@@ -1 +1 @@\n-old\n+new"}])
+
+    def test_pack_duplicate_section_rejected(self):
+        with self.assertRaises(GateRejected):
+            rsi_gate.verify_pack_against_compare(
+                PackTest.PACK + PackTest.PACK,
+                [{"filename": "x.py",
+                  "patch": "@@ -1 +1 @@\n-old\n+new"}])
+
+    def test_pack_rename_binding(self):
+        pack = ("diff --git a/old.py b/new.py\n"
+                "similarity index 90%\nrename from old.py\n"
+                "rename to new.py\n--- a/old.py\n+++ b/new.py\n"
+                "@@ -1 +1 @@\n-old\n+new\n")
+        cmp_files = [{"filename": "new.py",
+                      "previous_filename": "old.py",
+                      "patch": "@@ -1 +1 @@\n-old\n+new"}]
+        self.assertTrue(rsi_gate.verify_pack_against_compare(
+            pack, cmp_files))
+        cmp_files[0]["previous_filename"] = "other.py"
+        with self.assertRaises(GateRejected):
+            rsi_gate.verify_pack_against_compare(pack, cmp_files)
+
+    def test_pack_binary_binding(self):
+        pack = ("diff --git a/x.bin b/x.bin\nindex abc1234..def5678\n"
+                "Binary files a/x.bin and b/x.bin differ\n")
+        cmp_files = [{"filename": "x.bin", "sha": "def5678" + "0" * 33}]
+        self.assertTrue(rsi_gate.verify_pack_against_compare(
+            pack, cmp_files))
+        with self.assertRaises(GateRejected):
+            rsi_gate.verify_pack_against_compare(
+                pack + "@@ -1 +1 @@\n-a\n+b\n", cmp_files)
+
+
+class StoreRound5Test(StoreIntegrationTest):
+    def test_duplicate_swap_seats_409(self):
+        self.store.create_task("p", GOAL, "muse1", "M1",
+                               reviewer_id="gpt", reviewer_name="GPT",
+                               title="dev task", created_by="muse")
+        with self.assertRaises(self.platform.PlatformError) as e:
+            self.store.create_task("p", GOAL, "muse2", "M2",
+                                   reviewer_id="doubao",
+                                   reviewer_name="DB",
+                                   title="dev task", created_by="muse")
+        self.assertEqual(e.exception.http_status, 409)
+
+    def test_gate_off_still_dedupes(self):
+        conn = self.store._conn
+        raw = rsi_gate.issue_confirm_token(conn, "owner", "p",
+                                           "dispatch")
+        rsi_gate.set_gate_conn(conn, "owner", True, "p", "dispatch",
+                               False, confirm_token=raw)
+        conn.commit()
+        self.store.create_task("p", GOAL, "muse1", "M1",
+                               title="dev task", created_by="muse")
+        with self.assertRaises(self.platform.PlatformError) as e:
+            self.store.create_task("p", GOAL, "muse1", "M1",
+                                   title="dev task", created_by="muse")
+        self.assertEqual(e.exception.http_status, 409)
+        self.assertIn("existing_task_id", e.exception.extra)
+
+    def test_reject_audit_failure_surfaces(self):
+        conn = self.store._conn
+        conn.execute(
+            "CREATE TRIGGER rsi_fail_audit BEFORE INSERT ON "
+            "rsi_gate_audit BEGIN SELECT RAISE(ABORT,'injected'); END")
+        conn.commit()
+        with self.assertRaises(self.platform.PlatformError) as e:
+            self.store._rsi_reject_audit("muse", "dispatch", "t",
+                                         "reason")
+        self.assertEqual(e.exception.code, "rsi_audit_failed")
+        conn.execute("DROP TRIGGER rsi_fail_audit")
+        conn.commit()
+
 if __name__ == "__main__":
     unittest.main()

@@ -327,9 +327,12 @@ def is_dev_goal(goal, args=None):
 
 def canonical_dispatch_key(project, title, goal, assignee, reviewer):
     fields = extract_dev_fields(goal)
+    # Canonical payload per acceptance: repo|branch|base_sha|title|
+    # goal|acceptance (goal carries acceptance). Assignee/reviewer are
+    # NOT distinguishing factors: swapping seats must not bypass
+    # duplicate detection.
     canon = {"project": project or "", "title": (title or "").strip(),
              "goal": " ".join((goal or "").split()),
-             "assignee": assignee or "", "reviewer": reviewer or "",
              "repo": fields["repo"] or "",
              "branch": fields["branch"] or "",
              "base_sha": fields["base_sha"] or ""}
@@ -492,12 +495,40 @@ def _norm_patch(patch):
     return "\n".join(lines)
 
 
+def _section_patch(section):
+    """Exact normalized patch of one diff section: hunk lines only,
+    metadata (diff/index/---/+++/rename/binary headers) excluded."""
+    lines = section.splitlines()
+    out, in_hunk = [], False
+    for ln in lines:
+        if ln.startswith("@@"):
+            in_hunk = True
+        if in_hunk:
+            out.append(ln)
+    return "\n".join(out).strip()
+
+
 def verify_pack_against_compare(text, compare_files):
     """compare_files: GitHub compare API files list. File set and
-    per-file patch content must match the pack; binary/submodule
-    entries without patch are bound by blob sha presence in the pack
-    header lines. Returns True or raises GateRejected."""
-    pack_files = parse_pack_files(text)
+    per-file patch content must EXACTLY match the pack (no substring
+    containment: extra hunks/lines, truncation and duplicate sections
+    reject). Rename binds previous_filename; binary/submodule entries
+    without patch are bound by blob sha in the section."""
+    sections = [sec for sec in re.split(r"(?=^diff --git )", text or "",
+                                        flags=re.M) if sec.strip()]
+    by_name, headers = {}, {}
+    for sec in sections:
+        m = re.match(r"diff --git a/(.+?) b/(.+?)\n", sec)
+        if not m:
+            raise GateRejected("submit", "pack section header invalid",
+                               "pack正文须为diff --git文件段")
+        if m.group(2) in by_name:
+            raise GateRejected(
+                "submit", f"pack duplicate section: {m.group(2)}",
+                "同一文件多段拒绝")
+        by_name[m.group(2)] = sec
+        headers[m.group(2)] = m.group(1)
+    pack_files = list(by_name)
     if not pack_files:
         raise GateRejected("submit", "pack has no diff files",
                            "pack正文须以diff --git开头")
@@ -506,27 +537,30 @@ def verify_pack_against_compare(text, compare_files):
         raise GateRejected(
             "submit", "pack file set != compare file set",
             f"pack={sorted(pack_files)} compare={sorted(cmp_names)}")
-    sections = re.split(r"(?=^diff --git )", text or "", flags=re.M)
-    by_name = {}
-    for sec in sections:
-        m = re.match(r"diff --git a/(.+?) b/(.+?)\n", sec)
-        if m:
-            by_name[m.group(2)] = sec
     for f in compare_files:
         name = f.get("filename")
         sec = by_name.get(name, "")
+        prev = f.get("previous_filename")
+        if prev and headers.get(name) != prev:
+            raise GateRejected(
+                "submit", f"pack rename source mismatch: {name}",
+                f"expected a/{prev}")
         patch = f.get("patch")
         if patch:
-            if _norm_patch(patch) not in _norm_patch(sec):
+            if _section_patch(sec) != _norm_patch(patch).strip():
                 raise GateRejected(
                     "submit", f"pack patch mismatch: {name}",
-                    "pack内容与compare真实patch不一致")
+                    "pack内容与compare真实patch须精确一致")
         else:
             sha = f.get("sha") or ""
             if not sha or sha[:7] not in sec:
                 raise GateRejected(
                     "submit", f"pack blob binding missing: {name}",
                     "binary/submodule须以blob SHA绑定")
+            if _section_patch(sec):
+                raise GateRejected(
+                    "submit", f"pack binary section has hunks: {name}",
+                    "binary段不得附加未证明修改")
     return True
 
 

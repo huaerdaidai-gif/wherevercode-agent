@@ -3745,8 +3745,12 @@ class Store:
                     except BaseException:
                         self._conn.execute("ROLLBACK")
                         raise
-        except Exception:
-            pass  # rejection itself still raised to caller
+        except Exception as exc:
+            # Audit failure is fail-closed and surfaced, never
+            # silently swallowed or reported as audited.
+            raise PlatformError(
+                f"rsi拒绝审计写入失败（fail-closed）: {exc}",
+                503, "rsi_audit_failed") from exc
 
     @staticmethod
     def _rsi_platform_error(exc):
@@ -4134,36 +4138,37 @@ class Store:
                         _rsi_req = uuid.uuid4().hex
                         try:
                             self._rsi_guard_chain("dispatch")
-                            if rsi_gate.gate_enabled_conn(
-                                    self._conn, project_id, "dispatch"):
+                            _gate_on = rsi_gate.gate_enabled_conn(
+                                self._conn, project_id, "dispatch")
+                            if _gate_on:
                                 rsi_gate.dispatch_validate(
                                     goal, title, reviewer=reviewer_id)
-                                _rsi_key = rsi_gate.canonical_dispatch_key(
-                                    project_id, title, goal,
-                                    assignee_id, reviewer_id)
-                                _existing = rsi_gate.claim_dispatch_key(
-                                    self._conn, _rsi_key, task_id,
-                                    project_id)
-                                if _existing and _existing != task_id:
-                                    _erow = self._row(_existing)
-                                    if _erow is not None and _erow["state"] != CANCELLED:
-                                        raise rsi_gate.GateRejected(
-                                            "dispatch", "duplicate dispatch",
-                                            "复用已有单", 409,
-                                            {"existing_task_id": _existing,
-                                             "key": _rsi_key})
-                                    self._conn.execute(
-                                        "UPDATE rsi_dispatch_keys SET "
-                                        "task_id=? WHERE key=?",
-                                        (task_id, _rsi_key))
-                                rsi_gate.audit_append(
-                                    self._conn, created_by, "dispatch",
-                                    task_id, "pass", "", _rsi_req,
-                                    _rsi_key)
-                            else:
-                                rsi_gate.audit_append(
-                                    self._conn, created_by, "dispatch",
-                                    task_id, "gate_off", "", _rsi_req)
+                            # Idempotency claim runs regardless of
+                            # gate switch: gate_off skips field policy
+                            # only, never duplicate prevention.
+                            _rsi_key = rsi_gate.canonical_dispatch_key(
+                                project_id, title, goal,
+                                assignee_id, reviewer_id)
+                            _existing = rsi_gate.claim_dispatch_key(
+                                self._conn, _rsi_key, task_id,
+                                project_id)
+                            if _existing and _existing != task_id:
+                                _erow = self._row(_existing)
+                                if _erow is not None and _erow["state"] != CANCELLED:
+                                    raise rsi_gate.GateRejected(
+                                        "dispatch", "duplicate dispatch",
+                                        "复用已有单", 409,
+                                        {"existing_task_id": _existing,
+                                         "key": _rsi_key})
+                                self._conn.execute(
+                                    "UPDATE rsi_dispatch_keys SET "
+                                    "task_id=? WHERE key=?",
+                                    (task_id, _rsi_key))
+                            rsi_gate.audit_append(
+                                self._conn, created_by, "dispatch",
+                                task_id,
+                                "pass" if _gate_on else "gate_off",
+                                "", _rsi_req, _rsi_key)
                         except rsi_gate.GateRejected as _ge:
                             if self._txn_depth == 0:
                                 self._conn.rollback()
