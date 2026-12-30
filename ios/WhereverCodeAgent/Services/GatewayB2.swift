@@ -394,8 +394,14 @@ public enum GatewayB2SubscriptionParser {
         let queryParts = main.split(
             separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
         let authority = queryParts.first.map(String.init) ?? ""
-        let query = parseQuery(
-            queryParts.count > 1 ? String(queryParts[1]) : "")
+        let query: [String: String]
+        do {
+            query = try parseQuery(
+                queryParts.count > 1 ? String(queryParts[1]) : "")
+        } catch {
+            throw ParseFailure(
+                message: "第\(lineNo)行：链接参数重复，已跳过")
+        }
         guard let at = authority.lastIndex(of: "@") else {
             throw ParseFailure(
                 message: "第\(lineNo)行：\(scheme) 链接缺少凭据部分，已跳过")
@@ -486,7 +492,9 @@ public enum GatewayB2SubscriptionParser {
         return (server, port)
     }
 
-    private static func parseQuery(_ queryText: String) -> [String: String] {
+    private static func parseQuery(
+        _ queryText: String
+    ) throws -> [String: String] {
         var result: [String: String] = [:]
         for part in queryText.split(separator: "&") where !part.isEmpty {
             let pair = part.split(
@@ -494,7 +502,10 @@ public enum GatewayB2SubscriptionParser {
             let key = String(pair[0]).trimmingCharacters(
                 in: .whitespaces).lowercased()
             let value = pair.count > 1 ? percentDecode(String(pair[1])) : ""
-            if !key.isEmpty { result[key] = value }
+            if key.isEmpty { continue }
+            // 重复参数不得后值覆盖 security/insecure 等安全字段。
+            if result[key] != nil { throw ParseFailure(message: key) }
+            result[key] = value
         }
         return result
     }
@@ -1437,7 +1448,7 @@ public struct GatewayB2NodeLatency: Codable, Equatable, Sendable {
     public var nodeName: String
     public var latencyMs: Int64?
     public var error: String?
-    public var ok: Bool { latencyMs != nil }
+    public var ok: Bool { (latencyMs ?? -1) >= 0 }
     public init(nodeName: String, latencyMs: Int64?, error: String?) {
         self.nodeName = nodeName
         self.latencyMs = latencyMs
@@ -1485,13 +1496,13 @@ public enum GatewayB2NodeSpeedTest {
     public static func sortResults(
         _ results: [GatewayB2NodeLatency]
     ) -> [GatewayB2NodeLatency] {
-        let ok = results.filter { $0.latencyMs != nil }.sorted {
+        let ok = results.filter { $0.ok }.sorted {
             let left = $0.latencyMs ?? Int64.max
             let right = $1.latencyMs ?? Int64.max
             if left != right { return left < right }
             return $0.nodeName < $1.nodeName
         }
-        let failed = results.filter { $0.latencyMs == nil }.sorted {
+        let failed = results.filter { !$0.ok }.sorted {
             $0.nodeName < $1.nodeName
         }
         return ok + failed
@@ -1507,7 +1518,7 @@ public enum GatewayB2NodeSelection {
     ) -> String? {
         latencies
             .filter {
-                $0.latencyMs != nil
+                $0.ok
                     && !$0.nodeName.trimmingCharacters(
                         in: .whitespaces).isEmpty
             }
