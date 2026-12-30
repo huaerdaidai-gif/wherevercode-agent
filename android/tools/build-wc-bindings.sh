@@ -96,6 +96,11 @@ for path in files:
         text,
     )
     if impl_count == 0 and iface_count == 0:
+        # Diagnostic: show the actual close() declarations so the patch
+        # shape can be corrected from CI evidence, not guessed.
+        for line in text.splitlines():
+            if "fun close" in line or "BindingException" in line and "Throws" in line:
+                print(f"wc-bindings: generated declaration: {line.strip()}")
         continue
     if impl_count != 1 or iface_count != 1:
         sys.exit(
