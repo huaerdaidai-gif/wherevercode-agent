@@ -1,4 +1,7 @@
 //! 决策引擎：按优先级（用户规则 > 广告拦截 > 国外节点 > 国内直连 > 兜底直连）决策。
+//!
+//! 模块结构：决策逻辑仅暴露 [`decide`]；内置表匹配收敛到 [`builtin_hit`]，
+//! 单元测试移至 `engine_tests.rs`（同目录，仅测试构建时编译）。
 
 use crate::builtin::{BUILTIN_AD, BUILTIN_CN, BUILTIN_FOREIGN};
 use crate::config::GatewayConfig;
@@ -21,27 +24,27 @@ pub fn decide(host: &str, config: &GatewayConfig, user_rules: &[Rule]) -> Decisi
     }
 
     // 2. 内置广告拦截
-    if config.ad_block_enabled && BUILTIN_AD.iter().any(|s| suffix_matches(&host_l, s)) {
-        return Decision {
-            action: RuleAction::Reject,
-            matched_rule: Some("builtin ad-block".to_string()),
-        };
+    if config.ad_block_enabled {
+        if let Some(d) = builtin_hit(&host_l, BUILTIN_AD, RuleAction::Reject, "builtin ad-block") {
+            return d;
+        }
     }
 
     // 3. 国外节点
-    if config.foreign_node_enabled && BUILTIN_FOREIGN.iter().any(|s| suffix_matches(&host_l, s)) {
-        return Decision {
-            action: RuleAction::Node,
-            matched_rule: Some("builtin foreign -> node".to_string()),
-        };
+    if config.foreign_node_enabled {
+        if let Some(d) =
+            builtin_hit(&host_l, BUILTIN_FOREIGN, RuleAction::Node, "builtin foreign -> node")
+        {
+            return d;
+        }
     }
 
     // 4. 国内直连
-    if config.cn_direct_enabled && BUILTIN_CN.iter().any(|s| suffix_matches(&host_l, s)) {
-        return Decision {
-            action: RuleAction::Direct,
-            matched_rule: Some("builtin cn -> direct".to_string()),
-        };
+    if config.cn_direct_enabled {
+        if let Some(d) = builtin_hit(&host_l, BUILTIN_CN, RuleAction::Direct, "builtin cn -> direct")
+        {
+            return d;
+        }
     }
 
     // 5. 兜底直连
@@ -51,183 +54,18 @@ pub fn decide(host: &str, config: &GatewayConfig, user_rules: &[Rule]) -> Decisi
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rule::RuleSource;
-    use crate::suffix::suffix_matches;
-
-    fn cfg() -> GatewayConfig {
-        GatewayConfig::default()
-    }
-
-    #[test]
-    fn user_rule_overrides_builtin() {
-        let users = vec![Rule::new(
-            "google.com",
-            RuleAction::Direct,
-            RuleSource::User,
-        )];
-        let d = decide("mail.google.com", &cfg(), &users);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule.as_deref(), Some("user rule: google.com"));
-    }
-
-    #[test]
-    fn user_reject_beats_builtin_foreign() {
-        let users = vec![Rule::new(
-            "github.com",
-            RuleAction::Reject,
-            RuleSource::User,
-        )];
-        let d = decide("gist.github.com", &cfg(), &users);
-        assert_eq!(d.action, RuleAction::Reject);
-    }
-
-    #[test]
-    fn ad_reject_beats_builtin_foreign() {
-        // ad.google.com 在广告表，也在 google.com 的国外表内
-        let d = decide("ad.google.com", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Reject);
-    }
-
-    #[test]
-    fn suffix_boundary_no_false_match() {
-        let users = vec![Rule::new(
-            "example.com",
-            RuleAction::Reject,
-            RuleSource::User,
-        )];
-        let d = decide("badexample.com", &cfg(), &users);
-        assert_eq!(d.matched_rule, None);
-        assert_eq!(d.action, RuleAction::Direct);
-    }
-
-    #[test]
-    fn suffix_boundary_positive_match() {
-        let users = vec![Rule::new(
-            "example.com",
-            RuleAction::Reject,
-            RuleSource::User,
-        )];
-        assert_eq!(
-            decide("www.example.com", &cfg(), &users).action,
-            RuleAction::Reject
-        );
-        assert_eq!(
-            decide("example.com", &cfg(), &users).action,
-            RuleAction::Reject
-        );
-    }
-
-    #[test]
-    fn reject_builtin_ad_hit() {
-        let d = decide("ads.doubleclick.net", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Reject);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin ad-block"));
-    }
-
-    #[test]
-    fn builtin_foreign_goes_node() {
-        let d = decide("docs.google.com", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Node);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin foreign -> node"));
-    }
-
-    #[test]
-    fn builtin_cn_goes_direct() {
-        let d = decide("www.baidu.com", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin cn -> direct"));
-    }
-
-    #[test]
-    fn foreign_node_disabled_falls_back() {
-        let c = GatewayConfig {
-            foreign_node_enabled: false,
-            ..GatewayConfig::default()
-        };
-        let d = decide("docs.google.com", &c, &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule, None);
-    }
-
-    #[test]
-    fn ad_block_disabled_skips_reject() {
-        // 新预期：ad_block_disabled 时 ad.google.com 不再 Reject，
-        // 落到下一优先级——内置国外域名 google.com，走 Node。
-        let c = GatewayConfig {
-            ad_block_enabled: false,
-            ..GatewayConfig::default()
-        };
-        let d = decide("ad.google.com", &c, &[]);
-        assert_eq!(d.action, RuleAction::Node);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin foreign -> node"));
-    }
-
-    #[test]
-    fn reject_action_works_for_user_rule() {
-        let users = vec![Rule::new(
-            "example.com",
-            RuleAction::Reject,
-            RuleSource::User,
-        )];
-        let d = decide("www.example.com", &cfg(), &users);
-        assert_eq!(d.action, RuleAction::Reject);
-        assert_eq!(d.matched_rule.as_deref(), Some("user rule: example.com"));
-    }
-
-    #[test]
-    fn cn_suffix_direct() {
-        let d = decide("www.example.cn", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin cn -> direct"));
-        let d = decide("example.cn", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule.as_deref(), Some("builtin cn -> direct"));
-    }
-
-    #[test]
-    fn cn_direct_disabled_falls_back() {
-        let c = GatewayConfig {
-            cn_direct_enabled: false,
-            ..GatewayConfig::default()
-        };
-        let d = decide("www.baidu.com", &c, &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule, None);
-        let d = decide("www.example.cn", &c, &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule, None);
-    }
-
-    #[test]
-    fn leading_dot_suffix_matches() {
-        // 校验层接受 ".google.com"，匹配层必须同样规范化后命中。
-        assert!(suffix_matches("google.com", ".google.com"));
-        assert!(suffix_matches("mail.google.com", ".google.com"));
-        assert!(suffix_matches("mail.google.com", "google.com"));
-        assert!(!suffix_matches("badgoogle.com", ".google.com"));
-        // 结构体字面量绕过 Rule::new 时同样成立
-        let users = vec![Rule {
-            suffix: ".google.com".to_string(),
-            action: RuleAction::Reject,
-            source: RuleSource::User,
-        }];
-        assert_eq!(
-            decide("mail.google.com", &cfg(), &users).action,
-            RuleAction::Reject
-        );
-        assert_eq!(
-            decide("google.com", &cfg(), &users).action,
-            RuleAction::Reject
-        );
-    }
-
-    #[test]
-    fn unknown_host_defaults_direct() {
-        let d = decide("some-unknown-host.example.org", &cfg(), &[]);
-        assert_eq!(d.action, RuleAction::Direct);
-        assert_eq!(d.matched_rule, None);
+/// 内置后缀表命中判定：命中则返回带 `label` 的决策，否则 `None`。
+fn builtin_hit(host_l: &str, table: &[&str], action: RuleAction, label: &str) -> Option<Decision> {
+    if table.iter().any(|s| suffix_matches(host_l, s)) {
+        Some(Decision {
+            action,
+            matched_rule: Some(label.to_string()),
+        })
+    } else {
+        None
     }
 }
+
+#[cfg(test)]
+#[path = "engine_tests.rs"]
+mod tests;
