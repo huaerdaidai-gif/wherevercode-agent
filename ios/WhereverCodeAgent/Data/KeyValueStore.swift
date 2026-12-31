@@ -114,11 +114,22 @@ public final class KeyValueStore {
     // still hold the old value); crash after the Rust write but
     // before the journal delete just replays an idempotent
     // repair of the same value.
-    /// Guarded by `operationLock` (every journal caller holds it).
-    private var journalTableEnsured = false
-
+    /// Rollback-safe schema initialization. Journal inserts run
+    /// inside the legacy write transaction, so a CREATE TABLE
+    /// there can be rolled back together with the value and the
+    /// pending row. An in-memory "ensured" flag would survive
+    /// that rollback and wrongly skip recreation, leaving every
+    /// later journal operation aimed at a missing table. Verify
+    /// the table in `sqlite_master` on every journal operation
+    /// instead: after a rollback the next operation sees it is
+    /// missing and recreates it; once creation has committed,
+    /// the check is a plain read with no DDL. Every journal
+    /// caller holds `operationLock`.
     private func ensureJournalTable() throws {
-        if journalTableEnsured { return }
+        let exists = try !db.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'kv_rust_pending'"
+        ).isEmpty
+        if exists { return }
         try db.execute(
             """
             CREATE TABLE IF NOT EXISTS kv_rust_pending (
@@ -127,28 +138,45 @@ public final class KeyValueStore {
                 PRIMARY KEY (namespace, key)
             )
             """)
-        journalTableEnsured = true
+    }
+
+    /// Run one idempotent journal operation, re-ensuring the
+    /// schema and retrying once if it fails (e.g. the table was
+    /// rolled back or dropped between the check and the
+    /// operation). Insert-or-ignore, delete and contains are
+    /// all safe to replay.
+    private func journalOperation<T>(_ body: () throws -> T) throws -> T {
+        try ensureJournalTable()
+        do {
+            return try body()
+        } catch {
+            try ensureJournalTable()
+            return try body()
+        }
     }
 
     private func journalInsert(_ key: String) throws {
-        try ensureJournalTable()
-        try db.execute(
-            "INSERT OR IGNORE INTO kv_rust_pending (namespace, key) VALUES (?, ?)",
-            [.text(rustNamespace), .text(key)])
+        try journalOperation {
+            try db.execute(
+                "INSERT OR IGNORE INTO kv_rust_pending (namespace, key) VALUES (?, ?)",
+                [.text(rustNamespace), .text(key)])
+        }
     }
 
     private func journalDelete(_ key: String) throws {
-        try ensureJournalTable()
-        try db.execute(
-            "DELETE FROM kv_rust_pending WHERE namespace = ? AND key = ?",
-            [.text(rustNamespace), .text(key)])
+        try journalOperation {
+            try db.execute(
+                "DELETE FROM kv_rust_pending WHERE namespace = ? AND key = ?",
+                [.text(rustNamespace), .text(key)])
+        }
     }
 
     private func journalContains(_ key: String) throws -> Bool {
-        try ensureJournalTable()
-        return try !db.query(
-            "SELECT key FROM kv_rust_pending WHERE namespace = ? AND key = ?",
-            [.text(rustNamespace), .text(key)]).isEmpty
+        try journalOperation {
+            try !db.query(
+                "SELECT key FROM kv_rust_pending WHERE namespace = ? AND key = ?",
+                [.text(rustNamespace), .text(key)]).isEmpty
+        }
     }
 
     /// Degraded = in-memory mark or surviving journal row. A

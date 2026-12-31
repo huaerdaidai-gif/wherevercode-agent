@@ -285,4 +285,86 @@ final class RustStorageKVTests: XCTestCase {
         XCTAssertEqual(try kv.get("k"), "new")
         XCTAssertEqual(rust.values["kv/k"], "new")
     }
+
+    /// Regression: the first write transaction creates the
+    /// journal table and then rolls back (trigger abort on the
+    /// second entry). SQLite rolls the CREATE TABLE back too;
+    /// schema initialization must not remember it as ensured.
+    /// The next write has to recreate the table and persist its
+    /// pending row, so a restart still treats legacy as
+    /// authoritative instead of serving the stale Rust value.
+    private func journalRollbackScenario(delete: Bool) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kv-journal-rollback-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("kv.db").path
+
+        let rustBefore = FakeRustKV()
+        rustBefore.values["kv/k"] = "old"
+        do {
+            let db = try SQLiteDatabase(path: path)
+            try db.execute(
+                "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            // Abort the second legacy insert, after the first
+            // entry already created kv_rust_pending and inserted
+            // its pending row inside the same transaction.
+            try db.execute(
+                """
+                CREATE TRIGGER kv_forced_rollback
+                BEFORE INSERT ON kv WHEN NEW.key = 'boom'
+                BEGIN SELECT RAISE(ABORT, 'forced rollback'); END
+                """)
+            let kv = KeyValueStore(db: db, rust: rustBefore)
+            XCTAssertThrowsError(
+                try kv.setAtomically([
+                    (key: "k", value: "rolled-back"),
+                    (key: "boom", value: "x"),
+                ]))
+            // Whole transaction rolled back, journal table
+            // creation included.
+            XCTAssertNil(
+                try makeKV(db: db, rust: nil).get("k"))
+            try db.execute("DROP TRIGGER kv_forced_rollback")
+
+            // Subsequent write must recreate the journal table.
+            // Rust dual-write fails, so the pending row has to
+            // survive in the recreated table.
+            rustBefore.failWrites = true
+            try kv.set("k", delete ? nil : "new")
+            XCTAssertEqual(rustBefore.values["kv/k"], "old")
+            if !delete {
+                XCTAssertEqual(try kv.get("k"), "new")
+            }
+            // Process "dies" here: store, backend and DB released.
+        }
+
+        let rustAfter = FakeRustKV()
+        rustAfter.values = rustBefore.values
+        let db = try SQLiteDatabase(path: path)
+        let kv = KeyValueStore(db: db, rust: rustAfter)
+        if delete {
+            XCTAssertNil(
+                try kv.get("k"),
+                "deleted value resurrected after journal rollback + restart")
+            XCTAssertNil(rustAfter.values["kv/k"])
+        } else {
+            XCTAssertEqual(
+                try kv.get("k"), "new",
+                "stale Rust value served after journal rollback + restart")
+            XCTAssertEqual(rustAfter.values["kv/k"], "new")
+        }
+        // Journal cleared by the repair: writes keep working.
+        try kv.set("k", "later")
+        XCTAssertEqual(try kv.get("k"), "later")
+    }
+
+    func testJournalTableCreationRollbackThenUpdateAndRestart() throws {
+        try journalRollbackScenario(delete: false)
+    }
+
+    func testJournalTableCreationRollbackThenDeleteAndRestart() throws {
+        try journalRollbackScenario(delete: true)
+    }
 }
