@@ -66,13 +66,30 @@ class Reassign(unittest.TestCase):
         self.assertEqual(state["seat"], "muse2")
 
 class ClaimedNudge(unittest.TestCase):
-    def test_claimed_15m_no_progress(self):
+    def test_claimed_over_5m_no_progress_once_per_cycle(self):
         wd, sent = make()
         task = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
-                            version=3, last_progress_at=T0 - 16 * 60)
+                            version=3, last_progress_at=T0 - 301)
         acts = wd.scan([task], T0)
         self.assertEqual(acts[0].kind, "claimed_nudge")
         self.assertEqual(sent[0].mentions, ["muse3"])
+        self.assertIn("停摆 5 分钟", sent[0].text)
+        # Same stall cycle: no repeat, even past the old nudge interval.
+        self.assertEqual(wd.scan([task], T0 + 3600), [])
+        self.assertEqual(len(sent), 1)
+        # Fresh progress clears the cycle; a later stall nudges again.
+        task2 = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
+                             version=4, last_progress_at=T0 + 3600)
+        self.assertEqual(wd.scan([task2], T0 + 3600), [])
+        acts = wd.scan([task2], T0 + 3600 + 301)
+        self.assertEqual([a.kind for a in acts], ["claimed_nudge"])
+        self.assertEqual(len(sent), 2)
+    def test_claimed_exactly_5m_silent(self):
+        wd, sent = make()
+        task = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
+                            last_progress_at=T0 - 300)
+        self.assertEqual(wd.scan([task], T0), [])
+        self.assertEqual(sent, [])
     def test_claimed_fresh_progress_silent(self):
         wd, sent = make()
         task = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
