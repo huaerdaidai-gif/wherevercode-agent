@@ -286,6 +286,53 @@ final class RustStorageKVTests: XCTestCase {
         XCTAssertEqual(rust.values["kv/k"], "new")
     }
 
+    /// Regression: Rust read fails AND the legacy kv query
+    /// fails in the same get (journal table still available).
+    /// The degradation mark (memory + journal) must be recorded
+    /// before legacyGet, so after both recover the key still
+    /// goes legacy-first and repairs instead of serving the
+    /// stale Rust value (or resurrecting a deleted one).
+    private func rustReadAndLegacyQueryFailureScenario(delete: Bool) throws {
+        let rust = FakeRustKV()
+        let db = try SQLiteDatabase.inMemory()
+        try db.execute(
+            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        let kv = makeKV(db: db, rust: rust)
+        try kv.set("k", "old")
+        // Legacy truth moves ahead of Rust (update or delete).
+        try makeKV(db: db, rust: nil).set("k", delete ? nil : "new")
+        XCTAssertEqual(rust.values["kv/k"], "old")
+        // Legacy kv query now fails (table renamed away) while
+        // kv_rust_pending stays usable; Rust reads throw too.
+        try db.execute("ALTER TABLE kv RENAME TO kv_hidden")
+        rust.failReads = true
+        rust.failWrites = true
+        XCTAssertThrowsError(try kv.get("k"))
+        // Both recover: degraded mark must force legacy + repair.
+        try db.execute("ALTER TABLE kv_hidden RENAME TO kv")
+        rust.failReads = false
+        rust.failWrites = false
+        if delete {
+            XCTAssertNil(
+                try kv.get("k"),
+                "deleted value resurrected after read+legacy failure")
+            XCTAssertNil(rust.values["kv/k"])
+        } else {
+            XCTAssertEqual(
+                try kv.get("k"), "new",
+                "stale Rust value served after read+legacy failure")
+            XCTAssertEqual(rust.values["kv/k"], "new")
+        }
+    }
+
+    func testRustReadFailurePlusLegacyQueryFailureUpdate() throws {
+        try rustReadAndLegacyQueryFailureScenario(delete: false)
+    }
+
+    func testRustReadFailurePlusLegacyQueryFailureDelete() throws {
+        try rustReadAndLegacyQueryFailureScenario(delete: true)
+    }
+
     /// Regression: the first write transaction creates the
     /// journal table and then rolls back (trigger abort on the
     /// second entry). SQLite rolls the CREATE TABLE back too;

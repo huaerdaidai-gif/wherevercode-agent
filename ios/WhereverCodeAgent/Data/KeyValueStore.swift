@@ -245,10 +245,13 @@ public final class KeyValueStore {
             return legacy
         } catch {
             // Rust 读抛错（暂时性 I/O 等）：它可能仍持有旧值。
-            // 取旧表真值后必须标记降级（含 journal），修复写回
-            // 成功才解除；否则 Rust 恢复后会再命中旧值。
-            let legacy = try legacyGet(key)
+            // 必须先标记降级（内存 + 可持久 journal）再读旧表：
+            // 若旧表查询同时抛错，本次 get 向调用方抛错，但降级
+            // 标记已落下，恢复后仍先走旧表修复、不得再命中
+            // Rust 旧值。仅旧表真值取到且修复写回 + journal
+            // 删除成功后才解除降级（见 repair）。
             markDegraded(key)
+            let legacy = try legacyGet(key)
             repair(key, legacy: legacy)
             return legacy
         }
