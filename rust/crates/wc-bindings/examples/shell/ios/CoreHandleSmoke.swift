@@ -31,6 +31,19 @@ func coreHandleSmoke() throws -> String {
     precondition(queued.state == .queued, "fresh task must be queued")
     let doneIsTerminal = try handle.isTerminalTaskState(state: .done)
     precondition(doneIsTerminal, "done must be terminal")
+    // Channel surface: mention verdict, dedup, sequence ordering.
+    let verdict = try handle.channelMentionVerdict(
+        channelId: "smoke-channel", messageId: "smoke-message",
+        fromSeat: "muse", targets: ["muse4"],
+        sentAtMs: 1_700_000_000_000, seatId: "muse4")
+    precondition(verdict.mentionsSeat, "mention must name seat")
+    let offer = try handle.channelDedupOffer(
+        channelId: "smoke-channel", messageId: "smoke-message",
+        seatId: "muse4")
+    precondition(offer == .fresh, "first dedup offer must be fresh")
+    let lastSeq = try handle.channelSequenceObserve(
+        channelId: "smoke-channel", seq: 1)
+    precondition(lastSeq == 1, "sequence observe must return last")
     // Explicit close on the successful path: a close failure throws
     // BindingError.AlreadyClosed to the caller instead of being
     // swallowed. If an earlier call throws, dropping the generated

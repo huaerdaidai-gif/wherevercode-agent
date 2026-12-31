@@ -27,6 +27,10 @@
 		DA0000000000000000006D06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006D05; };
 		DA0000000000000000006E01 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustCoreWiring.swift; sourceTree = "<group>"; };
 		DA0000000000000000006E02 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E01; };
+		DA0000000000000000006E03 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WhereverCodeBindings.swift; path = Generated/WhereverCodeBindings.swift; sourceTree = "<group>"; };
+		DA0000000000000000006E04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E03; };
+		DA0000000000000000006E07 = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = WhereverCodeBindings.xcframework; path = Frameworks/WhereverCodeBindings.xcframework; sourceTree = "<group>"; };
+		DA0000000000000000006E08 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E07; };
 		DA0000000000000000006E05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustCoreWiringTests.swift; sourceTree = "<group>"; };
 		DA0000000000000000006E06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E05; };
 		00600EE2EA71EC2F6623B155 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsKeychainTests.swift; sourceTree = "<group>"; };
@@ -255,6 +259,7 @@
 			DA0000000000000000006C02,
 			DA0000000000000000006D02,
 			DA0000000000000000006E02,
+			DA0000000000000000006E04,
 			A3F100000000000000000002,
 			A3F100000000000000000004,
 			A3F100000000000000000006,
@@ -378,6 +383,7 @@
 		6E49E94E4D6DA0B155C63BBD = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
 			DA0000000000000000000015,
 			DA0000000000000000006D04,
+			DA0000000000000000006E08,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		71E728FFB566FEED3128BAEF = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WhereverCodeAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		732524DA06571CF0EB4D85BA = {isa = XCBuildConfiguration; buildSettings = {
@@ -605,6 +611,8 @@
 		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		C83C56C58470393E35E1B586 = {isa = PBXGroup; children = (
 			DA0000000000000000006D03,
+			DA0000000000000000006E03,
+			DA0000000000000000006E07,
 			BEB0DA9A7B8738232918BE47,
 			1D41BC56CCB553459BA17CCB,
 			A1B2C3D4E5F6000000000010,
@@ -965,4 +973,5 @@
 	};
 	rootObject = 5CD759D4193846E4910FD9BB;
 }
+
 

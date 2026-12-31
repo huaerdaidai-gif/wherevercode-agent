@@ -32,6 +32,10 @@ let package = Package(
                 "Resources",
                 "Data/LocalData.swift",
                 "Services/GenericMcp.swift",
+                // Rust FFI wiring needs the CI-generated UniFFI
+                // bindings + XCFramework in the Xcode app target;
+                // SPM pure-logic tests cannot link it.
+                "Services/RustCoreWiring.swift",
             ],
             linkerSettings: [
                 .linkedLibrary("sqlite3")
@@ -46,6 +50,7 @@ let package = Package(
                 "HandClientTests.swift",
                 "ModelDecoupleTests.swift",
                 "Phase2Tests.swift",
+                "RustCoreWiringTests.swift",
                 "ScreenshotRenderTests.swift",
                 "SettingsKeychainTests.swift",
                 "SupervisorDecisionTests.swift",

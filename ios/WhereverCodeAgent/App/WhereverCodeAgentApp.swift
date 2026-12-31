@@ -88,6 +88,18 @@ struct WhereverCodeAgentApp: App {
                     Text(appState.pairingNotice ?? "")
                 }
                 .task {
+                    // Rust core launch gate (fail-closed): the
+                    // generated WhereverCodeBindings FFI smoke must
+                    // pass before seat/channel work is armed. On
+                    // failure the fixed code is surfaced and no
+                    // uplink/web seats start.
+                    switch RustCoreWiring.startupProbe() {
+                    case .ok(let health):
+                        appState.rustCoreStatus = health
+                    case .failed(let code, _):
+                        appState.rustCoreStatus = code
+                        return
+                    }
                     appState.armSeatUplink()
                     appState.startWebSeats()
                     await appState.refreshConnectionStatus()
@@ -121,6 +133,9 @@ public final class AppState: ObservableObject {
     @Published public var selectedTab: AppTab = .chat
     @Published public private(set) var connectionStatus: PlatformConnectionStatus = .unknown
     @Published public var pairingNotice: String?
+    /// Rust core (wc-bindings FFI) launch smoke result: health
+    /// string on success, fixed failure code otherwise.
+    @Published public var rustCoreStatus: String = "not probed"
     @Published public private(set) var availableChannels: [ChannelInfo] = []
     @Published public private(set) var channelListError: String?
     @Published public private(set) var isLoadingChannels = false

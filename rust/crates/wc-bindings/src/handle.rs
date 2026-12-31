@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use crate::channel::ChannelState;
 use crate::error::BindingError;
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
 
@@ -80,6 +81,8 @@ struct Lifecycle {
 #[derive(Debug, uniffi::Object)]
 pub struct CoreHandle {
     lifecycle: Mutex<Lifecycle>,
+    /// Per-session channel dedup/sequence state (see `channel.rs`).
+    pub(crate) channel: Mutex<ChannelState>,
 }
 
 pub(crate) fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
@@ -109,7 +112,7 @@ fn lock_lifecycle(
         .map_err(|_| BindingError::InvalidHandle)
 }
 
-fn with_active<T>(handle: &CoreHandle, operation: impl FnOnce() -> T) -> Result<T, BindingError> {
+pub(crate) fn with_active<T>(handle: &CoreHandle, operation: impl FnOnce() -> T) -> Result<T, BindingError> {
     let lifecycle = lock_lifecycle(handle)?;
     if lifecycle.handle_id == 0 {
         return Err(BindingError::InvalidHandle);
@@ -131,6 +134,7 @@ impl CoreHandle {
                 handle_id,
                 closed: false,
             }),
+            channel: Mutex::new(ChannelState::new()),
         })
     }
 

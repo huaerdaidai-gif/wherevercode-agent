@@ -18,9 +18,15 @@
 //! and the encapsulated `Task` value via the by-value [`TaskSnapshot`]
 //! record (the core has no rehydration constructor, so snapshots apply
 //! through the same transition table instead of a second stateful
-//! object). The other workspace crates (`wc-audit`, `wc-channel`,
-//! `wc-gateway`, `wc-hand`, `wc-protocol`, `wc-storage`,
-//! `wc-task-server`) are deliberately not exposed yet: they are stateful,
+//! object). Channel signaling delegates to `wc-channel`: mention
+//! validation via [`CoreHandle::channel_mention_verdict`], dedup
+//! idempotency via [`CoreHandle::channel_dedup_offer`], and
+//! per-channel sequence ordering via
+//! [`CoreHandle::channel_sequence_observe`], with dedup/sequence
+//! state held per handle session. The other workspace crates
+//! (`wc-audit`, `wc-gateway`, `wc-hand`, `wc-protocol`,
+//! `wc-storage`, `wc-task-server`) are deliberately not exposed yet:
+//! they are stateful,
 //! I/O-bearing, or server-side, and each needs its own shell contract
 //! before it crosses this boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
@@ -33,10 +39,12 @@
 
 uniffi::setup_scaffolding!();
 
+mod channel;
 mod error;
 mod handle;
 mod task;
 
+pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict};
 pub use error::{BindingError, BindingErrorCode};
 pub use handle::{CoreHandle, HandleState};
 pub use task::{TaskKind, TaskSnapshot, TaskState};

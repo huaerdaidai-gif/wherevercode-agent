@@ -61,6 +61,8 @@ METHODS = [
     "echoTaskStateChecked", "validateTaskTransition",
     "isTerminalTaskState", "parseTaskState", "queuedTask",
     "applyTaskTransition", "taskStateName",
+    "channelMentionVerdict", "channelDedupOffer",
+    "channelSequenceObserve",
 ]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]
