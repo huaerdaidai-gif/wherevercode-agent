@@ -529,6 +529,7 @@ dependencies = [
  "uniffi",
  "wc-channel",
  "wc-runtime",
+ "wc-storage",
  "wc-task-core",
 ]
 
