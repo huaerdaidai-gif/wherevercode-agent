@@ -81,10 +81,14 @@ workflows:
           set -euo pipefail
           export PATH="$HOME/.cargo/bin:$PATH"
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          python3 ios/tools/check-swiftpm-boundary.py --root .
           bash ios/tools/build-wc-bindings-xcframework.sh
           test -f ios/Frameworks/WhereverCodeBindings.xcframework/Info.plist
           test -f ios/Frameworks/WhereverCodeBindings.swift
           test -f ios/Frameworks/WhereverCodeBindingsFFI.modulemap
+          grep -q "channelMentionVerdict" ios/Frameworks/WhereverCodeBindings.swift
+          grep -q "channelDedupOffer" ios/Frameworks/WhereverCodeBindings.swift
+          grep -q "channelSequenceObserve" ios/Frameworks/WhereverCodeBindings.swift
       - name: Xcode build and simulator unit tests
         script: |
           set -euo pipefail

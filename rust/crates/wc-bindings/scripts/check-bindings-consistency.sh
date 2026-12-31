@@ -63,8 +63,9 @@ METHODS = [
     "applyTaskTransition", "taskStateName",
     "offerMention", "mentionCodecRoundtrip",
     "storageOpen", "storageGet", "storagePut", "storageDelete",
-    "storageListKeys",
-    "gatewayDecide",
+    "storageListKeys", "gatewayDecide",
+    "channelMentionVerdict", "channelDedupOffer",
+    "channelSequenceObserve",
     "encodeSignalFrame", "consumeSignalFrame",
 ]
 # Record fields: (field name, declared type) in both languages.

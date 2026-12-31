@@ -261,6 +261,20 @@ struct SettingsView: View {
                 } header: { Text("平台令牌").textCase(nil) }
                 Section {
                     connectionStatusContent
+                    // Diagnostics: Rust core launch-gate result.
+                    // On failure this shows the fixed error code
+                    // (same value as the launch banner), so the
+                    // fault is visible and reportable instead of
+                    // only recorded in AppState.
+                    LabeledContent("Rust 核心", value: appState.rustCoreStatus)
+                        .accessibilityIdentifier("settings.rustCoreStatus")
+                    if RustCoreStatusDisplay.isFailure(
+                        status: appState.rustCoreStatus)
+                    {
+                        Text("Rust 核心启动检查失败，席位连接未启动。请把上方错误码报给维护者。")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     Button("重新检查连接") {
                         Task { await appState.refreshConnectionStatus() }
                     }

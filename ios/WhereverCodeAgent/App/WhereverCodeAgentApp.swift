@@ -25,6 +25,26 @@ struct WhereverCodeAgentApp: App {
     var body: some Scene {
         WindowGroup {
             FlagshipShellView(appState: appState, chatModel: appState.chat)
+                .overlay(alignment: .top) {
+                    // Launch diagnostics: when the Rust core gate
+                    // fails closed, the fixed error code is shown
+                    // on the startup surface itself, not only
+                    // recorded in AppState. The same status is
+                    // listed in Settings 连接状态 for diagnosis.
+                    if let banner = RustCoreStatusDisplay.bannerText(
+                        status: appState.rustCoreStatus)
+                    {
+                        Text(banner)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
+                            .background(Color.red.opacity(0.92))
+                            .accessibilityIdentifier("rustCore.failureBanner")
+                    }
+                }
                 .environmentObject(appState)
                 .onOpenURL { url in
                     // 218 深链：wherevercode://channel/<channelId>
@@ -88,6 +108,18 @@ struct WhereverCodeAgentApp: App {
                     Text(appState.pairingNotice ?? "")
                 }
                 .task {
+                    // Rust core launch gate (fail-closed): the
+                    // generated WhereverCodeBindings FFI smoke must
+                    // pass before seat/channel work is armed. On
+                    // failure the fixed code is surfaced and no
+                    // uplink/web seats start.
+                    switch RustCoreWiring.startupProbe() {
+                    case .ok(let health):
+                        appState.rustCoreStatus = health
+                    case .failed(let code, _):
+                        appState.rustCoreStatus = code
+                        return
+                    }
                     appState.armSeatUplink()
                     appState.startWebSeats()
                     await appState.refreshConnectionStatus()
@@ -121,6 +153,9 @@ public final class AppState: ObservableObject {
     @Published public var selectedTab: AppTab = .chat
     @Published public private(set) var connectionStatus: PlatformConnectionStatus = .unknown
     @Published public var pairingNotice: String?
+    /// Rust core (wc-bindings FFI) launch smoke result: health
+    /// string on success, fixed failure code otherwise.
+    @Published public var rustCoreStatus: String = "not probed"
     @Published public private(set) var availableChannels: [ChannelInfo] = []
     @Published public private(set) var channelListError: String?
     @Published public private(set) var isLoadingChannels = false

@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
-description = "UniFFI FFI boundary for the Android and iOS shells: task state, stable error codes and handle lifecycle"
+description = "UniFFI FFI boundary for the Android and iOS shells: task state, channel signaling, stable error codes and handle lifecycle"
 
 [lib]
 # cdylib: Android .so loaded by the Kotlin/JNA bindings.
