@@ -53,7 +53,8 @@ ownership), never by re-exporting its Rust API wholesale.
 | --- | --- | --- |
 | `wc-task-core` | Yes, fully | `transition` → `validate_task_transition` / `apply_task_transition`; `is_terminal` → `is_terminal_task_state`; `State::as_str` / `State::parse` → `task_state_name` / `parse_task_state`; encapsulated `Task` → by-value `TaskSnapshot` (core has no rehydration constructor, so snapshots apply through the same transition table). `TransitionError` / `StateParseError` detail is not exported: the shell already holds the inputs, and echoing untrusted strings back would add a log-injection path. |
 | `wc-audit` | No | Stateful append-only log with hash chain; needs a storage/lifecycle contract first. |
-| `wc-channel` | No | Stateful dedup/sequence/presence state; needs a session contract first. |
+| `wc-channel` | Partially | Mention dedup via `CoreHandle::offer_mention` (one `DedupLedger` per handle/session) and mention validation inside `mention_codec_roundtrip`. Sequence/presence/member state is not exposed yet. |
+| `wc-runtime` | Partially | Frozen `WCM1` mention codec via `CoreHandle::mention_codec_roundtrip` (`encode_mention`/`decode_mention`). IO-bearing runtime types (executor host, TCP transport, persistent stores) are not exposed. |
 | `wc-gateway` | No | Routing decisions need a config/subscription contract; node data must not leak into shell logs. |
 | `wc-hand` | No | Device-action gate; exposing it is a security decision for the shell, not a binding detail. |
 | `wc-protocol` | No | Byte-frame codec; shells should not hand-roll frames until a message-level contract exists. |

@@ -71,6 +71,25 @@ fun runCoreHandleSmoke(): String {
         val queued = handle.queuedTask(TaskKind.WORK)
         check(queued.state == TaskState.QUEUED) { "fresh task must be queued" }
         check(handle.isTerminalTaskState(TaskState.DONE)) { "done must be terminal" }
+        // Real wc-channel dedup through the Rust core: the first
+        // delivery of a mention is fresh, a re-delivery is dropped.
+        check(handle.offerMention("chan-smoke", "msg-smoke", "muse2")) {
+            "first mention delivery must be fresh"
+        }
+        check(!handle.offerMention("chan-smoke", "msg-smoke", "muse2")) {
+            "re-delivered mention must be a duplicate"
+        }
+        // Real wc-runtime WCM1 codec round-trip through the Rust core.
+        val receipt = handle.mentionCodecRoundtrip(
+            "chan-smoke",
+            "msg-smoke",
+            "muse",
+            listOf("muse2"),
+            1_700_000_000_000uL,
+        )
+        check(receipt.channelId == "chan-smoke") { "codec channel mismatch" }
+        check(receipt.targets == listOf("muse2")) { "codec targets mismatch" }
+        check(receipt.encodedLen > 4uL) { "codec frame too small" }
         // Explicit logical close invalidates the handle; a second one
         // throws BindingException.AlreadyClosed rather than being
         // silently accepted. (Named closeHandle in the generated
