@@ -156,7 +156,8 @@ class ChannelAgentRelayTest {
         relayedIds: MutableSet<String> = mutableSetOf(),
         relayOutputIds: MutableSet<String> = mutableSetOf(),
         timeoutSeconds: Long = 5,
-        rustDedupVerdict: (String, String, String) -> Boolean? = { _, _, _ -> null },
+        rustSignalVerdict: (String, String, String, List<String>, Long, String) -> Boolean? =
+            { _, _, _, _, _, _ -> null },
     ) = ChannelAgentRelay(
         handPort = handPort,
         manusPort = manusPort,
@@ -176,7 +177,7 @@ class ChannelAgentRelayTest {
         isTrustedSender = { m ->
             ChannelSenderPolicy.isTrustedRelaySender(m, agents, emptySet(), setOf("example-agent"))
         },
-        rustDedupVerdict = rustDedupVerdict,
+        rustSignalVerdict = rustSignalVerdict,
     )
 
     private val agents = listOf(
@@ -367,7 +368,7 @@ class ChannelAgentRelayTest {
             freshHand,
             ScriptedManusPort(emptyMap()),
             freshTransport,
-            rustDedupVerdict = { channelId, messageId, seatId ->
+            rustSignalVerdict = { channelId, messageId, _, _, _, seatId ->
                 seenTriples += Triple(channelId, messageId, seatId)
                 true
             },
@@ -390,7 +391,7 @@ class ChannelAgentRelayTest {
             ScriptedManusPort(emptyMap()),
             dupTransport,
             relayedIds = dupRelayedIds,
-            rustDedupVerdict = { _, _, _ -> false },
+            rustSignalVerdict = { _, _, _, _, _, _ -> false },
         ).relay(message("m-rust-dup", "@codex 在吗"), agents)
         assertTrue(dupOutcomes.isEmpty())
         assertTrue(dupHand.calls.isEmpty())
@@ -411,7 +412,7 @@ class ChannelAgentRelayTest {
             handPort,
             ScriptedManusPort(emptyMap()),
             transport,
-            rustDedupVerdict = { _, _, _ -> null },
+            rustSignalVerdict = { _, _, _, _, _, _ -> null },
         )
         val first = relay.relay(message("m-legacy", "@codex 在吗"), agents)
         assertEquals(RelayStatus.RELAYED, first.single().status)

@@ -62,6 +62,7 @@ METHODS = [
     "isTerminalTaskState", "parseTaskState", "queuedTask",
     "applyTaskTransition", "taskStateName",
     "offerMention", "mentionCodecRoundtrip", "gatewayDecide",
+    "encodeSignalFrame", "consumeSignalFrame",
 ]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]

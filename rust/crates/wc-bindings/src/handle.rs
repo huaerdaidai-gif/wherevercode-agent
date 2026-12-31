@@ -5,7 +5,10 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::channel::{mention_codec_roundtrip, MentionReceipt};
+use crate::channel::{
+    consume_signal_frame, encode_signal_frame, mention_codec_roundtrip, MentionReceipt,
+    SignalFrameReceipt,
+};
 use crate::error::BindingError;
 use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
@@ -83,6 +86,7 @@ struct Lifecycle {
 pub struct CoreHandle {
     lifecycle: Mutex<Lifecycle>,
     dedup: Mutex<wc_channel::DedupLedger>,
+    sequences: Mutex<wc_channel::SequenceTracker>,
 }
 
 pub(crate) fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
@@ -135,6 +139,7 @@ impl CoreHandle {
                 closed: false,
             }),
             dedup: Mutex::new(wc_channel::DedupLedger::new()),
+            sequences: Mutex::new(wc_channel::SequenceTracker::new()),
         })
     }
 
@@ -279,6 +284,49 @@ impl CoreHandle {
     ) -> Result<MentionReceipt, BindingError> {
         with_active(self, || {
             mention_codec_roundtrip(channel_id, message_id, from_seat, targets, sent_at_ms)
+        })?
+    }
+
+    /// Encode one mention plus its per-channel sequence position
+    /// as a `wc-runtime` signal frame. See
+    /// [`CoreHandle::consume_signal_frame`] for the consuming side;
+    /// invalid fields or a zero `seq` return
+    /// [`BindingError::InvalidArgument`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_signal_frame(
+        &self,
+        channel_id: String,
+        message_id: String,
+        from_seat: String,
+        targets: Vec<String>,
+        sent_at_ms: u64,
+        seq: u64,
+    ) -> Result<Vec<u8>, BindingError> {
+        with_active(self, || {
+            encode_signal_frame(channel_id, message_id, from_seat, targets, sent_at_ms, seq)
+        })?
+    }
+
+    /// Strictly decode and consume one signal frame against this
+    /// handle's per-channel sequence tracker and dedup ledger.
+    /// Corrupt/truncated/oversized frames and duplicate or
+    /// out-of-order sequences return
+    /// [`BindingError::InvalidArgument`] and consume nothing; a
+    /// consumed frame reports `fresh=false` when the same
+    /// (channel, message, consumer seat) delivery was already
+    /// seen. See [`SignalFrameReceipt`].
+    pub fn consume_signal_frame(
+        &self,
+        frame_bytes: Vec<u8>,
+        consumer_seat: String,
+    ) -> Result<SignalFrameReceipt, BindingError> {
+        with_active(self, || {
+            let mut sequences = self
+                .sequences
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
+            let mut dedup = self.dedup.lock().map_err(|_| BindingError::InvalidHandle)?;
+            consume_signal_frame(&frame_bytes, consumer_seat, &mut sequences, &mut dedup)
         })?
     }
 
