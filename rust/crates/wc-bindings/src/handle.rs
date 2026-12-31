@@ -5,8 +5,8 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use crate::channel::{mention_codec_roundtrip, MentionReceipt};
 use crate::channel::ChannelState;
+use crate::channel::{mention_codec_roundtrip, MentionReceipt};
 use crate::error::BindingError;
 use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
 use crate::task::{TaskKind, TaskSnapshot, TaskState};

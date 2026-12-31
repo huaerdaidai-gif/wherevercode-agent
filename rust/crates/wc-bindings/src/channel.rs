@@ -73,8 +73,6 @@ pub(crate) fn mention_codec_roundtrip(
     })
 }
 
-
-
 /// Outcome of offering one channel delivery to the dedup ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum ChannelDedupVerdict {
