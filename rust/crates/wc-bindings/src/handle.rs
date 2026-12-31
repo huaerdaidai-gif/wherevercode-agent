@@ -85,10 +85,12 @@ struct Lifecycle {
 #[derive(Debug, uniffi::Object)]
 pub struct CoreHandle {
     lifecycle: Mutex<Lifecycle>,
-    dedup: Mutex<wc_channel::DedupLedger>,
-    /// Per-session channel dedup/sequence state (see
-    /// `channel.rs`); signal frames consume against this same
-    /// bounded sequence state.
+    /// Per-session channel state (see `channel.rs`): the one
+    /// dedup ledger and the bounded sequence state for this
+    /// handle. Every dedup entry point (`offer_mention`,
+    /// `channel_dedup_offer`, `consume_signal_frame`) offers
+    /// to this same ledger, so no API can re-report a
+    /// delivery another API already recorded as fresh.
     pub(crate) channel: Mutex<ChannelState>,
 }
 
@@ -144,7 +146,6 @@ impl CoreHandle {
                 handle_id,
                 closed: false,
             }),
-            dedup: Mutex::new(wc_channel::DedupLedger::new()),
             channel: Mutex::new(ChannelState::new()),
         })
     }
@@ -258,10 +259,15 @@ impl CoreHandle {
     /// return [`BindingError::InvalidTransition`] and legacy shell states
     /// in the snapshot return [`BindingError::InvalidTaskState`]; see
     /// [`TaskSnapshot::apply`].
-    /// Offer one mention delivery to this handle's `wc-channel`
-    /// dedup ledger: `true` only the first time this
-    /// (channel, message, seat) triple is seen, `false` for a
-    /// re-delivery the shell must drop instead of double-firing.
+    /// Offer one mention delivery to this handle's single
+    /// dedup ledger (shared with `channel_dedup_offer` and
+    /// `consume_signal_frame`): `true` only the first time
+    /// this (channel, message, seat) triple is seen through
+    /// any of them, `false` for a re-delivery the shell must
+    /// drop instead of double-firing. The ledger is bounded;
+    /// a new triple beyond the per-handle cap fails closed
+    /// with [`BindingError::InvalidArgument`] and is not
+    /// recorded, while recorded triples still report `false`.
     /// Invalid ids return [`BindingError::InvalidArgument`].
     pub fn offer_mention(
         &self,
@@ -272,8 +278,11 @@ impl CoreHandle {
         with_active(self, || {
             let key = wc_channel::DedupKey::new(channel_id, message_id, seat_id)
                 .map_err(|_| BindingError::InvalidArgument)?;
-            let mut ledger = self.dedup.lock().map_err(|_| BindingError::InvalidHandle)?;
-            Ok(matches!(ledger.offer(key), wc_channel::DedupVerdict::Fresh))
+            let mut channel = self
+                .channel
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
+            channel.offer_dedup(key)
         })?
     }
 
@@ -331,8 +340,7 @@ impl CoreHandle {
                 .channel
                 .lock()
                 .map_err(|_| BindingError::InvalidHandle)?;
-            let mut dedup = self.dedup.lock().map_err(|_| BindingError::InvalidHandle)?;
-            consume_signal_frame(&frame_bytes, consumer_seat, &mut channel, &mut dedup)
+            consume_signal_frame(&frame_bytes, consumer_seat, &mut channel)
         })?
     }
 

@@ -139,6 +139,27 @@ impl ChannelState {
     pub(crate) fn new() -> Self {
         Self::default()
     }
+
+    /// Offer one delivery key to this handle's single dedup
+    /// ledger, shared by every dedup entry point
+    /// (`channel_dedup_offer`, `offer_mention` and
+    /// `consume_signal_frame`) so a delivery recorded through
+    /// any of them is a duplicate through all of them.
+    /// Bounded and fail closed: a recorded key always reports
+    /// `false` (even at the cap, so replays stay dropped),
+    /// while a new key at the cap is rejected with
+    /// [`BindingError::InvalidArgument`] and not recorded
+    /// instead of growing the ledger or evicting a recorded
+    /// key.
+    pub(crate) fn offer_dedup(&mut self, key: DedupKey) -> Result<bool, BindingError> {
+        if self.dedup.contains(&key) {
+            return Ok(false);
+        }
+        if self.dedup.len() >= MAX_DEDUP_KEYS_PER_HANDLE {
+            return Err(BindingError::InvalidArgument);
+        }
+        Ok(matches!(self.dedup.offer(key), CoreDedupVerdict::Fresh))
+    }
 }
 
 fn invalid<T>(_: impl std::fmt::Debug) -> Result<T, BindingError> {
@@ -206,20 +227,10 @@ impl CoreHandle {
                 .channel
                 .lock()
                 .map_err(|_| BindingError::InvalidHandle)?;
-            // Bounded ledger, fail closed: a recorded key is
-            // always `Duplicate` (even at the cap, so replays
-            // stay dropped), while a new key at the cap is
-            // rejected and not recorded instead of growing the
-            // ledger or evicting a recorded key.
-            if state.dedup.contains(&key) {
-                return Ok(ChannelDedupVerdict::Duplicate);
-            }
-            if state.dedup.len() >= MAX_DEDUP_KEYS_PER_HANDLE {
-                return Err(BindingError::InvalidArgument);
-            }
-            Ok(match state.dedup.offer(key) {
-                CoreDedupVerdict::Fresh => ChannelDedupVerdict::Fresh,
-                CoreDedupVerdict::Duplicate => ChannelDedupVerdict::Duplicate,
+            Ok(if state.offer_dedup(key)? {
+                ChannelDedupVerdict::Fresh
+            } else {
+                ChannelDedupVerdict::Duplicate
             })
         })?
     }
@@ -326,7 +337,6 @@ pub(crate) fn consume_signal_frame(
     frame_bytes: &[u8],
     consumer_seat: String,
     state: &mut ChannelState,
-    dedup: &mut wc_channel::DedupLedger,
 ) -> Result<SignalFrameReceipt, BindingError> {
     if frame_bytes.len() > MAX_SIGNAL_FRAME_BYTES {
         return Err(BindingError::InvalidArgument);
@@ -349,7 +359,7 @@ pub(crate) fn consume_signal_frame(
     {
         return Err(BindingError::InvalidArgument);
     }
-    if !dedup.contains(&key) && dedup.len() >= MAX_DEDUP_KEYS_PER_HANDLE {
+    if !state.dedup.contains(&key) && state.dedup.len() >= MAX_DEDUP_KEYS_PER_HANDLE {
         return Err(BindingError::InvalidArgument);
     }
     state
@@ -359,7 +369,12 @@ pub(crate) fn consume_signal_frame(
     state
         .sequence_channels
         .insert(mention.channel_id().to_owned());
-    let fresh = matches!(dedup.offer(key), wc_channel::DedupVerdict::Fresh);
+    // Same single ledger as `channel_dedup_offer` /
+    // `offer_mention`: a delivery already recorded through
+    // either API is not fresh here. The cap was checked
+    // above before the sequence position was consumed, so
+    // this offer cannot fail closed after mutating state.
+    let fresh = state.offer_dedup(key)?;
     Ok(SignalFrameReceipt {
         channel_id: mention.channel_id().to_owned(),
         message_id: mention.message_id().to_owned(),
@@ -642,12 +657,10 @@ mod signal_frame_tests {
     #[test]
     fn signal_frame_consume_fresh_then_replay_and_reorder_rejected() {
         let mut sequences = ChannelState::new();
-        let mut dedup = wc_channel::DedupLedger::new();
         let first = consume_signal_frame(
             &frame(1, "msg-1"),
             "muse2".to_owned(),
             &mut sequences,
-            &mut dedup,
         )
         .expect("first frame");
         assert!(first.fresh);
@@ -658,8 +671,7 @@ mod signal_frame_tests {
             consume_signal_frame(
                 &frame(1, "msg-1"),
                 "muse2".to_owned(),
-                &mut sequences,
-                &mut dedup
+                &mut sequences
             ),
             Err(BindingError::InvalidArgument)
         );
@@ -669,7 +681,6 @@ mod signal_frame_tests {
             &frame(5, "msg-1"),
             "muse2".to_owned(),
             &mut sequences,
-            &mut dedup,
         )
         .expect("gap frame");
         assert!(!redelivered.fresh);
@@ -679,8 +690,7 @@ mod signal_frame_tests {
             consume_signal_frame(
                 &frame(3, "msg-2"),
                 "muse2".to_owned(),
-                &mut sequences,
-                &mut dedup
+                &mut sequences
             ),
             Err(BindingError::InvalidArgument)
         );
@@ -689,7 +699,6 @@ mod signal_frame_tests {
             &frame(6, "msg-2"),
             "muse2".to_owned(),
             &mut sequences,
-            &mut dedup,
         )
         .expect("in-order frame");
         assert!(next.fresh);
@@ -698,7 +707,6 @@ mod signal_frame_tests {
     #[test]
     fn signal_frame_rejects_corrupt_truncated_oversized_and_zero_seq() {
         let mut sequences = ChannelState::new();
-        let mut dedup = wc_channel::DedupLedger::new();
         let good = frame(1, "msg-1");
         let mut corrupt = good.clone();
         let last = corrupt.len() - 1;
@@ -711,7 +719,7 @@ mod signal_frame_tests {
             Vec::new(),
         ] {
             assert_eq!(
-                consume_signal_frame(&bad, "muse2".to_owned(), &mut sequences, &mut dedup),
+                consume_signal_frame(&bad, "muse2".to_owned(), &mut sequences),
                 Err(BindingError::InvalidArgument)
             );
         }
@@ -739,7 +747,7 @@ mod signal_frame_tests {
             Err(BindingError::InvalidArgument)
         );
         // Nothing above consumed state: seq 1 is still fresh.
-        let first = consume_signal_frame(&good, "muse2".to_owned(), &mut sequences, &mut dedup)
+        let first = consume_signal_frame(&good, "muse2".to_owned(), &mut sequences)
             .expect("good frame after rejects");
         assert!(first.fresh);
     }
