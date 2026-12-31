@@ -76,6 +76,15 @@ workflows:
             find "$CM_BUILD_DIR/ios/Frameworks/Shoes.xcframework" -type f -exec shasum -a 256 {} +
           } > "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
           cat "$CM_BUILD_DIR/ios/Frameworks/shoes-kernel-manifest.txt"
+      - name: Build WhereverCodeBindings XCFramework (fail-closed)
+        script: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+          bash ios/tools/build-wc-bindings-xcframework.sh
+          test -f ios/Frameworks/WhereverCodeBindings.xcframework/Info.plist
+          test -f ios/Frameworks/WhereverCodeBindings.swift
+          test -f ios/Frameworks/WhereverCodeBindingsFFI.modulemap
       - name: Xcode build and simulator unit tests
         script: |
           set -euo pipefail
