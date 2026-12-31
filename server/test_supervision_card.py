@@ -592,6 +592,45 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertTrue({claimed_id, reviewing["task_id"],
                          queued["task_id"]} <= set(card_ids))
 
+    def test_by_task_assignee_display_reviewer_mount_and_stall_edge(self):
+        # claimed_by != assignee: claimed row shows executor; reviewing
+        # mounts on reviewer-only seat too; 300s exact not stalled,
+        # 301s stalled; top-level deduped by task_id.
+        claimed_id = self._open(self.dev_id, "dev", "代执行单")
+        self.store._update(claimed_id, assignee_id=self.out_id,
+                           assignee_name="outsider",
+                           claimed_by_id=self.dev_id,
+                           claimed_by_name="dev", updated_at=NOW - 300)
+        self._times(claimed_id, progress_at=NOW - 300, claim_at=NOW - 900)
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="仅审查席可见单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           reviewer_id=self.idle_id, reviewer_name="idle",
+                           assigned_reviewer_id=self.idle_id,
+                           assigned_reviewer_name="idle",
+                           updated_at=NOW - 60)
+        edge = self._force_open(self.idle_id, "idle", "边界单")
+        self._times(edge, progress_at=NOW - 301, claim_at=NOW - 900)
+        self.store._update(edge, updated_at=NOW - 301)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertEqual(len(payload["tasks"]), len(by_id))
+        c = by_id[claimed_id]
+        self.assertEqual(c["assignee"], "dev")
+        self.assertEqual(c["display_assignee_id"], self.dev_id)
+        self.assertFalse(c["stalled"])  # exactly 300s
+        self.assertTrue(by_id[edge]["stalled"])  # 301s
+        self.assertEqual(by_id[reviewing["task_id"]]["assignee"], "dev")
+        cards = self._by_id(payload)
+        idle_ids = [t["task_id"] for t in cards[self.idle_id]["tasks"]]
+        self.assertIn(reviewing["task_id"], idle_ids)
+        self.assertEqual(len(idle_ids), len(set(idle_ids)))
+        dev_ids = [t["task_id"] for t in cards[self.dev_id]["tasks"]]
+        self.assertIn(reviewing["task_id"], dev_ids)
+        self.assertIn(claimed_id, dev_ids)
+
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
 
