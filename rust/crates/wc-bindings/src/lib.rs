@@ -55,9 +55,7 @@ mod gateway;
 mod handle;
 mod task;
 
-pub use channel::{
-    ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt, SignalFrameReceipt,
-};
+pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt, SignalFrameReceipt};
 pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
