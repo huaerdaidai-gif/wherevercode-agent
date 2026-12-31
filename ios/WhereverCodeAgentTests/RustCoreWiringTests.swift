@@ -37,6 +37,32 @@ final class RustCoreWiringTests: XCTestCase {
         XCTAssertFalse(message.contains("Boom"))
     }
 
+    // Visible failure surface: the status the launch gate writes
+    // on failure is exactly the code the banner/settings row key
+    // on, and non-failure statuses show no banner.
+    func testRustCoreStatusDisplayKeysOnSmokeFailureCode() {
+        let result = RustCoreWiring.smoke {
+            throw RustCoreWiringError.invariant("probe failed")
+        }
+        guard case .failed(let code, _) = result else {
+            return XCTFail("expected failed, got \(result)")
+        }
+        XCTAssertEqual(code, RustCoreStatusDisplay.failureCode)
+        XCTAssertTrue(RustCoreStatusDisplay.isFailure(status: code))
+        let banner = RustCoreStatusDisplay.bannerText(status: code)
+        XCTAssertNotNil(banner)
+        XCTAssertTrue(banner?.contains(code) ?? false)
+    }
+
+    func testRustCoreStatusDisplaySilentForHealthyAndUnprobed() {
+        for status in ["wc-bindings v0.1.0", "not probed", ""] {
+            XCTAssertFalse(
+                RustCoreStatusDisplay.isFailure(status: status),
+                "status \(status) must not read as failure")
+            XCTAssertNil(RustCoreStatusDisplay.bannerText(status: status))
+        }
+    }
+
     // Real FFI: the default probe constructs a CoreHandle through
     // the generated bindings and runs the task + channel sequence
     // against the linked static library.
