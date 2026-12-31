@@ -176,9 +176,9 @@ NONCE_ROTATION_INTERVAL = 1800
 CLAIM_MAX_TOTAL_SECONDS = 600   # bounded renewal window per holder (10 minutes)
 PRESENCE_ONLINE_SECONDS = 45    # seat-instance heartbeat lease: fresh = online/background
 PRESENCE_HEARTBEAT_SECONDS = 15 # advised client heartbeat cadence
-# Supervision card stall facts. Strict inequalities: 900s is not stalled,
-# 600s of lease left is not expiring. Independent of presence online judgment.
-SUPERVISION_STALL_SECONDS = 900
+# Supervision card stall facts. Strict inequalities: 300s without
+# progress is not stalled, 600s of lease left is not expiring.
+SUPERVISION_STALL_SECONDS = 300
 SUPERVISION_LEASE_EXPIRING_SECONDS = 600
 # 机主双身份合并隐藏：平台凭证席位 app 与手机本地席位 local-app
 # 是同一个人（机主）。底层两行/两令牌保留不破鉴权，呈现层合并为
@@ -1345,10 +1345,10 @@ def supervision_stall_flags(now, claimed_at, last_progress_at, lease_until,
                             hand_activity_at=None, presence_last_seen=None):
     """Fact-only stall marks for one claimed task. No table access.
 
-    ``seconds_since_progress`` stays the progress clock (claim time when
-    no progress event exists). The stall warning uses a wider activity
-    clock: the latest of claim time, progress, Hand turn activity, and
-    seat presence last-seen. stalled is strictly later than 900s.
+    ``seconds_since_progress`` is the progress clock (claim time when
+    no progress event exists). Stalled is strictly later than 300s on
+    that clock alone; Hand/presence activity stays reported separately
+    and does not clear a progress stall.
     Holding the claim is executing even when stalled; this function does
     not clear that. lease_expiring is strictly under 600s of lease
     remaining. A missing lease is not expiring.
@@ -1360,17 +1360,16 @@ def supervision_stall_flags(now, claimed_at, last_progress_at, lease_until,
         seconds = now - progress_anchor
     last_activity_at = supervision_latest_at(
         now, claimed_at, last_progress_at, hand_activity_at, presence_last_seen)
-    if last_activity_at is None:
-        since_activity = None
-        stalled = False
-    else:
-        since_activity = now - last_activity_at
-        stalled = since_activity > SUPERVISION_STALL_SECONDS
+    since_activity = (None if last_activity_at is None
+                      else now - last_activity_at)
+    stalled = seconds is not None and seconds > SUPERVISION_STALL_SECONDS
+    stalled_minutes = int(seconds // 60) if stalled else 0
     if lease_until is None:
         lease_expiring = False
     else:
         lease_expiring = (lease_until - now) < SUPERVISION_LEASE_EXPIRING_SECONDS
-    return {"stalled": stalled, "seconds_since_progress": seconds,
+    return {"stalled": stalled, "stalled_minutes": stalled_minutes,
+            "seconds_since_progress": seconds,
             "seconds_since_activity": since_activity,
             "last_activity_at": last_activity_at,
             "lease_expiring": lease_expiring}
@@ -8959,7 +8958,8 @@ class Store:
         executing, with or without a progress event. Activity time is the
         latest of the claim, the progress event, the Hand turn report, and
         seat presence last-seen. Stall is a warning on that executing seat
-        after 900s with none of those, and does not clear executing.
+        after 300s without progress (claim time anchors a task with no
+        progress yet), and does not clear executing.
         A task that has returned to the queue is not executing and not
         stalled. Instance fields are the stored seat_instances columns, not a
         recomputed online state. task_visible, when set, drops tasks the
@@ -9312,7 +9312,8 @@ class Store:
         cards = []
         executing_count = 0
         stalled_count = 0
-        idle_flags = {"stalled": False, "seconds_since_progress": None,
+        idle_flags = {"stalled": False, "stalled_minutes": 0,
+                      "seconds_since_progress": None,
                       "seconds_since_activity": None, "last_activity_at": None,
                       "lease_expiring": False}
         for agent_row in rows:
@@ -9411,7 +9412,8 @@ class Store:
                          "parent no longer reviewing", ["clear_zombie"])
             if flags["stalled"] and current:
                 _anomaly("stalled", current["task_id"],
-                         "no activity within stall window",
+                         "停摆 %d 分钟：超 5 分钟无 progress"
+                         % flags["stalled_minutes"],
                          ["nudge", "reassign"])
             if flags["lease_expiring"] and current:
                 _anomaly("lease_expiring", current["task_id"],
@@ -9455,6 +9457,7 @@ class Store:
                 "task_timeline": timeline_by_seat.get(aid, []),
                 "executing": executing,
                 "stalled": flags["stalled"],
+                "stalled_minutes": flags["stalled_minutes"],
                 "seconds_since_progress": flags["seconds_since_progress"],
                 "seconds_since_activity": flags["seconds_since_activity"],
                 "last_activity_at": flags["last_activity_at"],
@@ -9514,6 +9517,8 @@ class Store:
                 default=None)
             base["executing"] = any(c["executing"] for c in owner_cards)
             base["stalled"] = any(c["stalled"] for c in owner_cards)
+            base["stalled_minutes"] = max(
+                (c.get("stalled_minutes", 0) for c in owner_cards), default=0)
             base["current_task"] = next(
                 (c["current_task"] for c in owner_cards if c["current_task"]),
                 None)
@@ -17977,7 +17982,7 @@ OWNER_TOOL_DEFS = [
                     "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown），"
                     "以及按设备+Agent 分行的轮次覆盖层 device_turns（不跨 Agent 平均进度）。"
                     "activity 是全量活动汇总（不是本页）：持有 claimed 任务即执行中；"
-                    "停摆只计超过 900 秒没有任何活动（领单、进度、Hand 轮次、席位在场）"
+                    "停摆只计超过 300 秒无 progress（无 progress 时以领单时刻为锚），带 stalled_minutes"
                     "的执行中席位，不代替执行状态。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
@@ -17993,7 +17998,7 @@ OWNER_TOOL_DEFS = [
                     "已登记实例的库存状态、当前 claimed 任务、排队数。"
                     "持有 claimed 任务即为执行中（executing），不以进度文本为条件。"
                     "活动时刻取领单、最近进度、Hand 轮次回报、席位在场 last-seen 中最新者。"
-                    "停摆（stalled）只在持有 claimed 且距该活动超过 900 秒时出现，"
+                    "停摆（stalled）只在持有 claimed 且距最近 progress 超过 300 秒时出现（stalled_minutes 为停摆分钟数），"
                     "是执行中席位上的警告，不取消 executing。"
                     "租约回到队列后既不是执行中也不是停摆。租约剩余不足 600 秒另计。"
                     "turn 是设备回报的展示覆盖层（轮次、阶段、可核验步骤进度），"
@@ -18171,7 +18176,7 @@ COORDINATOR_TOOL_DEFS = [
                     "额度（自报，未报为 unknown），以及按设备+Agent 分行的轮次覆盖层"
                     "device_turns（不跨 Agent 平均进度）。"
                     "activity 是授权范围内的全量活动汇总：持有 claimed 即执行中；"
-                    "停摆只计超过 900 秒无领单/进度/Hand 轮次/在场活动的执行中席位。",
+                    "停摆只计超过 300 秒无 progress 的执行中席位，带 stalled_minutes。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -18185,7 +18190,7 @@ COORDINATOR_TOOL_DEFS = [
      "description": "（coordinator 专用，受授权限制）监督卡只读：按授权范围内的席位给出"
                     "在场 last_action_at、已登记实例的库存状态、当前 claimed 任务、"
                     "排队数。持有 claimed 即为执行中；活动时刻取领单、最近进度、"
-                    "Hand 轮次回报、席位在场 last-seen 的最新者。停摆只在超过 900 秒"
+                    "Hand 轮次回报、席位在场 last-seen 的最新者。停摆只在距最近 progress 超过 300 秒"
                     "无上述活动时作为警告，不取消执行中。租约回到队列后不计。"
                     "租约剩余不足 600 秒另计。turn 是设备回报的展示覆盖层；"
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"

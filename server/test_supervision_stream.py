@@ -213,7 +213,7 @@ class TestSupervisionStream(ServerMixin, unittest.TestCase):
         self.assertEqual(first["data"]["v"], 1)
         self.assertIn("executing_count", first["data"]["snapshot"]["activity"])
         self.assertEqual(
-            first["data"]["snapshot"]["activity"]["stall_after_seconds"], 900)
+            first["data"]["snapshot"]["activity"]["stall_after_seconds"], 300)
         self.assertEqual(first["data"]["seq"],
                          first["data"]["snapshot"]["next_after_seq"])
         task_id, claimed = self._claim()

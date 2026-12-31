@@ -3,7 +3,7 @@
 // 单席位监督卡（定稿设计：GPT 信息架构 + 图形化卡面）。
 // 图形优先：左侧色条 + 在场点 + 状态药丸 + 进度新鲜度条 + 租约倒计时条，
 // 扫一眼就知道谁停摆、谁租约将尽；文字只作补充。
-// - 停摆（>900 秒无进度）红，租约将尽（<600 秒）橙；
+// - 停摆（>300 秒无进度）红，租约将尽（<600 秒）橙；
 // - 新鲜度条是「距上次进度的时间」派生量，不是完成百分比（平台无此数据源）；
 // - 无当前任务显示空态；本视图只渲染模型，取数失败由外层显示真实错误。
 
@@ -86,7 +86,7 @@ public struct SupervisorSeatCardView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
             Spacer()
-            Text(seat.displayState.label)
+            Text(seat.stalledText ?? seat.displayState.label)
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(seat.displayState.color)
                 .padding(.horizontal, 8)

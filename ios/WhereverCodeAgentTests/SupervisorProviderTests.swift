@@ -5,7 +5,7 @@
 // 1. mock MCP client 覆盖：工具名 supervision_card、空参数调用、返回快照到模型的映射；
 // 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理；
 // 3. 催办前置条件：无当前任务的席位不允许发送催办；
-// 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
+// 4. 阈值边界：300 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
 // 5. device_groups 缺失或滞后时的兜底解析；
 // 6. 监督增量缓存：种子不整页 load、有效空快照覆盖、失败保留、游标/liveFeed 回写重建续接。
 
@@ -556,9 +556,9 @@ final class SupervisorProviderTests: XCTestCase {
         XCTAssertEqual(recorder.calls.filter { $0.toolName == "agent_channel_post" }.count, postsBefore)
     }
 
-    // 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急
-    func testThresholdBoundariesAt900SecondsAnd600Seconds() {
-        XCTAssertEqual(SupervisorSpec.stalledAfterSeconds, 900)
+    // 4. 阈值边界：300 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急
+    func testThresholdBoundariesAt300SecondsAnd600Seconds() {
+        XCTAssertEqual(SupervisorSpec.stalledAfterSeconds, 300)
         XCTAssertEqual(SupervisorSpec.leaseExpiringBeforeSeconds, 600)
 
         func makeSeat(
@@ -587,16 +587,16 @@ final class SupervisorProviderTests: XCTestCase {
             )
         }
 
-        // 客户端阈值计算：<=900 秒内不判停摆、>900 秒判停摆（留出 1s 余量避免 Date() 时钟漂移）
-        XCTAssertFalse(makeSeat(lastProgressOffset: -899, leaseOffset: 3600).stalled)
-        XCTAssertTrue(makeSeat(lastProgressOffset: -901, leaseOffset: 3600).stalled)
+        // 客户端阈值计算：<=300 秒内不判停摆、>300 秒判停摆（留出 1s 余量避免 Date() 时钟漂移）
+        XCTAssertFalse(makeSeat(lastProgressOffset: -299, leaseOffset: 3600).stalled)
+        XCTAssertTrue(makeSeat(lastProgressOffset: -301, leaseOffset: 3600).stalled)
 
         // 客户端阈值计算：>=600 秒不告急、<600 秒且 >0 告急、<=0 已过期不判将尽
         XCTAssertFalse(makeSeat(lastProgressOffset: -10, leaseOffset: 601).leaseExpiring)
         XCTAssertTrue(makeSeat(lastProgressOffset: -10, leaseOffset: 599).leaseExpiring)
         XCTAssertFalse(makeSeat(lastProgressOffset: -10, leaseOffset: -10).leaseExpiring)
 
-        // 服务端在精确 900s / 600s 边界下发的标记在模型中如实优先保留
+        // 服务端在精确 300s / 600s 边界下发的标记在模型中如实优先保留
         let exactBoundaryFromServer = SupervisorSeat(dict: [
             "agent_id": "exact",
             "name": "Exact",
@@ -604,7 +604,7 @@ final class SupervisorProviderTests: XCTestCase {
                 "task_id": "t-exact",
                 "title": "Exact",
                 "state": "claimed",
-                "last_progress_at": Date().addingTimeInterval(-900).timeIntervalSince1970,
+                "last_progress_at": Date().addingTimeInterval(-300).timeIntervalSince1970,
                 "lease_expires_at": Date().addingTimeInterval(600).timeIntervalSince1970,
             ] as [String: Any],
             "stalled": false,
@@ -620,13 +620,17 @@ final class SupervisorProviderTests: XCTestCase {
                 "task_id": "t-breached",
                 "title": "Breached",
                 "state": "claimed",
-                "last_progress_at": Date().addingTimeInterval(-901).timeIntervalSince1970,
+                "last_progress_at": Date().addingTimeInterval(-301).timeIntervalSince1970,
                 "lease_expires_at": Date().addingTimeInterval(599).timeIntervalSince1970,
             ] as [String: Any],
             "stalled": true,
+            "stalled_minutes": 5,
             "lease_expiring": true,
         ])
         XCTAssertEqual(breachedFromServer?.stalled, true)
+        XCTAssertEqual(breachedFromServer?.stalledMinutes, 5)
+        XCTAssertEqual(breachedFromServer?.stalledText, "停摆 5 分钟")
+        XCTAssertNil(exactBoundaryFromServer?.stalledText)
         XCTAssertEqual(breachedFromServer?.leaseExpiring, true)
     }
 

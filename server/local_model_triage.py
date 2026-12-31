@@ -56,7 +56,7 @@ Judge = Callable[[str], Optional[str]]
 MAX_STATE_AGE = 60.0          # seconds; older snapshots are not judged
 QUEUED_NUDGE_AFTER = 5 * 60
 QUEUED_REASSIGN_AFTER = 15 * 60
-CLAIMED_NUDGE_AFTER = 15 * 60
+CLAIMED_NUDGE_AFTER = 5 * 60
 CLAIMED_ESCALATE_AFTER = 60 * 60
 HIGH_CONFIDENCE = 0.8
 
@@ -169,7 +169,7 @@ def allowed_watchdog_actions(task: dict, now: float) -> list:
         age = now - last
         if age >= CLAIMED_ESCALATE_AFTER:
             return ["wait", "nudge", "escalate"]
-        if age >= CLAIMED_NUDGE_AFTER:
+        if age > CLAIMED_NUDGE_AFTER:
             return ["wait", "nudge"]
         return ["wait"]
     # reviewing / approved / done / unknown: watchdog does not act.

@@ -13,7 +13,7 @@ import wherevercode.agent.ui.supervisor.SupervisorSourceMode
 /**
  * 本地模式监督数据源（supervision_card / supervision_snapshot）口径测试。
  * 与 iOS LocalSupervisionSnapshotTests 同口径断言：
- * - 领单即执行中、900s 停摆、600s 租约预警、待审/待决/排队计数
+ * - 领单即执行中、300s 停摆、600s 租约预警、待审/待决/排队计数
  * - 本地无对应概念字段如实置空/空数组，不编造在线状态或实例
  * - source="local" 明确标注，不假装连着远程平台
  */
@@ -72,7 +72,7 @@ class LocalSupervisionSnapshotTest {
         // 1) 刚建单：queued_tasks=1, working_tasks=0
         val beforeClaim = callOwner(service, "supervision_card")
         assertEquals("local", beforeClaim.getString("source"))
-        assertEquals(900.0, beforeClaim.getDouble("stall_after_seconds"), 0.001)
+        assertEquals(300.0, beforeClaim.getDouble("stall_after_seconds"), 0.001)
         assertEquals(600.0, beforeClaim.getDouble("lease_expiring_within_seconds"), 0.001)
         val beforeSummary = beforeClaim.getJSONObject("summary")
         assertEquals(0, beforeSummary.getInt("working_tasks"))
@@ -95,12 +95,14 @@ class LocalSupervisionSnapshotTest {
         assertNull(devSeat.presenceState)
         assertEquals(SupervisorSourceMode.LOCAL, SupervisorSeatJson.parseSourceMode(claimedCard))
 
-        // 3) 推进 901 秒无进度 -> 停摆（>900s）
+        // 3) 推进 301 秒无进度 -> 停摆（>300s）
         clock.now += 901.0
         val stalledCard = callOwner(service, "supervision_card")
         assertEquals(1, stalledCard.getJSONObject("summary").getInt("stalled_seats"))
         val stalledSeat = SupervisorSeatJson.parseSeats(stalledCard).first { it.id == "dev_1" }
         assertEquals(true, stalledSeat.cardStalled)
+        assertEquals(15, stalledSeat.stalledMinutes)
+        assertEquals("停摆 15 分钟", stalledSeat.stalledText(clock.now))
 
         // 4) 上报进度 -> 停摆解除
         callAgent(
@@ -114,6 +116,8 @@ class LocalSupervisionSnapshotTest {
         assertEquals(0, resumedCard.getJSONObject("summary").getInt("stalled_seats"))
         val resumedSeat = SupervisorSeatJson.parseSeats(resumedCard).first { it.id == "dev_1" }
         assertEquals(false, resumedSeat.cardStalled)
+        assertEquals(0, resumedSeat.stalledMinutes)
+        assertNull(resumedSeat.stalledText(clock.now))
 
         // 5) 推进至租约剩余 <600s（7200s 租约，推进 6700s 剩 500s）-> lease_expiring=true
         clock.now += 6700.0
