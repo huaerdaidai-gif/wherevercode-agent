@@ -45,6 +45,7 @@ data class SupervisorCurrentTask(
     /** 逐单行文案：状态/轮次/距今/停摆（服务端 tasks 口径）。 */
     fun supervisionLine(): String {
         val parts = mutableListOf(status.ifBlank { "unknown" })
+        (assigneeName ?: assigneeId)?.takeIf { it.isNotBlank() }?.let { parts += it }
         round?.let { parts += "round $it" }
         updatedMinutesAgo?.let { parts += "${it} 分钟前更新" }
         if (taskStalled) parts += "停摆 $taskStalledMinutes 分钟"
@@ -492,8 +493,8 @@ object SupervisorSeatJson {
             decisionReason = firstString(obj, listOf("decision_reason")).ifBlank { null },
             updatedAt = firstDouble(obj, listOf("updated_at")),
             channelId = firstString(obj, listOf("channel_id")).ifBlank { null },
-            assigneeId = firstString(obj, listOf("assignee_id")).ifBlank { null },
-            assigneeName = firstString(obj, listOf("assignee_name")).ifBlank { null },
+            assigneeId = firstString(obj, listOf("display_assignee_id", "assignee_id")).ifBlank { null },
+            assigneeName = firstString(obj, listOf("assignee", "display_assignee_name", "assignee_name")).ifBlank { null },
             latestProgressText = firstString(obj, listOf("latest_progress_text")).ifBlank { null },
             round = firstNullableInt(obj, listOf("round")),
             updatedMinutesAgo = firstNullableInt(obj, listOf("updated_minutes_ago")),
