@@ -16,6 +16,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT/rust"
+# The iOS CI shoes job exports CARGO_TARGET_DIR=/tmp/shoes-target;
+# pin our own target dir so target/... paths below stay truthful.
+export CARGO_TARGET_DIR="$ROOT/rust/target"
 
 export PATH="$HOME/.cargo/bin:$PATH"
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
