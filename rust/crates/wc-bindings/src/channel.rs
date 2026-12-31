@@ -150,13 +150,13 @@ impl CoreHandle {
 mod tests {
     use super::*;
 
-    fn handle() -> CoreHandle {
+    fn make_handle() -> CoreHandle {
         CoreHandle::new().expect("handle id available")
     }
 
     #[test]
     fn mention_verdict_names_target_and_builds_dedup_key() {
-        let handle = handle();
+        let handle = make_handle();
         let verdict = handle
             .channel_mention_verdict(
                 "chan-1".into(),
@@ -184,7 +184,7 @@ mod tests {
 
     #[test]
     fn mention_verdict_rejects_invalid_signals() {
-        let handle = handle();
+        let handle = make_handle();
         for targets in [Vec::new(), vec!["muse4".into(), "muse4".into()]] {
             assert_eq!(
                 handle.channel_mention_verdict(
@@ -213,18 +213,18 @@ mod tests {
 
     #[test]
     fn dedup_offer_is_fresh_once_then_duplicate() {
-        let handle = handle();
+        let handle = make_handle();
         let offer =
             |h: &CoreHandle| h.channel_dedup_offer("chan-1".into(), "msg-1".into(), "muse4".into());
         assert_eq!(offer(&handle), Ok(ChannelDedupVerdict::Fresh));
         assert_eq!(offer(&handle), Ok(ChannelDedupVerdict::Duplicate));
         // A distinct handle is an independent session.
-        assert_eq!(offer(&handle()), Ok(ChannelDedupVerdict::Fresh));
+        assert_eq!(offer(&make_handle()), Ok(ChannelDedupVerdict::Fresh));
     }
 
     #[test]
     fn sequence_observe_enforces_monotonic_per_channel() {
-        let handle = handle();
+        let handle = make_handle();
         assert_eq!(handle.channel_sequence_observe("chan-1".into(), 1), Ok(1));
         assert_eq!(handle.channel_sequence_observe("chan-1".into(), 3), Ok(3));
         // Duplicate and out-of-order replays fail closed.
@@ -248,7 +248,7 @@ mod tests {
 
     #[test]
     fn channel_calls_fail_closed_after_close() {
-        let handle = handle();
+        let handle = make_handle();
         handle.close().expect("first close");
         assert_eq!(
             handle.channel_dedup_offer("chan-1".into(), "msg-1".into(), "muse4".into()),
