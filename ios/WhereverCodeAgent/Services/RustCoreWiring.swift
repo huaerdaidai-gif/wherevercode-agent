@@ -13,7 +13,10 @@
 // There is no silent Swift fallback that mimics Rust results: if the
 // Rust core smoke fails at launch, `WhereverCodeAgentApp` refuses to
 // arm the seat uplink / web seats (fail-closed) and surfaces the
-// fixed error code in `AppState.rustCoreStatus`.
+// fixed error code in `AppState.rustCoreStatus`, which the launch
+// banner in `WhereverCodeAgentApp` and the connection-status
+// section in `SettingsView` render visibly (see
+// `RustCoreStatusDisplay`).
 //
 // SPDX-License-Identifier: Apache-2.0
 
@@ -46,7 +49,7 @@ enum RustCoreWiring {
             return .ok(health: try probe())
         } catch {
             return .failed(
-                code: "RUST_CORE_SMOKE_FAILED",
+                code: RustCoreStatusDisplay.failureCode,
                 message: "Rust core smoke check failed")
         }
     }
@@ -147,5 +150,32 @@ enum RustCoreWiring {
         // close is safe.
         try handle.close()
         return health
+    }
+}
+
+/// How `AppState.rustCoreStatus` is presented to the user. The
+/// launch gate writes either the health string or the fixed
+/// failure code into that status; this helper is the single
+/// place deciding what counts as a failure and what the visible
+/// banner says, so the launch UI and the settings diagnostics
+/// row cannot drift apart. Pure value logic, unit-tested in
+/// `RustCoreWiringTests`.
+enum RustCoreStatusDisplay {
+    /// Fixed failure code surfaced when the Rust core smoke
+    /// fails. Never carries untrusted input.
+    static let failureCode = "RUST_CORE_SMOKE_FAILED"
+
+    /// Whether a `rustCoreStatus` value is the failure code
+    /// (health strings and the initial "not probed" are not).
+    static func isFailure(status: String) -> Bool {
+        status == failureCode
+    }
+
+    /// Visible banner text for a failed status, naming the fixed
+    /// code so a screenshot or support report carries it;
+    /// `nil` when there is nothing to warn about.
+    static func bannerText(status: String) -> String? {
+        guard isFailure(status: status) else { return nil }
+        return "Rust 核心启动检查失败（\(failureCode)），席位连接未启动。"
     }
 }
