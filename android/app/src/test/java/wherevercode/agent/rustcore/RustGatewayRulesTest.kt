@@ -13,6 +13,8 @@ import wherevercode.agent.core.gateway.GatewayRules
 import wherevercode.agent.core.gateway.GatewayRuleType
 
 /**
+ * Minimal decide scope only (chair ruling A): subscription
+ * parsing, node selection and health checks are separate tasks.
  * Pins the Android -> Rust gateway wiring mapping and the
  * production entry consumption without loading libwc_bindings.so:
  * a fake judge stands in for CoreHandle with the wc-gateway decide

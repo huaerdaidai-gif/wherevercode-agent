@@ -1,5 +1,8 @@
 //! Gateway routing decision exposed to the shells.
 //!
+//! Minimal decide scope only: subscription parsing, node
+//! selection and health checks are separate tasks.
+//!
 //! This is the minimal `wc-gateway` shell contract: one pure
 //! `decide` call (host + rule-set switches + user suffix rules ->
 //! action + matched-rule explanation). Subscription parsing, node
