@@ -549,6 +549,49 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertTrue(any(
             e["task_id"] == child["task_id"] for e in entry["events"]))
 
+
+    def test_by_task_list_claimed_reviewing_queued_deduped(self):
+        # Funk 2026-12-31: supervision is by task, not only by seat
+        # current_task. Claimed (even with no live instance),
+        # reviewing and queued formal tasks each appear once with
+        # assignee/state/round/minutes/stall marks.
+        claimed_id = self._open(self.dev_id, "dev", "在办单")
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="待审单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           round=2, updated_at=NOW - 420)
+        queued = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="排队单")
+        self.store._update(queued["task_id"], updated_at=NOW - 120)
+        self._times(claimed_id, progress_at=NOW - 660,
+                    claim_at=NOW - 900)
+        self.store._update(claimed_id, round=3, updated_at=NOW - 660)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertEqual(len(payload["tasks"]), len(by_id))
+        for tid, state in ((claimed_id, "claimed"),
+                           (reviewing["task_id"], "reviewing"),
+                           (queued["task_id"], "queued")):
+            self.assertIn(tid, by_id)
+            self.assertEqual(by_id[tid]["state"], state)
+            self.assertEqual(by_id[tid]["assignee_id"], self.dev_id)
+        self.assertEqual(by_id[claimed_id]["round"], 3)
+        self.assertEqual(by_id[claimed_id]["updated_minutes_ago"], 11)
+        self.assertTrue(by_id[claimed_id]["stalled"])
+        self.assertEqual(by_id[claimed_id]["stalled_minutes"], 11)
+        self.assertEqual(by_id[reviewing["task_id"]]["round"], 2)
+        self.assertEqual(
+            by_id[reviewing["task_id"]]["updated_minutes_ago"], 7)
+        self.assertFalse(by_id[reviewing["task_id"]]["stalled"])
+        self.assertFalse(by_id[queued["task_id"]]["stalled"])
+        card = self._by_id(payload)[self.dev_id]
+        card_ids = [t["task_id"] for t in card["tasks"]]
+        self.assertEqual(len(card_ids), len(set(card_ids)))
+        self.assertTrue({claimed_id, reviewing["task_id"],
+                         queued["task_id"]} <= set(card_ids))
+
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
 
