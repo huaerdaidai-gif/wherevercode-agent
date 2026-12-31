@@ -353,3 +353,72 @@ fn poisoned_lifecycle_mutex_maps_to_invalid_handle() {
         Err(BindingError::InvalidHandle)
     );
 }
+
+#[test]
+fn offer_mention_first_delivery_fresh_redelivery_duplicate() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true),
+        "first delivery must be fresh"
+    );
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(false),
+        "re-delivery of the same triple must be a duplicate"
+    );
+    // A different seat or a different message is a distinct delivery.
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse3".into()),
+        Ok(true)
+    );
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-2".into(), "muse2".into()),
+        Ok(true)
+    );
+    // The ledger is per handle: a new handle has seen nothing yet.
+    let other = CoreHandle::new().expect("id available");
+    assert_eq!(
+        other.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true)
+    );
+}
+
+#[test]
+fn offer_mention_rejects_invalid_ids() {
+    let handle = CoreHandle::new().expect("id available");
+    for (channel_id, message_id, seat_id) in [
+        ("", "msg-1", "muse2"),
+        ("chan-1", "", "muse2"),
+        ("chan-1", "msg-1", ""),
+    ] {
+        assert_eq!(
+            handle.offer_mention(channel_id.into(), message_id.into(), seat_id.into()),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+    // A rejected offer records nothing: the valid triple is still fresh.
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true)
+    );
+}
+
+#[test]
+fn offer_mention_rejects_closed_handle() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true)
+    );
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-2".into(), "muse2".into()),
+        Err(BindingError::HandleClosed)
+    );
+    // Lifecycle errors win over argument errors on a closed handle.
+    assert_eq!(
+        handle.offer_mention(String::new(), String::new(), String::new()),
+        Err(BindingError::HandleClosed)
+    );
+}
