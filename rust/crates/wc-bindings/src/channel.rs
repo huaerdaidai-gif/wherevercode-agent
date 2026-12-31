@@ -4,11 +4,19 @@
 //! validation, dedup idempotency and per-channel sequence ordering;
 //! this module only maps wire values and errors. Dedup/sequence state
 //! lives on the [`CoreHandle`] session: distinct handles are fully
-//! independent, and closing a handle ends its channel session.
+//! independent, and closing a handle ends its channel session. The
+//! session state is explicitly bounded (see
+//! [`MAX_DEDUP_KEYS_PER_HANDLE`] and
+//! [`MAX_SEQUENCE_CHANNELS_PER_HANDLE`]): a long-lived handle can
+//! never grow without limit under a stream of fresh message or
+//! channel ids, and overflow fails closed instead of evicting
+//! recorded state.
 //! Validation failures map to [`BindingError::InvalidArgument`]
 //! without echoing untrusted input back across the boundary.
 //!
 //! SPDX-License-Identifier: Apache-2.0
+
+use std::collections::HashSet;
 
 use wc_channel::{
     ChannelSequence, DedupKey, DedupLedger, DedupVerdict as CoreDedupVerdict, MentionSignal,
@@ -38,11 +46,39 @@ pub struct ChannelMentionVerdict {
     pub dedup_key: String,
 }
 
+/// Maximum dedup keys retained for one [`CoreHandle`] session.
+///
+/// Each key is three ids of at most 128 bytes (`wc-channel`
+/// `MAX_ID_LEN`), so the ledger stays within a few MiB no matter
+/// how many fresh message ids arrive. Once the cap is reached,
+/// offering a new key fails closed with
+/// [`BindingError::InvalidArgument`] and records nothing; keys
+/// already recorded still report `Duplicate`, so overflow never
+/// re-opens a replay window the way eviction would.
+pub(crate) const MAX_DEDUP_KEYS_PER_HANDLE: usize = 8192;
+
+/// Maximum distinct channels whose sequence state one
+/// [`CoreHandle`] session tracks.
+///
+/// Per-channel state is itself bounded (`wc-channel` retains at
+/// most 1024 accepted sequence numbers per channel), so capping
+/// the channel count bounds total sequence memory. Observing a
+/// sequence for a new channel beyond the cap fails closed with
+/// [`BindingError::InvalidArgument`]; channels already tracked
+/// keep working, so one abusive sender minting channel ids
+/// cannot wedge established channels.
+pub(crate) const MAX_SEQUENCE_CHANNELS_PER_HANDLE: usize = 256;
+
 /// Per-handle channel session state (pure, no IO).
 #[derive(Debug, Default)]
 pub(crate) struct ChannelState {
     dedup: DedupLedger,
     sequences: SequenceTracker,
+    /// Channels with accepted sequence state, mirroring the
+    /// tracker's key set so the channel-count cap can be checked
+    /// before delegating. Bounded by
+    /// [`MAX_SEQUENCE_CHANNELS_PER_HANDLE`].
+    sequence_channels: HashSet<String>,
 }
 
 impl ChannelState {
@@ -96,7 +132,11 @@ impl CoreHandle {
 
     /// Offer one channel delivery to this handle's dedup ledger:
     /// `Fresh` only the first time the same
-    /// (channel_id, message_id, seat_id) triple is offered.
+    /// (channel_id, message_id, seat_id) triple is offered. The
+    /// ledger retains at most [`MAX_DEDUP_KEYS_PER_HANDLE`] keys;
+    /// a new key beyond the cap fails closed with
+    /// [`BindingError::InvalidArgument`] (recorded keys still
+    /// report `Duplicate`).
     pub fn channel_dedup_offer(
         &self,
         channel_id: String,
@@ -112,6 +152,17 @@ impl CoreHandle {
                 .channel
                 .lock()
                 .map_err(|_| BindingError::InvalidHandle)?;
+            // Bounded ledger, fail closed: a recorded key is
+            // always `Duplicate` (even at the cap, so replays
+            // stay dropped), while a new key at the cap is
+            // rejected and not recorded instead of growing the
+            // ledger or evicting a recorded key.
+            if state.dedup.contains(&key) {
+                return Ok(ChannelDedupVerdict::Duplicate);
+            }
+            if state.dedup.len() >= MAX_DEDUP_KEYS_PER_HANDLE {
+                return Err(BindingError::InvalidArgument);
+            }
             Ok(match state.dedup.offer(key) {
                 CoreDedupVerdict::Fresh => ChannelDedupVerdict::Fresh,
                 CoreDedupVerdict::Duplicate => ChannelDedupVerdict::Duplicate,
@@ -123,7 +174,10 @@ impl CoreHandle {
     /// must strictly increase within the channel (gaps allowed);
     /// duplicates and out-of-order replays are rejected and never
     /// advance the tracker. Returns the channel's last accepted
-    /// sequence after this observation.
+    /// sequence after this observation. At most
+    /// [`MAX_SEQUENCE_CHANNELS_PER_HANDLE`] distinct channels are
+    /// tracked per handle; a new channel beyond the cap fails
+    /// closed with [`BindingError::InvalidArgument`].
     pub fn channel_sequence_observe(
         &self,
         channel_id: String,
@@ -138,9 +192,19 @@ impl CoreHandle {
                 .channel
                 .lock()
                 .map_err(|_| BindingError::InvalidHandle)?;
+            // Bounded channel count, fail closed: a new channel
+            // beyond the cap is rejected before the tracker can
+            // allocate per-channel state for it. Tracked channels
+            // are unaffected.
+            if !state.sequence_channels.contains(&channel_id)
+                && state.sequence_channels.len() >= MAX_SEQUENCE_CHANNELS_PER_HANDLE
+            {
+                return Err(BindingError::InvalidArgument);
+            }
             if let Err(err) = state.sequences.observe(&position) {
                 return invalid(err);
             }
+            state.sequence_channels.insert(channel_id.clone());
             Ok(state.sequences.last_seq(&channel_id).unwrap_or(seq))
         })?
     }
@@ -243,6 +307,99 @@ mod tests {
         assert_eq!(
             handle.channel_sequence_observe("chan-1".into(), 0),
             Err(BindingError::InvalidArgument)
+        );
+    }
+
+    #[test]
+    fn dedup_cap_fails_closed_across_channels_without_evicting() {
+        let handle = make_handle();
+        // Fill the ledger to the cap with fresh keys spread
+        // across many channels (cross-channel abuse shape).
+        for i in 0..MAX_DEDUP_KEYS_PER_HANDLE {
+            assert_eq!(
+                handle.channel_dedup_offer(
+                    format!("chan-{}", i % 64),
+                    format!("msg-{i}"),
+                    "muse4".into(),
+                ),
+                Ok(ChannelDedupVerdict::Fresh),
+                "offer {i} below the cap must be fresh"
+            );
+        }
+        // A new key at the cap fails closed and is not recorded:
+        // retrying it fails the same way instead of reporting a
+        // verdict, and the ledger does not grow.
+        for _ in 0..2 {
+            assert_eq!(
+                handle.channel_dedup_offer(
+                    "chan-new".into(),
+                    "msg-overflow".into(),
+                    "muse4".into(),
+                ),
+                Err(BindingError::InvalidArgument)
+            );
+        }
+        assert_eq!(
+            handle.channel.lock().expect("channel lock").dedup.len(),
+            MAX_DEDUP_KEYS_PER_HANDLE
+        );
+        // Recorded keys were not evicted to make room: replaying
+        // the oldest key still reports Duplicate, so overflow
+        // never re-opens a replay window.
+        assert_eq!(
+            handle.channel_dedup_offer("chan-0".into(), "msg-0".into(), "muse4".into()),
+            Ok(ChannelDedupVerdict::Duplicate)
+        );
+        // A distinct handle has its own bounded ledger.
+        assert_eq!(
+            make_handle().channel_dedup_offer(
+                "chan-new".into(),
+                "msg-overflow".into(),
+                "muse4".into(),
+            ),
+            Ok(ChannelDedupVerdict::Fresh)
+        );
+    }
+
+    #[test]
+    fn sequence_channel_cap_fails_closed_for_new_channels_only() {
+        let handle = make_handle();
+        // Track the maximum number of distinct channels.
+        for i in 0..MAX_SEQUENCE_CHANNELS_PER_HANDLE {
+            assert_eq!(
+                handle.channel_sequence_observe(format!("chan-{i}"), 1),
+                Ok(1),
+                "channel {i} below the cap must be tracked"
+            );
+        }
+        // A new channel beyond the cap fails closed and stays
+        // untracked on retry.
+        for _ in 0..2 {
+            assert_eq!(
+                handle.channel_sequence_observe("chan-overflow".into(), 1),
+                Err(BindingError::InvalidArgument)
+            );
+        }
+        assert_eq!(
+            handle
+                .channel
+                .lock()
+                .expect("channel lock")
+                .sequence_channels
+                .len(),
+            MAX_SEQUENCE_CHANNELS_PER_HANDLE
+        );
+        // Established channels keep advancing and still reject
+        // replays; the cap only blocks minting new channels.
+        assert_eq!(handle.channel_sequence_observe("chan-0".into(), 2), Ok(2));
+        assert_eq!(
+            handle.channel_sequence_observe("chan-0".into(), 2),
+            Err(BindingError::InvalidArgument)
+        );
+        // A distinct handle tracks its own channels.
+        assert_eq!(
+            make_handle().channel_sequence_observe("chan-overflow".into(), 1),
+            Ok(1)
         );
     }
 
