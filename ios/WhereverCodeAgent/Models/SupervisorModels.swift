@@ -3,7 +3,7 @@
 // 席位监督卡数据模型。字段口径与安卓 Compose 版本一致：
 // presence（last_action_at、实例状态）、current_task（标题/状态/领取时间/
 // 租约到期/最后进度时间）、queued_count，以及由时间阈值派生的
-// stalled（>900 秒无进度）和 lease_expiring（租约 <600 秒）。
+// stalled（>300 秒无进度）和 lease_expiring（租约 <600 秒）。
 //
 // 本文件只做容错解析与派生状态，不直接调用平台工具；取数接线见集成说明。
 
@@ -11,7 +11,7 @@ import Foundation
 
 public enum SupervisorSpec {
     /// 超过该秒数没有进度视为停摆。
-    public static let stalledAfterSeconds: TimeInterval = 900
+    public static let stalledAfterSeconds: TimeInterval = 300
     /// 租约剩余时间少于该秒数视为即将到期。
     public static let leaseExpiringBeforeSeconds: TimeInterval = 600
 }
