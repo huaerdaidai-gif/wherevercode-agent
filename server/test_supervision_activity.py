@@ -2,7 +2,7 @@
 
 Holding a claimed task is executing even with no progress text. Activity
 is the latest of claim time, progress, a Hand turn report, and seat
-presence last-seen. Stall is a warning after 900s with none of those,
+presence last-seen. Stall is a warning after 300s without progress,
 and it does not clear executing. A lease that has returned the task to
 the queue counts as neither.
 """
@@ -27,29 +27,34 @@ class TestActivityClock(unittest.TestCase):
                 NOW, NOW + 9, NOW - 40, [NOW - 80, None, NOW - 3]),
             NOW - 3)
 
-    def test_stall_uses_widest_clock_and_keeps_progress_field(self):
+    def test_stall_uses_progress_clock_and_keeps_activity_field(self):
         quiet = vp.supervision_stall_flags(
             NOW, NOW - 1000, None, NOW + 5000)
         self.assertTrue(quiet["stalled"])
+        self.assertEqual(quiet["stalled_minutes"], 16)
         self.assertEqual(quiet["seconds_since_progress"], 1000)
         self.assertEqual(quiet["last_activity_at"], NOW - 1000)
         fresh = vp.supervision_stall_flags(
             NOW, NOW - 1000, NOW - 800, NOW + 5000,
             hand_activity_at=NOW - 40, presence_last_seen=NOW - 5)
-        self.assertFalse(fresh["stalled"])
+        self.assertTrue(fresh["stalled"])
+        self.assertEqual(fresh["stalled_minutes"], 13)
         self.assertEqual(fresh["last_activity_at"], NOW - 5)
         self.assertEqual(fresh["seconds_since_activity"], 5)
         self.assertEqual(fresh["seconds_since_progress"], 800)
         edge = vp.supervision_stall_flags(
-            NOW, NOW - 2000, NOW - 900, NOW + 600,
+            NOW, NOW - 2000, NOW - 300, NOW + 600,
             hand_activity_at=NOW - 5000, presence_last_seen=NOW - 4000)
         self.assertFalse(edge["stalled"])
-        self.assertEqual(edge["seconds_since_activity"], 900)
+        self.assertEqual(edge["stalled_minutes"], 0)
         over = vp.supervision_stall_flags(
-            NOW, NOW - 901, NOW - 901, NOW + 5000,
-            hand_activity_at=NOW - 901, presence_last_seen=NOW - 901)
+            NOW, NOW - 301, NOW - 301, NOW + 5000,
+            hand_activity_at=NOW - 1, presence_last_seen=NOW - 1)
         self.assertTrue(over["stalled"])
-        self.assertEqual(over["seconds_since_activity"], 901)
+        self.assertEqual(over["stalled_minutes"], 5)
+        cleared = vp.supervision_stall_flags(
+            NOW, NOW - 2000, NOW - 1, NOW + 5000)
+        self.assertFalse(cleared["stalled"])
 
 
 class TestSupervisionActivity(ServerMixin, unittest.TestCase):
@@ -148,13 +153,14 @@ class TestSupervisionActivity(ServerMixin, unittest.TestCase):
         self.assertEqual(card["last_activity_at"], NOW - 20)
         self.assertEqual(card["seconds_since_activity"], 20)
         self.assertEqual(card["seconds_since_progress"], 3000)
-        self.assertFalse(card["stalled"])
+        self.assertTrue(card["stalled"])
+        self.assertEqual(card["stalled_minutes"], 50)
         self.assertTrue(card["executing"])
         self._presence(self.dev_id, NOW - 5)
         _, cards = self._cards()
         card = cards[self.dev_id]
         self.assertEqual(card["last_activity_at"], NOW - 5)
-        self.assertFalse(card["stalled"])
+        self.assertTrue(card["stalled"])
         self._stamp(task_id, progress_at=NOW - 1)
         self._presence(self.dev_id, NOW - 800)
         self._hand(self.dev_id, task_id, NOW - 700)
@@ -163,25 +169,24 @@ class TestSupervisionActivity(ServerMixin, unittest.TestCase):
         self.assertEqual(card["last_activity_at"], NOW - 1)
         self.assertFalse(card["stalled"])
 
-    def test_stall_only_after_every_source_is_past_900(self):
+    def test_stall_only_after_progress_is_past_300(self):
         task_id = self._claim(self.dev_id, "dev", "全旧", progress=True)
         self._stamp(task_id, claim_at=NOW - 2000, progress_at=NOW - 1500,
                     lease_until=NOW + 5000)
         self._presence(self.dev_id, NOW - 1200)
-        self._hand(self.dev_id, task_id, NOW - 900)
+        self._hand(self.dev_id, task_id, NOW - 1)
+        self._stamp(task_id, progress_at=NOW - 300)
         _, cards = self._cards()
         card = cards[self.dev_id]
         self.assertFalse(card["stalled"])
         self.assertTrue(card["executing"])
-        self.assertEqual(card["seconds_since_activity"], 900)
-        self._hand(self.dev_id, task_id, NOW - 901)
-        self._presence(self.dev_id, NOW - 901)
-        self._stamp(task_id, claim_at=NOW - 901, progress_at=NOW - 901)
+        self.assertEqual(card["seconds_since_progress"], 300)
+        self._stamp(task_id, claim_at=NOW - 301, progress_at=NOW - 301)
         _, cards = self._cards()
         card = cards[self.dev_id]
         self.assertTrue(card["stalled"])
+        self.assertEqual(card["stalled_minutes"], 5)
         self.assertTrue(card["executing"])
-        self.assertEqual(card["last_activity_at"], NOW - 901)
 
     def test_requeue_after_expired_lease_is_not_counted(self):
         task_id = self._claim(self.dev_id, "dev", "过期")
@@ -214,7 +219,7 @@ class TestSupervisionActivity(ServerMixin, unittest.TestCase):
                     drop_progress=True)
         self._stamp(live, claim_at=now - 1000, lease_until=now + 5000,
                     drop_progress=True)
-        self._presence(live_id, now - 15)
+        self._stamp(live, progress_at=now - 15)
         payload, _ = self._cards(now=now)
         self.assertEqual(payload["executing_count"], 2)
         self.assertEqual(payload["stalled_count"], 1)
@@ -225,7 +230,7 @@ class TestSupervisionActivity(ServerMixin, unittest.TestCase):
                          payload["executing_count"])
         self.assertEqual(snap["activity"]["stalled_count"],
                          payload["stalled_count"])
-        self.assertEqual(snap["activity"]["stall_after_seconds"], 900)
+        self.assertEqual(snap["activity"]["stall_after_seconds"], 300)
 
 
 if __name__ == "__main__":
