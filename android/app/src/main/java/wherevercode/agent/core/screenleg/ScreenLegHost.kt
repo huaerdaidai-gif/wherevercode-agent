@@ -86,6 +86,10 @@ object ScreenLegHost {
                     JSONArray(ScreenGlobalApp.GLOBAL_NAMES.sorted()))
                 .put("device_toggle_actions",
                     JSONArray(ScreenDeviceToggles2.ACTIONS.sorted()))
+                .put("permission_actions",
+                    JSONArray(listOf(ScreenPermissions.ACTION)))
+                .put("permission_names",
+                    JSONArray(ScreenPermissions.NAMES.sorted()))
                 .put("gesture_actions",
                     JSONArray(ScreenGestures.ACTIONS.sorted()))
                 .put("input_actions",
@@ -455,6 +459,7 @@ object ScreenLegHost {
                     args.optString("state"), args.optString("mode"))
                 in ScreenDeviceToggles2.ACTIONS ->
                     deviceToggleDispatch(svc, action, args)
+                "screen_permission" -> permissionDispatch(svc, args)
                 "screen_media" -> mediaJson(svc, args)
                 "screen_keep_awake" -> keepAwakeJson(svc, args)
                 ScreenNotifications.LIST_ACTION -> {
@@ -692,6 +697,35 @@ object ScreenLegHost {
             "screen_record_stop" -> keysOk("include_base64") &&
                 boolOk("include_base64")
             else -> true
+        }
+    }
+
+    /** screen_permission: strict raw-JSON parse, then service. */
+    private fun permissionDispatch(
+        svc: ScreenLegAccessibilityService,
+        args: JSONObject,
+    ): JSONObject {
+        val raw = mutableMapOf<String, Any?>()
+        val keys = args.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = args.get(key)
+            raw[key] = if (value === JSONObject.NULL) null else value
+        }
+        return when (val parsed =
+            ScreenPermissions.parseRawArgs(raw)) {
+            is ScreenPermissions.RawParse.Invalid -> {
+                svc.auditLog.add("permission",
+                    "invalid:" + parsed.field, "REJECTED_BAD_ARGS")
+                JSONObject()
+                    .put("outcome", "REJECTED_BAD_ARGS")
+                    .put("error", "screen_bad_args")
+                    .put("message",
+                        "screen_permission 参数类型不合法：" +
+                            parsed.field)
+            }
+            is ScreenPermissions.RawParse.Valid ->
+                svc.permissionControl(parsed.args)
         }
     }
 

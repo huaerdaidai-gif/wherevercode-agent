@@ -2,7 +2,7 @@ import XCTest
 @testable import WhereverCodeAgent
 
 /// Phone-control parity: canonical list must stay identical to
-/// server `SCREEN_ACTIONS` (56 unique, incl. input-system
+/// server `SCREEN_ACTIONS` (57 unique, incl. input-system
 /// screen_text_action/screen_ime) and every iOS status
 /// must stay honest until a bridge actually dispatches it.
 final class PhoneCapabilityParityTests: XCTestCase {
@@ -13,14 +13,14 @@ final class PhoneCapabilityParityTests: XCTestCase {
     /// `server/test_phone_capability_registry.py` and
     /// `scripts/verify_ios_assembly.py` Check 9 -- not by a
     /// hardcoded copy in this file.
-    func testCanonicalListIs56Unique() {
-        XCTAssertEqual(PhoneCapabilityParity.all.count, 56)
+    func testCanonicalListIs57Unique() {
+        XCTAssertEqual(PhoneCapabilityParity.all.count, 57)
         XCTAssertEqual(
-            Set(PhoneCapabilityParity.all.map(\.action)).count, 56)
+            Set(PhoneCapabilityParity.all.map(\.action)).count, 57)
     }
 
     func testIOSStatusesAreHonest() {
-        XCTAssertEqual(PhoneCapabilityParity.notImplementedCount, 49)
+        XCTAssertEqual(PhoneCapabilityParity.notImplementedCount, 50)
         XCTAssertEqual(
             PhoneCapabilityParity.logicCompiledNotWiredCount, 7)
         let fileActions = PhoneCapabilityParity.all.filter {

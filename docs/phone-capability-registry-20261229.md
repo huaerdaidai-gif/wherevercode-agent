@@ -1,16 +1,16 @@
-# 手机控制能力清单（56 规范动作 + 4 别名）
+# 手机控制能力清单（57 规范动作 + 4 别名）
 
 基线 main `1b92147ed29abc36ce73c1454cb294c5475af063`（2026-12-29）。
-单一事实源：`server/platform.py` 的 `SCREEN_ACTIONS`（56 个规范动作，有序、无重复）。
+单一事实源：`server/platform.py` 的 `SCREEN_ACTIONS`（57 个规范动作，有序、无重复）。
 Android dispatch（`android/.../core/screenleg/`）、MCP `agent_screen_command` 文案（由注册表生成）、本表三者必须与注册表逐字相等，`server/test_phone_capability_registry.py` 强制校验，任一处增删动作未同步即红。
 
 ## 状态口径
 
-- Android：下表 56 个均有 dispatch 入口（代码在仓）；逐项真机验收未全、未出新包，整体标 `NOT_RUN`，不以 CI 绿冒充真机可用。
-- iOS：无屏幕命令桥，56 个规范动作与 4 个别名全部 `NOT_IMPLEMENTED`。服务端 `screen_command_create` 以目标设备席位的新鲜登记（`seat_instances`，45 秒心跳窗、非 offline）解析平台，调用方 `target_platform` 只是声明、不作依据：登记含 iOS（含与 Android 并存、目标不明确）或声明 `target_platform=ios` 时入队前显式拒绝（`screen_not_implemented_ios`，HTTP 501），省略/空值/伪造 `android` 不能绕过；无新鲜 Android 登记（未登记、平台为空、登记过期）时 fail-closed 拒绝排队（`screen_platform_unconfirmed`，HTTP 409），不把空值当 Android。均不排队、不造结果。
+- Android：下表 57 个均有 dispatch 入口（代码在仓）；逐项真机验收未全、未出新包，整体标 `NOT_RUN`，不以 CI 绿冒充真机可用。
+- iOS：无屏幕命令桥，57 个规范动作与 4 个别名全部 `NOT_IMPLEMENTED`。服务端 `screen_command_create` 以目标设备席位的新鲜登记（`seat_instances`，45 秒心跳窗、非 offline）解析平台，调用方 `target_platform` 只是声明、不作依据：登记含 iOS（含与 Android 并存、目标不明确）或声明 `target_platform=ios` 时入队前显式拒绝（`screen_not_implemented_ios`，HTTP 501），省略/空值/伪造 `android` 不能绕过；无新鲜 Android 登记（未登记、平台为空、登记过期）时 fail-closed 拒绝排队（`screen_platform_unconfirmed`，HTTP 409），不把空值当 Android。均不排队、不造结果。
 - iOS 半成品：`screen_file_list/read/write/mkdir/delete/move/share` 在 `ios/WhereverCodeAgent/Services/ScreenFileOps.swift` 只有 App 沙盒（Documents）内逻辑，无 shared 根、share 只是校验过的计划（未真正弹出分享面板）、无命令桥不可下发——标半成品，不算已实现。
 
-## 56 规范动作
+## 57 规范动作
 
 | 动作 | 分组 | Android dispatch | iOS |
 | --- | --- | --- | --- |
@@ -70,6 +70,7 @@ Android dispatch（`android/.../core/screenleg/`）、MCP `agent_screen_command`
 | `screen_record_stop` | 截图/录屏 | ScreenLegHost.kt + ScreenCaptureManager | NOT_IMPLEMENTED |
 | `screen_capture_status` | 截图/录屏 | ScreenLegHost.kt + ScreenCaptureManager | NOT_IMPLEMENTED |
 | `screen_capture_release` | 截图/录屏 | ScreenLegHost.kt + ScreenCaptureManager | NOT_IMPLEMENTED |
+| `screen_permission` | 权限（通知/WRITE_SETTINGS/定位/热点/NFC，op=status/request） | ScreenLegHost.kt + ScreenPermissions.kt | NOT_IMPLEMENTED |
 
 ## 别名（非规范动作，下发即归一）
 
@@ -80,4 +81,4 @@ Android dispatch（`android/.../core/screenleg/`）、MCP `agent_screen_command`
 | `screen_lock` | `screen_global` name=lock | 无 | NOT_IMPLEMENTED |
 | `screen_wake` | `screen_global` name=wake_screen | 无 | NOT_IMPLEMENTED |
 
-别名登记在 `server/platform.py` 的 `SCREEN_ACTION_ALIASES`，不在 56 规范动作内；MCP 文案与本表同步列出，一致性测试一并校验。
+别名登记在 `server/platform.py` 的 `SCREEN_ACTION_ALIASES`，不在 57 规范动作内；MCP 文案与本表同步列出，一致性测试一并校验。
