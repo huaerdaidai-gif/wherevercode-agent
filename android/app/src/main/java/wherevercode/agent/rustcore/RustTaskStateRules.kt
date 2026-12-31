@@ -150,21 +150,34 @@ object RustTaskStateRules {
     }
 
     /**
-     * Whether `claim_task` may advance this platform status, decided
-     * by the Rust transition table. A duplicate plain claim of an
-     * already-claimed task is a conflict and returns `false` (holder
-     * re-claim is a different contract action); unknown statuses and
-     * native failures also return `false` rather than guessing.
+     * Whether `claim_task` may advance this status, decided by the
+     * Rust transition table: `true`/`false` is a core verdict (a
+     * duplicate plain claim of an already-claimed task is a conflict
+     * and returns `false`; holder re-claim is a different contract
+     * action), while `null` means the core has no verdict — a legacy
+     * shell status the core does not know (`requeued`, `rework`, …),
+     * a missing/unloadable native library, or a binding error — and
+     * the caller must fall back to its legacy claimable set. This is
+     * the verdict the production claim paths in `TaskScheduler`
+     * consume; nothing is silently treated as a core verdict.
      */
-    fun canClaim(status: String): Boolean {
+    fun canClaimVerdict(status: String): Boolean? {
         return try {
         val judge = judge()
-        val state = judge.parse(status) ?: return false
+        val state = judge.parse(status) ?: return null
         judge.validate(TaskKind.WORK, state, "claim_task") == TaskState.CLAIMED
     } catch (e: LinkageError) {
-        false
+        null
         } catch (e: BindingException) {
-            false
+            null
         }
     }
+
+    /**
+     * [canClaimVerdict] with no-verdict collapsed to `false`, for
+     * callers that must not guess: unknown statuses and native
+     * failures are not claimable here. Callers with a legacy set to
+     * fall back to use [canClaimVerdict] directly.
+     */
+    fun canClaim(status: String): Boolean = canClaimVerdict(status) ?: false
 }

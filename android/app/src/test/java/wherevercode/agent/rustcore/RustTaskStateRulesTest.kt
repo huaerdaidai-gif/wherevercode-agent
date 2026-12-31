@@ -96,6 +96,15 @@ class RustTaskStateRulesTest {
         assertFalse(RustTaskStateRules.canClaim("claimed"))
         assertFalse(RustTaskStateRules.canClaim("reviewing"))
         assertFalse(RustTaskStateRules.canClaim("done"))
+        // The tri-state verdict the production claim paths consume:
+        // true/false is a core verdict, null is no verdict (legacy
+        // shell states fall back to the caller's legacy set).
+        assertEquals(true, RustTaskStateRules.canClaimVerdict("queued"))
+        assertEquals(false, RustTaskStateRules.canClaimVerdict("claimed"))
+        assertEquals(false, RustTaskStateRules.canClaimVerdict("reviewing"))
+        assertNull(RustTaskStateRules.canClaimVerdict("rework"))
+        assertNull(RustTaskStateRules.canClaimVerdict("requeued"))
+        assertNull(RustTaskStateRules.canClaimVerdict("bogus"))
     }
 
     @Test
@@ -128,6 +137,8 @@ class RustTaskStateRulesTest {
         assertNull(RustTaskStateRules.classifyPlatform("queued"))
         assertNull(RustTaskStateRules.staleEligible("queued"))
         assertFalse(RustTaskStateRules.canClaim("queued"))
+        // No verdict, so production claim paths fall back to legacy.
+        assertNull(RustTaskStateRules.canClaimVerdict("queued"))
         // Task center keeps working on the legacy sets.
         assertTrue(TaskCenterFilter.QUEUE.matchesPlatform("queued"))
         assertTrue(TaskCenterFilter.PENDING_APPROVAL.matchesPlatform("approved"))
