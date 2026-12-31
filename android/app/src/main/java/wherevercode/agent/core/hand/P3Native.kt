@@ -103,14 +103,50 @@ object P3Native {
         }
     }
 
+    /** Install lifecycle states persisted in p3-status.json. */
+    val INSTALL_STATES = setOf(
+        "absent", "preparing", "importing", "downloading",
+        "verifying", "extracting", "ready", "error")
+
+    /** True when [state] is a known install state. */
+    fun isInstallState(state: String): Boolean = state in INSTALL_STATES
+
+    /**
+     * Classify a failure for the UI: stable [code], whether a retry
+     * can heal it, and the phase it came from. Unknown failures stay
+     * visible as `install_failed`, never swallowed.
+     */
+    fun installErrorCode(message: String): String = when {
+        message.contains("sha256 mismatch") -> "hash_mismatch"
+        message.contains("download HTTP") -> "download_http"
+        message.contains("download incomplete") ||
+            message.contains("unexpected end of stream") ->
+            "download_incomplete"
+        message.contains("Content-Range") ||
+            message.contains("resume offset") ||
+            message.contains("stale partial") -> "download_range"
+        message.contains("download too large") -> "download_too_large"
+        message.contains("download") -> "download_failed"
+        message.contains("tarball") || message.contains("extract") ->
+            "extract_failed"
+        else -> "install_failed"
+    }
+
     fun writeStatus(stateDir: File, state: String, fields: JSONObject = JSONObject()): JSONObject {
-        val previousState = readStatus(stateDir).optString("state", "absent")
+        require(isInstallState(state)) { "unknown install state: $state" }
+        val previous = readStatus(stateDir)
+        val previousState = previous.optString("state", "absent")
         stateDir.mkdirs()
         val payload = JSONObject()
             .put("state", state)
             .put("version", OPENCODE_VERSION)
             .put("updated_at", System.currentTimeMillis() / 1000)
             .put("error", "")
+            .put("phase", if (state == "error")
+                previous.optString("phase",
+                    previousState.takeIf { it != "error" } ?: "")
+                else state)
+            .put("previous_state", previousState)
         val keys = fields.keys()
         while (keys.hasNext()) {
             val k = keys.next()
@@ -1799,11 +1835,23 @@ object P3Native {
                 }
             }
         }
-        throw P3Error(
+        val failure = P3Error(
             "opencode tarball download failed after $attempts " +
                 "attempt(s), partial kept for resume at ${tmp.path} " +
                 "(${if (tmp.isFile) tmp.length() else 0} bytes): " +
                 (lastError?.message ?: lastError.toString()))
+        // Failure stays visible with the resume point, not a stale
+        // "downloading" line: UI shows code + bytes kept for resume.
+        writeStatus(stateDir, "error", JSONObject()
+            .put("error", failure.message ?: failure.toString())
+            .put("error_code",
+                installErrorCode(lastError?.message ?: ""))
+            .put("phase", "downloading")
+            .put("retryable",
+                lastError?.let { isRetryableDownload(it) } ?: true)
+            .put("bytes_done", if (tmp.isFile) tmp.length() else 0L)
+            .put("attempt", attempts))
+        throw failure
     }
 
     /** HTTP 4xx (except 408/429) will not heal by retrying. */
@@ -1831,9 +1879,22 @@ object P3Native {
         try {
             val code = conn.responseCode
             if (code == 416 && offset > 0) {
-                // Partial already covers the whole body (or is stale
-                // and longer): the caller's SHA-256 check decides,
-                // deleting and retrying from scratch on mismatch.
+                // Range unsatisfiable: parse `bytes */<total>`. A
+                // partial longer than the body is stale (other
+                // version): delete it and fail retryably so the next
+                // attempt restarts clean instead of splicing. Equal
+                // length lets the caller's SHA-256 check decide.
+                val total416 = conn.getHeaderField("Content-Range")
+                    ?.let { Regex("bytes \\*/(\\d+)")
+                        .matchEntire(it.trim())
+                        ?.groupValues?.get(1)?.toLongOrNull() }
+                if (total416 != null && offset > total416) {
+                    tmp.delete()
+                    throw P3Error(
+                        "download stale partial: $offset bytes on " +
+                            "disk, body is $total416 (deleted, " +
+                            "retry from scratch)")
+                }
                 return
             }
             if (code != 200 && code != 206) {
@@ -1847,13 +1908,44 @@ object P3Native {
                     .matchEntire(range.trim())
                     ?: throw P3Error(
                         "download bad Content-Range: $range")
-                val start = match.groupValues[1].toLong()
+                val start = match.groupValues[1].toLongOrNull()
+                    ?: throw P3Error(
+                        "download bad Content-Range: $range")
                 if (start != offset) {
                     throw P3Error(
                         "download resume offset mismatch: server " +
                             "start $start, partial $offset")
                 }
-                total = match.groupValues[3].toLongOrNull() ?: -1L
+                val end = match.groupValues[2].toLongOrNull()
+                    ?: throw P3Error(
+                        "download bad Content-Range: $range")
+                if (end < start) {
+                    throw P3Error(
+                        "download bad Content-Range: $range")
+                }
+                // Only "*" means unknown length. A parsed total is
+                // authoritative: zero (or end at/past it) is an
+                // invalid range and must not reach the partial file.
+                val knownTotal = if (match.groupValues[3] == "*") {
+                    null
+                } else {
+                    match.groupValues[3].toLongOrNull()
+                        ?: throw P3Error(
+                            "download bad Content-Range: $range")
+                }
+                if (knownTotal != null &&
+                    (knownTotal <= 0 || end >= knownTotal)) {
+                    throw P3Error(
+                        "download bad Content-Range: $range")
+                }
+                total = knownTotal ?: -1L
+                if (conn.contentLengthLong >= 0 &&
+                    conn.contentLengthLong != end - start + 1) {
+                    throw P3Error(
+                        "download Content-Range length mismatch: " +
+                            "$range vs Content-Length " +
+                            conn.contentLengthLong)
+                }
                 if (total < 0 && conn.contentLengthLong >= 0) {
                     total = offset + conn.contentLengthLong
                 }
@@ -2168,7 +2260,14 @@ object P3Native {
                 "app_pid_before" to pidBefore,
                 "app_pid_after" to appPid(),
                 "error" to (e.message ?: e.toString())))
-            writeStatus(stateDir, "error", JSONObject().put("error", e.toString()))
+            val prev = readStatus(stateDir)
+            writeStatus(stateDir, "error", JSONObject()
+                .put("error", e.toString())
+                .put("error_code",
+                    installErrorCode(e.message ?: e.toString()))
+                .put("retryable", isRetryableDownload(e))
+                .put("bytes_done", prev.optLong("bytes_done", 0))
+                .put("bytes_total", prev.optLong("bytes_total", 0)))
             throw e
         }
     }
