@@ -62,6 +62,8 @@ METHODS = [
     "isTerminalTaskState", "parseTaskState", "queuedTask",
     "applyTaskTransition", "taskStateName",
     "offerMention", "mentionCodecRoundtrip", "gatewayDecide",
+    "channelMentionVerdict", "channelDedupOffer",
+    "channelSequenceObserve",
     "encodeSignalFrame", "consumeSignalFrame",
 ]
 # Record fields: (field name, declared type) in both languages.

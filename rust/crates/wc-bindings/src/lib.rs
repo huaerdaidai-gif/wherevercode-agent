@@ -18,23 +18,27 @@
 //! and the encapsulated `Task` value via the by-value [`TaskSnapshot`]
 //! record (the core has no rehydration constructor, so snapshots apply
 //! through the same transition table instead of a second stateful
-//! object). Channel signaling crosses the boundary in part:
-//! `wc-channel` mention dedup via [`CoreHandle::offer_mention`] (one
-//! ledger per handle, i.e. per shell session) and the `wc-runtime`
-//! frozen `WCM1` mention codec via
-//! [`CoreHandle::mention_codec_roundtrip`], and the `wc-runtime`
-//! signal frame (mention + per-channel sequence) via
+//! object). Channel signaling delegates to `wc-channel`: mention
+//! validation via [`CoreHandle::channel_mention_verdict`], dedup
+//! idempotency via [`CoreHandle::channel_dedup_offer`],
+//! per-channel sequence ordering via
+//! [`CoreHandle::channel_sequence_observe`], and mention dedup via
+//! [`CoreHandle::offer_mention`] (one ledger per handle, i.e. per
+//! shell session), with dedup/sequence state held per handle
+//! session. The `wc-runtime` frozen `WCM1` mention codec crosses via
+//! [`CoreHandle::mention_codec_roundtrip`], and its signal frame
+//! (mention + per-channel sequence) via
 //! [`CoreHandle::encode_signal_frame`] /
-//! [`CoreHandle::consume_signal_frame`] (per-handle sequence
-//! tracker + dedup ledger). Gateway routing crosses
-//! in part: the pure `wc-gateway` `decide` contract (host + user
+//! [`CoreHandle::consume_signal_frame`] (same bounded per-handle
+//! sequence state + dedup ledger). Gateway routing crosses in
+//! part: the pure `wc-gateway` `decide` contract (host + user
 //! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
 //! parsing, node selection and health checks stay off this
-//! boundary. The other workspace
-//! crates (`wc-audit`, `wc-hand`, `wc-protocol`,
-//! `wc-storage`, `wc-task-server`) and the I/O-bearing `wc-runtime`
-//! types are deliberately not exposed yet: each needs its own shell
-//! contract before it crosses this boundary. The crate README carries the full
+//! boundary. The other workspace crates (`wc-audit`, `wc-hand`,
+//! `wc-protocol`, `wc-storage`, `wc-task-server`) and the
+//! I/O-bearing `wc-runtime` types are deliberately not exposed yet:
+//! each needs its own shell contract before it crosses this
+//! boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
 //! generated Kotlin/Swift bindings declare this whole surface
@@ -51,7 +55,7 @@ mod gateway;
 mod handle;
 mod task;
 
-pub use channel::{MentionReceipt, SignalFrameReceipt};
+pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt, SignalFrameReceipt};
 pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};

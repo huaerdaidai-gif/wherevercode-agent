@@ -1,8 +1,12 @@
-# wc-bindings — FFI shell preparation
+# wc-bindings — FFI shell boundary
 
 UniFFI boundary between the Rust core and the Android (Kotlin) / iOS
-(Swift) shells. This crate is preparation only: it lives in the rust-lab
-sandbox and is not yet linked into either app shell.
+(Swift) shells. The iOS Xcode app and test targets link the
+`WhereverCodeBindings.xcframework` and compile the generated Swift
+bindings, and that wiring passes in Simulator CI. The Android app
+compiles against the generated Kotlin bindings and calls the
+channel/signal-frame surface in Android CI. Physical-device loading
+remains **NOT_RUN**; nothing here has been packaged or deployed.
 
 ## Exported surface
 
@@ -11,7 +15,13 @@ sandbox and is not yet linked into either app shell.
   `validate_task_transition(kind, from, action)`,
   `is_terminal_task_state(state)`, `task_state_name(state)`,
   `parse_task_state(name)`, `queued_task(kind)`,
-  `apply_task_transition(snapshot, action)`.
+  `apply_task_transition(snapshot, action)`,
+  `channel_mention_verdict(channel_id, message_id, from_seat, targets,
+  sent_at_ms, seat_id)`, `channel_dedup_offer(channel_id, message_id,
+  seat_id)`, `channel_sequence_observe(channel_id, seq)`,
+  `encode_signal_frame(channel_id, message_id, from_seat, targets,
+  sent_at_ms, seq)`, `consume_signal_frame(frame_bytes,
+  consumer_seat)`.
   Lifecycle is mutex-serialized; a second `close()` returns
   `BindingError::AlreadyClosed`, use after close returns `HandleClosed`.
 - `TaskSnapshot` (UniFFI record): a task `kind` + `state` pair copied by
@@ -44,8 +54,9 @@ with `BindingError::InvalidTaskState` instead of guessing a mapping.
 
 ### Surface completeness matrix
 
-Every `wc-task-core` capability is reachable from the shell; the other
-workspace crates are deliberately not exposed yet. A crate crosses this
+Every `wc-task-core` capability and the `wc-channel` signaling
+subset above are reachable from the shell; the other workspace
+crates are deliberately not exposed yet. A crate crosses this
 boundary only with its own shell contract (lifecycle, error mapping,
 ownership), never by re-exporting its Rust API wholesale.
 
@@ -53,8 +64,8 @@ ownership), never by re-exporting its Rust API wholesale.
 | --- | --- | --- |
 | `wc-task-core` | Yes, fully | `transition` → `validate_task_transition` / `apply_task_transition`; `is_terminal` → `is_terminal_task_state`; `State::as_str` / `State::parse` → `task_state_name` / `parse_task_state`; encapsulated `Task` → by-value `TaskSnapshot` (core has no rehydration constructor, so snapshots apply through the same transition table). `TransitionError` / `StateParseError` detail is not exported: the shell already holds the inputs, and echoing untrusted strings back would add a log-injection path. |
 | `wc-audit` | No | Stateful append-only log with hash chain; needs a storage/lifecycle contract first. |
-| `wc-channel` | Partially | Mention dedup via `CoreHandle::offer_mention` (one `DedupLedger` per handle/session) and mention validation inside `mention_codec_roundtrip`. Per-channel sequence state crosses via the signal-frame pair below; presence/member state is not exposed yet. |
-| `wc-runtime` | Partially | Frozen `WCM1` mention codec via `CoreHandle::mention_codec_roundtrip` (`encode_mention`/`decode_mention`). Signal frame (mention + per-channel sequence) via `CoreHandle::encode_signal_frame`/`consume_signal_frame`. IO-bearing runtime types (executor host, TCP transport, persistent stores) are not exposed. |
+| `wc-channel` | Yes, signaling subset | Mention validation → `channel_mention_verdict`; dedup idempotency → `channel_dedup_offer`; per-channel sequence ordering → `channel_sequence_observe`; mention dedup via `CoreHandle::offer_mention` (one `DedupLedger` per handle/session). Dedup/sequence state is per-handle session state, explicitly bounded and fail-closed at the caps; presence/member/wake state is not exported yet. Validation failures map to `InvalidArgument` without echoing input. |
+| `wc-runtime` | Partially | Frozen `WCM1` mention codec via `CoreHandle::mention_codec_roundtrip` (`encode_mention`/`decode_mention`). Signal frame (mention + per-channel sequence) via `CoreHandle::encode_signal_frame`/`consume_signal_frame`, consumed against the same bounded per-handle sequence state and dedup ledger. IO-bearing runtime types (executor host, TCP transport, persistent stores) are not exposed. |
 | `wc-gateway` | Partially | Pure `decide` contract via `CoreHandle::gateway_decide` (host + switches + user suffix rules -> `GatewayDecision`); subscription parsing, node selection, health checks and the config/subscription contract are not exposed, and no node/subscription data crosses or is logged. |
 | `wc-hand` | No | Device-action gate; exposing it is a security decision for the shell, not a binding detail. |
 | `wc-protocol` | No | Byte-frame codec; shells should not hand-roll frames until a message-level contract exists. |
@@ -175,9 +186,10 @@ checked declaration in a block comment, one at a time, and requires
 the check to reject each mutated copy. CI runs the self-test on
 Ubuntu. The consistency check itself does not compile the generated
 bindings; separately, Apple CI emits a Swift module from them and
-type-checks the shell example (see Cross-compile CI). Real shell
-link and on-device loading remain **NOT_RUN** (see Verification
-status).
+type-checks the shell example (see Cross-compile CI). Separately,
+the iOS app/test targets link the XCFramework and generated Swift
+bindings in Simulator CI; Android shell link and physical-device
+loading remain **NOT_RUN** (see Verification status).
 
 ## Cross-compile CI
 
@@ -189,13 +201,15 @@ regenerates the bindings on every change to this crate or `wc-task-core`
 | --- | --- | --- |
 | `bindings-linux` | Ubuntu | Kotlin + Swift generation, FFI header/module map, and the structural surface check above (`check-bindings-consistency.sh`); `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release libraries |
 | `android` | Ubuntu + NDK (`cargo-ndk`) | `libwc_bindings.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, laid out as `jniLibs/<abi>/` |
-| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift compiled to a `WhereverCodeBindings` module (`swiftc -emit-module`) and the iOS shell example type-checked against it (`swiftc -typecheck`); no app-target link or device/simulator loading (NOT_RUN) |
+| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift compiled to a `WhereverCodeBindings` module (`swiftc -emit-module`) and the iOS shell example type-checked against it (`swiftc -typecheck`); this job itself does not link an app target or load a device — app-target Simulator link/test evidence comes from the iOS workflow |
 | `windows` | Windows | `x86_64-pc-windows-msvc` release `wc_bindings.dll` |
 
-Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`. A green
-cross-compile run proves the artifacts build and the bindings generate
-for the current exported surface; it does not prove any shell loads
-them.
+Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`
+(`cargo test --workspace --locked`, which includes this crate). A
+green cross-compile run proves the artifacts build and the bindings
+generate for the current exported surface; by itself it does not
+prove a shell loads them. iOS Simulator loading is proven separately
+by the iOS workflow's Xcode Build & Simulator Tests job.
 
 ## Artifact symbol check and shell examples
 
@@ -219,19 +233,26 @@ health-check, queue a task snapshot, close explicitly, with
 pins their existence and shape. In CI the generated Swift bindings
 are compiled to a `WhereverCodeBindings` module with
 `swiftc -emit-module`, and the Swift example is type-checked against
-that module with `swiftc -typecheck`. Type-checking is not app
-linking: neither example is linked into a real shell or app target,
-the XCFramework/staticlib is not linked by this check, and no
-artifact has been loaded on a device or simulator (NOT_RUN).
+that module with `swiftc -typecheck`. Type-checking the examples is
+not app linking: neither example file is itself linked into a shell
+or app target, and this check does not link the
+XCFramework/staticlib. The iOS app/test targets do link the
+XCFramework and generated Swift bindings, exercised in Simulator
+CI; physical-device loading remains **NOT_RUN**.
 
-## Shell integration (not yet done)
+## Shell integration
 
-- Android: take the CI `jniLibs/<abi>/` `.so` files (or rebuild per
-  ABI), add the generated Kotlin sources plus the JNA dependency, then
-  call `CoreHandle()`.
-- iOS: take the CI `WhereverCodeBindings.xcframework` plus the
-  generated Swift sources, then link the XCFramework into the app
-  target.
+- iOS: done in the Xcode project. The app and test targets link
+  `WhereverCodeBindings.xcframework`, compile the generated Swift
+  bindings, and call the Rust core through `RustCoreWiring`
+  (fail-closed startup probe; fixed status code surfaced in the UI).
+  This passes Xcode Build & Simulator Tests in CI. Physical-device
+  loading is **NOT_RUN**, and no package has been produced or
+  deployed from this wiring.
+- Android: not yet done (**NOT_RUN**). Take the CI
+  `jniLibs/<abi>/` `.so` files (or rebuild per ABI), add the
+  generated Kotlin sources plus the JNA dependency, then call
+  `CoreHandle()`.
 
 ## Verification status
 
@@ -258,9 +279,13 @@ artifact has been loaded on a device or simulator (NOT_RUN).
   scaffolding symbols under the exact shell artifact names; CI runs
   it on the Linux/Android/Apple artifacts. Symbol presence is not
   shell loading.
-- Real shell compile/link: **NOT_RUN** — no Android/iOS shell build
-  compiles or links this crate or the generated bindings yet, and the
-  XCFramework is not linked into any iOS app target.
-- On-device Android/iOS shell integration: **NOT_RUN** — no
-  cross-compiled artifact has been loaded on a device or simulator.
-  No package has been produced from this crate.
+- iOS shell compile/link: the Xcode app and test targets link the
+  XCFramework and compile the generated Swift bindings, and Xcode
+  Build & Simulator Tests passes in CI (Simulator evidence only).
+- Android shell compile/link: the Android app compiles against the
+  generated Kotlin bindings and calls the channel/signal-frame
+  surface from `RustChannelRules` (Android CI evidence only).
+- Physical-device Android/iOS shell integration: **NOT_RUN** — no
+  cross-compiled artifact has been loaded on a physical device.
+  Simulator results must not be read as device verification. No
+  package has been produced or deployed from this crate.

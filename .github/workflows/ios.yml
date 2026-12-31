@@ -58,7 +58,7 @@ jobs:
             BASE="origin/main"
             git fetch --no-tags --depth=1 origin main >/dev/null 2>&1 || true
           fi
-          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|rust/crates/wc-bindings/|rust/Cargo\.(toml|lock)$|codemagic\.yaml$|scripts/verify_ios_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|scripts/check_coverage\.py$|\.github/workflows/ios\.yml$)'; then
+          if git diff --name-only "$BASE"...HEAD 2>/dev/null | grep -qE '^(ios/|contracts/|rust/crates/(wc-bindings|wc-channel|wc-task-core)/|rust/Cargo\.(toml|lock)$|codemagic\.yaml$|scripts/verify_ios_assembly\.py$|scripts/run_e2e_wiring_tests\.py$|scripts/check_coverage\.py$|\.github/workflows/ios\.yml$)'; then
             echo "ios=true" >> "$GITHUB_OUTPUT"
           else
             echo "ios=false" >> "$GITHUB_OUTPUT"
@@ -262,6 +262,13 @@ jobs:
           } > "$GITHUB_WORKSPACE/ios/Frameworks/shoes-kernel-manifest.txt"
           cat "$GITHUB_WORKSPACE/ios/Frameworks/shoes-kernel-manifest.txt"
 
+      - name: Build WhereverCodeBindings XCFramework (fail-closed)
+        run: |
+          set -euo pipefail
+          bash ios/tools/build-wc-bindings-ios.sh
+          test -f ios/Frameworks/WhereverCodeBindings.xcframework/Info.plist
+          test -f ios/Generated/WhereverCodeBindings.swift
+
       - name: Upload shoes XCFramework
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -269,6 +276,8 @@ jobs:
           path: |
             ios/Frameworks/Shoes.xcframework
             ios/Frameworks/shoes-kernel-manifest.txt
+            ios/Frameworks/WhereverCodeBindings.xcframework
+            ios/Generated/WhereverCodeBindings.swift
           if-no-files-found: error
           retention-days: 14
 
@@ -342,7 +351,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: shoes-xcframework-${{ github.sha }}
-          path: ios/Frameworks
+          path: ios
 
       - name: Verify shoes XCFramework present
         run: |
@@ -960,7 +969,7 @@ jobs:
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: shoes-xcframework-${{ github.sha }}
-          path: ios/Frameworks
+          path: ios
 
       - name: Verify shoes XCFramework present
         run: |

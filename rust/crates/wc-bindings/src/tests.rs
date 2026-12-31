@@ -531,3 +531,70 @@ fn signal_frame_handle_consume_and_closed_handle() {
         Err(BindingError::HandleClosed)
     );
 }
+
+#[test]
+fn dedup_ledger_is_shared_across_offer_and_signal_frame_apis() {
+    // One per-handle ledger: a delivery recorded through any
+    // dedup entry point must never be reported fresh again
+    // through another, in any call order.
+    let handle = CoreHandle::new().expect("id available");
+    let consume = |h: &CoreHandle, seq: u64, message_id: &str| {
+        let frame = h
+            .encode_signal_frame(
+                "chan-1".into(),
+                message_id.into(),
+                "muse".into(),
+                vec!["muse2".into()],
+                1_700_000_000_000,
+                seq,
+            )
+            .expect("valid frame");
+        h.consume_signal_frame(frame, "muse2".into())
+            .expect("consume frame")
+            .fresh
+    };
+    // channel_dedup_offer first: signal-frame consume and
+    // offer_mention of the same triple are duplicates.
+    assert_eq!(
+        handle.channel_dedup_offer("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(ChannelDedupVerdict::Fresh)
+    );
+    assert!(!consume(&handle, 1, "msg-1"));
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(false)
+    );
+    // offer_mention first: channel_dedup_offer and consume of
+    // the same triple are duplicates.
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-2".into(), "muse2".into()),
+        Ok(true)
+    );
+    assert_eq!(
+        handle.channel_dedup_offer("chan-1".into(), "msg-2".into(), "muse2".into()),
+        Ok(ChannelDedupVerdict::Duplicate)
+    );
+    assert!(!consume(&handle, 2, "msg-2"));
+    // Signal-frame consume first: both offer APIs report the
+    // same triple as already seen.
+    assert!(consume(&handle, 3, "msg-3"));
+    assert_eq!(
+        handle.channel_dedup_offer("chan-1".into(), "msg-3".into(), "muse2".into()),
+        Ok(ChannelDedupVerdict::Duplicate)
+    );
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-3".into(), "muse2".into()),
+        Ok(false)
+    );
+    // A different consumer seat is a different delivery and
+    // stays fresh; a distinct handle has its own ledger.
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-3".into(), "muse3".into()),
+        Ok(true)
+    );
+    let other = CoreHandle::new().expect("id available");
+    assert_eq!(
+        other.channel_dedup_offer("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(ChannelDedupVerdict::Fresh)
+    );
+}

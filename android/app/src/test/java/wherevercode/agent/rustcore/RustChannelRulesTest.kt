@@ -1,8 +1,14 @@
 package wherevercode.agent.rustcore
 
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /**
@@ -47,9 +53,15 @@ class RustChannelRulesTest {
         }
     }
 
+    @Before
+    fun resetSequenceState() {
+        RustChannelRules.resetSignalSequenceStateForTest()
+    }
+
     @After
     fun resetJudge() {
         RustChannelRules.judgeOverride = null
+        RustChannelRules.resetSignalSequenceStateForTest()
     }
 
     @Test
@@ -175,5 +187,92 @@ class RustChannelRulesTest {
         assertNull(
             RustChannelRules.offerMentionVerdict("chan-1", "msg-1", "android-channel-relay"),
         )
+    }
+
+    @Test
+    fun signalFrameConcurrentCallersConsumeInAllocationOrder() {
+        // Records the order sequences actually enter the judge,
+        // with a yield that would let a later allocation overtake
+        // an earlier one if allocation and the judge call were
+        // not serialized together.
+        val enteredSeqs = ConcurrentLinkedQueue<Long>()
+        RustChannelRules.judgeOverride = object : RustChannelJudge {
+            override fun offerMention(
+                channelId: String,
+                messageId: String,
+                seatId: String,
+            ): Boolean? = true
+
+            override fun signalFrameVerdict(
+                channelId: String,
+                messageId: String,
+                fromSeat: String,
+                targets: List<String>,
+                sentAtMs: Long,
+                seq: Long,
+                consumerSeatId: String,
+            ): Boolean? {
+                Thread.yield()
+                enteredSeqs.add(seq)
+                return true
+            }
+        }
+        val callers = 32
+        val pool = Executors.newFixedThreadPool(8)
+        val start = CountDownLatch(1)
+        try {
+            val futures = (1..callers).map { i ->
+                pool.submit<Boolean?> {
+                    start.await()
+                    RustChannelRules.signalFrameVerdict(
+                        "chan-concurrent", "msg-$i", "muse", listOf("codex"),
+                        1_700_000_000_000L + i, "android-channel-relay",
+                    )
+                }
+            }
+            start.countDown()
+            futures.forEach { assertEquals(true, it.get(30, TimeUnit.SECONDS)) }
+        } finally {
+            pool.shutdownNow()
+        }
+        // Every allocated sequence was consumed exactly once, in
+        // allocation order: no caller was rejected out-of-order.
+        assertEquals((1L..callers.toLong()).toList(), enteredSeqs.toList())
+    }
+
+    @Test
+    fun signalFrameChannelCapFailsClosedWithoutRetainingRejectedChannel() {
+        RustChannelRules.judgeOverride = FakeChannelJudge()
+        val cap = RustChannelRules.MAX_SIGNAL_CHANNELS
+        for (i in 0 until cap) {
+            assertEquals(
+                true,
+                RustChannelRules.signalFrameVerdict(
+                    "chan-cap-$i", "msg-1", "muse", listOf("codex"), 1L,
+                    "android-channel-relay",
+                ),
+            )
+        }
+        assertEquals(cap, RustChannelRules.signalChannelCountForTest())
+        // A new channel beyond the cap fails closed (legacy
+        // fallback) and is not retained, however often retried.
+        repeat(2) {
+            assertNull(
+                RustChannelRules.signalFrameVerdict(
+                    "chan-overflow", "msg-1", "muse", listOf("codex"), 1L,
+                    "android-channel-relay",
+                ),
+            )
+        }
+        assertEquals(cap, RustChannelRules.signalChannelCountForTest())
+        // Already-tracked channels keep working at the cap.
+        assertEquals(
+            true,
+            RustChannelRules.signalFrameVerdict(
+                "chan-cap-0", "msg-2", "muse", listOf("codex"), 2L,
+                "android-channel-relay",
+            ),
+        )
+        assertTrue(RustChannelRules.signalChannelCountForTest() <= cap)
     }
 }
