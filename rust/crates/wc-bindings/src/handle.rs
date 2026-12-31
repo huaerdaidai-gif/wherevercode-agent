@@ -260,14 +260,8 @@ impl CoreHandle {
         with_active(self, || {
             let key = wc_channel::DedupKey::new(channel_id, message_id, seat_id)
                 .map_err(|_| BindingError::InvalidArgument)?;
-            let mut ledger = self
-                .dedup
-                .lock()
-                .map_err(|_| BindingError::InvalidHandle)?;
-            Ok(matches!(
-                ledger.offer(key),
-                wc_channel::DedupVerdict::Fresh
-            ))
+            let mut ledger = self.dedup.lock().map_err(|_| BindingError::InvalidHandle)?;
+            Ok(matches!(ledger.offer(key), wc_channel::DedupVerdict::Fresh))
         })?
     }
 
