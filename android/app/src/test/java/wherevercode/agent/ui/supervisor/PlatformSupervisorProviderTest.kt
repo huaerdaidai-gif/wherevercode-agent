@@ -19,7 +19,7 @@ import wherevercode.agent.core.agent.PlatformHttpClient
  * 1. mock MCP client 覆盖：工具名 `supervision_card`、空参数调用、返回快照到模型的映射；
  * 2. scope 分支：owner/coordinator 可见、Agent 拒绝的响应在 App 侧的处理；
  * 3. 催办前置条件：无当前任务的席位不允许发送催办；
- * 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
+ * 4. 阈值边界：300 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急；
  * 5. `device_groups` 缺失或滞后时的兜底解析。
  */
 class PlatformSupervisorProviderTest {
@@ -539,11 +539,11 @@ class PlatformSupervisorProviderTest {
         assertTrue(http.calls.isEmpty())
     }
 
-    // 4. 阈值边界：900 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急
+    // 4. 阈值边界：300 秒边界不判停摆/超过判停摆，600 秒边界不告急/低于告急
     @Test
-    fun `threshold boundaries are strict at 900s stalled and 600s lease expiring`() {
+    fun `threshold boundaries are strict at 300s stalled and 600s lease expiring`() {
         val now = 1_800_000_000.0
-        assertEquals(900.0, SupervisorSpec.STALLED_AFTER_SECONDS, 0.0)
+        assertEquals(300.0, SupervisorSpec.STALLED_AFTER_SECONDS, 0.0)
         assertEquals(600.0, SupervisorSpec.LEASE_EXPIRING_BEFORE_SECONDS, 0.0)
 
         fun seatWithTimes(
@@ -569,13 +569,13 @@ class PlatformSupervisorProviderTest {
             cardLeaseExpiring = cardLeaseExpiring,
         )
 
-        // 900 秒整：不判停摆；超过 900 秒：判停摆
-        val exact900 = seatWithTimes(lastProgressAt = now - 900.0, leaseExpiresAt = now + 3600.0)
-        val over900 = seatWithTimes(lastProgressAt = now - 901.0, leaseExpiresAt = now + 3600.0)
-        val justOver900 = seatWithTimes(lastProgressAt = now - 900.1, leaseExpiresAt = now + 3600.0)
-        assertFalse("Exactly 900s since progress must NOT be stalled", exact900.isStalled(now))
-        assertTrue("901s since progress MUST be stalled", over900.isStalled(now))
-        assertTrue("900.1s since progress MUST be stalled", justOver900.isStalled(now))
+        // 300 秒整：不判停摆；超过 300 秒：判停摆
+        val exact300 = seatWithTimes(lastProgressAt = now - 300.0, leaseExpiresAt = now + 3600.0)
+        val over300 = seatWithTimes(lastProgressAt = now - 301.0, leaseExpiresAt = now + 3600.0)
+        val justOver300 = seatWithTimes(lastProgressAt = now - 300.1, leaseExpiresAt = now + 3600.0)
+        assertFalse("Exactly 300s since progress must NOT be stalled", exact300.isStalled(now))
+        assertTrue("301s since progress MUST be stalled", over300.isStalled(now))
+        assertTrue("300.1s since progress MUST be stalled", justOver300.isStalled(now))
 
         // 600 秒整：不告急；低于 600 秒（且 > 0）：告急；已过期（<= 0）：不判将尽
         val exact600 = seatWithTimes(lastProgressAt = now - 10.0, leaseExpiresAt = now + 600.0)
