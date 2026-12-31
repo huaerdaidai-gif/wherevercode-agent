@@ -1,8 +1,11 @@
-# wc-bindings — FFI shell preparation
+# wc-bindings — FFI shell boundary
 
 UniFFI boundary between the Rust core and the Android (Kotlin) / iOS
-(Swift) shells. This crate is preparation only: it lives in the rust-lab
-sandbox and is not yet linked into either app shell.
+(Swift) shells. The iOS Xcode app and test targets link the
+`WhereverCodeBindings.xcframework` and compile the generated Swift
+bindings, and that wiring passes in Simulator CI. Android shell
+integration and physical-device loading remain **NOT_RUN**; nothing
+here has been packaged or deployed.
 
 ## Exported surface
 
@@ -179,9 +182,10 @@ checked declaration in a block comment, one at a time, and requires
 the check to reject each mutated copy. CI runs the self-test on
 Ubuntu. The consistency check itself does not compile the generated
 bindings; separately, Apple CI emits a Swift module from them and
-type-checks the shell example (see Cross-compile CI). Real shell
-link and on-device loading remain **NOT_RUN** (see Verification
-status).
+type-checks the shell example (see Cross-compile CI). Separately,
+the iOS app/test targets link the XCFramework and generated Swift
+bindings in Simulator CI; Android shell link and physical-device
+loading remain **NOT_RUN** (see Verification status).
 
 ## Cross-compile CI
 
@@ -193,13 +197,15 @@ regenerates the bindings on every change to this crate or `wc-task-core`
 | --- | --- | --- |
 | `bindings-linux` | Ubuntu | Kotlin + Swift generation, FFI header/module map, and the structural surface check above (`check-bindings-consistency.sh`); `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-gnu` release libraries |
 | `android` | Ubuntu + NDK (`cargo-ndk`) | `libwc_bindings.so` for `arm64-v8a`, `armeabi-v7a`, `x86_64`, laid out as `jniLibs/<abi>/` |
-| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift compiled to a `WhereverCodeBindings` module (`swiftc -emit-module`) and the iOS shell example type-checked against it (`swiftc -typecheck`); no app-target link or device/simulator loading (NOT_RUN) |
+| `apple` | macOS | `aarch64-apple-ios` device + simulator (`aarch64`/`x86_64`, lipo-merged) `staticlib`s packaged by `xcodebuild -create-xcframework` with the generated header/module map; `aarch64`/`x86_64-apple-darwin` dylibs; generated Swift compiled to a `WhereverCodeBindings` module (`swiftc -emit-module`) and the iOS shell example type-checked against it (`swiftc -typecheck`); this job itself does not link an app target or load a device — app-target Simulator link/test evidence comes from the iOS workflow |
 | `windows` | Windows | `x86_64-pc-windows-msvc` release `wc_bindings.dll` |
 
-Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`. A green
-cross-compile run proves the artifacts build and the bindings generate
-for the current exported surface; it does not prove any shell loads
-them.
+Host `cargo test` on Linux/macOS/Windows stays in `rust.yml`
+(`cargo test --workspace --locked`, which includes this crate). A
+green cross-compile run proves the artifacts build and the bindings
+generate for the current exported surface; by itself it does not
+prove a shell loads them. iOS Simulator loading is proven separately
+by the iOS workflow's Xcode Build & Simulator Tests job.
 
 ## Artifact symbol check and shell examples
 
@@ -223,19 +229,26 @@ health-check, queue a task snapshot, close explicitly, with
 pins their existence and shape. In CI the generated Swift bindings
 are compiled to a `WhereverCodeBindings` module with
 `swiftc -emit-module`, and the Swift example is type-checked against
-that module with `swiftc -typecheck`. Type-checking is not app
-linking: neither example is linked into a real shell or app target,
-the XCFramework/staticlib is not linked by this check, and no
-artifact has been loaded on a device or simulator (NOT_RUN).
+that module with `swiftc -typecheck`. Type-checking the examples is
+not app linking: neither example file is itself linked into a shell
+or app target, and this check does not link the
+XCFramework/staticlib. The iOS app/test targets do link the
+XCFramework and generated Swift bindings, exercised in Simulator
+CI; physical-device loading remains **NOT_RUN**.
 
-## Shell integration (not yet done)
+## Shell integration
 
-- Android: take the CI `jniLibs/<abi>/` `.so` files (or rebuild per
-  ABI), add the generated Kotlin sources plus the JNA dependency, then
-  call `CoreHandle()`.
-- iOS: take the CI `WhereverCodeBindings.xcframework` plus the
-  generated Swift sources, then link the XCFramework into the app
-  target.
+- iOS: done in the Xcode project. The app and test targets link
+  `WhereverCodeBindings.xcframework`, compile the generated Swift
+  bindings, and call the Rust core through `RustCoreWiring`
+  (fail-closed startup probe; fixed status code surfaced in the UI).
+  This passes Xcode Build & Simulator Tests in CI. Physical-device
+  loading is **NOT_RUN**, and no package has been produced or
+  deployed from this wiring.
+- Android: not yet done (**NOT_RUN**). Take the CI
+  `jniLibs/<abi>/` `.so` files (or rebuild per ABI), add the
+  generated Kotlin sources plus the JNA dependency, then call
+  `CoreHandle()`.
 
 ## Verification status
 
@@ -262,9 +275,12 @@ artifact has been loaded on a device or simulator (NOT_RUN).
   scaffolding symbols under the exact shell artifact names; CI runs
   it on the Linux/Android/Apple artifacts. Symbol presence is not
   shell loading.
-- Real shell compile/link: **NOT_RUN** — no Android/iOS shell build
-  compiles or links this crate or the generated bindings yet, and the
-  XCFramework is not linked into any iOS app target.
-- On-device Android/iOS shell integration: **NOT_RUN** — no
-  cross-compiled artifact has been loaded on a device or simulator.
-  No package has been produced from this crate.
+- iOS shell compile/link: the Xcode app and test targets link the
+  XCFramework and compile the generated Swift bindings, and Xcode
+  Build & Simulator Tests passes in CI (Simulator evidence only).
+- Android shell compile/link: **NOT_RUN** — no Android shell build
+  compiles or links this crate or the generated Kotlin bindings yet.
+- Physical-device Android/iOS shell integration: **NOT_RUN** — no
+  cross-compiled artifact has been loaded on a physical device.
+  Simulator results must not be read as device verification. No
+  package has been produced or deployed from this crate.
