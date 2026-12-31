@@ -7,7 +7,8 @@
 //! and the mention codec round-trip runs the frozen `WCM1` layout from
 //! `wc-runtime` end to end. No `wc-channel`/`wc-runtime` public API is
 //! changed; validation and verdicts stay in those crates and this
-//! module only maps values across the FFI boundary.
+//! module only maps values across the FFI boundary. The Android
+//! shell calls this surface from `CoreHandleSmoke`.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
