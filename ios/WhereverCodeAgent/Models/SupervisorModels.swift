@@ -208,6 +208,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let agentKind: String?
     public let turnTaskId: String?
     public let cardStalled: Bool?
+    public let stalledMinutes: Int
     public let cardLeaseExpiring: Bool?
     public let lastToolName: String?
     public let activitySummary: String?
@@ -285,6 +286,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         agentKind: String? = nil,
         turnTaskId: String? = nil,
         cardStalled: Bool? = nil,
+        stalledMinutes: Int = 0,
         cardLeaseExpiring: Bool? = nil,
         lastToolName: String? = nil,
         activitySummary: String? = nil,
@@ -324,6 +326,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.agentKind = agentKind
         self.turnTaskId = turnTaskId
         self.cardStalled = cardStalled
+        self.stalledMinutes = max(0, stalledMinutes)
         self.cardLeaseExpiring = cardLeaseExpiring
         self.lastToolName = lastToolName
         self.activitySummary = activitySummary
@@ -345,6 +348,14 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         if let cardStalled { return cardStalled }
         guard let currentTask, let lastProgressAt = currentTask.lastProgressAt else { return false }
         return Date().timeIntervalSince(lastProgressAt) > SupervisorSpec.stalledAfterSeconds
+    }
+
+    /// 服务端 stalled_minutes 优先；旧服务端缺字段时按最后进度本地推导。
+    public var stalledText: String? {
+        guard stalled else { return nil }
+        let minutes = stalledMinutes > 0 ? stalledMinutes
+            : currentTask?.lastProgressAt.map { Int(Date().timeIntervalSince($0) / 60) } ?? 0
+        return "停摆 \(minutes) 分钟"
     }
 
     /// 租约仍有效，但剩余时间不足 600 秒。
@@ -400,6 +411,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.agentKind = SupervisorJson.string(turn, keys: ["agent_kind"])
         self.turnTaskId = SupervisorJson.string(turn, keys: ["task_id"])
         self.cardStalled = SupervisorJson.bool(dict, key: "stalled")
+        self.stalledMinutes = max(0, SupervisorJson.optionalInt(dict, keys: ["stalled_minutes"]) ?? 0)
         self.cardLeaseExpiring = SupervisorJson.bool(dict, key: "lease_expiring")
         self.lastToolName = SupervisorJson.string(presence, keys: ["last_tool", "tool_name"])
         self.activitySummary = SupervisorJson.string(dict, keys: ["activity_summary"])
