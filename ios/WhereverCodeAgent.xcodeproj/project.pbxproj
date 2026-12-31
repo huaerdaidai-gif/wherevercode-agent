@@ -34,6 +34,9 @@
 		09B55E412B3CD3EA22477AB8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		0CA4DA9504A66A2AACFD3AA9 = {isa = XCBuildConfiguration; buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Frameworks";
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindingsFFI.modulemap";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -60,6 +63,9 @@
 		); runOnlyForDeploymentPostprocessing = 0; };
 		1D1884016C4723C9F758A1A1 = {isa = XCBuildConfiguration; buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Frameworks";
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindingsFFI.modulemap";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				GENERATE_INFOPLIST_FILE = YES;
