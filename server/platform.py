@@ -9008,10 +9008,11 @@ class Store:
                 " feedback, summary, verdict, branch, commit_sha"
                 " FROM tasks WHERE state IN (?,?,?,?,?,?)"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
-                " OR reviewer_id IN (%s))"
-                % (marks, marks, marks),
+                " OR reviewer_id IN (%s)"
+                " OR assigned_reviewer_id IN (%s))"
+                % (marks, marks, marks, marks),
                 (CLAIMED, QUEUED, REVIEWING, DISPATCHED, NEEDS_DECISION,
-                 BLOCKED, *ids, *ids, *ids)).fetchall()
+                 BLOCKED, *ids, *ids, *ids, *ids)).fetchall()
         open_rows = [dict(r) for r in open_rows]
         if task_visible is not None:
             open_rows = [r for r in open_rows if task_visible(r)]
@@ -9191,7 +9192,8 @@ class Store:
                                    or sub.get("assignee_id"))
                 review_task_id, review_state = sub["task_id"], sub["state"]
             else:
-                actual_reviewer = r.get("reviewer_id")
+                actual_reviewer = (r.get("assigned_reviewer_id")
+                                   or r.get("reviewer_id"))
                 review_task_id = review_state = None
             for seat, role in ((actual_reviewer, "reviewer"),
                                (r.get("assignee_id"), "executor"),
@@ -9323,19 +9325,23 @@ class Store:
         with self._lock:
             recent_rows = [dict(r) for r in self._conn.execute(
                 "SELECT task_id, title, state, kind, assignee_id,"
-                " claimed_by_id, reviewer_id, updated_at, project_id,"
+                " claimed_by_id, reviewer_id, assigned_reviewer_id,"
+                " updated_at, project_id,"
                 " channel_id, parent_id, verdict, branch, commit_sha"
                 " FROM tasks WHERE kind='work'"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
-                " OR reviewer_id IN (%s))"
+                " OR reviewer_id IN (%s)"
+                " OR assigned_reviewer_id IN (%s))"
                 " ORDER BY updated_at DESC, task_id DESC LIMIT 300"
-                % (marks, marks, marks), (*ids, *ids, *ids))]
+                % (marks, marks, marks, marks),
+                (*ids, *ids, *ids, *ids))]
         selected = {}
         for r in recent_rows:
             if task_visible is not None and not task_visible(r):
                 continue
             for seat, role in ((r.get("claimed_by_id"), "executor"),
                                (r.get("assignee_id"), "executor"),
+                               (r.get("assigned_reviewer_id"), "reviewer"),
                                (r.get("reviewer_id"), "reviewer")):
                 if seat not in timeline_by_seat:
                     continue
