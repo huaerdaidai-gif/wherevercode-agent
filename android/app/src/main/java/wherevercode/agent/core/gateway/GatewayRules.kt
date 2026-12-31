@@ -18,6 +18,7 @@
 
 package wherevercode.agent.core.gateway
 
+import wherevercode.agent.rustcore.RustGatewayRules
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -211,6 +212,11 @@ object GatewayRules {
     fun decide(host: String, settings: GatewayRuleSettings): GatewayRuleHit {
         val h = normalizeHost(host)
         if (h.isEmpty()) return GatewayRuleHit(GatewayRuleAction.NODE, "final:NODE(empty-host)")
+        // Rust wc-gateway decide consumes the user suffix-rule
+        // verdict when the contract can express the custom rules;
+        // no verdict (other rule types, no hit, core unavailable)
+        // falls through to the legacy logic below unchanged.
+        RustGatewayRules.userRuleHit(h, settings)?.let { return it }
         settings.customRules.firstOrNull { it.matches(h) }?.let {
             return GatewayRuleHit(it.action, "custom:${it.canonical()}")
         }

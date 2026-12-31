@@ -22,8 +22,12 @@
 //! `wc-channel` mention dedup via [`CoreHandle::offer_mention`] (one
 //! ledger per handle, i.e. per shell session) and the `wc-runtime`
 //! frozen `WCM1` mention codec via
-//! [`CoreHandle::mention_codec_roundtrip`]. The other workspace
-//! crates (`wc-audit`, `wc-gateway`, `wc-hand`, `wc-protocol`,
+//! [`CoreHandle::mention_codec_roundtrip`]. Gateway routing crosses
+//! in part: the pure `wc-gateway` `decide` contract (host + user
+//! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
+//! parsing, node selection and health checks stay off this
+//! boundary. The other workspace
+//! crates (`wc-audit`, `wc-hand`, `wc-protocol`,
 //! `wc-storage`, `wc-task-server`) and the I/O-bearing `wc-runtime`
 //! types are deliberately not exposed yet: each needs its own shell
 //! contract before it crosses this boundary. The crate README carries the full
@@ -39,11 +43,13 @@ uniffi::setup_scaffolding!();
 
 mod channel;
 mod error;
+mod gateway;
 mod handle;
 mod task;
 
 pub use channel::MentionReceipt;
 pub use error::{BindingError, BindingErrorCode};
+pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
 
