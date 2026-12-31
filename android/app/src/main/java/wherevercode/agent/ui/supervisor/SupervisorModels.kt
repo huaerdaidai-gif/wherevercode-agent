@@ -109,6 +109,7 @@ data class SupervisorSeat(
     val agentKind: String? = null,
     val turnTaskId: String? = null,
     val cardStalled: Boolean? = null,
+    val stalledMinutes: Int = 0,
     val cardLeaseExpiring: Boolean? = null,
     val lastToolName: String? = null,
     val activitySummary: String? = null,
@@ -159,6 +160,15 @@ data class SupervisorSeat(
         cardStalled?.let { return it }
         val progressAt = currentTask?.lastProgressAt ?: return false
         return now - progressAt > SupervisorSpec.STALLED_AFTER_SECONDS
+    }
+
+    /** 服务端 stalled_minutes 优先；旧服务端缺字段时按最后进度本地推导。 */
+    fun stalledText(now: Double): String? {
+        if (!isStalled(now)) return null
+        val minutes = stalledMinutes.takeIf { it > 0 }
+            ?: currentTask?.lastProgressAt?.let { ((now - it) / 60.0).toInt() }
+            ?: 0
+        return "停摆 $minutes 分钟"
     }
 
     fun isLeaseExpiring(now: Double): Boolean {
@@ -234,6 +244,7 @@ object SupervisorSeatJson {
             agentKind = firstString(turn, listOf("agent_kind")).ifBlank { null },
             turnTaskId = firstString(turn, listOf("task_id")).ifBlank { null },
             cardStalled = obj.optBoolean("stalled").takeIf { obj.has("stalled") && !obj.isNull("stalled") },
+            stalledMinutes = maxOf(0, firstNullableInt(obj, listOf("stalled_minutes")) ?: 0),
             cardLeaseExpiring = obj.optBoolean("lease_expiring").takeIf { obj.has("lease_expiring") && !obj.isNull("lease_expiring") },
             lastToolName = presence?.let { firstString(it, listOf("last_tool", "tool_name")) }?.ifBlank { null },
             activitySummary = firstString(obj, listOf("activity_summary")).ifBlank { null },
