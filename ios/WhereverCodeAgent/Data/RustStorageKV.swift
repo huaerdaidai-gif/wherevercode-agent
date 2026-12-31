@@ -22,6 +22,42 @@ public enum RustStorageError: Error, Equatable {
     case invalidUTF8
 }
 
+/// Per-root backend registry behind `RustStorageKV.makeDefault`.
+///
+/// Instances are keyed by the standardized root URL: the same root
+/// (including `.`/`..` segments, trailing slash and symlinks)
+/// reuses one backend, while different roots never share one — a
+/// second `LocalData` directory must not silently read/write the
+/// first directory's FileStore. A failed factory result is not
+/// cached, so a later call may retry once native storage recovers.
+/// Generic over the backend so the isolation contract is testable
+/// in the SPM pure-logic build where native bindings are absent.
+final class RustStorageKVRegistry<Backend: AnyObject> {
+    private let lock = NSLock()
+    private var backendsByRoot: [String: Backend] = [:]
+
+    static func normalizedRootKey(_ rootURL: URL) -> String {
+        rootURL.absoluteURL.standardizedFileURL
+            .resolvingSymlinksInPath().path
+    }
+
+    func backend(
+        for rootURL: URL, factory: (URL) -> Backend?
+    ) -> Backend? {
+        let key = Self.normalizedRootKey(rootURL)
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = backendsByRoot[key] { return existing }
+        // Factory runs under the lock so concurrent callers for one
+        // root cannot open two handles on the same FileStore.
+        guard let created = factory(URL(fileURLWithPath: key)) else {
+            return nil
+        }
+        backendsByRoot[key] = created
+        return created
+    }
+}
+
 #if canImport(WhereverCodeBindingsFFI)
 /// Real wc-storage backend over the generated UniFFI bindings.
 /// `WhereverCodeBindings.swift` is compiled into the app target
@@ -56,24 +92,18 @@ public final class RustStorageKV: RustKVBackend {
         }
     }
 
-    /// Shared default rooted next to the legacy database. Opened at
-    /// most once per process: a duplicate `storageOpen` on one
-    /// handle conflicts in Rust, and re-rooting live data must not
-    /// happen silently. Returns nil when native storage is
-    /// unavailable so callers stay on the legacy path.
+    /// Default backend for one root next to the legacy database.
+    /// Opened at most once per standardized root URL per process:
+    /// a duplicate `storageOpen` on one handle conflicts in Rust,
+    /// and a different root must get its own backend instead of
+    /// silently reusing (and polluting) the first root's store.
+    /// Returns nil when native storage is unavailable so callers
+    /// stay on the legacy path.
     public static func makeDefault(rootURL: URL) -> RustKVBackend? {
-        sharedLock.lock()
-        defer { sharedLock.unlock() }
-        if let shared { return shared }
-        guard let backend = try? RustStorageKV(rootURL: rootURL) else {
-            return nil
-        }
-        shared = backend
-        return backend
+        registry.backend(for: rootURL) { try? RustStorageKV(rootURL: $0) }
     }
 
-    private static let sharedLock = NSLock()
-    private static var shared: RustStorageKV?
+    private static let registry = RustStorageKVRegistry<RustStorageKV>()
 }
 #else
 /// SPM pure-logic build: generated bindings are not linked, so the

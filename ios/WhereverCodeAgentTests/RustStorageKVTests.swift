@@ -7,6 +7,11 @@ final class RustStorageKVTests: XCTestCase {
     private final class FakeRustKV: RustKVBackend {
         var values: [String: String] = [:]
         var failAll = false
+        /// Write-only failure: reads keep succeeding (and keep
+        /// serving the stale value) — the fail-write-then-recover
+        /// shape `failAll` cannot express.
+        var failWrites = false
+        var failWriteKeys: Set<String> = []
         var rejectedKeys: Set<String> = []
 
         func rustGet(namespace: String, key: String) throws -> String? {
@@ -17,7 +22,8 @@ final class RustStorageKVTests: XCTestCase {
         }
 
         func rustSet(namespace: String, key: String, value: String?) throws {
-            if failAll || rejectedKeys.contains(key) {
+            if failAll || failWrites || failWriteKeys.contains(key)
+                || rejectedKeys.contains(key) {
                 throw RustStorageError.unavailable
             }
             values["\(namespace)/\(key)"] = value
@@ -29,6 +35,12 @@ final class RustStorageKVTests: XCTestCase {
         try db.execute(
             "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
         return KeyValueStore(db: db, rust: rust)
+    }
+
+    private func makeKV(
+        db: SQLiteDatabase, rust: RustKVBackend?
+    ) -> KeyValueStore {
+        KeyValueStore(db: db, rust: rust)
     }
 
     func testDualWriteAndRustPrimaryRead() throws {
@@ -88,5 +100,112 @@ final class RustStorageKVTests: XCTestCase {
         try kv.set("a", "1")
         XCTAssertEqual(try kv.get("a"), "1")
         XCTAssertNil(try kv.get("missing"))
+    }
+
+    func testFailedUpdateWriteThenRecoverDoesNotServeStaleRust() throws {
+        let rust = FakeRustKV()
+        let kv = try makeKV(rust: rust)
+        try kv.set("k", "old")
+        // 双写失败而读恢复成功：Rust 仍含旧值，不得被主读命中。
+        rust.failWrites = true
+        try kv.set("k", "new")
+        rust.failWrites = false
+        XCTAssertEqual(rust.values["kv/k"], "old")
+        XCTAssertEqual(try kv.get("k"), "new")
+        // 降级读已修复写回，Rust 与旧表重新一致。
+        XCTAssertEqual(rust.values["kv/k"], "new")
+        // 修复后解除降级：后续成功双写恢复 Rust 主读。
+        try kv.set("k", "newer")
+        XCTAssertEqual(try kv.get("k"), "newer")
+    }
+
+    func testFailedDeleteWriteThenRecoverDoesNotResurrect() throws {
+        let rust = FakeRustKV()
+        let kv = try makeKV(rust: rust)
+        try kv.set("k", "old")
+        rust.failWrites = true
+        try kv.set("k", nil)
+        rust.failWrites = false
+        XCTAssertEqual(rust.values["kv/k"], "old")
+        XCTAssertNil(try kv.get("k"))
+        XCTAssertNil(rust.values["kv/k"])
+    }
+
+    func testAtomicPartialRustWriteFailureDegradesOnlyFailedKey() throws {
+        let rust = FakeRustKV()
+        let kv = try makeKV(rust: rust)
+        try kv.setAtomically([(key: "x", value: "old-x"), (key: "y", value: "old-y")])
+        // 原子批内仅 x 双写失败：x 降级旧表主读，y 保持 Rust 主读。
+        rust.failWriteKeys = ["x"]
+        try kv.setAtomically([(key: "x", value: "new-x"), (key: "y", value: "new-y")])
+        rust.failWriteKeys = []
+        XCTAssertEqual(rust.values["kv/x"], "old-x")
+        XCTAssertEqual(rust.values["kv/y"], "new-y")
+        XCTAssertEqual(try kv.get("x"), "new-x")
+        XCTAssertEqual(try kv.get("y"), "new-y")
+        XCTAssertEqual(rust.values["kv/x"], "new-x")
+    }
+
+    func testFailedBackfillDoesNotServeLaterStaleRust() throws {
+        let rust = FakeRustKV()
+        let kv = try makeKV(rust: rust)
+        try kv.set("k", "legacy")
+        rust.values.removeAll()
+        // 读穿回填失败：该 key 降级，之后 Rust 出现旧值也不命中。
+        rust.failWrites = true
+        XCTAssertEqual(try kv.get("k"), "legacy")
+        rust.failWrites = false
+        rust.values["kv/k"] = "stale"
+        XCTAssertEqual(try kv.get("k"), "legacy")
+        XCTAssertEqual(rust.values["kv/k"], "legacy")
+    }
+
+    func testMakeDefaultRegistryIsolatesRoots() throws {
+        let registry = RustStorageKVRegistry<FakeRustKV>()
+        var factoryRoots: [String] = []
+        let factory: (URL) -> FakeRustKV? = { root in
+            factoryRoots.append(root.path)
+            return FakeRustKV()
+        }
+        let rootA = URL(fileURLWithPath: "/tmp/wc-root-a")
+        let rootB = URL(fileURLWithPath: "/tmp/wc-root-b")
+        let a = registry.backend(for: rootA, factory: factory)
+        // 同根的不同写法（`.` 段、尾斜杠）复用同一实例。
+        let aAgain = registry.backend(
+            for: URL(fileURLWithPath: "/tmp/./wc-root-a/"), factory: factory)
+        let b = registry.backend(for: rootB, factory: factory)
+        XCTAssertEqual(factoryRoots.count, 2)
+        let backendA = try! XCTUnwrap(a)
+        let backendB = try! XCTUnwrap(b)
+        XCTAssertTrue(backendA === aAgain)
+        XCTAssertFalse(backendA === backendB)
+        // 双 root 数据互不污染。
+        try! backendA.rustSet(namespace: "kv", key: "k", value: "a-value")
+        XCTAssertEqual(
+            try! backendA.rustGet(namespace: "kv", key: "k"), "a-value")
+        XCTAssertNil(try! backendB.rustGet(namespace: "kv", key: "k"))
+    }
+
+    func testMakeDefaultRegistryDoesNotCacheFailure() {
+        let registry = RustStorageKVRegistry<FakeRustKV>()
+        let root = URL(fileURLWithPath: "/tmp/wc-root-retry")
+        XCTAssertNil(registry.backend(for: root) { _ in nil })
+        XCTAssertNotNil(registry.backend(for: root) { _ in FakeRustKV() })
+    }
+
+    func testDegradationSharedAcrossStoresOnSameBackend() throws {
+        let rust = FakeRustKV()
+        let db = try SQLiteDatabase.inMemory()
+        try db.execute(
+            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        let kv1 = makeKV(db: db, rust: rust)
+        let kv2 = makeKV(db: db, rust: rust)
+        try kv1.set("k", "old")
+        rust.failWrites = true
+        try kv1.set("k", "new")
+        rust.failWrites = false
+        // 同 backend 的另一实例也不得命中 Rust 过期值。
+        XCTAssertEqual(try kv2.get("k"), "new")
+        XCTAssertEqual(rust.values["kv/k"], "new")
     }
 }

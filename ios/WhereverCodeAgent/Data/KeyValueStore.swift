@@ -3,10 +3,70 @@ import Foundation
 /// Key-value persistence over the shared local database — the iOS
 /// counterpart of Android's SharedPreferences-backed stores
 /// (AgentStore's JSON, ChatHistoryStore's prefs, cursor stores).
+///
+/// Degradation state shared by every `KeyValueStore` using the
+/// same Rust backend instance (e.g. two `LocalData` stacks on one
+/// directory share the per-root backend): a dual-write failure
+/// seen by one instance must stop the others serving the stale
+/// Rust value too, and their get/set operations serialize on one
+/// lock so a read cannot race the failure marking.
+private final class RustKVSharedState {
+    let operationLock = NSLock()
+    /// `namespace + "\0" + key` entries; guarded by `operationLock`.
+    var degradedKeys: Set<String> = []
+
+    func isDegraded(namespace: String, key: String) -> Bool {
+        degradedKeys.contains(namespace + "\0" + key)
+    }
+
+    func markDegraded(namespace: String, key: String) {
+        degradedKeys.insert(namespace + "\0" + key)
+    }
+
+    func clearDegraded(namespace: String, key: String) {
+        degradedKeys.remove(namespace + "\0" + key)
+    }
+}
+
+private final class RustKVSharedStateRegistry {
+    private final class Entry {
+        weak var backend: RustKVBackend?
+        let state = RustKVSharedState()
+        init(backend: RustKVBackend) { self.backend = backend }
+    }
+
+    private static let lock = NSLock()
+    private static var entries: [ObjectIdentifier: Entry] = [:]
+
+    static func state(for backend: RustKVBackend) -> RustKVSharedState {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(backend)
+        if let entry = entries[id], entry.backend === backend {
+            return entry.state
+        }
+        // No entry, or a dead backend whose identifier was reused:
+        // start fresh rather than inheriting stale degradation.
+        let entry = Entry(backend: backend)
+        entries[id] = entry
+        return entry.state
+    }
+}
+
 public final class KeyValueStore {
     private let db: SQLiteDatabase
     private let rust: RustKVBackend?
     private let rustNamespace: String
+    /// Shared with every store on the same Rust backend; nil on
+    /// the pure-legacy path. Holds the operation lock serializing
+    /// get/set and the degraded-key set: keys whose last Rust
+    /// dual-write (or read-through backfill) failed after legacy
+    /// SQLite committed. Rust may still hold a stale value (or a
+    /// deleted value) for these keys, so it must not be the
+    /// primary read path again until a repair write of the legacy
+    /// value succeeds.
+    private let sharedState: RustKVSharedState?
+    private let operationLock: NSLock
 
     /// 底层库是否落磁盘（false = 内存 fallback，重启即丢）。
     public var isPersistent: Bool { db.isPersistent }
@@ -19,6 +79,9 @@ public final class KeyValueStore {
         self.db = db
         self.rust = rust
         self.rustNamespace = rustNamespace
+        let sharedState = rust.map { RustKVSharedStateRegistry.state(for: $0) }
+        self.sharedState = sharedState
+        self.operationLock = sharedState?.operationLock ?? NSLock()
     }
 
     private func legacyGet(_ key: String) throws -> String? {
@@ -38,32 +101,70 @@ public final class KeyValueStore {
     /// 新旧并存读：wc-storage 命中即返回；未命中读旧表并回填
     /// 新路径（旧数据迁移读穿）；原生不可用/键被拒时回退旧表，
     /// 不因新路径失败丢读。
+    ///
+    /// 一致性降级：某 key 的 Rust 双写/回填曾失败时，该 key 进入
+    /// degraded 集，旧表恢复为该 key 的主读路径——Rust 里可能还
+    /// 留着更新前的旧值或已删除值，恢复可读后也不能先命中它。
+    /// 降级读先取旧表值并尝试修复写回 Rust（删除则修复删除），
+    /// 修复成功才解除降级；修复仍失败则继续旧表主读。其他 key
+    /// 不受影响，仍走 Rust 主读。
     public func get(_ key: String) throws -> String? {
-        if let rust {
+        operationLock.lock()
+        defer { operationLock.unlock() }
+        guard let rust else { return try legacyGet(key) }
+        if sharedState?.isDegraded(namespace: rustNamespace, key: key) == true {
+            let legacy = try legacyGet(key)
             do {
-                if let value = try rust.rustGet(namespace: rustNamespace, key: key) {
-                    return value
-                }
-                let legacy = try legacyGet(key)
-                if let legacy {
-                    try? rust.rustSet(namespace: rustNamespace, key: key, value: legacy)
-                }
-                return legacy
+                try rust.rustSet(namespace: rustNamespace, key: key, value: legacy)
+                sharedState?.clearDegraded(namespace: rustNamespace, key: key)
             } catch {
-                return try legacyGet(key)
+                // 修复未成：保持降级，旧表值即为当前真值。
             }
+            return legacy
         }
-        return try legacyGet(key)
+        do {
+            if let value = try rust.rustGet(namespace: rustNamespace, key: key) {
+                return value
+            }
+            let legacy = try legacyGet(key)
+            if let legacy {
+                do {
+                    try rust.rustSet(
+                        namespace: rustNamespace, key: key, value: legacy)
+                } catch {
+                    // 回填失败后 Rust 与旧表已分叉，该 key 降级，
+                    // 防止之后 Rust 出现旧值时被主读命中。
+                    sharedState?.markDegraded(namespace: rustNamespace, key: key)
+                }
+            }
+            return legacy
+        } catch {
+            return try legacyGet(key)
+        }
+    }
+
+    /// 双写一个已提交旧表的条目到 Rust：成功解除该 key 的降级，
+    /// 失败标记降级（旧表已是真值，Rust 可能过期）。调用方须持
+    /// `operationLock`。
+    private func dualWrite(_ key: String, _ value: String?) {
+        guard let rust else { return }
+        do {
+            try rust.rustSet(namespace: rustNamespace, key: key, value: value)
+            sharedState?.clearDegraded(namespace: rustNamespace, key: key)
+        } catch {
+            sharedState?.markDegraded(namespace: rustNamespace, key: key)
+        }
     }
 
     /// 新旧并存写：旧表先落（回退与对照、原子语义不变），再双写
-    /// wc-storage；新路径失败不回滚旧表、不报假失败，下次读走
-    /// 旧表回填。旧表写失败照旧抛错。
+    /// wc-storage；新路径失败不回滚旧表、不报假失败，但该 key
+    /// 降级为旧表主读（见 `get`），Rust 过期值不得再被命中，
+    /// 直到修复写成功。旧表写失败照旧抛错。
     public func set(_ key: String, _ value: String?) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try legacySet(key, value)
-        if let rust {
-            try? rust.rustSet(namespace: rustNamespace, key: key, value: value)
-        }
+        dualWrite(key, value)
     }
 
     /// 原子批量写：全部条目包在同一个 SQLite transaction 里，
@@ -71,18 +172,18 @@ public final class KeyValueStore {
     /// nickname/email 双字段保存依赖此保证；第二写失败回滚
     /// 由 DataLayerTests 触发器注入用例覆盖）。
     public func setAtomically(_ entries: [(key: String, value: String?)]) throws {
+        operationLock.lock()
+        defer { operationLock.unlock() }
         try db.transaction {
             for entry in entries {
                 try legacySet(entry.key, entry.value)
             }
         }
-        // 旧表事务提交后双写新路径；失败不回滚已提交事务，
-        // 读路径会从旧表回填。
-        if let rust {
-            for entry in entries {
-                try? rust.rustSet(
-                    namespace: rustNamespace, key: entry.key, value: entry.value)
-            }
+        // 旧表事务提交后逐条双写新路径；部分失败不回滚已提交
+        // 事务，失败的 key 单独降级为旧表主读（见 `get`），
+        // 成功的 key 保持 Rust 主读，不整批降级。
+        for entry in entries {
+            dualWrite(entry.key, entry.value)
         }
     }
 
