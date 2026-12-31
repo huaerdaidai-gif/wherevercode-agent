@@ -5,6 +5,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+use crate::channel::{mention_codec_roundtrip, MentionReceipt};
 use crate::error::BindingError;
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
 
@@ -80,6 +81,7 @@ struct Lifecycle {
 #[derive(Debug, uniffi::Object)]
 pub struct CoreHandle {
     lifecycle: Mutex<Lifecycle>,
+    dedup: Mutex<wc_channel::DedupLedger>,
 }
 
 pub(crate) fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
@@ -131,6 +133,7 @@ impl CoreHandle {
                 handle_id,
                 closed: false,
             }),
+            dedup: Mutex::new(wc_channel::DedupLedger::new()),
         })
     }
 
@@ -243,6 +246,41 @@ impl CoreHandle {
     /// return [`BindingError::InvalidTransition`] and legacy shell states
     /// in the snapshot return [`BindingError::InvalidTaskState`]; see
     /// [`TaskSnapshot::apply`].
+    /// Offer one mention delivery to this handle's `wc-channel`
+    /// dedup ledger: `true` only the first time this
+    /// (channel, message, seat) triple is seen, `false` for a
+    /// re-delivery the shell must drop instead of double-firing.
+    /// Invalid ids return [`BindingError::InvalidArgument`].
+    pub fn offer_mention(
+        &self,
+        channel_id: String,
+        message_id: String,
+        seat_id: String,
+    ) -> Result<bool, BindingError> {
+        with_active(self, || {
+            let key = wc_channel::DedupKey::new(channel_id, message_id, seat_id)
+                .map_err(|_| BindingError::InvalidArgument)?;
+            let mut ledger = self.dedup.lock().map_err(|_| BindingError::InvalidHandle)?;
+            Ok(matches!(ledger.offer(key), wc_channel::DedupVerdict::Fresh))
+        })?
+    }
+
+    /// Run one mention through `wc-channel` validation and the
+    /// `wc-runtime` `WCM1` encode/decode codec, returning the decoded
+    /// fields and encoded size. See [`MentionReceipt`].
+    pub fn mention_codec_roundtrip(
+        &self,
+        channel_id: String,
+        message_id: String,
+        from_seat: String,
+        targets: Vec<String>,
+        sent_at_ms: u64,
+    ) -> Result<MentionReceipt, BindingError> {
+        with_active(self, || {
+            mention_codec_roundtrip(channel_id, message_id, from_seat, targets, sent_at_ms)
+        })?
+    }
+
     pub fn apply_task_transition(
         &self,
         task: TaskSnapshot,

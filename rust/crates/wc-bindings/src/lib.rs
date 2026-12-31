@@ -18,11 +18,15 @@
 //! and the encapsulated `Task` value via the by-value [`TaskSnapshot`]
 //! record (the core has no rehydration constructor, so snapshots apply
 //! through the same transition table instead of a second stateful
-//! object). The other workspace crates (`wc-audit`, `wc-channel`,
-//! `wc-gateway`, `wc-hand`, `wc-protocol`, `wc-storage`,
-//! `wc-task-server`) are deliberately not exposed yet: they are stateful,
-//! I/O-bearing, or server-side, and each needs its own shell contract
-//! before it crosses this boundary. The crate README carries the full
+//! object). Channel signaling crosses the boundary in part:
+//! `wc-channel` mention dedup via [`CoreHandle::offer_mention`] (one
+//! ledger per handle, i.e. per shell session) and the `wc-runtime`
+//! frozen `WCM1` mention codec via
+//! [`CoreHandle::mention_codec_roundtrip`]. The other workspace
+//! crates (`wc-audit`, `wc-gateway`, `wc-hand`, `wc-protocol`,
+//! `wc-storage`, `wc-task-server`) and the I/O-bearing `wc-runtime`
+//! types are deliberately not exposed yet: each needs its own shell
+//! contract before it crosses this boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
 //! generated Kotlin/Swift bindings declare this whole surface
@@ -33,10 +37,12 @@
 
 uniffi::setup_scaffolding!();
 
+mod channel;
 mod error;
 mod handle;
 mod task;
 
+pub use channel::MentionReceipt;
 pub use error::{BindingError, BindingErrorCode};
 pub use handle::{CoreHandle, HandleState};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
