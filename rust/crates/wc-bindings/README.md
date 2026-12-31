@@ -3,9 +3,10 @@
 UniFFI boundary between the Rust core and the Android (Kotlin) / iOS
 (Swift) shells. The iOS Xcode app and test targets link the
 `WhereverCodeBindings.xcframework` and compile the generated Swift
-bindings, and that wiring passes in Simulator CI. Android shell
-integration and physical-device loading remain **NOT_RUN**; nothing
-here has been packaged or deployed.
+bindings, and that wiring passes in Simulator CI. The Android app
+compiles against the generated Kotlin bindings and calls the
+channel/signal-frame surface in Android CI. Physical-device loading
+remains **NOT_RUN**; nothing here has been packaged or deployed.
 
 ## Exported surface
 
@@ -281,8 +282,9 @@ CI; physical-device loading remains **NOT_RUN**.
 - iOS shell compile/link: the Xcode app and test targets link the
   XCFramework and compile the generated Swift bindings, and Xcode
   Build & Simulator Tests passes in CI (Simulator evidence only).
-- Android shell compile/link: **NOT_RUN** — no Android shell build
-  compiles or links this crate or the generated Kotlin bindings yet.
+- Android shell compile/link: the Android app compiles against the
+  generated Kotlin bindings and calls the channel/signal-frame
+  surface from `RustChannelRules` (Android CI evidence only).
 - Physical-device Android/iOS shell integration: **NOT_RUN** — no
   cross-compiled artifact has been loaded on a physical device.
   Simulator results must not be read as device verification. No
