@@ -49,7 +49,8 @@ class TaskSnapshot:
     version: int = 0
     round: int = 1                         # task round; reassign-once scope
     queued_at: Optional[float] = None      # when it entered queued
-    last_progress_at: Optional[float] = None  # last report_progress / claim
+    last_progress_at: Optional[float] = None  # last report_progress only
+    claimed_at: Optional[float] = None  # claim stamp; stall anchor pre-progress
     channel_id: Optional[str] = None
     kind: str = "work"  # work | review | pack; candidate eligibility
     reserved_for_id: Optional[str] = None  # rework reservation holder
@@ -428,14 +429,25 @@ class TaskWatchdog:
                           f"并 report_progress；有阻塞立刻上报主席位，不许静默。"),
                     idempotency_key=f"watchdog:queued_nudge:{task.task_id}:v{task.version}",
                     old_seat=holder, reason="queued_over_5m", at=now))
-        elif task.state == "claimed" and task.last_progress_at is not None:
-            silent = now - task.last_progress_at
+        elif task.state == "claimed":
+            # Same anchor as the supervision card: last progress, or the
+            # claim stamp when no progress has ever landed. Without the
+            # claimed_at fallback a never-reporting holder was invisible.
+            anchor = (task.last_progress_at
+                      if task.last_progress_at is not None
+                      else task.claimed_at)
+            if anchor is None:
+                return None
+            silent = now - anchor
             holder = task.claimed_by or task.assignee
             if silent > CLAIMED_NUDGE_AFTER and holder:
-                # One nudge per stall cycle: the cycle is anchored at the
-                # last progress stamp, so repeat scans dedupe in the store
-                # and a fresh progress stamp starts a new cycle.
-                cycle = int(task.last_progress_at)
+                # One nudge per stall cycle: repeat scans dedupe in the
+                # store and a fresh progress stamp starts a new cycle.
+                # The claimed cycle gets its own key namespace so the
+                # first progress cycle can never collide with it, even
+                # at the same epoch second.
+                cycle = (int(anchor) if task.last_progress_at is not None
+                         else f"c{int(anchor)}")
                 return self._emit_once_nudge(WatchdogAction(
                     kind="claimed_nudge", task_id=task.task_id,
                     mentions=[holder],

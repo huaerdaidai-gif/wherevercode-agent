@@ -90,6 +90,30 @@ class ClaimedNudge(unittest.TestCase):
                             last_progress_at=T0 - 300)
         self.assertEqual(wd.scan([task], T0), [])
         self.assertEqual(sent, [])
+    def test_claimed_no_progress_uses_claimed_at_anchor(self):
+        wd, sent = make()
+        # Exactly 300s after claim with no progress: silent (strict >).
+        task = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
+                            version=3, claimed_at=T0 - 300)
+        self.assertEqual(wd.scan([task], T0), [])
+        self.assertEqual(sent, [])
+        # 301s: one nudge to the holder.
+        acts = wd.scan([task], T0 + 1)
+        self.assertEqual([a.kind for a in acts], ["claimed_nudge"])
+        self.assertEqual(sent[0].mentions, ["muse3"])
+        self.assertIn("停摆 5 分钟", sent[0].text)
+        # Repeat scans in the same claimed cycle never re-nudge.
+        self.assertEqual(wd.scan([task], T0 + 3600), [])
+        self.assertEqual(len(sent), 1)
+        # First progress clears the claimed cycle; a later stall on the
+        # progress anchor nudges again as a new cycle.
+        task2 = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
+                             version=4, claimed_at=T0 - 300,
+                             last_progress_at=T0 + 3600)
+        self.assertEqual(wd.scan([task2], T0 + 3600), [])
+        acts = wd.scan([task2], T0 + 3600 + 301)
+        self.assertEqual([a.kind for a in acts], ["claimed_nudge"])
+        self.assertEqual(len(sent), 2)
     def test_claimed_fresh_progress_silent(self):
         wd, sent = make()
         task = TaskSnapshot("t2", "demo", "claimed", claimed_by="muse3",
