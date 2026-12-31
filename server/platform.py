@@ -9001,8 +9001,10 @@ class Store:
                 " last_seen FROM seat_instances WHERE agent_id IN (%s)"
                 " ORDER BY agent_id, instance_id" % marks, tuple(ids)).fetchall()
             open_rows = self._conn.execute(
-                "SELECT task_id, title, state, kind, round, assignee_id, claimed_by_id,"
-                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id,"
+                "SELECT task_id, title, state, kind, round, assignee_id, assignee_name,"
+                " claimed_by_id, claimed_by_name, reviewer_id, reviewer_name,"
+                " assigned_reviewer_id, assigned_reviewer_name,"
+                " lease_until, updated_at, project_id, channel_id, parent_id,"
                 " feedback, summary, verdict, branch, commit_sha"
                 " FROM tasks WHERE state IN (?,?,?,?,?,?)"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
@@ -9203,6 +9205,11 @@ class Store:
                         "state": r["state"], "role": role,
                         "updated_at": r["updated_at"],
                         "assignee_id": r.get("assignee_id"),
+                        "assignee_name": r.get("assignee_name"),
+                        "assignee": r.get("assignee_name") or r.get("assignee_id"),
+                        "claimed_by_id": r.get("claimed_by_id"),
+                        "claimed_by_name": r.get("claimed_by_name"),
+                        "reviewer_name": r.get("reviewer_name"),
                         "round": r.get("round"),
                         "updated_minutes_ago": (
                             int(max(0, now - r["updated_at"]) // 60)
@@ -9229,12 +9236,35 @@ class Store:
             if r["task_id"] in all_tasks_by_id:
                 continue
             updated = r.get("updated_at")
+            # Display assignee: claimed shows the actual executor
+            # (claimed_by), queued/reviewing show the responsible
+            # assignee. Reviewing also mounts on the reviewer seat.
+            if r["state"] == CLAIMED:
+                disp_id = r.get("claimed_by_id") or r.get("assignee_id")
+                disp_name = (r.get("claimed_by_name")
+                             or r.get("assignee_name"))
+            else:
+                disp_id = r.get("assignee_id")
+                disp_name = r.get("assignee_name")
+            latest = latest_review.get(r["task_id"])
+            if latest is not None:
+                reviewer_seat = (latest[1].get("claimed_by_id")
+                                 or latest[1].get("assignee_id"))
+            else:
+                reviewer_seat = (r.get("assigned_reviewer_id")
+                                 or r.get("reviewer_id"))
             entry = {
                 "task_id": r["task_id"], "title": r["title"],
                 "state": r["state"], "kind": "work",
                 "assignee_id": r.get("assignee_id"),
+                "assignee_name": disp_name,
+                "assignee": disp_name or disp_id,
+                "display_assignee_id": disp_id,
+                "display_assignee_name": disp_name,
                 "claimed_by_id": r.get("claimed_by_id"),
-                "reviewer_id": r.get("reviewer_id"),
+                "claimed_by_name": r.get("claimed_by_name"),
+                "reviewer_id": reviewer_seat,
+                "reviewer_name": r.get("reviewer_name"),
                 "round": r.get("round"),
                 "updated_at": updated,
                 "updated_minutes_ago": (
@@ -9255,8 +9285,14 @@ class Store:
             all_tasks_by_id[r["task_id"]] = entry
             seat = (r.get("claimed_by_id") or r.get("assignee_id")
                     if r["state"] == CLAIMED else r.get("assignee_id"))
-            if seat in tasks_by_seat:
-                tasks_by_seat[seat].append(entry)
+            seats = [seat]
+            if r["state"] == REVIEWING and reviewer_seat != seat:
+                seats.append(reviewer_seat)
+            for s in seats:
+                if s in tasks_by_seat and all(
+                        t["task_id"] != entry["task_id"]
+                        for t in tasks_by_seat[s]):
+                    tasks_by_seat[s].append(entry)
         for seat_tasks in tasks_by_seat.values():
             seat_tasks.sort(key=lambda t: t["updated_at"] or 0,
                             reverse=True)
