@@ -22,7 +22,11 @@
 //! `wc-channel` mention dedup via [`CoreHandle::offer_mention`] (one
 //! ledger per handle, i.e. per shell session) and the `wc-runtime`
 //! frozen `WCM1` mention codec via
-//! [`CoreHandle::mention_codec_roundtrip`]. Gateway routing crosses
+//! [`CoreHandle::mention_codec_roundtrip`], and the `wc-runtime`
+//! signal frame (mention + per-channel sequence) via
+//! [`CoreHandle::encode_signal_frame`] /
+//! [`CoreHandle::consume_signal_frame`] (per-handle sequence
+//! tracker + dedup ledger). Gateway routing crosses
 //! in part: the pure `wc-gateway` `decide` contract (host + user
 //! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
 //! parsing, node selection and health checks stay off this
@@ -47,7 +51,7 @@ mod gateway;
 mod handle;
 mod task;
 
-pub use channel::MentionReceipt;
+pub use channel::{MentionReceipt, SignalFrameReceipt};
 pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
