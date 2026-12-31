@@ -108,6 +108,7 @@ object CoreHandleChannelJudge : RustChannelJudge {
 }
 
 object RustChannelRules {
+    // Signal-frame wiring: see signalFrameVerdict below.
 
     /** Test seam: when set, replaces the native-backed judge. */
     @Volatile
