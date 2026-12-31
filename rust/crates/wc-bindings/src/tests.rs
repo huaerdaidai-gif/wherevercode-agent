@@ -331,7 +331,7 @@ fn wire_parsers_reject_out_of_range_extremes() {
             Err(BindingError::InvalidArgument)
         );
     }
-    for value in [i32::MIN, -1, 8, i32::MAX] {
+    for value in [i32::MIN, -1, 9, i32::MAX] {
         assert_eq!(
             BindingErrorCode::from_i32(value),
             Err(BindingError::InvalidArgument)
