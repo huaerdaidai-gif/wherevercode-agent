@@ -1,6 +1,6 @@
 """Read-only supervision_card facts (task a66ea95b).
 
-Stall and lease marks are strict: 900 seconds is not stalled, 600 seconds
+Stall and lease marks are strict: 300 seconds is not stalled, 600 seconds
 of lease left is not expiring. The card does not recompute online state
 and does not write. Agent scope cannot call it.
 """
@@ -132,8 +132,8 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.store.create_task("proj-x", "q2", queued_id, "queued", title="排队二")
         older = self._open(self.out_id, "outsider", "较早")
         newer = self._force_open(self.out_id, "outsider", "较新")
-        self._times(exact, progress_at=NOW - 900, lease_until=NOW + 600)
-        self._times(over, progress_at=NOW - 901, lease_until=NOW + 600)
+        self._times(exact, progress_at=NOW - 300, lease_until=NOW + 600)
+        self._times(over, progress_at=NOW - 301, lease_until=NOW + 600)
         self._times(lease, progress_at=NOW - 10, lease_until=NOW + 599)
         self._times(both, progress_at=NOW - 1000, lease_until=NOW + 100)
         self._times(silent, claim_at=NOW - 1000, lease_until=NOW + 5000,
@@ -156,7 +156,7 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
             self.store.list_agents(), now=NOW)
         self.assertEqual(payload["bound"], "visible_seats")
         self.assertEqual(payload["seat_count"], len(payload["cards"]))
-        self.assertEqual(payload["stall_after_seconds"], 900)
+        self.assertEqual(payload["stall_after_seconds"], 300)
         self.assertEqual(payload["lease_expiring_within_seconds"], 600)
         cards = self._by_id(payload)
 
@@ -171,16 +171,17 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertFalse(inst["accepting"])
         self.assertEqual(inst["last_seen"], 123.0)
         self.assertFalse(eq["stalled"])
-        self.assertEqual(eq["seconds_since_progress"], 900)
+        self.assertEqual(eq["seconds_since_progress"], 300)
         self.assertFalse(eq["lease_expiring"])
         self.assertTrue(TASK_KEYS <= set(eq["current_task"]))
         self.assertEqual(eq["current_task"]["title"], "刚好")
         self.assertEqual(eq["current_task"]["state"], "claimed")
-        self.assertEqual(eq["current_task"]["last_progress_at"], NOW - 900)
+        self.assertEqual(eq["current_task"]["last_progress_at"], NOW - 300)
         self.assertEqual(eq["current_task"]["lease_expires_at"], NOW + 600)
 
         self.assertTrue(cards[over_id]["stalled"])
-        self.assertEqual(cards[over_id]["seconds_since_progress"], 901)
+        self.assertEqual(cards[over_id]["stalled_minutes"], 5)
+        self.assertEqual(cards[over_id]["seconds_since_progress"], 301)
         self.assertFalse(cards[over_id]["lease_expiring"])
         self.assertFalse(cards[lease_id]["stalled"])
         self.assertTrue(cards[lease_id]["lease_expiring"])
@@ -216,10 +217,10 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertEqual(current["task_id"], newer)
 
         # Predicate itself, same numbers, no database.
-        same = vp.supervision_stall_flags(NOW, NOW - 900, NOW - 900, NOW + 600)
+        same = vp.supervision_stall_flags(NOW, NOW - 300, NOW - 300, NOW + 600)
         self.assertFalse(same["stalled"])
         self.assertFalse(same["lease_expiring"])
-        past = vp.supervision_stall_flags(NOW, NOW - 901, NOW - 901, NOW + 599)
+        past = vp.supervision_stall_flags(NOW, NOW - 301, NOW - 301, NOW + 599)
         self.assertTrue(past["stalled"])
         self.assertTrue(past["lease_expiring"])
 
@@ -253,7 +254,7 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
                          flags["seconds_since_progress"])
         self.assertFalse(card["stalled"])
         self.assertFalse(card["lease_expiring"])
-        self.assertLess(card["seconds_since_progress"], 900)
+        self.assertLess(card["seconds_since_progress"], 300)
         self.assertIsNone(self._by_id(res)[self.idle_id]["current_task"])
 
         stalled_id = self._open(self.out_id, "outsider", "停摆")
@@ -264,7 +265,7 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertFalse(is_error, res)
         stalled = self._by_id(res)[self.out_id]
         self.assertTrue(stalled["stalled"])
-        self.assertGreater(stalled["seconds_since_progress"], 900)
+        self.assertGreater(stalled["seconds_since_progress"], 300)
         self.assertTrue(stalled["lease_expiring"])
         self.assertEqual(stalled["current_task"]["state"], "claimed")
 
