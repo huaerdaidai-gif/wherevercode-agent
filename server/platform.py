@@ -17982,7 +17982,7 @@ OWNER_TOOL_DEFS = [
                     "有界分页）、席位实例、消息认领聚合、额度（自报，未报为 unknown），"
                     "以及按设备+Agent 分行的轮次覆盖层 device_turns（不跨 Agent 平均进度）。"
                     "activity 是全量活动汇总（不是本页）：持有 claimed 任务即执行中；"
-                    "停摆只计超过 900 秒没有任何活动（领单、进度、Hand 轮次、席位在场）"
+                    "停摆只计超过 300 秒无 progress（无 progress 时以领单时刻为锚），带 stalled_minutes"
                     "的执行中席位，不代替执行状态。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
@@ -17998,7 +17998,7 @@ OWNER_TOOL_DEFS = [
                     "已登记实例的库存状态、当前 claimed 任务、排队数。"
                     "持有 claimed 任务即为执行中（executing），不以进度文本为条件。"
                     "活动时刻取领单、最近进度、Hand 轮次回报、席位在场 last-seen 中最新者。"
-                    "停摆（stalled）只在持有 claimed 且距该活动超过 900 秒时出现，"
+                    "停摆（stalled）只在持有 claimed 且距最近 progress 超过 300 秒时出现（stalled_minutes 为停摆分钟数），"
                     "是执行中席位上的警告，不取消 executing。"
                     "租约回到队列后既不是执行中也不是停摆。租约剩余不足 600 秒另计。"
                     "turn 是设备回报的展示覆盖层（轮次、阶段、可核验步骤进度），"
@@ -18176,7 +18176,7 @@ COORDINATOR_TOOL_DEFS = [
                     "额度（自报，未报为 unknown），以及按设备+Agent 分行的轮次覆盖层"
                     "device_turns（不跨 Agent 平均进度）。"
                     "activity 是授权范围内的全量活动汇总：持有 claimed 即执行中；"
-                    "停摆只计超过 900 秒无领单/进度/Hand 轮次/在场活动的执行中席位。",
+                    "停摆只计超过 300 秒无 progress 的执行中席位，带 stalled_minutes。",
      "inputSchema": _schema({
          "after_seq": _integer("事件增量游标：只返回 seq 大于此值的事件（默认 0，须为 0..2^63-1 的整数）"),
          "limit": _integer("事件最多返回多少条（默认 100，最多 200）"),
@@ -18190,7 +18190,7 @@ COORDINATOR_TOOL_DEFS = [
      "description": "（coordinator 专用，受授权限制）监督卡只读：按授权范围内的席位给出"
                     "在场 last_action_at、已登记实例的库存状态、当前 claimed 任务、"
                     "排队数。持有 claimed 即为执行中；活动时刻取领单、最近进度、"
-                    "Hand 轮次回报、席位在场 last-seen 的最新者。停摆只在超过 900 秒"
+                    "Hand 轮次回报、席位在场 last-seen 的最新者。停摆只在距最近 progress 超过 300 秒"
                     "无上述活动时作为警告，不取消执行中。租约回到队列后不计。"
                     "租约剩余不足 600 秒另计。turn 是设备回报的展示覆盖层；"
                     "device_groups 按设备列出各 Agent，不跨 Agent 平均进度。"
