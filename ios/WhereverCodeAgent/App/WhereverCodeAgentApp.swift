@@ -25,6 +25,26 @@ struct WhereverCodeAgentApp: App {
     var body: some Scene {
         WindowGroup {
             FlagshipShellView(appState: appState, chatModel: appState.chat)
+                .overlay(alignment: .top) {
+                    // Launch diagnostics: when the Rust core gate
+                    // fails closed, the fixed error code is shown
+                    // on the startup surface itself, not only
+                    // recorded in AppState. The same status is
+                    // listed in Settings 连接状态 for diagnosis.
+                    if let banner = RustCoreStatusDisplay.bannerText(
+                        status: appState.rustCoreStatus)
+                    {
+                        Text(banner)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .frame(maxWidth: .infinity)
+                            .background(Color.red.opacity(0.92))
+                            .accessibilityIdentifier("rustCore.failureBanner")
+                    }
+                }
                 .environmentObject(appState)
                 .onOpenURL { url in
                     // 218 深链：wherevercode://channel/<channelId>
