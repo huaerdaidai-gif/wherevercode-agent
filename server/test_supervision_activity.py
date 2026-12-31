@@ -219,7 +219,7 @@ class TestSupervisionActivity(ServerMixin, unittest.TestCase):
                     drop_progress=True)
         self._stamp(live, claim_at=now - 1000, lease_until=now + 5000,
                     drop_progress=True)
-        self._stamp(live, progress_at=now - 15)
+        self._stamp(live, claim_at=now - 15)
         payload, _ = self._cards(now=now)
         self.assertEqual(payload["executing_count"], 2)
         self.assertEqual(payload["stalled_count"], 1)
