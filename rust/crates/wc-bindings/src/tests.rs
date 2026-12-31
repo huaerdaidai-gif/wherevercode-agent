@@ -1,6 +1,8 @@
 //! Unit tests for the FFI boundary (moved verbatim from `lib.rs`).
 //!
 //! SPDX-License-Identifier: Apache-2.0
+//!
+//! Round-3 CI retrigger: run rust + cross-compile jobs at this head (no behavior change).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

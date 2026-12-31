@@ -1,5 +1,7 @@
 package wherevercode.agent.rustcore
 
+// Round-3 CI retrigger: run Android compile + unit tests at this head (no behavior change).
+
 import com.wherevercode.bindings.BindingException
 import com.wherevercode.bindings.CoreHandle
 import com.wherevercode.bindings.HandleState
