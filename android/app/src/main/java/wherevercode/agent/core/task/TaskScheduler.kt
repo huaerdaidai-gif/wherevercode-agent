@@ -1,6 +1,7 @@
 package wherevercode.agent.core.task
 
 import wherevercode.agent.AgentDiscovery
+import wherevercode.agent.rustcore.RustTaskStateRules
 
 /**
  * TaskScheduler, stage-2 single-task version (audit section 4.5).
@@ -56,6 +57,19 @@ class TaskScheduler(
 ) {
     private val lock = Any()
 
+    /**
+     * Claim gate for both production claim paths ([claimTask] and
+     * [claimTaskForMember]): the Rust core's `claim_task` transition
+     * verdict ([RustTaskStateRules.canClaimVerdict]) decides when it
+     * has one — `queued` may claim, `claimed`/`reviewing`/terminal
+     * core states may not. Legacy shell states the core does not
+     * know (`requeued`, `rework`), a missing native library, or a
+     * binding error yield no verdict and fall back to the legacy
+     * [TaskStates.isClaimable] set, exactly as before this wiring.
+     */
+    private fun isClaimableForClaim(state: String): Boolean =
+        RustTaskStateRules.canClaimVerdict(state) ?: TaskStates.isClaimable(state)
+
     /** Work in hand: assigned or working. Review does NOT count. */
     fun activeWorkCount(): Int =
         taskStore.listTasks().count { it.state == "assigned" || it.state == "working" }
@@ -96,7 +110,7 @@ class TaskScheduler(
     /**
      * Claim a queued task for [agentId]. Returns null when another task
      * is already in hand (single-task rule), the task is not claimable
-     * (queued / requeued / rework — see [TaskStates.isClaimable]), the
+     * (queued / requeued / rework — see [isClaimableForClaim]), the
      * task is frozen, or its control status is not RUNNING (M2: only
      * RUNNING tasks are claimable). The claim takes a 600s lease (see
      * RoomTaskStore.LEASE_SECONDS) and snapshots the task's current
@@ -118,7 +132,7 @@ class TaskScheduler(
             freezePort.runDispatchTransaction {
                 if (activeWorkCount() != 0 || !isTaskRunnable(taskId)) return@runDispatchTransaction null
                 val task = taskStore.getTask(taskId) ?: return@runDispatchTransaction null
-                if (!TaskStates.isClaimable(task.state)) return@runDispatchTransaction null
+                if (!isClaimableForClaim(task.state)) return@runDispatchTransaction null
                 val now = System.currentTimeMillis() / 1000
                 val attemptId = java.util.UUID.randomUUID().toString().replace("-", "")
                 try {
@@ -227,7 +241,7 @@ class TaskScheduler(
                 if (isMcpTask && task.assignedAgentId?.equals(memberId, ignoreCase = true) != true) {
                     return@runDispatchTransaction null
                 }
-                if (!TaskStates.isClaimable(task.state) || !isTaskRunnable(taskId)) return@runDispatchTransaction null
+                if (!isClaimableForClaim(task.state) || !isTaskRunnable(taskId)) return@runDispatchTransaction null
                 if (activeWorkCountForMember(memberId) != 0) return@runDispatchTransaction null
                 try {
                     taskStore.updateTask(
