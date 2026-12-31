@@ -91,6 +91,17 @@ class AutopilotTest(unittest.TestCase):
         self.assertEqual([(a.kind, a.task_id) for a in acts],
                          [("cancel_zombie", "r")])
 
+    def test_claimed_stall_boundary_and_minutes(self):
+        exact = [Snap("c", state="claimed", claimed_by="muse2",
+                      updated_at=NOW - 300, lease_until=NOW + 3600)]
+        self.assertEqual(plan(exact, NOW, judge=lambda a, s: "go"), [])
+        over = [Snap("c", title="示例单", state="claimed", claimed_by="muse2",
+                     updated_at=NOW - 301, lease_until=NOW + 3600)]
+        acts = plan(over, NOW, judge=lambda a, s: "go")
+        self.assertEqual([(a.kind, a.cause, a.mentions) for a in acts],
+                         [("nudge", "claimed_silent", ("muse2",))])
+        self.assertIn("停摆 5 分钟", acts[0].text)
+
     def test_fresh_tasks_untouched(self):
         snaps = [Snap("w", state="queued", assignee="muse1",
                       updated_at=NOW - 60),
