@@ -1235,7 +1235,7 @@ public struct SupervisorSeatDetailView: View {
                 dataRow("僵尸数", "\(seat.taskCounts.zombieSubtask)")
                 dataRow("在办数", "\(seat.taskCounts.inProgress)")
                 dataRow("待决数", "\(seat.taskCounts.needsDecision)")
-                ForEach(seat.reviewingTasks) { task in dataRow("待审", task.title.isEmpty ? task.id : task.title) }
+                ForEach(seat.tasks) { task in dataRow("任务", "\(task.title.isEmpty ? task.id : task.title) · \(task.supervisionLine)") }
             }
 
             SessionLiveSectionView(seat: seat, viewModel: viewModel)
