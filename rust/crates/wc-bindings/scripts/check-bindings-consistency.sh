@@ -64,6 +64,7 @@ METHODS = [
     "offerMention", "mentionCodecRoundtrip", "gatewayDecide",
     "channelMentionVerdict", "channelDedupOffer",
     "channelSequenceObserve",
+    "encodeSignalFrame", "consumeSignalFrame",
 ]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]

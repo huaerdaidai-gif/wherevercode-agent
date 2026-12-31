@@ -10,13 +10,20 @@
 //! [`MAX_SEQUENCE_CHANNELS_PER_HANDLE`]): a long-lived handle can
 //! never grow without limit under a stream of fresh message or
 //! channel ids, and overflow fails closed instead of evicting
-//! recorded state.
-//! Validation failures map to [`BindingError::InvalidArgument`]
-//! without echoing untrusted input back across the boundary.
+//! recorded state. Validation failures map to
+//! [`BindingError::InvalidArgument`] without echoing untrusted input
+//! back across the boundary.
 //!
 //! Additionally, the frozen `WCM1` mention codec from `wc-runtime`
 //! crosses via `mention_codec_roundtrip` returning a
-//! [`MentionReceipt`]; no `wc-runtime` public API is changed.
+//! [`MentionReceipt`], and the signal-frame pair
+//! (`encode_signal_frame`/`consume_signal_frame`) carries a mention
+//! plus its per-channel sequence position over the `wc-runtime`
+//! wire frame, consumed against the same bounded per-handle
+//! sequence state and the handle dedup ledger. No
+//! `wc-channel`/`wc-runtime` public API is changed; validation and
+//! verdicts stay in those crates. The Android shell calls this
+//! surface from `CoreHandleSmoke`.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
@@ -255,6 +262,113 @@ impl CoreHandle {
             Ok(state.sequences.last_seq(&channel_id).unwrap_or(seq))
         })?
     }
+}
+
+/// Owned copy of one consumed signal frame: the decoded mention
+/// fields, its per-channel sequence position, and whether this
+/// handle's dedup ledger saw the delivery for the first time.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SignalFrameReceipt {
+    pub channel_id: String,
+    pub message_id: String,
+    pub from_seat: String,
+    pub targets: Vec<String>,
+    pub sent_at_ms: u64,
+    pub seq: u64,
+    pub fresh: bool,
+}
+
+/// Largest signal frame this boundary accepts, in bytes. A valid
+/// frame is bounded by the mention id/target caps; anything larger
+/// is rejected before decoding so untrusted input cannot force
+/// unbounded work. (64 targets and 3 ids, each at most
+/// `MAX_ID_LEN` bytes plus a length prefix, plus frame overhead,
+/// stays well under this cap.)
+pub(crate) const MAX_SIGNAL_FRAME_BYTES: usize = 16 * 1024;
+
+/// Encode one mention plus its per-channel sequence position as a
+/// `wc-runtime` signal frame (the exact bytes
+/// [`consume_signal_frame`] accepts). `seq` must be non-zero and
+/// every mention field must validate; failures map to
+/// [`BindingError::InvalidArgument`] without echoing input.
+pub(crate) fn encode_signal_frame(
+    channel_id: String,
+    message_id: String,
+    from_seat: String,
+    targets: Vec<String>,
+    sent_at_ms: u64,
+    seq: u64,
+) -> Result<Vec<u8>, BindingError> {
+    let mention =
+        wc_channel::MentionSignal::new(channel_id, message_id, from_seat, targets, sent_at_ms)
+            .map_err(|_| BindingError::InvalidArgument)?;
+    let frame = wc_runtime::encode_mention_frame(&mention, seq)
+        .map_err(|_| BindingError::InvalidArgument)?;
+    Ok(frame.encode())
+}
+
+/// Strictly decode one signal frame and consume it against the
+/// handle's sequence tracker and dedup ledger, in that order:
+///
+/// - Corrupt, truncated, oversized or trailing-byte frames, a
+///   wrong message type, a zero sequence, and any mention the
+///   channel layer rejects are [`BindingError::InvalidArgument`];
+///   nothing is partially consumed.
+/// - A duplicate or out-of-order sequence for the channel is
+///   rejected the same way (gaps are allowed, per
+///   `wc_channel::SequenceTracker`); a rejected frame never
+///   advances the tracker.
+/// - Only then is the mention offered to the dedup ledger for
+///   `consumer_seat`: `fresh` is `true` for the first delivery of
+///   this (channel, message, seat) triple and `false` for a
+///   re-delivery the shell must drop.
+pub(crate) fn consume_signal_frame(
+    frame_bytes: &[u8],
+    consumer_seat: String,
+    state: &mut ChannelState,
+    dedup: &mut wc_channel::DedupLedger,
+) -> Result<SignalFrameReceipt, BindingError> {
+    if frame_bytes.len() > MAX_SIGNAL_FRAME_BYTES {
+        return Err(BindingError::InvalidArgument);
+    }
+    let decoded = wc_runtime::decode_mention_frame_bytes(frame_bytes)
+        .map_err(|_| BindingError::InvalidArgument)?;
+    let (mention, position) = decoded.into_parts();
+    // Validate the consumer seat before mutating any state, so a
+    // rejected call consumes neither sequence nor dedup slot.
+    let key = mention
+        .dedup_key_for(&consumer_seat)
+        .map_err(|_| BindingError::InvalidArgument)?;
+    // Bounded state, fail closed before mutating anything: a new
+    // channel beyond the per-handle channel cap, or a new dedup
+    // key beyond the per-handle dedup cap, is rejected without
+    // consuming the sequence position (recorded keys/channels
+    // keep working, so replays stay dropped).
+    if !state.sequence_channels.contains(mention.channel_id())
+        && state.sequence_channels.len() >= MAX_SEQUENCE_CHANNELS_PER_HANDLE
+    {
+        return Err(BindingError::InvalidArgument);
+    }
+    if !dedup.contains(&key) && dedup.len() >= MAX_DEDUP_KEYS_PER_HANDLE {
+        return Err(BindingError::InvalidArgument);
+    }
+    state
+        .sequences
+        .observe(&position)
+        .map_err(|_| BindingError::InvalidArgument)?;
+    state
+        .sequence_channels
+        .insert(mention.channel_id().to_owned());
+    let fresh = matches!(dedup.offer(key), wc_channel::DedupVerdict::Fresh);
+    Ok(SignalFrameReceipt {
+        channel_id: mention.channel_id().to_owned(),
+        message_id: mention.message_id().to_owned(),
+        from_seat: mention.from_seat().to_owned(),
+        targets: mention.targets().to_vec(),
+        sent_at_ms: mention.sent_at_ms(),
+        seq: position.seq(),
+        fresh,
+    })
 }
 
 #[cfg(test)]
@@ -506,5 +620,127 @@ mod tests {
             handle.channel_sequence_observe("chan-1".into(), 1),
             Err(BindingError::HandleClosed)
         );
+    }
+}
+
+#[cfg(test)]
+mod signal_frame_tests {
+    use super::*;
+
+    fn frame(seq: u64, message_id: &str) -> Vec<u8> {
+        encode_signal_frame(
+            "chan-1".to_owned(),
+            message_id.to_owned(),
+            "muse".to_owned(),
+            vec!["muse2".to_owned()],
+            1_700_000_000_000,
+            seq,
+        )
+        .expect("valid frame")
+    }
+
+    #[test]
+    fn signal_frame_consume_fresh_then_replay_and_reorder_rejected() {
+        let mut sequences = ChannelState::new();
+        let mut dedup = wc_channel::DedupLedger::new();
+        let first = consume_signal_frame(
+            &frame(1, "msg-1"),
+            "muse2".to_owned(),
+            &mut sequences,
+            &mut dedup,
+        )
+        .expect("first frame");
+        assert!(first.fresh);
+        assert_eq!(first.seq, 1);
+        assert_eq!(first.channel_id, "chan-1");
+        // Exact replay: duplicate sequence, rejected, no state advance.
+        assert_eq!(
+            consume_signal_frame(
+                &frame(1, "msg-1"),
+                "muse2".to_owned(),
+                &mut sequences,
+                &mut dedup
+            ),
+            Err(BindingError::InvalidArgument)
+        );
+        // Gap is allowed; same message at a new position is a dedup
+        // re-delivery, not fresh.
+        let redelivered = consume_signal_frame(
+            &frame(5, "msg-1"),
+            "muse2".to_owned(),
+            &mut sequences,
+            &mut dedup,
+        )
+        .expect("gap frame");
+        assert!(!redelivered.fresh);
+        assert_eq!(redelivered.seq, 5);
+        // Going backwards is out of order and rejected.
+        assert_eq!(
+            consume_signal_frame(
+                &frame(3, "msg-2"),
+                "muse2".to_owned(),
+                &mut sequences,
+                &mut dedup
+            ),
+            Err(BindingError::InvalidArgument)
+        );
+        // The rejected frame did not poison the tracker.
+        let next = consume_signal_frame(
+            &frame(6, "msg-2"),
+            "muse2".to_owned(),
+            &mut sequences,
+            &mut dedup,
+        )
+        .expect("in-order frame");
+        assert!(next.fresh);
+    }
+
+    #[test]
+    fn signal_frame_rejects_corrupt_truncated_oversized_and_zero_seq() {
+        let mut sequences = ChannelState::new();
+        let mut dedup = wc_channel::DedupLedger::new();
+        let good = frame(1, "msg-1");
+        let mut corrupt = good.clone();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xff;
+        for bad in [
+            corrupt,
+            good[..good.len() / 2].to_vec(),
+            [good.clone(), vec![0u8]].concat(),
+            vec![0u8; MAX_SIGNAL_FRAME_BYTES + 1],
+            Vec::new(),
+        ] {
+            assert_eq!(
+                consume_signal_frame(&bad, "muse2".to_owned(), &mut sequences, &mut dedup),
+                Err(BindingError::InvalidArgument)
+            );
+        }
+        // Zero sequence and invalid ids never encode.
+        assert_eq!(
+            encode_signal_frame(
+                "chan-1".to_owned(),
+                "msg-1".to_owned(),
+                "muse".to_owned(),
+                vec!["muse2".to_owned()],
+                1,
+                0,
+            ),
+            Err(BindingError::InvalidArgument)
+        );
+        assert_eq!(
+            encode_signal_frame(
+                String::new(),
+                "msg-1".to_owned(),
+                "muse".to_owned(),
+                vec!["muse2".to_owned()],
+                1,
+                1,
+            ),
+            Err(BindingError::InvalidArgument)
+        );
+        // Nothing above consumed state: seq 1 is still fresh.
+        let first = consume_signal_frame(&good, "muse2".to_owned(), &mut sequences, &mut dedup)
+            .expect("good frame after rejects");
+        assert!(first.fresh);
     }
 }

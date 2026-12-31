@@ -17,7 +17,10 @@ here has been packaged or deployed.
   `apply_task_transition(snapshot, action)`,
   `channel_mention_verdict(channel_id, message_id, from_seat, targets,
   sent_at_ms, seat_id)`, `channel_dedup_offer(channel_id, message_id,
-  seat_id)`, `channel_sequence_observe(channel_id, seq)`.
+  seat_id)`, `channel_sequence_observe(channel_id, seq)`,
+  `encode_signal_frame(channel_id, message_id, from_seat, targets,
+  sent_at_ms, seq)`, `consume_signal_frame(frame_bytes,
+  consumer_seat)`.
   Lifecycle is mutex-serialized; a second `close()` returns
   `BindingError::AlreadyClosed`, use after close returns `HandleClosed`.
 - `TaskSnapshot` (UniFFI record): a task `kind` + `state` pair copied by
@@ -60,8 +63,8 @@ ownership), never by re-exporting its Rust API wholesale.
 | --- | --- | --- |
 | `wc-task-core` | Yes, fully | `transition` → `validate_task_transition` / `apply_task_transition`; `is_terminal` → `is_terminal_task_state`; `State::as_str` / `State::parse` → `task_state_name` / `parse_task_state`; encapsulated `Task` → by-value `TaskSnapshot` (core has no rehydration constructor, so snapshots apply through the same transition table). `TransitionError` / `StateParseError` detail is not exported: the shell already holds the inputs, and echoing untrusted strings back would add a log-injection path. |
 | `wc-audit` | No | Stateful append-only log with hash chain; needs a storage/lifecycle contract first. |
-| `wc-channel` | Yes, signaling subset | Mention validation → `channel_mention_verdict`; dedup idempotency → `channel_dedup_offer`; per-channel sequence ordering → `channel_sequence_observe`; mention dedup via `CoreHandle::offer_mention` (one `DedupLedger` per handle/session). Dedup/sequence state is per-handle session state; presence/member/wake state is not exported yet. Validation failures map to `InvalidArgument` without echoing input. |
-| `wc-runtime` | Partially | Frozen `WCM1` mention codec via `CoreHandle::mention_codec_roundtrip` (`encode_mention`/`decode_mention`). IO-bearing runtime types (executor host, TCP transport, persistent stores) are not exposed. |
+| `wc-channel` | Yes, signaling subset | Mention validation → `channel_mention_verdict`; dedup idempotency → `channel_dedup_offer`; per-channel sequence ordering → `channel_sequence_observe`; mention dedup via `CoreHandle::offer_mention` (one `DedupLedger` per handle/session). Dedup/sequence state is per-handle session state, explicitly bounded and fail-closed at the caps; presence/member/wake state is not exported yet. Validation failures map to `InvalidArgument` without echoing input. |
+| `wc-runtime` | Partially | Frozen `WCM1` mention codec via `CoreHandle::mention_codec_roundtrip` (`encode_mention`/`decode_mention`). Signal frame (mention + per-channel sequence) via `CoreHandle::encode_signal_frame`/`consume_signal_frame`, consumed against the same bounded per-handle sequence state and dedup ledger. IO-bearing runtime types (executor host, TCP transport, persistent stores) are not exposed. |
 | `wc-gateway` | Partially | Pure `decide` contract via `CoreHandle::gateway_decide` (host + switches + user suffix rules -> `GatewayDecision`); subscription parsing, node selection, health checks and the config/subscription contract are not exposed, and no node/subscription data crosses or is logged. |
 | `wc-hand` | No | Device-action gate; exposing it is a security decision for the shell, not a binding detail. |
 | `wc-protocol` | No | Byte-frame codec; shells should not hand-roll frames until a message-level contract exists. |

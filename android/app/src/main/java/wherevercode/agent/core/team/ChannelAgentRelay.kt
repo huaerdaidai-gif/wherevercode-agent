@@ -92,17 +92,28 @@ class ChannelAgentRelay(
      */
     private val isTrustedSender: (PlatformChannelMessage) -> Boolean = { false },
     /**
-     * Rust `wc-channel` dedup verdict for one mention delivery
-     * (channel, message, consumer seat): true = fresh, false =
-     * duplicate re-delivery, null = no core verdict (invalid id,
-     * native library unavailable, binding error) and the legacy
-     * [relayedIds] set decides, exactly as before this wiring.
-     * Injectable so JVM tests can pin the production relay path
-     * without loading `libwc_bindings.so`.
+     * Rust signal-frame verdict for one mention delivery
+     * (channel, message, sender, targets, sent-at ms, consumer
+     * seat): the message is encoded as a `wc-runtime` signal
+     * frame and consumed through the core per-channel sequence
+     * tracker + dedup ledger. true = fresh, false = duplicate
+     * re-delivery, null = no core verdict (invalid fields,
+     * native library unavailable, recoverable binding/runtime
+     * error) and the legacy [relayedIds] set decides, exactly as
+     * before this wiring. Injectable so JVM tests can pin the
+     * production relay path without loading `libwc_bindings.so`.
      */
-    private val rustDedupVerdict: (String, String, String) -> Boolean? =
-        { channelId, messageId, seatId ->
-            RustChannelRules.offerMentionVerdict(channelId, messageId, seatId)
+    private val rustSignalVerdict:
+        (String, String, String, List<String>, Long, String) -> Boolean? =
+        { channelId, messageId, fromSeat, targets, sentAtMs, seatId ->
+            RustChannelRules.signalFrameVerdict(
+                channelId,
+                messageId,
+                fromSeat,
+                targets,
+                sentAtMs,
+                seatId,
+            )
         },
 ) {
     /** 两组 id 共用一把锁（调用方传进来的集合本身也要同步访问，见下）。 */
@@ -148,7 +159,15 @@ class ChannelAgentRelay(
                 message.id in relayedIds -> true
                 else -> when (
                     try {
-                        rustDedupVerdict(channelId, message.id, RELAY_CONSUMER_SEAT)
+                        rustSignalVerdict(
+                            channelId,
+                            message.id,
+                            message.agentId,
+                            message.mentions.orEmpty(),
+                            (message.createdAtSeconds * 1000.0).toLong()
+                                .coerceAtLeast(0L),
+                            RELAY_CONSUMER_SEAT,
+                        )
                     } catch (_: Exception) {
                         null
                     } catch (_: LinkageError) {

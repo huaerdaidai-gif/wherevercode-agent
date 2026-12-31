@@ -26,14 +26,18 @@
 //! [`CoreHandle::offer_mention`] (one ledger per handle, i.e. per
 //! shell session), with dedup/sequence state held per handle
 //! session. The `wc-runtime` frozen `WCM1` mention codec crosses via
-//! [`CoreHandle::mention_codec_roundtrip`], and gateway routing
-//! crosses in part: the pure `wc-gateway` `decide` contract (host +
-//! user suffix rules) via [`CoreHandle::gateway_decide`];
-//! subscription parsing, node selection and health checks stay off
-//! this boundary. The other workspace crates (`wc-audit`,
-//! `wc-hand`, `wc-protocol`, `wc-storage`, `wc-task-server`) and
-//! the I/O-bearing `wc-runtime` types are deliberately not exposed
-//! yet: each needs its own shell contract before it crosses this
+//! [`CoreHandle::mention_codec_roundtrip`], and its signal frame
+//! (mention + per-channel sequence) via
+//! [`CoreHandle::encode_signal_frame`] /
+//! [`CoreHandle::consume_signal_frame`] (same bounded per-handle
+//! sequence state + dedup ledger). Gateway routing crosses in
+//! part: the pure `wc-gateway` `decide` contract (host + user
+//! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
+//! parsing, node selection and health checks stay off this
+//! boundary. The other workspace crates (`wc-audit`, `wc-hand`,
+//! `wc-protocol`, `wc-storage`, `wc-task-server`) and the
+//! I/O-bearing `wc-runtime` types are deliberately not exposed yet:
+//! each needs its own shell contract before it crosses this
 //! boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
@@ -51,7 +55,9 @@ mod gateway;
 mod handle;
 mod task;
 
-pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt};
+pub use channel::{
+    ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt, SignalFrameReceipt,
+};
 pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};

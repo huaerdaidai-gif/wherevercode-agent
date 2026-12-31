@@ -24,6 +24,27 @@ class RustChannelRulesTest {
             if (channelId.length > 128 || messageId.length > 128 || seatId.length > 128) return null
             return seen.add(Triple(channelId, messageId, seatId))
         }
+
+        private val lastSeqByChannel = mutableMapOf<String, Long>()
+
+        override fun signalFrameVerdict(
+            channelId: String,
+            messageId: String,
+            fromSeat: String,
+            targets: List<String>,
+            sentAtMs: Long,
+            seq: Long,
+            consumerSeatId: String,
+        ): Boolean? {
+            // Faithful stand-in for the core contract: strict
+            // per-channel sequence (duplicate/backwards rejected,
+            // gaps allowed), then dedup by delivery triple.
+            if (seq <= 0L || targets.isEmpty()) return null
+            val last = lastSeqByChannel[channelId]
+            if (last != null && seq <= last) return null
+            lastSeqByChannel[channelId] = seq
+            return seen.add(Triple(channelId, messageId, consumerSeatId))
+        }
     }
 
     @After
@@ -76,6 +97,81 @@ class RustChannelRulesTest {
                 seatId: String,
             ): Boolean? = throw UnsatisfiedLinkError("libwc_bindings.so not found")
         }
+        assertNull(
+            RustChannelRules.offerMentionVerdict("chan-1", "msg-1", "android-channel-relay"),
+        )
+    }
+
+    @Test
+    fun signalFrameFreshRedeliveryDuplicateAndInvalidFallback() {
+        RustChannelRules.judgeOverride = FakeChannelJudge()
+        assertEquals(
+            true,
+            RustChannelRules.signalFrameVerdict(
+                "chan-1", "msg-1", "muse", listOf("codex"), 1_700_000_000_000L,
+                "android-channel-relay",
+            ),
+        )
+        // Same message re-delivered at the next sequence position:
+        // dedup verdict is duplicate, relay must drop it.
+        assertEquals(
+            false,
+            RustChannelRules.signalFrameVerdict(
+                "chan-1", "msg-1", "muse", listOf("codex"), 1_700_000_000_000L,
+                "android-channel-relay",
+            ),
+        )
+        // A different message stays fresh; empty targets fall back
+        // to the consumer seat instead of failing validation.
+        assertEquals(
+            true,
+            RustChannelRules.signalFrameVerdict(
+                "chan-1", "msg-2", "muse", emptyList(), 1_700_000_000_001L,
+                "android-channel-relay",
+            ),
+        )
+        // Invalid fields are no verdict: caller uses legacy set.
+        assertNull(
+            RustChannelRules.signalFrameVerdict(
+                "", "msg-3", "muse", listOf("codex"), 1L, "android-channel-relay",
+            ),
+        )
+        assertNull(
+            RustChannelRules.signalFrameVerdict(
+                "chan-1", "msg-3", "", listOf("codex"), 1L, "android-channel-relay",
+            ),
+        )
+        assertNull(
+            RustChannelRules.signalFrameVerdict(
+                "chan-1", "msg-3", "muse", listOf("codex"), -1L, "android-channel-relay",
+            ),
+        )
+    }
+
+    @Test
+    fun signalFrameRuntimeExceptionIsNoVerdictAndFallsBack() {
+        RustChannelRules.judgeOverride = object : RustChannelJudge {
+            override fun offerMention(
+                channelId: String,
+                messageId: String,
+                seatId: String,
+            ): Boolean? = throw IllegalStateException("binding exploded")
+
+            override fun signalFrameVerdict(
+                channelId: String,
+                messageId: String,
+                fromSeat: String,
+                targets: List<String>,
+                sentAtMs: Long,
+                seq: Long,
+                consumerSeatId: String,
+            ): Boolean? = throw IllegalStateException("binding exploded")
+        }
+        assertNull(
+            RustChannelRules.signalFrameVerdict(
+                "chan-1", "msg-1", "muse", listOf("codex"), 1L, "android-channel-relay",
+            ),
+        )
         assertNull(
             RustChannelRules.offerMentionVerdict("chan-1", "msg-1", "android-channel-relay"),
         )
