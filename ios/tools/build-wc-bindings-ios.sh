@@ -13,6 +13,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 set -euo pipefail
+# CI retrigger after macOS queue cancellation (no behavior change).
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT/rust"
