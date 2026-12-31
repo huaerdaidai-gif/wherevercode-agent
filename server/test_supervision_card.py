@@ -631,6 +631,60 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertIn(reviewing["task_id"], dev_ids)
         self.assertIn(claimed_id, dev_ids)
 
+    def test_by_task_assigned_reviewer_only_reviewer_id_null(self):
+        # Round3: reviewer_id=NULL, only assigned_reviewer_id set.
+        # The reviewer-only seat must still see the reviewing task
+        # (open_rows must filter assigned_reviewer_id), deduped
+        # globally and per seat. Roster is narrowed to the
+        # reviewer seat so the assignee match cannot mask the gap.
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="仅指派审查席可见单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           reviewer_id=None, reviewer_name=None,
+                           assigned_reviewer_id=self.idle_id,
+                           assigned_reviewer_name="idle",
+                           updated_at=NOW - 60)
+        # Reassigned: latest live review subtask is held by a
+        # different seat than assigned_reviewer_id; that actual
+        # reviewer-only seat must see/mount the parent instead.
+        parent = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="重指派审查单")
+        self.store._update(parent["task_id"], state="reviewing",
+                           reviewer_id=None, reviewer_name=None,
+                           assigned_reviewer_id=self.idle_id,
+                           assigned_reviewer_name="idle",
+                           updated_at=NOW - 120)
+        sub = self.store.create_task(
+            "proj-x", "g", self.out_id, "outsider", title="最新审查子单")
+        self.store._update(sub["task_id"], kind="review",
+                           parent_id=parent["task_id"], state="dispatched",
+                           updated_at=NOW - 30)
+        self.store._conn.commit()
+        rows = [r for r in self.store.list_agents()
+                if r["id"] in (self.idle_id, self.out_id)]
+        payload = self.store.supervision_cards(rows, now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertEqual(len(payload["tasks"]), len(by_id))
+        self.assertIn(reviewing["task_id"], by_id)
+        self.assertEqual(by_id[reviewing["task_id"]]["reviewer_id"],
+                         self.idle_id)
+        self.assertIn(parent["task_id"], by_id)
+        self.assertEqual(by_id[parent["task_id"]]["reviewer_id"],
+                         self.out_id)
+        cards = self._by_id(payload)
+        idle_ids = [t["task_id"] for t in cards[self.idle_id]["tasks"]]
+        self.assertIn(reviewing["task_id"], idle_ids)
+        self.assertEqual(len(idle_ids), len(set(idle_ids)))
+        out_ids = [t["task_id"] for t in cards[self.out_id]["tasks"]]
+        self.assertIn(parent["task_id"], out_ids)
+        self.assertEqual(len(out_ids), len(set(out_ids)))
+        idle_reviewing = {t["task_id"] for t in
+                          cards[self.idle_id]["reviewing_tasks"]}
+        self.assertIn(reviewing["task_id"], idle_reviewing)
+        out_reviewing = {t["task_id"] for t in
+                         cards[self.out_id]["reviewing_tasks"]}
+        self.assertIn(parent["task_id"], out_reviewing)
+
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
 
