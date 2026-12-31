@@ -420,6 +420,52 @@ class PackTest(unittest.TestCase):
         self.assertIsNone(rsi_gate.compare_files_github(
             "", SHA, SHA2, fetch=lambda path: {"files": []}))
 
+    def test_compare_malformed_files_rejection_not_crash(self):
+        # files field itself malformed inside a dict payload:
+        # missing, string, object, non-dict elements, wrong field
+        # types, duplicate filenames -- all fail closed as None
+        # and GateRejected, never crash pack attach.
+        bad_payloads = [
+            {},
+            {"files": None},
+            {"files": "unexpected"},
+            {"files": {"filename": "x.py"}},
+            {"files": ["x.py"]},
+            {"files": [None]},
+            {"files": [{"patch": "p"}]},
+            {"files": [{"filename": 7}]},
+            {"files": [{"filename": ""}]},
+            {"files": [{"filename": "x.py", "patch": 7}]},
+            {"files": [{"filename": "x.py", "sha": None}]},
+            {"files": [{"filename": "x.py",
+                         "previous_filename": 7}]},
+            {"files": [{"filename": "x.py", "additions": "1"}]},
+            {"files": [{"filename": "x.py", "additions": True}]},
+            {"files": [{"filename": "x.py", "changes": -1}]},
+            {"files": [{"filename": "x.py"},
+                        {"filename": "x.py"}]},
+        ]
+        for payload in bad_payloads:
+            files = rsi_gate.compare_files_github(
+                "o/r", SHA, SHA2, fetch=lambda path, p=payload: p)
+            self.assertIsNone(files, payload)
+            with self.assertRaises(GateRejected):
+                rsi_gate.verify_pack_against_compare(self.PACK, files)
+            # Direct malformed input to the verifier also rejects.
+            with self.assertRaises(GateRejected):
+                rsi_gate.verify_pack_against_compare(
+                    self.PACK, payload.get("files"))
+        # Well-formed record with optional fields still passes.
+        good = {"files": [{"filename": "x.py", "sha": "a" * 40,
+                           "status": "modified", "additions": 1,
+                           "deletions": 1, "changes": 2,
+                           "patch": "@@ -1 +1 @@\n-old\n+new"}]}
+        files = rsi_gate.compare_files_github(
+            "o/r", SHA, SHA2, fetch=lambda path: good)
+        self.assertEqual(files, good["files"])
+        self.assertTrue(rsi_gate.verify_pack_against_compare(
+            self.PACK, files))
+
     def test_pack_patch_mismatch(self):
         with self.assertRaises(GateRejected):
             rsi_gate.verify_pack_against_compare(

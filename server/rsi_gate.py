@@ -574,15 +574,47 @@ def _section_patch(section):
     return "\n".join(out).strip()
 
 
+def _valid_compare_files(files):
+    """Strict structural check of a GitHub compare ``files`` value.
+
+    Must be a list of dict file records, each with a non-empty string
+    ``filename`` (unique); known optional fields, when present, must
+    carry their expected types. Anything else is malformed and the
+    caller fails closed instead of crashing pack attach."""
+    if not isinstance(files, list):
+        return False
+    seen = set()
+    for f in files:
+        if not isinstance(f, dict):
+            return False
+        name = f.get("filename")
+        if not isinstance(name, str) or not name or name in seen:
+            return False
+        seen.add(name)
+        for key in ("sha", "status", "previous_filename", "patch",
+                    "blob_url", "raw_url", "contents_url"):
+            if key in f and not isinstance(f[key], str):
+                return False
+        if "previous_filename" in f and not f["previous_filename"]:
+            return False
+        for key in ("additions", "deletions", "changes"):
+            if key in f and (not isinstance(f[key], int)
+                             or isinstance(f[key], bool)
+                             or f[key] < 0):
+                return False
+    return True
+
+
 def verify_pack_against_compare(text, compare_files):
     """compare_files: GitHub compare API files list. File set and
     per-file patch content must EXACTLY match the pack (no substring
     containment: extra hunks/lines, truncation and duplicate sections
     reject). Rename binds previous_filename; binary/submodule entries
     without patch are bound by blob sha in the section."""
-    if compare_files is None:
-        # Compare fetch failed (e.g. GitHub 404): fail closed with a
-        # gate rejection, never crash the pack attach path.
+    if compare_files is None or not _valid_compare_files(compare_files):
+        # Compare fetch failed (e.g. GitHub 404) or returned a
+        # malformed files payload: fail closed with a gate
+        # rejection, never crash the pack attach path.
         raise GateRejected("submit", "pack compare unavailable",
                            "compare回查失败，fail-closed拒绝")
     sections = [sec for sec in re.split(r"(?=^diff --git )", text or "",
@@ -793,7 +825,13 @@ def compare_files_github(repo, base, head, fetch=None):
         return None
     if not isinstance(data, dict):
         return None
-    return data.get("files")
+    files = data.get("files")
+    # Missing/malformed files (string, object, non-dict elements,
+    # wrong field types) fails closed as None -> GateRejected in
+    # the verifier, never an uncaught crash in pack attach.
+    if not _valid_compare_files(files):
+        return None
+    return files
 
 
 def github_configured():
