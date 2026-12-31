@@ -424,3 +424,69 @@ fn offer_mention_rejects_closed_handle() {
         Err(BindingError::HandleClosed)
     );
 }
+
+#[test]
+fn platform_classification_primitives_match_task_center_contract() {
+    // The Android task center classifies platform statuses through
+    // parse_task_state + is_terminal_task_state and guards claims with
+    // validate_task_transition; pin that exact contract here.
+    let handle = CoreHandle::new().expect("id available");
+    let cases = [
+        ("queued", TaskState::Queued, false),
+        ("claimed", TaskState::Claimed, false),
+        ("reviewing", TaskState::Reviewing, false),
+        ("approved", TaskState::Approved, true),
+        ("needs_decision", TaskState::NeedsDecision, false),
+        ("done", TaskState::Done, true),
+        ("cancelled", TaskState::Cancelled, true),
+    ];
+    for (name, state, terminal) in cases {
+        assert_eq!(handle.parse_task_state(name.into()), Ok(state), "{name}");
+        assert_eq!(handle.task_state_name(state), Ok(name.to_owned()), "{name}");
+        assert_eq!(handle.is_terminal_task_state(state), Ok(terminal), "{name}");
+    }
+    // Invalid parameters: exact matching, no trimming or case folding,
+    // and legacy shell vocabulary is not a core state.
+    for name in ["", "QUEUED", " queued", "working", "completed", "bogus"] {
+        assert_eq!(
+            handle.parse_task_state(name.into()),
+            Err(BindingError::InvalidTaskState),
+            "{name:?}"
+        );
+    }
+    // Normal claim, then the duplicate/conflict claim of the same task.
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Ok(TaskState::Claimed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Claimed),
+            "claim_task".into()
+        ),
+        Err(BindingError::InvalidTransition)
+    );
+    // Closed handle: every classification primitive fails explicitly.
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.parse_task_state("queued".into()),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.is_terminal_task_state(TaskState::Done),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Err(BindingError::HandleClosed)
+    );
+}
