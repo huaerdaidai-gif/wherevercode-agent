@@ -9,7 +9,9 @@
 //! leak into shell logs through this surface. Inputs are validated
 //! and rejected with [`BindingError::InvalidArgument`] without
 //! echoing them back; verdicts stay in `wc-gateway` and this
-//! module only maps values across the FFI boundary.
+//! module only maps values across the FFI boundary. Shells treat
+//! recoverable runtime/binding failures as no verdict and fall
+//! back to their legacy decision; fatal errors are not swallowed.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 

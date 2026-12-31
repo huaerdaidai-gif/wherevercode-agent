@@ -1,6 +1,5 @@
 package wherevercode.agent.rustcore
 
-import com.wherevercode.bindings.BindingException
 import com.wherevercode.bindings.CoreHandle
 import com.wherevercode.bindings.GatewayAction
 import com.wherevercode.bindings.GatewayDecision
@@ -56,10 +55,13 @@ object CoreHandleGatewayJudge : RustGatewayJudge {
         val current = handle ?: CoreHandle().also { handle = it }
         return try {
             block(current)
-        } catch (e: BindingException) {
-            // A closed/invalid handle must not poison later calls:
-            // drop it so the next call recreates one, and surface
-            // this call as "no core verdict" to the fallback.
+        } catch (e: RuntimeException) {
+            // BindingException and any other recoverable runtime
+            // failure from the UniFFI/JNI wrapper or handle state
+            // must not poison later calls: drop the handle so the
+            // next call recreates one, and surface this call as
+            // "no core verdict" to the fallback. VM fatal Errors
+            // are deliberately not caught here.
             runCatching { current.close() }
             handle = null
             throw e
@@ -74,7 +76,9 @@ object CoreHandleGatewayJudge : RustGatewayJudge {
         userRules: List<GatewayUserRule>,
     ): GatewayDecision? = try {
         withHandle { it.gatewayDecide(host, cnDirect, foreignNode, adBlock, userRules) }
-    } catch (e: BindingException) {
+    } catch (_: RuntimeException) {
+        // Recoverable binding/runtime failure: no core verdict,
+        // caller falls back to the legacy Kotlin decision.
         null
     }
 }
@@ -117,7 +121,9 @@ object RustGatewayRules {
             judge().decide(host, settings.cnDirect, settings.foreignNode, settings.adBlock, rules)
         } catch (_: LinkageError) {
             null
-        } catch (_: BindingException) {
+        } catch (_: RuntimeException) {
+            // Includes BindingException and wrapper/state runtime
+            // failures; VM fatal Errors still propagate.
             null
         } ?: return null
         val matched = decision.matchedRule ?: return null

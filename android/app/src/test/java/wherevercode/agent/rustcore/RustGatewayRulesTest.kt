@@ -131,6 +131,32 @@ class RustGatewayRulesTest {
     }
 
     @Test
+    fun judgeRuntimeExceptionFallsBackToLegacyDecision() {
+        RustGatewayRules.judgeOverride = object : RustGatewayJudge {
+            override fun decide(
+                host: String,
+                cnDirect: Boolean,
+                foreignNode: Boolean,
+                adBlock: Boolean,
+                userRules: List<GatewayUserRule>,
+            ): GatewayDecision? = throw IllegalStateException("core handle state unavailable")
+        }
+        val settings = GatewayRuleSettings(
+            customRules = listOf(suffixRule("example.com", GatewayRuleAction.REJECT)),
+        )
+        // Production entry must not let a recoverable runtime
+        // failure escape: legacy custom rule and final NODE stand.
+        assertEquals(
+            GatewayRuleAction.REJECT,
+            GatewayRules.decide("mail.example.com", settings).action,
+        )
+        assertEquals(
+            GatewayRuleAction.NODE,
+            GatewayRules.decide("unknown.example.org", settings).action,
+        )
+    }
+
+    @Test
     fun invalidHostFallsBackToLegacyDecision() {
         RustGatewayRules.judgeOverride = FakeGatewayJudge()
         val settings = GatewayRuleSettings(
