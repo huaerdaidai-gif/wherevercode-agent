@@ -16,6 +16,10 @@ set -euo pipefail
 # CI retrigger after macOS queue cancellation (no behavior change).
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# SwiftPM boundary guard (fail-closed): RustCoreWiring(.swift/Tests) must
+# stay excluded from ios/Package.swift SwiftPM targets and Xcode-only;
+# the spm-tests CI job separately runs `swift test --package-path ios`.
+python3 "$ROOT/ios/tools/check-swiftpm-boundary.py" --root "$ROOT"
 cd "$ROOT/rust"
 # The iOS CI shoes job exports CARGO_TARGET_DIR=/tmp/shoes-target;
 # pin our own target dir so target/... paths below stay truthful.

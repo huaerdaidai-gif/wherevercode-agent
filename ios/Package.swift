@@ -10,6 +10,13 @@ import PackageDescription
 // Pure-logic SPM package target for fast headless `swift test` on macOS
 // without booting an iOS Simulator. UI/AppKit/UIKit/Keychain-dependent files
 // and tests remain covered by the Xcode iOS Simulator Gate.
+// SwiftPM boundary: RustCoreWiring.swift / RustCoreWiringTests.swift are
+// EXCLUDED below (exclude:, not sources:) because they reference UniFFI
+// generated types (CoreHandle etc.) that only the Xcode app/test targets
+// link (CI-generated ios/Generated/WhereverCodeBindings.swift +
+// WhereverCodeBindings.xcframework). SwiftPM must never compile them;
+// ios/tools/check-swiftpm-boundary.py enforces this in CI, and the
+// spm-tests job runs `swift test --package-path ios` on this boundary.
 let package = Package(
     name: "WhereverCodeAgent",
     platforms: [
@@ -32,6 +39,7 @@ let package = Package(
                 "Resources",
                 "Data/LocalData.swift",
                 "Services/GenericMcp.swift",
+                // EXCLUDED from SwiftPM (not a sources: entry):
                 // Rust FFI wiring needs the CI-generated UniFFI
                 // bindings + XCFramework in the Xcode app target;
                 // SPM pure-logic tests cannot link it.
@@ -50,6 +58,9 @@ let package = Package(
                 "HandClientTests.swift",
                 "ModelDecoupleTests.swift",
                 "Phase2Tests.swift",
+                // EXCLUDED from SwiftPM tests (not a sources: entry):
+                // real FFI probe runs only in the Xcode Simulator
+                // test target that links the generated bindings.
                 "RustCoreWiringTests.swift",
                 "ScreenshotRenderTests.swift",
                 "SettingsKeychainTests.swift",
