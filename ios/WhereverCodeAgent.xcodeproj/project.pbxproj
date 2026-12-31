@@ -192,6 +192,21 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
 				);
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64/Headers",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64_x86_64-simulator/Headers",
+				);
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64/Headers",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64_x86_64-simulator/Headers",
+				);
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64/Headers/WhereverCodeBindingsFFI.modulemap";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
+				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				INFOPLIST_FILE = "WhereverCodeAgent/Resources/Info.plist";
@@ -393,6 +408,21 @@
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
+				);
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64/Headers",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64_x86_64-simulator/Headers",
+				);
+				SWIFT_INCLUDE_PATHS = (
+					"$(inherited)",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64/Headers",
+					"$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64_x86_64-simulator/Headers",
+				);
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindings.xcframework/ios-arm64/Headers/WhereverCodeBindingsFFI.modulemap";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
 				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
