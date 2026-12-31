@@ -9217,7 +9217,11 @@ class Store:
                             int(max(0, now - r["updated_at"]) // 60)
                             if isinstance(r.get("updated_at"), (int, float))
                             else None),
-                        "stalled": False, "stalled_minutes": 0,
+                        "stalled": supervision_stall_flags(
+                            now, r.get("updated_at"), None, None)["stalled"],
+                        "stalled_minutes": supervision_stall_flags(
+                            now, r.get("updated_at"), None,
+                            None)["stalled_minutes"],
                         "reviewer_id": actual_reviewer,
                         "review_task_id": review_task_id,
                         "review_state": review_state,
@@ -9274,16 +9278,21 @@ class Store:
                     if isinstance(updated, (int, float)) else None),
                 "stalled": False, "stalled_minutes": 0,
             }
+            # Stall mark is per task for every open state: claimed
+            # anchors on last progress (claim time fallback), other
+            # states anchor on updated_at. Strictly >300s stalled.
             if r["state"] == CLAIMED:
                 flags = supervision_stall_flags(
                     now,
                     event_at.get((r["task_id"], "claimed")) or updated,
                     event_at.get((r["task_id"], "progress")),
                     r.get("lease_until"))
-                entry["stalled"] = flags["stalled"]
-                entry["stalled_minutes"] = flags["stalled_minutes"]
                 entry["last_progress_at"] = event_at.get(
                     (r["task_id"], "progress"))
+            else:
+                flags = supervision_stall_flags(now, updated, None, None)
+            entry["stalled"] = flags["stalled"]
+            entry["stalled_minutes"] = flags["stalled_minutes"]
             all_tasks_by_id[r["task_id"]] = entry
             seat = (r.get("claimed_by_id") or r.get("assignee_id")
                     if r["state"] == CLAIMED else r.get("assignee_id"))
