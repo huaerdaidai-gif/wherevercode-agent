@@ -29,7 +29,7 @@ from typing import Callable, Optional
 
 REVIEW_STALE_AFTER = 15 * 60
 QUEUED_STALE_AFTER = 15 * 60
-CLAIMED_SILENT_AFTER = 15 * 60
+CLAIMED_SILENT_AFTER = 5 * 60
 DECISION_STALE_AFTER = 30 * 60
 TERMINAL = frozenset(("done", "cancelled", "approved"))
 LIVE_REVIEW = frozenset(("queued", "dispatched", "claimed", "blocked"))
@@ -156,10 +156,10 @@ def plan(snaps, now, *, idle_work=(), idle_review=(), chair="muse",
                             mentions=(chair,),
                             text=f"排队单无空闲席位：{s.title}"), s)
             continue
-        if s.state == "claimed" and age >= CLAIMED_SILENT_AFTER:
+        if s.state == "claimed" and age > CLAIMED_SILENT_AFTER:
             emit(Action("nudge", s.task_id, "claimed_silent",
                         mentions=(s.claimed_by,) if s.claimed_by else (),
-                        text=f"在办单长时间无进展，请 report_progress：{s.title}"),
+                        text=f"停摆催报：已停摆 {int(age // 60)} 分钟（超 5 分钟无 progress），请立刻 report_progress：{s.title}"),
                  s)
             continue
         if s.state in ("needs_decision", "blocked") \
