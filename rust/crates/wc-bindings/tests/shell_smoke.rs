@@ -71,13 +71,14 @@ fn wire_values_are_stable_for_shells() {
     assert_eq!(BindingError::AlreadyClosed.code_i32(), 5);
     assert_eq!(BindingError::HandleIdExhausted.code_i32(), 6);
     assert_eq!(BindingError::InvalidTransition.code_i32(), 7);
+    assert_eq!(BindingError::StorageUnavailable.code_i32(), 8);
 
-    for value in 0..=7 {
+    for value in 0..=8 {
         let code = BindingErrorCode::from_i32(value).expect("valid error code");
         assert_eq!(code.to_i32(), value);
     }
     assert_eq!(
-        BindingErrorCode::from_i32(8),
+        BindingErrorCode::from_i32(9),
         Err(BindingError::InvalidArgument)
     );
 }
