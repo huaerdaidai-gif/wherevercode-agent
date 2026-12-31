@@ -112,7 +112,10 @@ fn lock_lifecycle(
         .map_err(|_| BindingError::InvalidHandle)
 }
 
-pub(crate) fn with_active<T>(handle: &CoreHandle, operation: impl FnOnce() -> T) -> Result<T, BindingError> {
+pub(crate) fn with_active<T>(
+    handle: &CoreHandle,
+    operation: impl FnOnce() -> T,
+) -> Result<T, BindingError> {
     let lifecycle = lock_lifecycle(handle)?;
     if lifecycle.handle_id == 0 {
         return Err(BindingError::InvalidHandle);

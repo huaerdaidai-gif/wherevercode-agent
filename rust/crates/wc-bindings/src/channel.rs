@@ -73,16 +73,11 @@ impl CoreHandle {
         seat_id: String,
     ) -> Result<ChannelMentionVerdict, BindingError> {
         with_active(self, || {
-            let mention = match MentionSignal::new(
-                channel_id,
-                message_id,
-                from_seat,
-                targets,
-                sent_at_ms,
-            ) {
-                Ok(mention) => mention,
-                Err(err) => return invalid(err),
-            };
+            let mention =
+                match MentionSignal::new(channel_id, message_id, from_seat, targets, sent_at_ms) {
+                    Ok(mention) => mention,
+                    Err(err) => return invalid(err),
+                };
             let key = match mention.dedup_key_for(&seat_id) {
                 Ok(key) => key,
                 Err(err) => return invalid(err),
@@ -150,7 +145,6 @@ impl CoreHandle {
         })?
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -220,9 +214,8 @@ mod tests {
     #[test]
     fn dedup_offer_is_fresh_once_then_duplicate() {
         let handle = handle();
-        let offer = |h: &CoreHandle| {
-            h.channel_dedup_offer("chan-1".into(), "msg-1".into(), "muse4".into())
-        };
+        let offer =
+            |h: &CoreHandle| h.channel_dedup_offer("chan-1".into(), "msg-1".into(), "muse4".into());
         assert_eq!(offer(&handle), Ok(ChannelDedupVerdict::Fresh));
         assert_eq!(offer(&handle), Ok(ChannelDedupVerdict::Duplicate));
         // A distinct handle is an independent session.
