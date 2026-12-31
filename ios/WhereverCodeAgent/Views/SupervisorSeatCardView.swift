@@ -86,7 +86,7 @@ public struct SupervisorSeatCardView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .lineLimit(1)
             Spacer()
-            Text(seat.displayState.label)
+            Text(seat.stalledText ?? seat.displayState.label)
                 .font(.caption2.weight(.bold))
                 .foregroundStyle(seat.displayState.color)
                 .padding(.horizontal, 8)
