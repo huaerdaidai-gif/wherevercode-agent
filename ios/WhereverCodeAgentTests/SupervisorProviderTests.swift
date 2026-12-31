@@ -624,9 +624,13 @@ final class SupervisorProviderTests: XCTestCase {
                 "lease_expires_at": Date().addingTimeInterval(599).timeIntervalSince1970,
             ] as [String: Any],
             "stalled": true,
+            "stalled_minutes": 5,
             "lease_expiring": true,
         ])
         XCTAssertEqual(breachedFromServer?.stalled, true)
+        XCTAssertEqual(breachedFromServer?.stalledMinutes, 5)
+        XCTAssertEqual(breachedFromServer?.stalledText, "停摆 5 分钟")
+        XCTAssertNil(exactBoundaryFromServer?.stalledText)
         XCTAssertEqual(breachedFromServer?.leaseExpiring, true)
     }
 
