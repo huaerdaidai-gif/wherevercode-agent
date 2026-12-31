@@ -1,5 +1,7 @@
 package wherevercode.agent.rustcore
 
+// CI retrigger: run android + rust jobs at one head (no behavior change).
+
 import com.wherevercode.bindings.BindingException
 import com.wherevercode.bindings.CoreHandle
 import com.wherevercode.bindings.TaskKind
