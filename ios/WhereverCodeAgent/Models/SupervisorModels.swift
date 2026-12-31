@@ -340,7 +340,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.taskTimeline = taskTimeline
     }
 
-    /// 有当前任务，且最后进度时间距当前超过 900 秒。
+    /// 有当前任务，且最后进度时间距当前超过 300 秒。
     public var stalled: Bool {
         if let cardStalled { return cardStalled }
         guard let currentTask, let lastProgressAt = currentTask.lastProgressAt else { return false }
@@ -691,7 +691,7 @@ public extension SupervisorSeat {
         }
     }
 
-    /// 进度新鲜度 0...1：最后进度距今越久越低；900 秒归零（与停摆阈值同口径）。
+    /// 进度新鲜度 0...1：最后进度距今越久越低；300 秒归零（与停摆阈值同口径）。
     /// 这是时间新鲜度，不是任务完成百分比——平台没有百分比数据源，不许冒充。
     var progressFreshness: Double? {
         guard let lastProgressAt = currentTask?.lastProgressAt else { return nil }
