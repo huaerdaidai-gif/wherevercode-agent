@@ -8,7 +8,7 @@ import org.json.JSONObject
  * 未知状态保持 null，不伪造在线、不伪造任务进度。
  */
 object SupervisorSpec {
-    const val STALLED_AFTER_SECONDS = 900.0
+    const val STALLED_AFTER_SECONDS = 300.0
     const val LEASE_EXPIRING_BEFORE_SECONDS = 600.0
 }
 
