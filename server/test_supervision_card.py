@@ -584,7 +584,10 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertEqual(by_id[reviewing["task_id"]]["round"], 2)
         self.assertEqual(
             by_id[reviewing["task_id"]]["updated_minutes_ago"], 7)
-        self.assertFalse(by_id[reviewing["task_id"]]["stalled"])
+        # 7 minutes without update: reviewing stalls too (round6).
+        self.assertTrue(by_id[reviewing["task_id"]]["stalled"])
+        self.assertEqual(
+            by_id[reviewing["task_id"]]["stalled_minutes"], 7)
         self.assertFalse(by_id[queued["task_id"]]["stalled"])
         card = self._by_id(payload)[self.dev_id]
         card_ids = [t["task_id"] for t in card["tasks"]]
@@ -684,6 +687,42 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         out_reviewing = {t["task_id"] for t in
                          cards[self.out_id]["reviewing_tasks"]}
         self.assertIn(parent["task_id"], out_reviewing)
+
+
+    def test_by_task_stall_all_states_boundary(self):
+        # Round6: stall mark is per task for every open state.
+        # reviewing at exactly 300s not stalled; queued/dispatched
+        # at 301s stalled (anchor updated_at, strict >300).
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="审查边界单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           reviewer_id=self.idle_id, reviewer_name="idle",
+                           updated_at=NOW - 300)
+        queued = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="排队边界单")
+        self.store._update(queued["task_id"], updated_at=NOW - 301)
+        dispatched = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="已派边界单")
+        self.store._update(dispatched["task_id"], state="dispatched",
+                           updated_at=NOW - 301)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertFalse(by_id[reviewing["task_id"]]["stalled"])
+        self.assertEqual(
+            by_id[reviewing["task_id"]]["stalled_minutes"], 0)
+        self.assertTrue(by_id[queued["task_id"]]["stalled"])
+        self.assertEqual(by_id[queued["task_id"]]["stalled_minutes"], 5)
+        self.assertTrue(by_id[dispatched["task_id"]]["stalled"])
+        self.assertEqual(
+            by_id[dispatched["task_id"]]["stalled_minutes"], 5)
+        # reviewing_tasks entries carry the same mark.
+        cards = self._by_id(payload)
+        rev = {t["task_id"]: t
+               for t in cards[self.idle_id]["reviewing_tasks"]}
+        self.assertIn(reviewing["task_id"], rev)
+        self.assertFalse(rev[reviewing["task_id"]]["stalled"])
 
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
