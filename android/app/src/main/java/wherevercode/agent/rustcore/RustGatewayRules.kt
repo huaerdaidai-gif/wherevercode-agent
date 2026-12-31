@@ -19,6 +19,7 @@ import wherevercode.agent.core.gateway.GatewayRuleType
  * selection and health checks do not cross this boundary, and no
  * node/subscription data is passed or logged here.
  *
+ *
  * New and old paths coexist: [GatewayRules.decide] (the production
  * entry the route policy calls) consumes the Rust verdict only
  * for a user-rule hit when every custom rule is DOMAIN-SUFFIX
