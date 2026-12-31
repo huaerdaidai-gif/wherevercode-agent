@@ -657,50 +657,31 @@ mod signal_frame_tests {
     #[test]
     fn signal_frame_consume_fresh_then_replay_and_reorder_rejected() {
         let mut sequences = ChannelState::new();
-        let first = consume_signal_frame(
-            &frame(1, "msg-1"),
-            "muse2".to_owned(),
-            &mut sequences,
-        )
-        .expect("first frame");
+        let first = consume_signal_frame(&frame(1, "msg-1"), "muse2".to_owned(), &mut sequences)
+            .expect("first frame");
         assert!(first.fresh);
         assert_eq!(first.seq, 1);
         assert_eq!(first.channel_id, "chan-1");
         // Exact replay: duplicate sequence, rejected, no state advance.
         assert_eq!(
-            consume_signal_frame(
-                &frame(1, "msg-1"),
-                "muse2".to_owned(),
-                &mut sequences
-            ),
+            consume_signal_frame(&frame(1, "msg-1"), "muse2".to_owned(), &mut sequences),
             Err(BindingError::InvalidArgument)
         );
         // Gap is allowed; same message at a new position is a dedup
         // re-delivery, not fresh.
-        let redelivered = consume_signal_frame(
-            &frame(5, "msg-1"),
-            "muse2".to_owned(),
-            &mut sequences,
-        )
-        .expect("gap frame");
+        let redelivered =
+            consume_signal_frame(&frame(5, "msg-1"), "muse2".to_owned(), &mut sequences)
+                .expect("gap frame");
         assert!(!redelivered.fresh);
         assert_eq!(redelivered.seq, 5);
         // Going backwards is out of order and rejected.
         assert_eq!(
-            consume_signal_frame(
-                &frame(3, "msg-2"),
-                "muse2".to_owned(),
-                &mut sequences
-            ),
+            consume_signal_frame(&frame(3, "msg-2"), "muse2".to_owned(), &mut sequences),
             Err(BindingError::InvalidArgument)
         );
         // The rejected frame did not poison the tracker.
-        let next = consume_signal_frame(
-            &frame(6, "msg-2"),
-            "muse2".to_owned(),
-            &mut sequences,
-        )
-        .expect("in-order frame");
+        let next = consume_signal_frame(&frame(6, "msg-2"), "muse2".to_owned(), &mut sequences)
+            .expect("in-order frame");
         assert!(next.fresh);
     }
 
