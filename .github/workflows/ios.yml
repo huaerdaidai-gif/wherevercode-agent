@@ -157,8 +157,11 @@ jobs:
     name: iOS Shoes Kernel XCFramework
     needs: [changes]
     # App links Shoes.xcframework: build it whenever iOS changed,
-    # and always on main/tags where package-ipa must produce an IPA.
-    if: ${{ needs.changes.outputs.ios == 'true' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+    # always on main/tags where package-ipa must produce an IPA, and on
+    # schedule so simulator-capture (nightly) can download it. The
+    # changes job is skipped on schedule, hence always() guarded by
+    # changes not having failed/been cancelled.
+    if: ${{ always() && needs.changes.result != 'failure' && needs.changes.result != 'cancelled' && (needs.changes.outputs.ios == 'true' || github.event_name == 'schedule' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
     runs-on: macos-15
     timeout-minutes: 20
     env:
@@ -1094,12 +1097,29 @@ jobs:
   simulator-capture:
     name: iOS Simulator Smoke Capture (Non-blocking)
     # Independent non-blocking job (must NOT be added to required checks).
+    # The app links Shoes.xcframework, so this job must download the
+    # shoes-kernel artifact (same fail-closed pattern as gate-run);
+    # without it build-for-testing fails deterministically (exit 65).
+    needs: [shoes-kernel]
     if: ${{ github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' }} # B2: no longer on main/tag push
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - name: Check out
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download shoes XCFramework (fail-closed if missing)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: shoes-xcframework-${{ github.sha }}
+          path: ios/Frameworks
+
+      - name: Verify shoes XCFramework present
+        run: |
+          set -euo pipefail
+          test -f ios/Frameworks/Shoes.xcframework/Info.plist
+          test -f ios/Frameworks/shoes-kernel-manifest.txt
+          cat ios/Frameworks/shoes-kernel-manifest.txt
 
       - name: Select latest stable Xcode on the runner
         id: xcode
