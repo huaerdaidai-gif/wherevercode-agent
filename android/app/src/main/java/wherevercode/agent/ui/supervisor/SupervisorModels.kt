@@ -581,7 +581,7 @@ fun SupervisorSeat.displayState(now: Double): SupervisorSeatState {
     }
 }
 
-/** 进度新鲜度 0..1：最后进度距今越久越低，900 秒归零。不是完成百分比。 */
+/** 进度新鲜度 0..1：最后进度距今越久越低，300 秒归零。不是完成百分比。 */
 fun SupervisorSeat.progressFreshness(now: Double): Double? {
     val progressAt = currentTask?.lastProgressAt ?: return null
     val age = now - progressAt
