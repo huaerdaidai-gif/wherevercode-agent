@@ -25,11 +25,18 @@
 		DA0000000000000000006D04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006D03; };
 		DA0000000000000000006D05 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GatewayShoesKernelTests.swift; sourceTree = "<group>"; };
 		DA0000000000000000006D06 = {isa = PBXBuildFile; fileRef = DA0000000000000000006D05; };
+		DA0000000000000000006E01 = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = WhereverCodeBindings.xcframework; path = Frameworks/WhereverCodeBindings.xcframework; sourceTree = "<group>"; };
+		DA0000000000000000006E02 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E01; };
+		DA0000000000000000006E03 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WhereverCodeBindings.swift; path = Frameworks/WhereverCodeBindings.swift; sourceTree = "<group>"; };
+		DA0000000000000000006E04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E03; };
 		00600EE2EA71EC2F6623B155 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsKeychainTests.swift; sourceTree = "<group>"; };
 		0762E029FB342CB47C96D83A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		09B55E412B3CD3EA22477AB8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
 		0CA4DA9504A66A2AACFD3AA9 = {isa = XCBuildConfiguration; buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Frameworks";
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindingsFFI.modulemap";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -56,6 +63,9 @@
 		); runOnlyForDeploymentPostprocessing = 0; };
 		1D1884016C4723C9F758A1A1 = {isa = XCBuildConfiguration; buildSettings = {
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Frameworks";
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindingsFFI.modulemap";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -183,6 +193,13 @@
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
 				);
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Frameworks";
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindingsFFI.modulemap";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
+				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
 				INFOPLIST_FILE = "WhereverCodeAgent/Resources/Info.plist";
@@ -243,6 +260,7 @@
 		61F1002C04C602A200A9C2E1 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		623D5A4E16C91488EB97E424 = {isa = PBXBuildFile; fileRef = FAE5B2E37F68D6FF5711A9D2; };
 		624CBBBAADC0F2E4F66F1DBB = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			DA0000000000000000006E04,
 			DA0000000000000000006A02,
 			DA0000000000000000006A04,
 			DA0000000000000000006B02,
@@ -372,6 +390,7 @@
 		6E49E94E4D6DA0B155C63BBD = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (
 			DA0000000000000000000015,
 			DA0000000000000000006D04,
+			DA0000000000000000006E02,
 		); runOnlyForDeploymentPostprocessing = 0; };
 		71E728FFB566FEED3128BAEF = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WhereverCodeAgent.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		732524DA06571CF0EB4D85BA = {isa = XCBuildConfiguration; buildSettings = {
@@ -381,6 +400,13 @@
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
+				);
+				HEADER_SEARCH_PATHS = "$(PROJECT_DIR)/Frameworks";
+				SWIFT_INCLUDE_PATHS = "$(PROJECT_DIR)/Frameworks";
+				OTHER_SWIFT_FLAGS = "-Xcc -fmodule-map-file=$(PROJECT_DIR)/Frameworks/WhereverCodeBindingsFFI.modulemap";
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lc++",
 				);
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 293;
@@ -597,6 +623,8 @@
 		); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		C83C56C58470393E35E1B586 = {isa = PBXGroup; children = (
 			DA0000000000000000006D03,
+			DA0000000000000000006E01,
+			DA0000000000000000006E03,
 			BEB0DA9A7B8738232918BE47,
 			1D41BC56CCB553459BA17CCB,
 			A1B2C3D4E5F6000000000010,
