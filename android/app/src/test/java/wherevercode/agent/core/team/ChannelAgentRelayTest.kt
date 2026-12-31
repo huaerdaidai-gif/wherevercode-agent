@@ -156,6 +156,8 @@ class ChannelAgentRelayTest {
         relayedIds: MutableSet<String> = mutableSetOf(),
         relayOutputIds: MutableSet<String> = mutableSetOf(),
         timeoutSeconds: Long = 5,
+        rustSignalVerdict: (String, String, String, List<String>, Long, String) -> Boolean? =
+            { _, _, _, _, _, _ -> null },
     ) = ChannelAgentRelay(
         handPort = handPort,
         manusPort = manusPort,
@@ -175,6 +177,7 @@ class ChannelAgentRelayTest {
         isTrustedSender = { m ->
             ChannelSenderPolicy.isTrustedRelaySender(m, agents, emptySet(), setOf("example-agent"))
         },
+        rustSignalVerdict = rustSignalVerdict,
     )
 
     private val agents = listOf(
@@ -351,5 +354,71 @@ class ChannelAgentRelayTest {
         // 归属头 "【Codex】\n" 与旧 "[Codex] " 同长（8 字），截断后总长不变。
         assertEquals("【Codex】\n".length + TeamChatLimits.RELAY_REPLY_CHARS, posted.length)
         assertTrue(posted.startsWith("【Codex】\nxxx"))
+    }
+
+    @Test
+    fun `rust dedup verdict gates the production relay path`() = runBlocking {
+        // Fresh verdict: the production relay entry consumes it and relays.
+        val freshTransport = FakeTransport()
+        val freshHand = ScriptedHandPort(
+            mapOf("codex" to listOf(HandEvent.Result(1, "收到。"))),
+        )
+        val seenTriples = mutableListOf<Triple<String, String, String>>()
+        val freshOutcomes = relay(
+            freshHand,
+            ScriptedManusPort(emptyMap()),
+            freshTransport,
+            rustSignalVerdict = { channelId, messageId, _, _, _, seatId ->
+                seenTriples += Triple(channelId, messageId, seatId)
+                true
+            },
+        ).relay(message("m-rust-fresh", "@codex 在吗"), agents)
+        assertEquals(RelayStatus.RELAYED, freshOutcomes.single().status)
+        assertEquals(
+            listOf(Triple("chan-1", "m-rust-fresh", "android-channel-relay")),
+            seenTriples,
+        )
+
+        // Duplicate verdict: dropped even though the legacy relayed-id
+        // set never saw this message; no agent call, no post.
+        val dupTransport = FakeTransport()
+        val dupHand = ScriptedHandPort(
+            mapOf("codex" to listOf(HandEvent.Result(1, "不该发。"))),
+        )
+        val dupRelayedIds = mutableSetOf<String>()
+        val dupOutcomes = relay(
+            dupHand,
+            ScriptedManusPort(emptyMap()),
+            dupTransport,
+            relayedIds = dupRelayedIds,
+            rustSignalVerdict = { _, _, _, _, _, _ -> false },
+        ).relay(message("m-rust-dup", "@codex 在吗"), agents)
+        assertTrue(dupOutcomes.isEmpty())
+        assertTrue(dupHand.calls.isEmpty())
+        assertTrue(dupTransport.posts.isEmpty())
+        // Legacy set is backfilled so both paths agree afterwards.
+        assertEquals(setOf("m-rust-dup"), dupRelayedIds)
+    }
+
+    @Test
+    fun `no rust verdict falls back to legacy relayed ids`() = runBlocking {
+        // Core unavailable (null verdict): legacy set alone decides —
+        // first delivery relays, the same message again is dropped.
+        val transport = FakeTransport()
+        val handPort = ScriptedHandPort(
+            mapOf("codex" to listOf(HandEvent.Result(1, "收到。"))),
+        )
+        val relay = relay(
+            handPort,
+            ScriptedManusPort(emptyMap()),
+            transport,
+            rustSignalVerdict = { _, _, _, _, _, _ -> null },
+        )
+        val first = relay.relay(message("m-legacy", "@codex 在吗"), agents)
+        assertEquals(RelayStatus.RELAYED, first.single().status)
+        val second = relay.relay(message("m-legacy", "@codex 在吗"), agents)
+        assertTrue(second.isEmpty())
+        assertEquals(1, handPort.calls.size)
+        assertEquals(1, transport.posts.size)
     }
 }

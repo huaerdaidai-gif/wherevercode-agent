@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use wc_bindings::{
-    BindingError, BindingErrorCode, CoreHandle, HandleState, TaskKind, TaskSnapshot, TaskState,
+    BindingError, BindingErrorCode, CoreHandle, GatewayAction, GatewayUserRule, HandleState,
+    TaskKind, TaskSnapshot, TaskState,
 };
 
 #[test]
@@ -266,4 +267,35 @@ fn concurrent_use_and_close_never_panics_or_deadlocks() {
         thread.join().expect("worker thread panicked");
     }
     assert_eq!(handle.state(), Ok(HandleState::Closed));
+}
+
+#[test]
+fn gateway_decide_contract_and_lifecycle_precedence() {
+    let handle = CoreHandle::new().expect("handle id available");
+    let decision = handle
+        .gateway_decide(
+            "mail.example.com".to_string(),
+            true,
+            true,
+            false,
+            vec![GatewayUserRule {
+                suffix: "example.com".to_string(),
+                action: GatewayAction::Reject,
+            }],
+        )
+        .expect("valid gateway input");
+    assert_eq!(decision.action, GatewayAction::Reject);
+    assert_eq!(
+        decision.matched_rule.as_deref(),
+        Some("user rule: example.com")
+    );
+    assert_eq!(
+        handle.gateway_decide("bad host".to_string(), true, true, false, vec![]),
+        Err(BindingError::InvalidArgument)
+    );
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.gateway_decide("bad host".to_string(), true, true, false, vec![]),
+        Err(BindingError::HandleClosed)
+    );
 }

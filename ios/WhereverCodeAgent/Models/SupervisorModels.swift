@@ -3,7 +3,7 @@
 // 席位监督卡数据模型。字段口径与安卓 Compose 版本一致：
 // presence（last_action_at、实例状态）、current_task（标题/状态/领取时间/
 // 租约到期/最后进度时间）、queued_count，以及由时间阈值派生的
-// stalled（>900 秒无进度）和 lease_expiring（租约 <600 秒）。
+// stalled（>300 秒无进度）和 lease_expiring（租约 <600 秒）。
 //
 // 本文件只做容错解析与派生状态，不直接调用平台工具；取数接线见集成说明。
 
@@ -11,7 +11,7 @@ import Foundation
 
 public enum SupervisorSpec {
     /// 超过该秒数没有进度视为停摆。
-    public static let stalledAfterSeconds: TimeInterval = 900
+    public static let stalledAfterSeconds: TimeInterval = 300
     /// 租约剩余时间少于该秒数视为即将到期。
     public static let leaseExpiringBeforeSeconds: TimeInterval = 600
 }
@@ -208,6 +208,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let agentKind: String?
     public let turnTaskId: String?
     public let cardStalled: Bool?
+    public let stalledMinutes: Int
     public let cardLeaseExpiring: Bool?
     public let lastToolName: String?
     public let activitySummary: String?
@@ -285,6 +286,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         agentKind: String? = nil,
         turnTaskId: String? = nil,
         cardStalled: Bool? = nil,
+        stalledMinutes: Int = 0,
         cardLeaseExpiring: Bool? = nil,
         lastToolName: String? = nil,
         activitySummary: String? = nil,
@@ -324,6 +326,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.agentKind = agentKind
         self.turnTaskId = turnTaskId
         self.cardStalled = cardStalled
+        self.stalledMinutes = max(0, stalledMinutes)
         self.cardLeaseExpiring = cardLeaseExpiring
         self.lastToolName = lastToolName
         self.activitySummary = activitySummary
@@ -340,11 +343,19 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.taskTimeline = taskTimeline
     }
 
-    /// 有当前任务，且最后进度时间距当前超过 900 秒。
+    /// 有当前任务，且最后进度时间距当前超过 300 秒。
     public var stalled: Bool {
         if let cardStalled { return cardStalled }
         guard let currentTask, let lastProgressAt = currentTask.lastProgressAt else { return false }
         return Date().timeIntervalSince(lastProgressAt) > SupervisorSpec.stalledAfterSeconds
+    }
+
+    /// 服务端 stalled_minutes 优先；旧服务端缺字段时按最后进度本地推导。
+    public var stalledText: String? {
+        guard stalled else { return nil }
+        let minutes = stalledMinutes > 0 ? stalledMinutes
+            : currentTask?.lastProgressAt.map { Int(Date().timeIntervalSince($0) / 60) } ?? 0
+        return "停摆 \(minutes) 分钟"
     }
 
     /// 租约仍有效，但剩余时间不足 600 秒。
@@ -400,6 +411,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.agentKind = SupervisorJson.string(turn, keys: ["agent_kind"])
         self.turnTaskId = SupervisorJson.string(turn, keys: ["task_id"])
         self.cardStalled = SupervisorJson.bool(dict, key: "stalled")
+        self.stalledMinutes = max(0, SupervisorJson.optionalInt(dict, keys: ["stalled_minutes"]) ?? 0)
         self.cardLeaseExpiring = SupervisorJson.bool(dict, key: "lease_expiring")
         self.lastToolName = SupervisorJson.string(presence, keys: ["last_tool", "tool_name"])
         self.activitySummary = SupervisorJson.string(dict, keys: ["activity_summary"])
@@ -691,7 +703,7 @@ public extension SupervisorSeat {
         }
     }
 
-    /// 进度新鲜度 0...1：最后进度距今越久越低；900 秒归零（与停摆阈值同口径）。
+    /// 进度新鲜度 0...1：最后进度距今越久越低；300 秒归零（与停摆阈值同口径）。
     /// 这是时间新鲜度，不是任务完成百分比——平台没有百分比数据源，不许冒充。
     var progressFreshness: Double? {
         guard let lastProgressAt = currentTask?.lastProgressAt else { return nil }

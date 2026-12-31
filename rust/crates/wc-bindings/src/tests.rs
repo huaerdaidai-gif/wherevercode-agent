@@ -522,3 +522,110 @@ fn storage_invalid_arguments_and_closed_handle() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn platform_classification_primitives_match_task_center_contract() {
+    // The Android task center classifies platform statuses through
+    // parse_task_state + is_terminal_task_state and guards claims with
+    // validate_task_transition; pin that exact contract here.
+    let handle = CoreHandle::new().expect("id available");
+    let cases = [
+        ("queued", TaskState::Queued, false),
+        ("claimed", TaskState::Claimed, false),
+        ("reviewing", TaskState::Reviewing, false),
+        ("approved", TaskState::Approved, true),
+        ("needs_decision", TaskState::NeedsDecision, false),
+        ("done", TaskState::Done, true),
+        ("cancelled", TaskState::Cancelled, true),
+    ];
+    for (name, state, terminal) in cases {
+        assert_eq!(handle.parse_task_state(name.into()), Ok(state), "{name}");
+        assert_eq!(handle.task_state_name(state), Ok(name.to_owned()), "{name}");
+        assert_eq!(handle.is_terminal_task_state(state), Ok(terminal), "{name}");
+    }
+    // Invalid parameters: exact matching, no trimming or case folding,
+    // and legacy shell vocabulary is not a core state.
+    for name in ["", "QUEUED", " queued", "working", "completed", "bogus"] {
+        assert_eq!(
+            handle.parse_task_state(name.into()),
+            Err(BindingError::InvalidTaskState),
+            "{name:?}"
+        );
+    }
+    // Normal claim, then the duplicate/conflict claim of the same task.
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Ok(TaskState::Claimed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Claimed),
+            "claim_task".into()
+        ),
+        Err(BindingError::InvalidTransition)
+    );
+    // Closed handle: every classification primitive fails explicitly.
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.parse_task_state("queued".into()),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.is_terminal_task_state(TaskState::Done),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Err(BindingError::HandleClosed)
+    );
+}
+
+#[test]
+fn signal_frame_handle_consume_and_closed_handle() {
+    let handle = CoreHandle::new().expect("id available");
+    let frame = handle
+        .encode_signal_frame(
+            "chan-1".into(),
+            "msg-1".into(),
+            "muse".into(),
+            vec!["muse2".into()],
+            1_700_000_000_000,
+            1,
+        )
+        .expect("valid frame");
+    let receipt = handle
+        .consume_signal_frame(frame.clone(), "muse2".into())
+        .expect("first consume");
+    assert!(receipt.fresh);
+    assert_eq!(receipt.seq, 1);
+    // Byte-identical replay is rejected by sequence.
+    assert_eq!(
+        handle.consume_signal_frame(frame, "muse2".into()),
+        Err(BindingError::InvalidArgument)
+    );
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.encode_signal_frame(
+            "chan-1".into(),
+            "msg-2".into(),
+            "muse".into(),
+            vec!["muse2".into()],
+            1,
+            2,
+        ),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.consume_signal_frame(vec![1, 2, 3], "muse2".into()),
+        Err(BindingError::HandleClosed)
+    );
+}

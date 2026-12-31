@@ -11,6 +11,7 @@ import wherevercode.agent.core.agent.PlatformChannelTransport
 import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
 import wherevercode.agent.core.mcp.RemoteTarget
+import wherevercode.agent.rustcore.RustChannelRules
 
 /** 一次 @ 中转的结果（供调用方写提示，不直接进频道）。 */
 enum class RelayStatus {
@@ -90,6 +91,30 @@ class ChannelAgentRelay(
      * 必须显式传入经核实的发送者策略（回归见 ChannelFailClosedTest）。
      */
     private val isTrustedSender: (PlatformChannelMessage) -> Boolean = { false },
+    /**
+     * Rust signal-frame verdict for one mention delivery
+     * (channel, message, sender, targets, sent-at ms, consumer
+     * seat): the message is encoded as a `wc-runtime` signal
+     * frame and consumed through the core per-channel sequence
+     * tracker + dedup ledger. true = fresh, false = duplicate
+     * re-delivery, null = no core verdict (invalid fields,
+     * native library unavailable, recoverable binding/runtime
+     * error) and the legacy [relayedIds] set decides, exactly as
+     * before this wiring. Injectable so JVM tests can pin the
+     * production relay path without loading `libwc_bindings.so`.
+     */
+    private val rustSignalVerdict:
+        (String, String, String, List<String>, Long, String) -> Boolean? =
+        { channelId, messageId, fromSeat, targets, sentAtMs, seatId ->
+            RustChannelRules.signalFrameVerdict(
+                channelId,
+                messageId,
+                fromSeat,
+                targets,
+                sentAtMs,
+                seatId,
+            )
+        },
 ) {
     /** 两组 id 共用一把锁（调用方传进来的集合本身也要同步访问，见下）。 */
     private val idLock = Any()
@@ -125,10 +150,43 @@ class ChannelAgentRelay(
         agents: List<AgentRecord>,
     ): List<RelayOutcome> {
         val alreadyHandled = synchronized(idLock) {
-            if (message.id in relayedIds || message.id in relayOutputIds) true
-            else {
-                relayedIds += message.id
-                false
+            when {
+                // 本机回流永不再触发中转（旧防回环，Rust 判定不参与，
+                // 也不消费 Rust 去重账本）。
+                message.id in relayOutputIds -> true
+                // 旧集合已记过：直接判重复，不再问 Rust（账本里也
+                // 已有这一条，重复 offer 只会再得 duplicate）。
+                message.id in relayedIds -> true
+                else -> when (
+                    try {
+                        rustSignalVerdict(
+                            channelId,
+                            message.id,
+                            message.agentId,
+                            message.mentions.orEmpty(),
+                            (message.createdAtSeconds * 1000.0).toLong()
+                                .coerceAtLeast(0L),
+                            RELAY_CONSUMER_SEAT,
+                        )
+                    } catch (_: Exception) {
+                        null
+                    } catch (_: LinkageError) {
+                        null
+                    }
+                ) {
+                    // Rust 判重复（旧集合没记过也一样）：拒绝中转，
+                    // 并补记旧集合，新旧两条路径口径一致。
+                    false -> {
+                        relayedIds += message.id
+                        true
+                    }
+                    // Rust 判 fresh，或无判定回退旧逻辑（旧集合未记
+                    // 即放行）：放行并记旧集合。
+                    true, null -> {
+                        relayedIds += message.id
+                        false
+                    }
+                }
             }
         }
         if (alreadyHandled) return emptyList()
@@ -268,4 +326,10 @@ class ChannelAgentRelay(
      */
     private fun normalizeName(name: String): String =
         name.lowercase().filter { it != ' ' && it != '-' && it != '_' }
+
+    companion object {
+        /** Dedup-ledger consumer seat for this relay (one ledger entry
+         *  per channel message delivered to the Android relay). */
+        const val RELAY_CONSUMER_SEAT: String = "android-channel-relay"
+    }
 }

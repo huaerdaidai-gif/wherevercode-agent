@@ -1,5 +1,8 @@
 package wherevercode.agent.core.task
 
+import com.wherevercode.bindings.TaskKind
+import com.wherevercode.bindings.TaskState
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -12,6 +15,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import wherevercode.agent.core.control.InMemoryControlStore
 import wherevercode.agent.AgentDiscovery
+import wherevercode.agent.rustcore.RustTaskJudge
+import wherevercode.agent.rustcore.RustTaskStateRules
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -100,6 +105,39 @@ class TaskSchedulerTest {
         controlStore = InMemoryControlStore()
         val discovery = AgentDiscovery(RuntimeEnvironment.getApplication())
         scheduler = TaskScheduler(taskStore, discovery, controlStore)
+    }
+
+    @After
+    fun tearDown() {
+        RustTaskStateRules.judgeOverride = null
+    }
+
+    /**
+     * Stand-in for the Rust core contract (canonical names + claim
+     * row), injected through the same seam production uses, so these
+     * tests prove [TaskScheduler.claimTask] itself consumes the
+     * `validateTaskTransition` verdict. [allowClaim] flips the core
+     * verdict for `queued` to prove the gate is not the legacy set.
+     */
+    private class FakeCoreJudge(private val allowClaim: Boolean = true) : RustTaskJudge {
+        override fun parse(name: String): TaskState? = when (name) {
+            "queued" -> TaskState.QUEUED
+            "claimed" -> TaskState.CLAIMED
+            "reviewing" -> TaskState.REVIEWING
+            "done" -> TaskState.DONE
+            "cancelled" -> TaskState.CANCELLED
+            else -> null
+        }
+
+        override fun isTerminal(state: TaskState): Boolean =
+            state == TaskState.DONE || state == TaskState.CANCELLED
+
+        override fun validate(kind: TaskKind, from: TaskState?, action: String): TaskState? =
+            if (allowClaim && action == "claim_task" && from == TaskState.QUEUED) {
+                TaskState.CLAIMED
+            } else {
+                null
+            }
     }
 
     private fun queued(id: String) =
@@ -293,5 +331,52 @@ class TaskSchedulerTest {
         assertTrue(scheduler.canClaim())
         queued("t2")
         assertNotNull(scheduler.claimTask("t2", "agent-1"))
+    }
+
+    // Production-entry wiring: claimTask / claimTaskForMember gate on
+    // the Rust validateTaskTransition verdict (canClaimVerdict), not
+    // only on the legacy TaskStates.isClaimable set.
+    @Test
+    fun `claim admits queued when the core verdict allows claim_task`() {
+        RustTaskStateRules.judgeOverride = FakeCoreJudge()
+        queued("t1")
+        val claimed = scheduler.claimTask("t1", "agent-1")
+        assertNotNull(claimed)
+        assertEquals("assigned", claimed?.state)
+    }
+
+    @Test
+    fun `claim rejects claimed and illegal states per the core verdict`() {
+        RustTaskStateRules.judgeOverride = FakeCoreJudge()
+        taskStore.createTask(TaskRecord(taskId = "t1", title = "t1", state = "claimed"))
+        assertNull(scheduler.claimTask("t1", "agent-1"))
+        assertEquals("claimed", taskStore.getTask("t1")?.state)
+        taskStore.createTask(TaskRecord(taskId = "t2", title = "t2", state = "reviewing"))
+        assertNull(scheduler.claimTaskForMember("t2", "member-a", "attempt-t2"))
+        assertEquals("reviewing", taskStore.getTask("t2")?.state)
+        taskStore.createTask(TaskRecord(taskId = "t3", title = "t3", state = "bogus"))
+        assertNull(scheduler.claimTask("t3", "agent-1"))
+        assertEquals("bogus", taskStore.getTask("t3")?.state)
+    }
+
+    @Test
+    fun `core verdict vetoes a queued claim the legacy set would allow`() {
+        // Legacy isClaimable("queued") is true; only the core verdict
+        // can produce this rejection, proving the production gate
+        // actually consumes validateTaskTransition.
+        RustTaskStateRules.judgeOverride = FakeCoreJudge(allowClaim = false)
+        queued("t1")
+        assertTrue(TaskStates.isClaimable("queued"))
+        assertNull(scheduler.claimTask("t1", "agent-1"))
+        assertEquals("queued", taskStore.getTask("t1")?.state)
+    }
+
+    @Test
+    fun `legacy rework state falls back when the core has no verdict`() {
+        RustTaskStateRules.judgeOverride = FakeCoreJudge()
+        taskStore.createTask(TaskRecord(taskId = "t1", title = "t1", state = "rework", attempt = 2))
+        val claimed = scheduler.claimTask("t1", "agent-1")
+        assertNotNull(claimed)
+        assertEquals("assigned", claimed?.state)
     }
 }

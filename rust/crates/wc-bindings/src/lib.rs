@@ -22,14 +22,22 @@
 //! `wc-channel` mention dedup via [`CoreHandle::offer_mention`] (one
 //! ledger per handle, i.e. per shell session) and the `wc-runtime`
 //! frozen `WCM1` mention codec via
-//! [`CoreHandle::mention_codec_roundtrip`]. `wc-storage` crosses in
+//! [`CoreHandle::mention_codec_roundtrip`], and the `wc-runtime`
+//! signal frame (mention + per-channel sequence) via
+//! [`CoreHandle::encode_signal_frame`] /
+//! [`CoreHandle::consume_signal_frame`] (per-handle sequence
+//! tracker + dedup ledger). Gateway routing crosses
+//! in part: the pure `wc-gateway` `decide` contract (host + user
+//! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
+//! parsing, node selection and health checks stay off this
+//! boundary. `wc-storage` crosses in
 //! part: one file store per handle via
 //! [`CoreHandle::storage_open`] plus `storage_get` / `storage_put` /
 //! `storage_delete` / `storage_list_keys`, rooted at the shell's
 //! sandbox directory; not-open or I/O failure maps to
 //! [`BindingError::StorageUnavailable`] so shells fall back to their
 //! legacy storage path. The other workspace
-//! crates (`wc-audit`, `wc-gateway`, `wc-hand`, `wc-protocol`,
+//! crates (`wc-audit`, `wc-hand`, `wc-protocol`,
 //! `wc-task-server`) and the I/O-bearing `wc-runtime`
 //! types are deliberately not exposed yet: each needs its own shell
 //! contract before it crosses this boundary. The crate README carries the full
@@ -45,11 +53,13 @@ uniffi::setup_scaffolding!();
 
 mod channel;
 mod error;
+mod gateway;
 mod handle;
 mod task;
 
-pub use channel::MentionReceipt;
+pub use channel::{MentionReceipt, SignalFrameReceipt};
 pub use error::{BindingError, BindingErrorCode};
+pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
 

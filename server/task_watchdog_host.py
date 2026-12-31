@@ -43,7 +43,8 @@ import task_autopilot
 
 _log = logging.getLogger(__name__)
 CHAIR_SEAT = "muse"
-_PROGRESS_KINDS = ("progress", "claimed", "rework_started")
+_PROGRESS_KINDS = ("progress",)
+_CLAIMED_KINDS = ("claimed", "rework_started")
 # Events that (re)enter queued / change the assignee: the queued timer
 # anchors here, never on tasks.updated_at (any queued-state write
 # would otherwise reset the timeout). A reassignment intentionally
@@ -170,8 +171,14 @@ class WatchdogHost:
                 r = dict(r)
                 last = conn.execute(
                     "SELECT MAX(at) AS at FROM task_events"
-                    " WHERE task_id=? AND kind IN (?,?,?)",
+                    " WHERE task_id=? AND kind IN (%s)"
+                    % ",".join("?" * len(_PROGRESS_KINDS)),
                     (r["task_id"], *_PROGRESS_KINDS)).fetchone()["at"]
+                claimed_at = conn.execute(
+                    "SELECT MAX(at) AS at FROM task_events"
+                    " WHERE task_id=? AND kind IN (%s)"
+                    % ",".join("?" * len(_CLAIMED_KINDS)),
+                    (r["task_id"], *_CLAIMED_KINDS)).fetchone()["at"]
                 anchor = conn.execute(
                     "SELECT MAX(at) AS at FROM task_events"
                     " WHERE task_id=? AND kind IN (%s)"
@@ -186,7 +193,8 @@ class WatchdogHost:
                     claimed_by=r["claimed_by_id"], version=r["version"],
                     round=r["round"] or 1,
                     queued_at=anchor or r.get("created_at") or r["updated_at"],
-                    last_progress_at=last or r["updated_at"],
+                    last_progress_at=last,
+                    claimed_at=claimed_at or r["updated_at"],
                     channel_id=channel,
                     kind=(r.get("kind") or "work") if self._has_kind else "work",
                     reserved_for_id=r.get("reserved_for_id") if self._has_reserved else None,
