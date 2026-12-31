@@ -35,6 +35,19 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     public let assigneeId: String?
     public let assigneeName: String?
     public let latestProgressText: String?
+    public let round: Int?
+    public let updatedMinutesAgo: Int?
+    public let taskStalled: Bool
+    public let taskStalledMinutes: Int
+
+    /// 逐单行文案：状态/轮次/距今/停摆（服务端 tasks 口径）。
+    public var supervisionLine: String {
+        var parts = [status.isEmpty ? "unknown" : status]
+        if let round { parts.append("round \(round)") }
+        if let updatedMinutesAgo { parts.append("\(updatedMinutesAgo) 分钟前更新") }
+        if taskStalled { parts.append("停摆 \(taskStalledMinutes) 分钟") }
+        return parts.joined(separator: " · ")
+    }
 
     public var isNeedsDecision: Bool {
         status.lowercased() == "needs_decision"
@@ -63,7 +76,11 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         channelId: String? = nil,
         assigneeId: String? = nil,
         assigneeName: String? = nil,
-        latestProgressText: String? = nil
+        latestProgressText: String? = nil,
+        round: Int? = nil,
+        updatedMinutesAgo: Int? = nil,
+        taskStalled: Bool = false,
+        taskStalledMinutes: Int = 0
     ) {
         self.id = id
         self.title = title
@@ -83,6 +100,10 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.assigneeId = assigneeId
         self.assigneeName = assigneeName
         self.latestProgressText = latestProgressText
+        self.round = round
+        self.updatedMinutesAgo = updatedMinutesAgo
+        self.taskStalled = taskStalled
+        self.taskStalledMinutes = max(0, taskStalledMinutes)
     }
 
     public init?(dict: [String: Any]) {
@@ -106,6 +127,10 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id"])
         self.assigneeName = SupervisorJson.string(dict, keys: ["assignee_name"])
         self.latestProgressText = SupervisorJson.string(dict, keys: ["latest_progress_text"])
+        self.round = SupervisorJson.optionalInt(dict, keys: ["round"])
+        self.updatedMinutesAgo = SupervisorJson.optionalInt(dict, keys: ["updated_minutes_ago"])
+        self.taskStalled = SupervisorJson.bool(dict, key: "stalled") ?? false
+        self.taskStalledMinutes = max(0, SupervisorJson.optionalInt(dict, keys: ["stalled_minutes"]) ?? 0)
     }
 }
 
@@ -222,6 +247,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
     public let anomalyText: String?
     public let reviewerText: String?
     public let taskTimeline: [SupervisorTimelineTask]
+    public let tasks: [SupervisorCurrentTask]
 
     /// 实时展示该席位当前在干什么；无任何汇报时返回 nil（绝不编造）。
     public func liveDoingText(liveItem: SupervisionLiveFeedItem? = nil) -> String? {
@@ -299,7 +325,8 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         anomalyCount: Int = 0,
         anomalyText: String? = nil,
         reviewerText: String? = nil,
-        taskTimeline: [SupervisorTimelineTask] = []
+        taskTimeline: [SupervisorTimelineTask] = [],
+        tasks: [SupervisorCurrentTask] = []
     ) {
         self.id = id
         self.name = name
@@ -341,6 +368,7 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
         self.anomalyText = anomalyText
         self.reviewerText = reviewerText
         self.taskTimeline = taskTimeline
+        self.tasks = tasks
     }
 
     /// 有当前任务，且最后进度时间距当前超过 300 秒。
@@ -436,6 +464,14 @@ public struct SupervisorSeat: Identifiable, Equatable, Sendable {
             return SupervisorJson.bool(t, key: "review_consistent") == false ? "\(r)（不一致）" : r
         }.first
         self.taskTimeline = Self.parseTaskTimeline(dict)
+        // 逐单列表：服务端 tasks 优先去重；旧服务端回落 current+reviewing。
+        let parsedTasks = (SupervisorJson.array(dict, keys: ["tasks"]) ?? [])
+            .compactMap(SupervisorCurrentTask.init(dict:))
+        let source = parsedTasks.isEmpty
+            ? ([self.currentTask].compactMap { $0 } + self.reviewingTasks)
+            : parsedTasks
+        var seen = Set<String>()
+        self.tasks = source.filter { seen.insert($0.id).inserted }
     }
 
     /// task_timeline 解析：旧服务端缺字段时空表，不伪造流程。
