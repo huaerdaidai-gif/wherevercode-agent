@@ -42,14 +42,14 @@
 uniffi::setup_scaffolding!();
 
 mod channel;
-mod gateway;
 mod error;
+mod gateway;
 mod handle;
 mod task;
 
 pub use channel::MentionReceipt;
-pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use error::{BindingError, BindingErrorCode};
+pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
 

@@ -83,7 +83,9 @@ fn normalize_domain(raw: &str) -> Result<String, BindingError> {
             || label.len() > 63
             || label.starts_with('-')
             || label.ends_with('-')
-            || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         {
             return Err(BindingError::InvalidArgument);
         }
@@ -181,7 +183,17 @@ mod tests {
 
     #[test]
     fn invalid_inputs_are_rejected_not_echoed() {
-        for bad in ["", " ", "a b.com", "http://x.com", "x.com:443", "*.com..", "-x.com", "x-.com", "排队.com"] {
+        for bad in [
+            "",
+            " ",
+            "a b.com",
+            "http://x.com",
+            "x.com:443",
+            "*.com..",
+            "-x.com",
+            "x-.com",
+            "排队.com",
+        ] {
             assert_eq!(
                 gateway_decide(bad.to_owned(), true, true, false, vec![]),
                 Err(BindingError::InvalidArgument),

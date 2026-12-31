@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::channel::{mention_codec_roundtrip, MentionReceipt};
-use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
 use crate::error::BindingError;
+use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
 
 /// The next unallocated handle ID. Zero is a permanent exhausted sentinel.
