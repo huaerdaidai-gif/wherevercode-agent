@@ -70,6 +70,32 @@ class RustGatewayRulesTest {
     }
 
     @Test
+    fun productionEntryReturnsRustVerdictNotLegacyAction() {
+        // Legacy custom logic would REJECT this host. The judge
+        // verdict deliberately differs (DIRECT for the same matched
+        // suffix), so a DIRECT result can only come from the
+        // production entry consuming the Rust-contract verdict.
+        RustGatewayRules.judgeOverride = object : RustGatewayJudge {
+            override fun decide(
+                host: String,
+                cnDirect: Boolean,
+                foreignNode: Boolean,
+                adBlock: Boolean,
+                userRules: List<GatewayUserRule>,
+            ): GatewayDecision = GatewayDecision(
+                GatewayAction.DIRECT,
+                "user rule: example.com",
+            )
+        }
+        val settings = GatewayRuleSettings(
+            customRules = listOf(suffixRule("example.com", GatewayRuleAction.REJECT)),
+        )
+        val hit = GatewayRules.decide("mail.example.com", settings)
+        assertEquals(GatewayRuleAction.DIRECT, hit.action)
+        assertEquals("custom:DOMAIN-SUFFIX,example.com,DIRECT", hit.rule)
+    }
+
+    @Test
     fun productionEntryPreservesFirstMatchOrder() {
         RustGatewayRules.judgeOverride = FakeGatewayJudge()
         val settings = GatewayRuleSettings(
