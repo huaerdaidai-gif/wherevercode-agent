@@ -98,6 +98,91 @@ public final class KeyValueStore {
         }
     }
 
+    // MARK: - Persistent pending journal (crash recovery)
+    //
+    // `degradedKeys` alone is process memory: if the process dies
+    // after legacy SQLite commits but before the Rust dual-write
+    // lands (or the dual-write fails and the app is then killed),
+    // a fresh process would trust the stale Rust value again —
+    // update lost, delete resurrected. So every write first
+    // records a per-key pending row in the SAME SQLite
+    // transaction as the legacy value; the row is deleted only
+    // after the Rust write succeeds. A surviving row means
+    // "legacy is authoritative for this key until a repair write
+    // succeeds", across restarts. Crash before the transaction
+    // commits leaves neither legacy nor journal (both stores
+    // still hold the old value); crash after the Rust write but
+    // before the journal delete just replays an idempotent
+    // repair of the same value.
+    /// Guarded by `operationLock` (every journal caller holds it).
+    private var journalTableEnsured = false
+
+    private func ensureJournalTable() throws {
+        if journalTableEnsured { return }
+        try db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS kv_rust_pending (
+                namespace TEXT NOT NULL,
+                key TEXT NOT NULL,
+                PRIMARY KEY (namespace, key)
+            )
+            """)
+        journalTableEnsured = true
+    }
+
+    private func journalInsert(_ key: String) throws {
+        try ensureJournalTable()
+        try db.execute(
+            "INSERT OR IGNORE INTO kv_rust_pending (namespace, key) VALUES (?, ?)",
+            [.text(rustNamespace), .text(key)])
+    }
+
+    private func journalDelete(_ key: String) throws {
+        try ensureJournalTable()
+        try db.execute(
+            "DELETE FROM kv_rust_pending WHERE namespace = ? AND key = ?",
+            [.text(rustNamespace), .text(key)])
+    }
+
+    private func journalContains(_ key: String) throws -> Bool {
+        try ensureJournalTable()
+        return try !db.query(
+            "SELECT key FROM kv_rust_pending WHERE namespace = ? AND key = ?",
+            [.text(rustNamespace), .text(key)]).isEmpty
+    }
+
+    /// Degraded = in-memory mark or surviving journal row. A
+    /// journal read failure fails closed to legacy-authoritative:
+    /// never trust Rust when we cannot prove no write is pending.
+    private func isDegraded(_ key: String) -> Bool {
+        if sharedState?.isDegraded(namespace: rustNamespace, key: key) == true {
+            return true
+        }
+        return (try? journalContains(key)) ?? true
+    }
+
+    /// Mark degraded in memory and persist the journal row
+    /// (best effort: the in-memory mark still guards this
+    /// process if the journal write itself fails).
+    private func markDegraded(_ key: String) {
+        sharedState?.markDegraded(namespace: rustNamespace, key: key)
+        try? journalInsert(key)
+    }
+
+    /// Repair-write the legacy truth to Rust; only a successful
+    /// write plus journal delete clears degradation. Caller holds
+    /// `operationLock`.
+    private func repair(_ key: String, legacy: String?) {
+        guard let rust else { return }
+        do {
+            try rust.rustSet(namespace: rustNamespace, key: key, value: legacy)
+            try journalDelete(key)
+            sharedState?.clearDegraded(namespace: rustNamespace, key: key)
+        } catch {
+            markDegraded(key)
+        }
+    }
+
     /// 新旧并存读：wc-storage 命中即返回；未命中读旧表并回填
     /// 新路径（旧数据迁移读穿）；原生不可用/键被拒时回退旧表，
     /// 不因新路径失败丢读。
@@ -112,14 +197,10 @@ public final class KeyValueStore {
         operationLock.lock()
         defer { operationLock.unlock() }
         guard let rust else { return try legacyGet(key) }
-        if sharedState?.isDegraded(namespace: rustNamespace, key: key) == true {
+        if isDegraded(key) {
+            // 含重启后 journal 残留：旧表权威，修复成功才解除。
             let legacy = try legacyGet(key)
-            do {
-                try rust.rustSet(namespace: rustNamespace, key: key, value: legacy)
-                sharedState?.clearDegraded(namespace: rustNamespace, key: key)
-            } catch {
-                // 修复未成：保持降级，旧表值即为当前真值。
-            }
+            repair(key, legacy: legacy)
             return legacy
         }
         do {
@@ -128,18 +209,20 @@ public final class KeyValueStore {
             }
             let legacy = try legacyGet(key)
             if let legacy {
-                do {
-                    try rust.rustSet(
-                        namespace: rustNamespace, key: key, value: legacy)
-                } catch {
-                    // 回填失败后 Rust 与旧表已分叉，该 key 降级，
-                    // 防止之后 Rust 出现旧值时被主读命中。
-                    sharedState?.markDegraded(namespace: rustNamespace, key: key)
-                }
+                // 回填前先落 journal：回填失败/崩溃后该 key 降级，
+                // 之后 Rust 出现旧值也不得被主读命中。
+                markDegraded(key)
+                repair(key, legacy: legacy)
             }
             return legacy
         } catch {
-            return try legacyGet(key)
+            // Rust 读抛错（暂时性 I/O 等）：它可能仍持有旧值。
+            // 取旧表真值后必须标记降级（含 journal），修复写回
+            // 成功才解除；否则 Rust 恢复后会再命中旧值。
+            let legacy = try legacyGet(key)
+            markDegraded(key)
+            repair(key, legacy: legacy)
+            return legacy
         }
     }
 
@@ -150,9 +233,11 @@ public final class KeyValueStore {
         guard let rust else { return }
         do {
             try rust.rustSet(namespace: rustNamespace, key: key, value: value)
+            // journal 删除失败同样保持降级：重启后修复重放同值。
+            try journalDelete(key)
             sharedState?.clearDegraded(namespace: rustNamespace, key: key)
         } catch {
-            sharedState?.markDegraded(namespace: rustNamespace, key: key)
+            markDegraded(key)
         }
     }
 
@@ -163,7 +248,16 @@ public final class KeyValueStore {
     public func set(_ key: String, _ value: String?) throws {
         operationLock.lock()
         defer { operationLock.unlock() }
-        try legacySet(key, value)
+        if rust == nil {
+            try legacySet(key, value)
+            return
+        }
+        // 旧表值与 pending journal 同事务提交：崩溃窗口内重启
+        // 后 journal 仍在，旧表权威（见 journal 说明）。
+        try db.transaction {
+            try legacySet(key, value)
+            try journalInsert(key)
+        }
         dualWrite(key, value)
     }
 
@@ -177,6 +271,7 @@ public final class KeyValueStore {
         try db.transaction {
             for entry in entries {
                 try legacySet(entry.key, entry.value)
+                if rust != nil { try journalInsert(entry.key) }
             }
         }
         // 旧表事务提交后逐条双写新路径；部分失败不回滚已提交

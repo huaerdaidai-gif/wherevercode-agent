@@ -11,11 +11,15 @@ final class RustStorageKVTests: XCTestCase {
         /// serving the stale value) — the fail-write-then-recover
         /// shape `failAll` cannot express.
         var failWrites = false
+        /// Read-only failure: writes still land — transient I/O
+        /// shape where Rust may keep serving a stale value once
+        /// reads recover.
+        var failReads = false
         var failWriteKeys: Set<String> = []
         var rejectedKeys: Set<String> = []
 
         func rustGet(namespace: String, key: String) throws -> String? {
-            if failAll || rejectedKeys.contains(key) {
+            if failAll || failReads || rejectedKeys.contains(key) {
                 throw RustStorageError.unavailable
             }
             return values["\(namespace)/\(key)"]
@@ -206,6 +210,79 @@ final class RustStorageKVTests: XCTestCase {
         rust.failWrites = false
         // 同 backend 的另一实例也不得命中 Rust 过期值。
         XCTAssertEqual(try kv2.get("k"), "new")
+        XCTAssertEqual(rust.values["kv/k"], "new")
+    }
+
+    /// Simulates process restart after "legacy committed, Rust
+    /// dual-write never landed": file DB closed and reopened,
+    /// brand-new backend instance (fresh in-memory degradation)
+    /// still holding the stale Rust value. The persisted pending
+    /// journal must keep legacy authoritative.
+    private func restartScenario(delete: Bool) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kv-journal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("kv.db").path
+
+        let rustBefore = FakeRustKV()
+        do {
+            let db = try SQLiteDatabase(path: path)
+            try db.execute(
+                "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            let kv = KeyValueStore(db: db, rust: rustBefore)
+            try kv.set("k", "old")
+            rustBefore.failWrites = true
+            try kv.set("k", delete ? nil : "new")
+            // Process "dies" here: store, backend and DB released.
+        }
+        XCTAssertEqual(rustBefore.values["kv/k"], "old")
+
+        let rustAfter = FakeRustKV()
+        rustAfter.values = rustBefore.values
+        let db = try SQLiteDatabase(path: path)
+        let kv = KeyValueStore(db: db, rust: rustAfter)
+        if delete {
+            XCTAssertNil(try kv.get("k"), "deleted value resurrected after restart")
+            XCTAssertNil(rustAfter.values["kv/k"])
+        } else {
+            XCTAssertEqual(try kv.get("k"), "new", "stale Rust value served after restart")
+            XCTAssertEqual(rustAfter.values["kv/k"], "new")
+        }
+        // Journal cleared by the repair: Rust primary read resumes.
+        try kv.set("k", "later")
+        XCTAssertEqual(try kv.get("k"), "later")
+    }
+
+    func testPendingJournalSurvivesRestartUpdate() throws {
+        try restartScenario(delete: false)
+    }
+
+    func testPendingJournalSurvivesRestartDelete() throws {
+        try restartScenario(delete: true)
+    }
+
+    func testRustReadFailureMarksDegradedUntilRepair() throws {
+        let rust = FakeRustKV()
+        let db = try SQLiteDatabase.inMemory()
+        try db.execute(
+            "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        let kv = makeKV(db: db, rust: rust)
+        try kv.set("k", "old")
+        // Legacy moves ahead of Rust (e.g. written while native
+        // path was down), then Rust reads start throwing while
+        // it still holds the stale value.
+        try makeKV(db: db, rust: nil).set("k", "new")
+        rust.failReads = true
+        rust.failWrites = true
+        XCTAssertEqual(try kv.get("k"), "new")
+        // Rust recovers: the stale value must not be served; the
+        // read-error degradation forces legacy + repair first.
+        rust.failReads = false
+        rust.failWrites = false
+        XCTAssertEqual(rust.values["kv/k"], "old")
+        XCTAssertEqual(try kv.get("k"), "new")
         XCTAssertEqual(rust.values["kv/k"], "new")
     }
 }
