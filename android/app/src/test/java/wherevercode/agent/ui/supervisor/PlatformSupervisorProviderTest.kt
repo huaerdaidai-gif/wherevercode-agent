@@ -594,6 +594,12 @@ class PlatformSupervisorProviderTest {
         )
         assertTrue(serverFlagged.isStalled(now))
         assertTrue(serverFlagged.isLeaseExpiring(now))
+        assertEquals(null, exact300.stalledText(now))
+        assertEquals("停摆 5 分钟", over300.stalledText(now))
+        val parsed = SupervisorSeatJson.parseSeats(JSONObject(
+            """{"cards":[{"agent_id":"s9","name":"Nine","queued_count":0,"stalled":true,"stalled_minutes":7}]}"""))
+        assertEquals(7, parsed.single().stalledMinutes)
+        assertEquals("停摆 7 分钟", parsed.single().stalledText(now))
     }
 
     // 5. device_groups 缺失或滞后时的兜底解析
