@@ -43,6 +43,7 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
     /// 逐单行文案：状态/轮次/距今/停摆（服务端 tasks 口径）。
     public var supervisionLine: String {
         var parts = [status.isEmpty ? "unknown" : status]
+        if let who = assigneeName ?? assigneeId, !who.isEmpty { parts.append(who) }
         if let round { parts.append("round \(round)") }
         if let updatedMinutesAgo { parts.append("\(updatedMinutesAgo) 分钟前更新") }
         if taskStalled { parts.append("停摆 \(taskStalledMinutes) 分钟") }
@@ -124,8 +125,8 @@ public struct SupervisorCurrentTask: Identifiable, Equatable, Sendable {
         self.decisionReason = SupervisorJson.string(dict, keys: ["decision_reason"])
         self.updatedAt = SupervisorJson.date(dict, keys: ["updated_at"])
         self.channelId = SupervisorJson.string(dict, keys: ["channel_id"])
-        self.assigneeId = SupervisorJson.string(dict, keys: ["assignee_id"])
-        self.assigneeName = SupervisorJson.string(dict, keys: ["assignee_name"])
+        self.assigneeId = SupervisorJson.string(dict, keys: ["display_assignee_id", "assignee_id"])
+        self.assigneeName = SupervisorJson.string(dict, keys: ["assignee", "display_assignee_name", "assignee_name"])
         self.latestProgressText = SupervisorJson.string(dict, keys: ["latest_progress_text"])
         self.round = SupervisorJson.optionalInt(dict, keys: ["round"])
         self.updatedMinutesAgo = SupervisorJson.optionalInt(dict, keys: ["updated_minutes_ago"])
