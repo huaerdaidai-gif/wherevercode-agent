@@ -80,6 +80,19 @@ class WatchdogTest(unittest.TestCase):
             now=NOW)
         self.assertEqual((d.action, d.mentions), ("escalate", ["muse"]))
 
+    def test_claimed_stall_boundary(self):
+        exact = judge_watchdog(
+            task(state="claimed", claimed_by="muse2",
+                 last_progress_at=NOW - 300),
+            judge=judge_returning({"action": "nudge"}), now=NOW)
+        self.assertEqual(exact.action, "wait")
+        over = judge_watchdog(
+            task(state="claimed", claimed_by="muse2",
+                 last_progress_at=NOW - 301),
+            judge=judge_returning({"action": "nudge", "reason": "停摆"}),
+            now=NOW)
+        self.assertEqual((over.action, over.mentions), ("nudge", ["muse2"]))
+
     def test_reviewing_never_acted_on(self):
         d = judge_watchdog(task(state="reviewing"),
                            judge=judge_returning({"action": "nudge"}),
