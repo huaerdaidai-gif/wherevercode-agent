@@ -8991,7 +8991,7 @@ class Store:
                  "task_counts": {"queued_work": 0, "pending_review": 0,
                                  "zombie_subtask": 0, "in_progress": 0,
                                  "needs_decision": 0, "blocked": 0},
-                 "cards": [], "device_groups": []}
+                 "cards": [], "tasks": [], "device_groups": []}
         if not ids:
             return empty
         marks = ",".join("?" for _ in ids)
@@ -9001,15 +9001,18 @@ class Store:
                 " last_seen FROM seat_instances WHERE agent_id IN (%s)"
                 " ORDER BY agent_id, instance_id" % marks, tuple(ids)).fetchall()
             open_rows = self._conn.execute(
-                "SELECT task_id, title, state, kind, assignee_id, claimed_by_id,"
-                " reviewer_id, lease_until, updated_at, project_id, channel_id, parent_id,"
+                "SELECT task_id, title, state, kind, round, assignee_id, assignee_name,"
+                " claimed_by_id, claimed_by_name, reviewer_id, reviewer_name,"
+                " assigned_reviewer_id, assigned_reviewer_name,"
+                " lease_until, updated_at, project_id, channel_id, parent_id,"
                 " feedback, summary, verdict, branch, commit_sha"
                 " FROM tasks WHERE state IN (?,?,?,?,?,?)"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
-                " OR reviewer_id IN (%s))"
-                % (marks, marks, marks),
+                " OR reviewer_id IN (%s)"
+                " OR assigned_reviewer_id IN (%s))"
+                % (marks, marks, marks, marks),
                 (CLAIMED, QUEUED, REVIEWING, DISPATCHED, NEEDS_DECISION,
-                 BLOCKED, *ids, *ids, *ids)).fetchall()
+                 BLOCKED, *ids, *ids, *ids, *ids)).fetchall()
         open_rows = [dict(r) for r in open_rows]
         if task_visible is not None:
             open_rows = [r for r in open_rows if task_visible(r)]
@@ -9189,7 +9192,8 @@ class Store:
                                    or sub.get("assignee_id"))
                 review_task_id, review_state = sub["task_id"], sub["state"]
             else:
-                actual_reviewer = r.get("reviewer_id")
+                actual_reviewer = (r.get("assigned_reviewer_id")
+                                   or r.get("reviewer_id"))
                 review_task_id = review_state = None
             for seat, role in ((actual_reviewer, "reviewer"),
                                (r.get("assignee_id"), "executor"),
@@ -9203,12 +9207,109 @@ class Store:
                         "state": r["state"], "role": role,
                         "updated_at": r["updated_at"],
                         "assignee_id": r.get("assignee_id"),
+                        "assignee_name": r.get("assignee_name"),
+                        "assignee": r.get("assignee_name") or r.get("assignee_id"),
+                        "claimed_by_id": r.get("claimed_by_id"),
+                        "claimed_by_name": r.get("claimed_by_name"),
+                        "reviewer_name": r.get("reviewer_name"),
+                        "round": r.get("round"),
+                        "updated_minutes_ago": (
+                            int(max(0, now - r["updated_at"]) // 60)
+                            if isinstance(r.get("updated_at"), (int, float))
+                            else None),
+                        "stalled": supervision_stall_flags(
+                            now, r.get("updated_at"), None, None)["stalled"],
+                        "stalled_minutes": supervision_stall_flags(
+                            now, r.get("updated_at"), None,
+                            None)["stalled_minutes"],
                         "reviewer_id": actual_reviewer,
                         "review_task_id": review_task_id,
                         "review_state": review_state,
                         "review_consistent": review_task_id is not None,
                     }
-        id_set = set(ids)
+        # By-task supervision list (Funk 2026-12-31): claimed /
+        # reviewing / queued formal work tasks must each appear,
+        # independent of seat current_task or instance rotation.
+        # Deduped by task_id; per-seat lists point at the executor
+        # (claimed_by for claimed, assignee otherwise).
+        tasks_by_seat = {aid: [] for aid in ids}
+        all_tasks_by_id = {}
+        for r in open_rows:
+            if (r.get("kind") or "work") != "work":
+                continue
+            if r["state"] not in (CLAIMED, REVIEWING, QUEUED, DISPATCHED):
+                continue
+            if r["task_id"] in all_tasks_by_id:
+                continue
+            updated = r.get("updated_at")
+            # Display assignee: claimed shows the actual executor
+            # (claimed_by), queued/reviewing show the responsible
+            # assignee. Reviewing also mounts on the reviewer seat.
+            if r["state"] == CLAIMED:
+                disp_id = r.get("claimed_by_id") or r.get("assignee_id")
+                disp_name = (r.get("claimed_by_name")
+                             or r.get("assignee_name"))
+            else:
+                disp_id = r.get("assignee_id")
+                disp_name = r.get("assignee_name")
+            latest = latest_review.get(r["task_id"])
+            if latest is not None:
+                reviewer_seat = (latest[1].get("claimed_by_id")
+                                 or latest[1].get("assignee_id"))
+            else:
+                reviewer_seat = (r.get("assigned_reviewer_id")
+                                 or r.get("reviewer_id"))
+            entry = {
+                "task_id": r["task_id"], "title": r["title"],
+                "state": r["state"], "kind": "work",
+                "assignee_id": r.get("assignee_id"),
+                "assignee_name": disp_name,
+                "assignee": disp_name or disp_id,
+                "display_assignee_id": disp_id,
+                "display_assignee_name": disp_name,
+                "claimed_by_id": r.get("claimed_by_id"),
+                "claimed_by_name": r.get("claimed_by_name"),
+                "reviewer_id": reviewer_seat,
+                "reviewer_name": r.get("reviewer_name"),
+                "round": r.get("round"),
+                "updated_at": updated,
+                "updated_minutes_ago": (
+                    int(max(0, now - updated) // 60)
+                    if isinstance(updated, (int, float)) else None),
+                "stalled": False, "stalled_minutes": 0,
+            }
+            # Stall mark is per task for every open state: claimed
+            # anchors on last progress (claim time fallback), other
+            # states anchor on updated_at. Strictly >300s stalled.
+            if r["state"] == CLAIMED:
+                flags = supervision_stall_flags(
+                    now,
+                    event_at.get((r["task_id"], "claimed")) or updated,
+                    event_at.get((r["task_id"], "progress")),
+                    r.get("lease_until"))
+                entry["last_progress_at"] = event_at.get(
+                    (r["task_id"], "progress"))
+            else:
+                flags = supervision_stall_flags(now, updated, None, None)
+            entry["stalled"] = flags["stalled"]
+            entry["stalled_minutes"] = flags["stalled_minutes"]
+            all_tasks_by_id[r["task_id"]] = entry
+            seat = (r.get("claimed_by_id") or r.get("assignee_id")
+                    if r["state"] == CLAIMED else r.get("assignee_id"))
+            seats = [seat]
+            if r["state"] == REVIEWING and reviewer_seat != seat:
+                seats.append(reviewer_seat)
+            for s in seats:
+                if s in tasks_by_seat and all(
+                        t["task_id"] != entry["task_id"]
+                        for t in tasks_by_seat[s]):
+                    tasks_by_seat[s].append(entry)
+        for seat_tasks in tasks_by_seat.values():
+            seat_tasks.sort(key=lambda t: t["updated_at"] or 0,
+                            reverse=True)
+        all_tasks = sorted(all_tasks_by_id.values(),
+                           key=lambda t: t["updated_at"] or 0,
+                           reverse=True)
         chosen = {}
         for r in claimed_rows:
             seat = r["claimed_by_id"] or r["assignee_id"]
@@ -9233,19 +9334,23 @@ class Store:
         with self._lock:
             recent_rows = [dict(r) for r in self._conn.execute(
                 "SELECT task_id, title, state, kind, assignee_id,"
-                " claimed_by_id, reviewer_id, updated_at, project_id,"
+                " claimed_by_id, reviewer_id, assigned_reviewer_id,"
+                " updated_at, project_id,"
                 " channel_id, parent_id, verdict, branch, commit_sha"
                 " FROM tasks WHERE kind='work'"
                 " AND (assignee_id IN (%s) OR claimed_by_id IN (%s)"
-                " OR reviewer_id IN (%s))"
+                " OR reviewer_id IN (%s)"
+                " OR assigned_reviewer_id IN (%s))"
                 " ORDER BY updated_at DESC, task_id DESC LIMIT 300"
-                % (marks, marks, marks), (*ids, *ids, *ids))]
+                % (marks, marks, marks, marks),
+                (*ids, *ids, *ids, *ids))]
         selected = {}
         for r in recent_rows:
             if task_visible is not None and not task_visible(r):
                 continue
             for seat, role in ((r.get("claimed_by_id"), "executor"),
                                (r.get("assignee_id"), "executor"),
+                               (r.get("assigned_reviewer_id"), "reviewer"),
                                (r.get("reviewer_id"), "reviewer")):
                 if seat not in timeline_by_seat:
                     continue
@@ -9455,6 +9560,7 @@ class Store:
                     reviewing_by_seat.get(aid, {}).values(),
                     key=lambda t: t["updated_at"] or 0, reverse=True),
                 "task_timeline": timeline_by_seat.get(aid, []),
+                "tasks": tasks_by_seat.get(aid, []),
                 "executing": executing,
                 "stalled": flags["stalled"],
                 "stalled_minutes": flags["stalled_minutes"],
@@ -9499,6 +9605,13 @@ class Store:
             base["task_timeline"] = sorted(
                 timeline.values(),
                 key=lambda t: t["updated_at"] or 0, reverse=True)[:5]
+            merged_tasks = {}
+            for c in owner_cards:
+                for t in c.get("tasks", []):
+                    merged_tasks[t["task_id"]] = t
+            base["tasks"] = sorted(
+                merged_tasks.values(),
+                key=lambda t: t["updated_at"] or 0, reverse=True)
             base["blocked_tasks"] = [t for c in owner_cards
                                      for t in c.get("blocked_tasks", [])]
             base["blocked_count"] = len(base["blocked_tasks"])
@@ -9556,7 +9669,7 @@ class Store:
                     for cat in ("queued_work", "pending_review",
                                 "zombie_subtask", "in_progress",
                                 "needs_decision", "blocked")},
-                "cards": cards,
+                "cards": cards, "tasks": all_tasks,
                 "device_groups": device_groups}
 
     def supervision_activity_counts(self, agent_rows, now=None, task_visible=None):

@@ -90,6 +90,25 @@ final class TriadFeaturesTests: XCTestCase {
     }
 
 
+    func testSupervisorByTaskListClaimedReviewingQueuedDeduped() {
+        let payload: [String: Any] = ["cards": [[
+            "agent_id": "s1",
+            "tasks": [
+                ["task_id": "c1", "title": "在办", "state": "claimed", "assignee_id": "s0", "assignee": "exec1", "display_assignee_id": "s1", "round": 3, "updated_minutes_ago": 11, "stalled": true, "stalled_minutes": 11],
+                ["task_id": "r1", "title": "待审", "state": "reviewing", "assignee_id": "s1", "round": 2, "updated_minutes_ago": 7, "stalled": false, "stalled_minutes": 0],
+                ["task_id": "q1", "title": "排队", "state": "queued", "assignee_id": "s1", "round": 1, "updated_minutes_ago": 2, "stalled": false, "stalled_minutes": 0],
+                ["task_id": "c1", "title": "重复", "state": "claimed", "round": 3]
+            ]
+        ]]]
+        let tasks = SupervisorSeat.list(from: payload).first!.tasks
+        XCTAssertEqual(tasks.map(\.id), ["c1", "r1", "q1"])
+        XCTAssertEqual(tasks[0].round, 3)
+        XCTAssertTrue(tasks[0].taskStalled)
+        XCTAssertEqual(tasks[0].assigneeName, "exec1")
+        XCTAssertEqual(tasks[0].assigneeId, "s1")
+        XCTAssertEqual(tasks[0].supervisionLine, "claimed · exec1 · round 3 · 11 分钟前更新 · 停摆 11 分钟")
+    }
+
     func testSupervisorSummaryItemMappingAndBidirectionalLinkage() {
         XCTAssertEqual(SupervisorFilter.chipCases, [.all, .abnormal, .working, .waiting])
 

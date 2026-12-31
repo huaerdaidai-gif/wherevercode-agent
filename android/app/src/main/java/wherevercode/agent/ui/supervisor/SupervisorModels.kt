@@ -37,7 +37,20 @@ data class SupervisorCurrentTask(
     val assigneeId: String? = null,
     val assigneeName: String? = null,
     val latestProgressText: String? = null,
+    val round: Int? = null,
+    val updatedMinutesAgo: Int? = null,
+    val taskStalled: Boolean = false,
+    val taskStalledMinutes: Int = 0,
 ) {
+    /** 逐单行文案：状态/轮次/距今/停摆（服务端 tasks 口径）。 */
+    fun supervisionLine(): String {
+        val parts = mutableListOf(status.ifBlank { "unknown" })
+        (assigneeName ?: assigneeId)?.takeIf { it.isNotBlank() }?.let { parts += it }
+        round?.let { parts += "round $it" }
+        updatedMinutesAgo?.let { parts += "${it} 分钟前更新" }
+        if (taskStalled) parts += "停摆 $taskStalledMinutes 分钟"
+        return parts.joinToString(" · ")
+    }
     val isNeedsDecision: Boolean
         get() = status.equals("needs_decision", ignoreCase = true)
 
@@ -124,6 +137,7 @@ data class SupervisorSeat(
     val anomalyText: String? = null,
     val reviewerText: String? = null,
     val taskTimeline: List<SupervisorTimelineTask> = emptyList(),
+    val tasks: List<SupervisorCurrentTask> = emptyList(),
 ) {
     /** 实时展示该席位当前在干什么；无任何汇报时返回 null（绝不编造）。 */
     fun liveDoingText(liveItem: SupervisionLiveFeedItem? = null): String? {
@@ -227,6 +241,7 @@ object SupervisorSeatJson {
             reviewingTasks = obj.optJSONArray("reviewing_tasks")?.let { arr ->
                 (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseTask) }
             } ?: emptyList(),
+            tasks = parseSupervisionTasks(obj, task),
             turnState = firstString(turn, listOf("state")).ifBlank { null },
             stage = firstString(turn, listOf("stage")).ifBlank { null },
             deviceId = firstString(turn, listOf("device_id")).ifBlank { null },
@@ -271,6 +286,21 @@ object SupervisorSeatJson {
         )
     }
 
+
+    /** 逐单列表：服务端 tasks 优先去重；旧服务端回落 current+reviewing。 */
+    internal fun parseSupervisionTasks(
+        obj: JSONObject, current: SupervisorCurrentTask?,
+    ): List<SupervisorCurrentTask> {
+        val parsed = obj.optJSONArray("tasks")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseTask) }
+        } ?: emptyList()
+        val source = parsed.ifEmpty {
+            listOfNotNull(current) + (obj.optJSONArray("reviewing_tasks")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.let(::parseTask) }
+            } ?: emptyList())
+        }
+        return source.distinctBy { it.id }
+    }
 
     /** task_timeline 解析：旧服务端缺字段时空表，不伪造流程。 */
     internal fun parseTaskTimeline(obj: JSONObject): List<SupervisorTimelineTask> {
@@ -463,9 +493,13 @@ object SupervisorSeatJson {
             decisionReason = firstString(obj, listOf("decision_reason")).ifBlank { null },
             updatedAt = firstDouble(obj, listOf("updated_at")),
             channelId = firstString(obj, listOf("channel_id")).ifBlank { null },
-            assigneeId = firstString(obj, listOf("assignee_id")).ifBlank { null },
-            assigneeName = firstString(obj, listOf("assignee_name")).ifBlank { null },
+            assigneeId = firstString(obj, listOf("display_assignee_id", "assignee_id")).ifBlank { null },
+            assigneeName = firstString(obj, listOf("assignee", "display_assignee_name", "assignee_name")).ifBlank { null },
             latestProgressText = firstString(obj, listOf("latest_progress_text")).ifBlank { null },
+            round = firstNullableInt(obj, listOf("round")),
+            updatedMinutesAgo = firstNullableInt(obj, listOf("updated_minutes_ago")),
+            taskStalled = obj.optBoolean("stalled", false),
+            taskStalledMinutes = maxOf(0, firstNullableInt(obj, listOf("stalled_minutes")) ?: 0),
         )
     }
 

@@ -71,6 +71,25 @@ class SupervisorTurnMappingTest {
         assertEquals("cancelled", seat("cancelled").displayTurnState)
     }
 
+    @Test
+    fun `by-task list shows claimed reviewing queued deduped without current task`() {
+        val root = JSONObject(
+            """{"cards":[{"agent_id":"s1","current_task":null,"tasks":[
+            {"task_id":"c1","title":"在办","state":"claimed","assignee_id":"s0","assignee":"exec1","display_assignee_id":"s1","round":3,"updated_minutes_ago":11,"stalled":true,"stalled_minutes":11},
+            {"task_id":"r1","title":"待审","state":"reviewing","assignee_id":"s1","round":2,"updated_minutes_ago":7,"stalled":false,"stalled_minutes":0},
+            {"task_id":"q1","title":"排队","state":"queued","assignee_id":"s1","round":1,"updated_minutes_ago":2,"stalled":false,"stalled_minutes":0},
+            {"task_id":"c1","title":"重复","state":"claimed","round":3}]}]}""",
+        )
+        val tasks = SupervisorSeatJson.parseSeats(root).single().tasks
+        assertEquals(listOf("c1", "r1", "q1"), tasks.map { it.id })
+        assertEquals(3, tasks[0].round)
+        assertEquals(true, tasks[0].taskStalled)
+        assertEquals(11, tasks[0].taskStalledMinutes)
+        assertEquals("exec1", tasks[0].assigneeName)
+        assertEquals("s1", tasks[0].assigneeId)
+        assertEquals("claimed · exec1 · round 3 · 11 分钟前更新 · 停摆 11 分钟", tasks[0].supervisionLine())
+    }
+
     private fun seat(status: String, extra: String = ""): SupervisorSeat {
         val task = """{"task_id":"t1","state":"$status"}"""
         val turn = if (extra.isEmpty()) "{}" else "{$extra}"

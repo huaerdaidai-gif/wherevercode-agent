@@ -549,6 +549,181 @@ class TestSupervisionCard(ServerMixin, unittest.TestCase):
         self.assertTrue(any(
             e["task_id"] == child["task_id"] for e in entry["events"]))
 
+
+    def test_by_task_list_claimed_reviewing_queued_deduped(self):
+        # Funk 2026-12-31: supervision is by task, not only by seat
+        # current_task. Claimed (even with no live instance),
+        # reviewing and queued formal tasks each appear once with
+        # assignee/state/round/minutes/stall marks.
+        claimed_id = self._open(self.dev_id, "dev", "在办单")
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="待审单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           round=2, updated_at=NOW - 420)
+        queued = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="排队单")
+        self.store._update(queued["task_id"], updated_at=NOW - 120)
+        self._times(claimed_id, progress_at=NOW - 660,
+                    claim_at=NOW - 900)
+        self.store._update(claimed_id, round=3, updated_at=NOW - 660)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertEqual(len(payload["tasks"]), len(by_id))
+        for tid, state in ((claimed_id, "claimed"),
+                           (reviewing["task_id"], "reviewing"),
+                           (queued["task_id"], "queued")):
+            self.assertIn(tid, by_id)
+            self.assertEqual(by_id[tid]["state"], state)
+            self.assertEqual(by_id[tid]["assignee_id"], self.dev_id)
+        self.assertEqual(by_id[claimed_id]["round"], 3)
+        self.assertEqual(by_id[claimed_id]["updated_minutes_ago"], 11)
+        self.assertTrue(by_id[claimed_id]["stalled"])
+        self.assertEqual(by_id[claimed_id]["stalled_minutes"], 11)
+        self.assertEqual(by_id[reviewing["task_id"]]["round"], 2)
+        self.assertEqual(
+            by_id[reviewing["task_id"]]["updated_minutes_ago"], 7)
+        # 7 minutes without update: reviewing stalls too (round6).
+        self.assertTrue(by_id[reviewing["task_id"]]["stalled"])
+        self.assertEqual(
+            by_id[reviewing["task_id"]]["stalled_minutes"], 7)
+        self.assertFalse(by_id[queued["task_id"]]["stalled"])
+        card = self._by_id(payload)[self.dev_id]
+        card_ids = [t["task_id"] for t in card["tasks"]]
+        self.assertEqual(len(card_ids), len(set(card_ids)))
+        self.assertTrue({claimed_id, reviewing["task_id"],
+                         queued["task_id"]} <= set(card_ids))
+
+    def test_by_task_assignee_display_reviewer_mount_and_stall_edge(self):
+        # claimed_by != assignee: claimed row shows executor; reviewing
+        # mounts on reviewer-only seat too; 300s exact not stalled,
+        # 301s stalled; top-level deduped by task_id.
+        claimed_id = self._open(self.dev_id, "dev", "代执行单")
+        self.store._update(claimed_id, assignee_id=self.out_id,
+                           assignee_name="outsider",
+                           claimed_by_id=self.dev_id,
+                           claimed_by_name="dev", updated_at=NOW - 300)
+        self._times(claimed_id, progress_at=NOW - 300, claim_at=NOW - 900)
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="仅审查席可见单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           reviewer_id=self.idle_id, reviewer_name="idle",
+                           assigned_reviewer_id=self.idle_id,
+                           assigned_reviewer_name="idle",
+                           updated_at=NOW - 60)
+        edge = self._force_open(self.idle_id, "idle", "边界单")
+        self._times(edge, progress_at=NOW - 301, claim_at=NOW - 900)
+        self.store._update(edge, updated_at=NOW - 301)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertEqual(len(payload["tasks"]), len(by_id))
+        c = by_id[claimed_id]
+        self.assertEqual(c["assignee"], "dev")
+        self.assertEqual(c["display_assignee_id"], self.dev_id)
+        self.assertFalse(c["stalled"])  # exactly 300s
+        self.assertTrue(by_id[edge]["stalled"])  # 301s
+        self.assertEqual(by_id[reviewing["task_id"]]["assignee"], "dev")
+        cards = self._by_id(payload)
+        idle_ids = [t["task_id"] for t in cards[self.idle_id]["tasks"]]
+        self.assertIn(reviewing["task_id"], idle_ids)
+        self.assertEqual(len(idle_ids), len(set(idle_ids)))
+        dev_ids = [t["task_id"] for t in cards[self.dev_id]["tasks"]]
+        self.assertIn(reviewing["task_id"], dev_ids)
+        self.assertIn(claimed_id, dev_ids)
+
+    def test_by_task_assigned_reviewer_only_reviewer_id_null(self):
+        # Round3: reviewer_id=NULL, only assigned_reviewer_id set.
+        # The reviewer-only seat must still see the reviewing task
+        # (open_rows must filter assigned_reviewer_id), deduped
+        # globally and per seat. Roster is narrowed to the
+        # reviewer seat so the assignee match cannot mask the gap.
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="仅指派审查席可见单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           reviewer_id=None, reviewer_name=None,
+                           assigned_reviewer_id=self.idle_id,
+                           assigned_reviewer_name="idle",
+                           updated_at=NOW - 60)
+        # Reassigned: latest live review subtask is held by a
+        # different seat than assigned_reviewer_id; that actual
+        # reviewer-only seat must see/mount the parent instead.
+        parent = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="重指派审查单")
+        self.store._update(parent["task_id"], state="reviewing",
+                           reviewer_id=None, reviewer_name=None,
+                           assigned_reviewer_id=self.idle_id,
+                           assigned_reviewer_name="idle",
+                           updated_at=NOW - 120)
+        sub = self.store.create_task(
+            "proj-x", "g", self.out_id, "outsider", title="最新审查子单")
+        self.store._update(sub["task_id"], kind="review",
+                           parent_id=parent["task_id"], state="dispatched",
+                           updated_at=NOW - 30)
+        self.store._conn.commit()
+        rows = [r for r in self.store.list_agents()
+                if r["id"] in (self.idle_id, self.out_id)]
+        payload = self.store.supervision_cards(rows, now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertEqual(len(payload["tasks"]), len(by_id))
+        self.assertIn(reviewing["task_id"], by_id)
+        self.assertEqual(by_id[reviewing["task_id"]]["reviewer_id"],
+                         self.idle_id)
+        self.assertIn(parent["task_id"], by_id)
+        self.assertEqual(by_id[parent["task_id"]]["reviewer_id"],
+                         self.out_id)
+        cards = self._by_id(payload)
+        idle_ids = [t["task_id"] for t in cards[self.idle_id]["tasks"]]
+        self.assertIn(reviewing["task_id"], idle_ids)
+        self.assertEqual(len(idle_ids), len(set(idle_ids)))
+        out_ids = [t["task_id"] for t in cards[self.out_id]["tasks"]]
+        self.assertIn(parent["task_id"], out_ids)
+        self.assertEqual(len(out_ids), len(set(out_ids)))
+        idle_reviewing = {t["task_id"] for t in
+                          cards[self.idle_id]["reviewing_tasks"]}
+        self.assertIn(reviewing["task_id"], idle_reviewing)
+        out_reviewing = {t["task_id"] for t in
+                         cards[self.out_id]["reviewing_tasks"]}
+        self.assertIn(parent["task_id"], out_reviewing)
+
+
+    def test_by_task_stall_all_states_boundary(self):
+        # Round6: stall mark is per task for every open state.
+        # reviewing at exactly 300s not stalled; queued/dispatched
+        # at 301s stalled (anchor updated_at, strict >300).
+        reviewing = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="审查边界单")
+        self.store._update(reviewing["task_id"], state="reviewing",
+                           reviewer_id=self.idle_id, reviewer_name="idle",
+                           updated_at=NOW - 300)
+        queued = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="排队边界单")
+        self.store._update(queued["task_id"], updated_at=NOW - 301)
+        dispatched = self.store.create_task(
+            "proj-x", "g", self.dev_id, "dev", title="已派边界单")
+        self.store._update(dispatched["task_id"], state="dispatched",
+                           updated_at=NOW - 301)
+        self.store._conn.commit()
+        payload = self.store.supervision_cards(
+            self.store.list_agents(), now=NOW)
+        by_id = {t["task_id"]: t for t in payload["tasks"]}
+        self.assertFalse(by_id[reviewing["task_id"]]["stalled"])
+        self.assertEqual(
+            by_id[reviewing["task_id"]]["stalled_minutes"], 0)
+        self.assertTrue(by_id[queued["task_id"]]["stalled"])
+        self.assertEqual(by_id[queued["task_id"]]["stalled_minutes"], 5)
+        self.assertTrue(by_id[dispatched["task_id"]]["stalled"])
+        self.assertEqual(
+            by_id[dispatched["task_id"]]["stalled_minutes"], 5)
+        # reviewing_tasks entries carry the same mark.
+        cards = self._by_id(payload)
+        rev = {t["task_id"]: t
+               for t in cards[self.idle_id]["reviewing_tasks"]}
+        self.assertIn(reviewing["task_id"], rev)
+        self.assertFalse(rev[reviewing["task_id"]]["stalled"])
+
     def _rows(self, sql):
         return [tuple(r) for r in self.store._conn.execute(sql).fetchall()]
 

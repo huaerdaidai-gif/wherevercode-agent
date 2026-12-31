@@ -1295,7 +1295,9 @@ fun SupervisorSeatDetailScreen(
                 DataRow("僵尸数", "${seat.taskCounts.zombieSubtask}")
                 DataRow("在办数", "${seat.taskCounts.inProgress}")
                 DataRow("待决数", "${seat.taskCounts.needsDecision}")
-                seat.reviewingTasks.forEach { DataRow("待审", it.title.ifBlank { it.id }) }
+                seat.tasks.forEach { task ->
+                    DataRow("任务", "${task.title.ifBlank { task.id }} · ${task.supervisionLine()}")
+                }
             }
         }
 
