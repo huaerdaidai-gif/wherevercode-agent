@@ -28,7 +28,7 @@ from typing import Callable, Iterable, Optional, Protocol
 
 QUEUED_NUDGE_AFTER = 5 * 60
 QUEUED_REASSIGN_AFTER = 15 * 60
-CLAIMED_NUDGE_AFTER = 15 * 60
+CLAIMED_NUDGE_AFTER = 5 * 60
 DEFAULT_NUDGE_INTERVAL = 5 * 60
 CHAIR_SEAT = "muse"
 
@@ -311,6 +311,23 @@ class TaskWatchdog:
         action.idempotency_key = f"{base}:n{bucket}"
         return self._emit(action, dedup_key=base)
 
+    def _emit_once_nudge(self, action: WatchdogAction) -> Optional[WatchdogAction]:
+        # Exactly one delivered nudge per stall cycle. A failed post
+        # releases the once-key so the next scan can retry delivery.
+        if not self.store.claim_once(action.idempotency_key, action.at):
+            self.store.audit({**asdict(action), "result": "deduped"})
+            return None
+        try:
+            self.notifier(action)
+            action.delivered = True
+        except Exception as exc:
+            self.store.release_once(action.idempotency_key)
+            self.store.audit({**asdict(action), "result": "notify_failed",
+                              "error": repr(exc)})
+            return action
+        self.store.audit({**asdict(action), "result": "sent"})
+        return action
+
     def _idle_candidates(self, task: TaskSnapshot) -> list:
         # Host may filter by the task's channel membership; older
         # zero-arg callables stay supported.
@@ -414,15 +431,20 @@ class TaskWatchdog:
         elif task.state == "claimed" and task.last_progress_at is not None:
             silent = now - task.last_progress_at
             holder = task.claimed_by or task.assignee
-            if silent >= CLAIMED_NUDGE_AFTER and holder:
-                return self._emit_nudge(WatchdogAction(
+            if silent > CLAIMED_NUDGE_AFTER and holder:
+                # One nudge per stall cycle: the cycle is anchored at the
+                # last progress stamp, so repeat scans dedupe in the store
+                # and a fresh progress stamp starts a new cycle.
+                cycle = int(task.last_progress_at)
+                return self._emit_once_nudge(WatchdogAction(
                     kind="claimed_nudge", task_id=task.task_id,
                     mentions=[holder],
-                    text=(f"@{holder} 催阻塞上报：任务 {task.task_id}「{task.title}」"
-                          f"claimed 后已 {int(silent // 60)} 分钟无 progress，"
+                    text=(f"@{holder} 停摆催报：任务 {task.task_id}「{task.title}」"
+                          f"已停摆 {int(silent // 60)} 分钟（超 5 分钟无 progress），"
                           f"请立刻 report_progress 报进展或阻塞原因，不许静默停滞。"),
-                    idempotency_key=f"watchdog:claimed_nudge:{task.task_id}:v{task.version}",
-                    old_seat=holder, reason="claimed_no_progress_15m", at=now))
+                    idempotency_key=(f"watchdog:claimed_nudge:{task.task_id}"
+                                     f":cycle{cycle}"),
+                    old_seat=holder, reason="claimed_no_progress_5m", at=now))
         return None
 
     def _reassign_or_escalate(self, task, now, waited):
