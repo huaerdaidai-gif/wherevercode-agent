@@ -85,6 +85,8 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
         XCTAssertEqual(SupervisorSummary.from(dict: stalledCard)?.stalledSeats, 1)
         let stalledSeat = try XCTUnwrap(SupervisorSeat.list(from: stalledCard).first(where: { $0.id == "dev_1" }))
         XCTAssertEqual(stalledSeat.cardStalled, true)
+        XCTAssertEqual(stalledSeat.stalledMinutes, 15)
+        XCTAssertEqual(stalledSeat.stalledText, "停摆 15 分钟")
 
         // 4) 上报进度 -> 停摆解除
         _ = try callAgent(service, agentId: "dev_1", agentName: "Dev One", "report_progress", [
@@ -95,6 +97,8 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
         XCTAssertEqual(SupervisorSummary.from(dict: resumedCard)?.stalledSeats, 0)
         let resumedSeat = try XCTUnwrap(SupervisorSeat.list(from: resumedCard).first(where: { $0.id == "dev_1" }))
         XCTAssertEqual(resumedSeat.cardStalled, false)
+        XCTAssertEqual(resumedSeat.stalledMinutes, 0)
+        XCTAssertNil(resumedSeat.stalledText)
 
         // 5) 推进至租约剩余 <600s -> lease_expiring=true
         clock.now += 6700.0

@@ -1,3 +1,4 @@
+"""Autopilot tests, including the 5-minute claimed-stall boundary."""
 import unittest
 from task_autopilot import Snap, plan
 

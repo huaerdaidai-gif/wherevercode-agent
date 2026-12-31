@@ -101,6 +101,8 @@ class LocalSupervisionSnapshotTest {
         assertEquals(1, stalledCard.getJSONObject("summary").getInt("stalled_seats"))
         val stalledSeat = SupervisorSeatJson.parseSeats(stalledCard).first { it.id == "dev_1" }
         assertEquals(true, stalledSeat.cardStalled)
+        assertEquals(15, stalledSeat.stalledMinutes)
+        assertEquals("停摆 15 分钟", stalledSeat.stalledText(clock.now))
 
         // 4) 上报进度 -> 停摆解除
         callAgent(
@@ -114,6 +116,8 @@ class LocalSupervisionSnapshotTest {
         assertEquals(0, resumedCard.getJSONObject("summary").getInt("stalled_seats"))
         val resumedSeat = SupervisorSeatJson.parseSeats(resumedCard).first { it.id == "dev_1" }
         assertEquals(false, resumedSeat.cardStalled)
+        assertEquals(0, resumedSeat.stalledMinutes)
+        assertNull(resumedSeat.stalledText(clock.now))
 
         // 5) 推进至租约剩余 <600s（7200s 租约，推进 6700s 剩 500s）-> lease_expiring=true
         clock.now += 6700.0
