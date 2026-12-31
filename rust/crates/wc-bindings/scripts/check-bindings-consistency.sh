@@ -61,7 +61,7 @@ METHODS = [
     "echoTaskStateChecked", "validateTaskTransition",
     "isTerminalTaskState", "parseTaskState", "queuedTask",
     "applyTaskTransition", "taskStateName",
-    "offerMention", "mentionCodecRoundtrip",
+    "offerMention", "mentionCodecRoundtrip", "gatewayDecide",
 ]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]
@@ -78,6 +78,8 @@ ENUMS = {
     "TaskKind": [("WORK", "work", 0), ("REVIEW", "review", 1),
                  ("PACK", "pack", 2)],
     "HandleState": [("ACTIVE", "active", 0), ("CLOSED", "closed", 1)],
+    "GatewayAction": [("DIRECT", "direct", 0), ("NODE", "node", 1),
+                      ("REJECT", "reject", 2)],
     "BindingErrorCode": [
         ("OK", "ok", 0), ("INVALID_ARGUMENT", "invalidArgument", 1),
         ("INVALID_TASK_STATE", "invalidTaskState", 2),

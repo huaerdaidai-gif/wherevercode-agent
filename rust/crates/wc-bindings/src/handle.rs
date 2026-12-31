@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::channel::{mention_codec_roundtrip, MentionReceipt};
+use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
 use crate::error::BindingError;
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
 
@@ -278,6 +279,31 @@ impl CoreHandle {
     ) -> Result<MentionReceipt, BindingError> {
         with_active(self, || {
             mention_codec_roundtrip(channel_id, message_id, from_seat, targets, sent_at_ms)
+        })?
+    }
+
+    /// Decide gateway routing for one host via `wc-gateway`:
+    /// rule-set switches plus user suffix rules (later rules
+    /// override earlier ones) -> action + matched-rule explanation.
+    /// Invalid hosts/rules return [`BindingError::InvalidArgument`]
+    /// without echoing input; no node or subscription data crosses
+    /// this boundary. See [`GatewayDecision`].
+    pub fn gateway_decide(
+        &self,
+        host: String,
+        cn_direct_enabled: bool,
+        foreign_node_enabled: bool,
+        ad_block_enabled: bool,
+        user_rules: Vec<GatewayUserRule>,
+    ) -> Result<GatewayDecision, BindingError> {
+        with_active(self, || {
+            gateway_decide(
+                host,
+                cn_direct_enabled,
+                foreign_node_enabled,
+                ad_block_enabled,
+                user_rules,
+            )
         })?
     }
 

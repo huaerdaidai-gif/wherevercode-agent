@@ -55,7 +55,7 @@ ownership), never by re-exporting its Rust API wholesale.
 | `wc-audit` | No | Stateful append-only log with hash chain; needs a storage/lifecycle contract first. |
 | `wc-channel` | Partially | Mention dedup via `CoreHandle::offer_mention` (one `DedupLedger` per handle/session) and mention validation inside `mention_codec_roundtrip`. Sequence/presence/member state is not exposed yet. |
 | `wc-runtime` | Partially | Frozen `WCM1` mention codec via `CoreHandle::mention_codec_roundtrip` (`encode_mention`/`decode_mention`). IO-bearing runtime types (executor host, TCP transport, persistent stores) are not exposed. |
-| `wc-gateway` | No | Routing decisions need a config/subscription contract; node data must not leak into shell logs. |
+| `wc-gateway` | Partially | Pure `decide` contract via `CoreHandle::gateway_decide` (host + switches + user suffix rules -> `GatewayDecision`); subscription parsing, node selection, health checks and the config/subscription contract are not exposed, and no node/subscription data crosses or is logged. |
 | `wc-hand` | No | Device-action gate; exposing it is a security decision for the shell, not a binding detail. |
 | `wc-protocol` | No | Byte-frame codec; shells should not hand-roll frames until a message-level contract exists. |
 | `wc-storage` | No | File I/O with platform paths; needs a sandbox-directory contract per shell. |
