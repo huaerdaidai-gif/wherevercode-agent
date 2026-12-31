@@ -180,7 +180,7 @@ impl CoreHandle {
     /// Offer one channel delivery to this handle's dedup ledger:
     /// `Fresh` only the first time the same
     /// (channel_id, message_id, seat_id) triple is offered. The
-    /// ledger retains at most [`MAX_DEDUP_KEYS_PER_HANDLE`] keys;
+    /// ledger retains at most `MAX_DEDUP_KEYS_PER_HANDLE` keys;
     /// a new key beyond the cap fails closed with
     /// [`BindingError::InvalidArgument`] (recorded keys still
     /// report `Duplicate`).
@@ -222,7 +222,7 @@ impl CoreHandle {
     /// duplicates and out-of-order replays are rejected and never
     /// advance the tracker. Returns the channel's last accepted
     /// sequence after this observation. At most
-    /// [`MAX_SEQUENCE_CHANNELS_PER_HANDLE`] distinct channels are
+    /// `MAX_SEQUENCE_CHANNELS_PER_HANDLE` distinct channels are
     /// tracked per handle; a new channel beyond the cap fails
     /// closed with [`BindingError::InvalidArgument`].
     pub fn channel_sequence_observe(
