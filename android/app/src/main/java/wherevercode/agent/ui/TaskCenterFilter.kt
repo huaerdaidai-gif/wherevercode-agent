@@ -1,8 +1,12 @@
 package wherevercode.agent.ui
 
+import wherevercode.agent.rustcore.RustTaskBucket
+import wherevercode.agent.rustcore.RustTaskStateRules
+
 /**
  * 任务中心筛选口径，与 iOS TaskCenterFilter 保持一致。
- * 纯函数，避免页面和数据源各自维护一套状态集合。
+ * 平台状态判定先经 Rust wc-task-core（RustTaskStateRules），
+ * 核心无判定才回退本文件旧集合，避免页面和数据源各自维护一套状态集合。
  */
 enum class TaskCenterScope(val label: String) {
     LOCAL("本地任务"),
@@ -22,21 +26,39 @@ enum class TaskCenterFilter(val label: String) {
         HISTORY -> state in setOf("completed", "failed", "cancelled")
     }
 
-    fun matchesPlatform(status: String): Boolean = when (this) {
-        ALL -> true
+    fun matchesPlatform(status: String): Boolean {
+        if (this == ALL) return true
+        // 真实任务路径先经 Rust wc-task-core 判定（parse + is_terminal，
+        // 见 RustTaskStateRules）；核心无判定（旧壳状态/原生库不可用/
+        // 绑定错误）才回退下面的旧 Kotlin 集合，新旧并存对照。
         // approved = 已批准未合 main（待合），归待审批突出，不埋历史。
-        PENDING_APPROVAL -> status in setOf("needs_decision", "reviewing", "blocked", "approved")
-        QUEUE -> status in setOf("queued", "claimed", "working", "in_progress")
-        HISTORY -> status in setOf("completed", "done", "failed", "cancelled")
+        RustTaskStateRules.classifyPlatform(status)?.let { bucket ->
+            return when (this) {
+                QUEUE -> bucket == RustTaskBucket.QUEUE
+                PENDING_APPROVAL -> bucket == RustTaskBucket.PENDING_APPROVAL
+                HISTORY -> bucket == RustTaskBucket.HISTORY
+                ALL -> true
+            }
+        }
+        return when (this) {
+            ALL -> true
+            PENDING_APPROVAL -> status in setOf("needs_decision", "reviewing", "blocked", "approved")
+            QUEUE -> status in setOf("queued", "claimed", "working", "in_progress")
+            HISTORY -> status in setOf("completed", "done", "failed", "cancelled")
+        }
     }
 
     companion object {
         /** 陈旧阈值：queued/reviewing/needs_decision/approved 超 24h 未推进。 */
         const val STALE_AFTER_SECONDS: Long = 24 * 60 * 60
 
-        fun isStalePlatform(status: String, updatedAtEpochSeconds: Long, nowEpochSeconds: Long): Boolean =
-            status in setOf("queued", "reviewing", "needs_decision", "approved") &&
+        fun isStalePlatform(status: String, updatedAtEpochSeconds: Long, nowEpochSeconds: Long): Boolean {
+            // 陈旧资格同样先问 Rust 核心，无判定回退旧集合。
+            val eligible = RustTaskStateRules.staleEligible(status)
+                ?: (status in setOf("queued", "reviewing", "needs_decision", "approved"))
+            return eligible &&
                 updatedAtEpochSeconds > 0 && nowEpochSeconds - updatedAtEpochSeconds > STALE_AFTER_SECONDS
+        }
 
         /**
          * 标识文案：approved 待合状态始终可见（未超 24h、无时间戳也标待合），

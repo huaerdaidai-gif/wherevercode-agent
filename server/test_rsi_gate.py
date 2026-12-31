@@ -46,6 +46,24 @@ class DispatchTest(unittest.TestCase):
             with self.assertRaises(GateRejected):
                 rsi_gate.dispatch_validate(goal, "t")
 
+    def test_repo_anchored_keyword_beats_prose_pair(self):
+        # audit/protocol in prose before the real repo must not be
+        # extracted as the repo (that made compare 404 and crashed
+        # pack attach).
+        for goal in (
+                f"audit/protocol 审查 Repo owner/real-repo 基线 {SHA} "
+                "目标分支 feat/x-1 验收：测试绿 report_progress",
+                f"audit/protocol 先行 仓库 owner/real-repo 基线 {SHA} "
+                "目标分支 feat/x-1 验收：测试绿 report_progress",
+                f"audit/protocol only, repo: owner/real-repo {SHA} "
+                "feat/x-1 acceptance report_progress"):
+            fields = rsi_gate.extract_dev_fields(goal)
+            self.assertEqual(fields["repo"], "owner/real-repo", goal)
+        # No anchored repo: the prose pair alone is not a repo.
+        fields = rsi_gate.extract_dev_fields(
+            f"audit/protocol 基线 {SHA} 目标分支 feat/x-1")
+        self.assertIsNone(fields["repo"])
+
     def test_non_dev_passes(self):
         dev, _ = rsi_gate.dispatch_validate("do the thing", "t",
                                             reviewer="gpt")
@@ -381,6 +399,72 @@ class PackTest(unittest.TestCase):
         with self.assertRaises(GateRejected):
             rsi_gate.verify_pack_against_compare(
                 self.PACK, [{"filename": "y.py", "patch": "p"}])
+
+    def test_compare_404_rejection_not_crash(self):
+        class Http404(Exception):
+            code = 404
+
+        def fetch404(path):
+            raise Http404(path)
+
+        # Uncaught compare exception used to crash pack attach; now
+        # it returns None and verification fails closed.
+        files = rsi_gate.compare_files_github(
+            "audit/protocol", SHA, SHA2, fetch=fetch404)
+        self.assertIsNone(files)
+        with self.assertRaises(GateRejected):
+            rsi_gate.verify_pack_against_compare(self.PACK, files)
+        # Malformed payloads also fail closed, never crash.
+        self.assertIsNone(rsi_gate.compare_files_github(
+            "o/r", SHA, SHA2, fetch=lambda path: ["not-a-dict"]))
+        self.assertIsNone(rsi_gate.compare_files_github(
+            "", SHA, SHA2, fetch=lambda path: {"files": []}))
+
+    def test_compare_malformed_files_rejection_not_crash(self):
+        # files field itself malformed inside a dict payload:
+        # missing, string, object, non-dict elements, wrong field
+        # types, duplicate filenames -- all fail closed as None
+        # and GateRejected, never crash pack attach.
+        bad_payloads = [
+            {},
+            {"files": None},
+            {"files": "unexpected"},
+            {"files": {"filename": "x.py"}},
+            {"files": ["x.py"]},
+            {"files": [None]},
+            {"files": [{"patch": "p"}]},
+            {"files": [{"filename": 7}]},
+            {"files": [{"filename": ""}]},
+            {"files": [{"filename": "x.py", "patch": 7}]},
+            {"files": [{"filename": "x.py", "sha": None}]},
+            {"files": [{"filename": "x.py",
+                         "previous_filename": 7}]},
+            {"files": [{"filename": "x.py", "additions": "1"}]},
+            {"files": [{"filename": "x.py", "additions": True}]},
+            {"files": [{"filename": "x.py", "changes": -1}]},
+            {"files": [{"filename": "x.py"},
+                        {"filename": "x.py"}]},
+        ]
+        for payload in bad_payloads:
+            files = rsi_gate.compare_files_github(
+                "o/r", SHA, SHA2, fetch=lambda path, p=payload: p)
+            self.assertIsNone(files, payload)
+            with self.assertRaises(GateRejected):
+                rsi_gate.verify_pack_against_compare(self.PACK, files)
+            # Direct malformed input to the verifier also rejects.
+            with self.assertRaises(GateRejected):
+                rsi_gate.verify_pack_against_compare(
+                    self.PACK, payload.get("files"))
+        # Well-formed record with optional fields still passes.
+        good = {"files": [{"filename": "x.py", "sha": "a" * 40,
+                           "status": "modified", "additions": 1,
+                           "deletions": 1, "changes": 2,
+                           "patch": "@@ -1 +1 @@\n-old\n+new"}]}
+        files = rsi_gate.compare_files_github(
+            "o/r", SHA, SHA2, fetch=lambda path: good)
+        self.assertEqual(files, good["files"])
+        self.assertTrue(rsi_gate.verify_pack_against_compare(
+            self.PACK, files))
 
     def test_pack_patch_mismatch(self):
         with self.assertRaises(GateRejected):

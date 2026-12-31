@@ -1,6 +1,7 @@
 # iOS unsigned IPA artifacts (built by CI, never committed)
 *.ipa
-# shoes kernel xcframework + manifest (built by CI shoes-kernel job, never committed)
+# shoes kernel + WhereverCodeBindings xcframeworks, generated Swift bindings
+# and manifests (built by CI, never committed)
 Frameworks/
 # generated UniFFI Swift bindings (built by CI, never committed)
 Generated/

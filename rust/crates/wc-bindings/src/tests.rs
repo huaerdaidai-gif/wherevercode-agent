@@ -1,6 +1,8 @@
 //! Unit tests for the FFI boundary (moved verbatim from `lib.rs`).
 //!
 //! SPDX-License-Identifier: Apache-2.0
+//!
+//! Round-3 CI retrigger: run rust + cross-compile jobs at this head (no behavior change).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -351,5 +353,140 @@ fn poisoned_lifecycle_mutex_maps_to_invalid_handle() {
     assert_eq!(
         handle.validate_task_transition(TaskKind::Work, None, "start_task".into()),
         Err(BindingError::InvalidHandle)
+    );
+}
+
+#[test]
+fn offer_mention_first_delivery_fresh_redelivery_duplicate() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true),
+        "first delivery must be fresh"
+    );
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(false),
+        "re-delivery of the same triple must be a duplicate"
+    );
+    // A different seat or a different message is a distinct delivery.
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse3".into()),
+        Ok(true)
+    );
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-2".into(), "muse2".into()),
+        Ok(true)
+    );
+    // The ledger is per handle: a new handle has seen nothing yet.
+    let other = CoreHandle::new().expect("id available");
+    assert_eq!(
+        other.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true)
+    );
+}
+
+#[test]
+fn offer_mention_rejects_invalid_ids() {
+    let handle = CoreHandle::new().expect("id available");
+    for (channel_id, message_id, seat_id) in [
+        ("", "msg-1", "muse2"),
+        ("chan-1", "", "muse2"),
+        ("chan-1", "msg-1", ""),
+    ] {
+        assert_eq!(
+            handle.offer_mention(channel_id.into(), message_id.into(), seat_id.into()),
+            Err(BindingError::InvalidArgument)
+        );
+    }
+    // A rejected offer records nothing: the valid triple is still fresh.
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true)
+    );
+}
+
+#[test]
+fn offer_mention_rejects_closed_handle() {
+    let handle = CoreHandle::new().expect("id available");
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
+        Ok(true)
+    );
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.offer_mention("chan-1".into(), "msg-2".into(), "muse2".into()),
+        Err(BindingError::HandleClosed)
+    );
+    // Lifecycle errors win over argument errors on a closed handle.
+    assert_eq!(
+        handle.offer_mention(String::new(), String::new(), String::new()),
+        Err(BindingError::HandleClosed)
+    );
+}
+
+#[test]
+fn platform_classification_primitives_match_task_center_contract() {
+    // The Android task center classifies platform statuses through
+    // parse_task_state + is_terminal_task_state and guards claims with
+    // validate_task_transition; pin that exact contract here.
+    let handle = CoreHandle::new().expect("id available");
+    let cases = [
+        ("queued", TaskState::Queued, false),
+        ("claimed", TaskState::Claimed, false),
+        ("reviewing", TaskState::Reviewing, false),
+        ("approved", TaskState::Approved, true),
+        ("needs_decision", TaskState::NeedsDecision, false),
+        ("done", TaskState::Done, true),
+        ("cancelled", TaskState::Cancelled, true),
+    ];
+    for (name, state, terminal) in cases {
+        assert_eq!(handle.parse_task_state(name.into()), Ok(state), "{name}");
+        assert_eq!(handle.task_state_name(state), Ok(name.to_owned()), "{name}");
+        assert_eq!(handle.is_terminal_task_state(state), Ok(terminal), "{name}");
+    }
+    // Invalid parameters: exact matching, no trimming or case folding,
+    // and legacy shell vocabulary is not a core state.
+    for name in ["", "QUEUED", " queued", "working", "completed", "bogus"] {
+        assert_eq!(
+            handle.parse_task_state(name.into()),
+            Err(BindingError::InvalidTaskState),
+            "{name:?}"
+        );
+    }
+    // Normal claim, then the duplicate/conflict claim of the same task.
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Ok(TaskState::Claimed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Claimed),
+            "claim_task".into()
+        ),
+        Err(BindingError::InvalidTransition)
+    );
+    // Closed handle: every classification primitive fails explicitly.
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.parse_task_state("queued".into()),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.is_terminal_task_state(TaskState::Done),
+        Err(BindingError::HandleClosed)
+    );
+    assert_eq!(
+        handle.validate_task_transition(
+            TaskKind::Work,
+            Some(TaskState::Queued),
+            "claim_task".into()
+        ),
+        Err(BindingError::HandleClosed)
     );
 }

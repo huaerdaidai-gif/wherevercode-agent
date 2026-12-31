@@ -794,7 +794,7 @@ private fun SupervisorSeatCard(
                             .background(state.color().copy(alpha = 0.12f))
                             .padding(horizontal = 8.dp, vertical = 3.dp),
                     ) {
-                        Text(state.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = state.color())
+                        Text(seat.stalledText(now) ?: state.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = state.color())
                     }
                 }
 

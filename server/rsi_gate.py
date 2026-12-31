@@ -296,17 +296,38 @@ def set_gate(db_path, actor, is_owner, project, gate, enabled,
 
 
 # ---------------------------------------------------------------- checks
+REPO_ANCHORED_RE = re.compile(
+    r"(?:\b(?:repo|repository)\b|仓库|仓)\s*[:：]?\s*[`'\"]?"
+    r"([\w.-]+/[\w.-]+)", re.IGNORECASE)
+# Path-like pairs in prose that are never a GitHub owner/name; a goal
+# mentioning e.g. audit/protocol before the real repo must not have
+# that pair extracted as the repo (compare then 404s).
+NON_REPO_PAIRS = frozenset({"audit/protocol"})
+
+
+def _repo_candidate(cand):
+    return (cand and "/" in cand and cand not in NON_REPO_PAIRS
+            and not cand.startswith(
+                ("feat/", "fix/", "docs/", "chore/", "hotfix/",
+                 "release/")))
+
+
 def extract_dev_fields(goal):
     goal = goal or ""
     sha = SHA40.search(goal)
     branch = BRANCH_RE.search(goal)
     repo = None
-    for m in REPO_RE.finditer(goal):
-        cand = m.group(1)
-        if "/" in cand and not cand.startswith(
-                ("feat/", "fix/", "docs/", "chore/")):
-            repo = cand
+    # Repo keyword anchored extraction first: prose pairs such as
+    # audit/protocol appearing before the real repo are not the repo.
+    for m in REPO_ANCHORED_RE.finditer(goal):
+        if _repo_candidate(m.group(1)):
+            repo = m.group(1)
             break
+    if repo is None:
+        for m in REPO_RE.finditer(goal):
+            if _repo_candidate(m.group(1)):
+                repo = m.group(1)
+                break
     return {"repo": repo, "branch": branch.group(1) if branch else None,
             "base_sha": sha.group(0) if sha else None}
 
@@ -553,12 +574,49 @@ def _section_patch(section):
     return "\n".join(out).strip()
 
 
+def _valid_compare_files(files):
+    """Strict structural check of a GitHub compare ``files`` value.
+
+    Must be a list of dict file records, each with a non-empty string
+    ``filename`` (unique); known optional fields, when present, must
+    carry their expected types. Anything else is malformed and the
+    caller fails closed instead of crashing pack attach."""
+    if not isinstance(files, list):
+        return False
+    seen = set()
+    for f in files:
+        if not isinstance(f, dict):
+            return False
+        name = f.get("filename")
+        if not isinstance(name, str) or not name or name in seen:
+            return False
+        seen.add(name)
+        for key in ("sha", "status", "previous_filename", "patch",
+                    "blob_url", "raw_url", "contents_url"):
+            if key in f and not isinstance(f[key], str):
+                return False
+        if "previous_filename" in f and not f["previous_filename"]:
+            return False
+        for key in ("additions", "deletions", "changes"):
+            if key in f and (not isinstance(f[key], int)
+                             or isinstance(f[key], bool)
+                             or f[key] < 0):
+                return False
+    return True
+
+
 def verify_pack_against_compare(text, compare_files):
     """compare_files: GitHub compare API files list. File set and
     per-file patch content must EXACTLY match the pack (no substring
     containment: extra hunks/lines, truncation and duplicate sections
     reject). Rename binds previous_filename; binary/submodule entries
     without patch are bound by blob sha in the section."""
+    if compare_files is None or not _valid_compare_files(compare_files):
+        # Compare fetch failed (e.g. GitHub 404) or returned a
+        # malformed files payload: fail closed with a gate
+        # rejection, never crash the pack attach path.
+        raise GateRejected("submit", "pack compare unavailable",
+                           "compare回查失败，fail-closed拒绝")
     sections = [sec for sec in re.split(r"(?=^diff --git )", text or "",
                                         flags=re.M) if sec.strip()]
     by_name, headers = {}, {}
@@ -756,10 +814,24 @@ def branch_head_github(repo, branch, fetch=None):
 
 def compare_files_github(repo, base, head, fetch=None):
     fetch = fetch or _github_fetch_factory()
-    if fetch is None:
+    if fetch is None or not repo or not base or not head:
         return None
-    data = fetch(f"/repos/{repo}/compare/{base}...{head}")
-    return data.get("files")
+    try:
+        data = fetch(f"/repos/{repo}/compare/{base}...{head}")
+    except Exception:
+        # Any GitHub failure (404 wrong repo, network, auth) returns
+        # None; the caller fails closed with GateRejected instead of
+        # crashing pack attach on an uncaught exception.
+        return None
+    if not isinstance(data, dict):
+        return None
+    files = data.get("files")
+    # Missing/malformed files (string, object, non-dict elements,
+    # wrong field types) fails closed as None -> GateRejected in
+    # the verifier, never an uncaught crash in pack attach.
+    if not _valid_compare_files(files):
+        return None
+    return files
 
 
 def github_configured():

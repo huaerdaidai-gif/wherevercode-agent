@@ -1704,7 +1704,7 @@ public final class LocalChannelService {
 
     // ---- 本地模式监督快照与席位卡片（与安卓及 server/wherevercode 同结构同口径） ----
 
-    public static let supervisionStallSeconds: Double = 900.0
+    public static let supervisionStallSeconds: Double = 300.0
     public static let supervisionLeaseExpiringSeconds: Double = 600.0
     private static let supervisionPageCap: Int = 200
 
@@ -1939,6 +1939,7 @@ public final class LocalChannelService {
                 "current_task": opt(currentTaskDict),
                 "queued_count": queuedBySeat[seatId] ?? 0,
                 "stalled": stalled,
+                "stalled_minutes": stalled ? Int((secondsSinceProgress ?? 0) / 60) : 0,
                 "seconds_since_progress": opt(secondsSinceProgress),
                 "lease_expiring": leaseExpiring,
             ])

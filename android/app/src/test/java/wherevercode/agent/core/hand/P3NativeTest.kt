@@ -1318,4 +1318,143 @@ class P3NativeTest {
             server.close()
         }
     }
+
+    @Test
+    fun `download stale partial on 416 restarts and failure status visible`() {
+        val payload = ByteArray(30_000) { (it % 239).toByte() }
+        val (server, ranges) = httpServer { index, _ ->
+            if (index == 0) {
+                httpResponse("416 Range Not Satisfiable", mapOf(
+                    "Content-Range" to "bytes */${payload.size}",
+                    "Content-Length" to "0"), ByteArray(0))
+            } else {
+                httpResponse("200 OK",
+                    mapOf("Content-Length" to payload.size.toString()),
+                    payload)
+            }
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            dest.parentFile.mkdirs()
+            // Stale partial longer than the real body.
+            File(dest.path + ".tmp").writeBytes(ByteArray(payload.size + 5))
+            P3Native.downloadTarball(
+                "http://127.0.0.1:${server.localPort}/opencode.tar.gz",
+                dest, state, expectedSha256 = sha256Hex(payload),
+                maxAttempts = 3, retryDelayMs = 1)
+            assertTrue(dest.readBytes().contentEquals(payload))
+            assertEquals("bytes=${payload.size + 5}-", ranges[0])
+            assertEquals(null, ranges[1])
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `download failure leaves visible error status with resume bytes`() {
+        val payload = ByteArray(60_000) { (it % 241).toByte() }
+        val (server, _) = httpServer { _, _ ->
+            httpResponse("200 OK",
+                mapOf("Content-Length" to payload.size.toString()),
+                payload.copyOfRange(0, 10_000))
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            try {
+                P3Native.downloadTarball(
+                    "http://127.0.0.1:${server.localPort}/opencode.tar.gz",
+                    dest, state, expectedSha256 = sha256Hex(payload),
+                    maxAttempts = 1, retryDelayMs = 1)
+                error("expected download failure")
+            } catch (_: P3Native.P3Error) {
+            }
+            val status = P3Native.readStatus(state)
+            assertEquals("error", status.optString("state"))
+            assertEquals("downloading", status.optString("phase"))
+            assertEquals("download_incomplete",
+                status.optString("error_code"))
+            assertTrue(status.optBoolean("retryable"))
+            assertEquals(10_000L, status.optLong("bytes_done"))
+            assertTrue(status.optString("error").isNotEmpty())
+            // Partial kept for the next resume.
+            assertEquals(10_000L, File(dest.path + ".tmp").length())
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `download rejects zero total 206 but accepts wildcard total`() {
+        val payload = ByteArray(10) { it.toByte() }
+        val (badServer, _) = httpServer { _, _ ->
+            httpResponse("206 Partial Content", mapOf(
+                "Content-Range" to "bytes 0-9/0",
+                "Content-Length" to payload.size.toString()),
+                payload)
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            try {
+                P3Native.downloadTarball(
+                    "http://127.0.0.1:${badServer.localPort}/opencode.tar.gz",
+                    dest, state, expectedSha256 = sha256Hex(payload),
+                    maxAttempts = 1, retryDelayMs = 1)
+                error("expected zero-total Content-Range rejection")
+            } catch (e: P3Native.P3Error) {
+                assertTrue(e.message!!.contains("bad Content-Range"))
+            }
+            // Rejected before opening the partial: nothing accepted
+            // or written to disk, and the failure stays visible.
+            assertFalse(dest.exists())
+            assertFalse(File(dest.path + ".tmp").exists())
+            val status = P3Native.readStatus(state)
+            assertEquals("error", status.optString("state"))
+            assertEquals("download_range",
+                status.optString("error_code"))
+            assertEquals(0L, status.optLong("bytes_done"))
+        } finally {
+            badServer.close()
+        }
+
+        val (wildcardServer, _) = httpServer { _, _ ->
+            httpResponse("206 Partial Content", mapOf(
+                "Content-Range" to "bytes 0-9/*",
+                "Content-Length" to payload.size.toString()),
+                payload)
+        }
+        try {
+            val state = tempDir()
+            val dest = File(state, "p3/opencode.tar.gz")
+            P3Native.downloadTarball(
+                "http://127.0.0.1:${wildcardServer.localPort}/opencode.tar.gz",
+                dest, state, expectedSha256 = sha256Hex(payload),
+                maxAttempts = 1, retryDelayMs = 1)
+            assertTrue(dest.readBytes().contentEquals(payload))
+        } finally {
+            wildcardServer.close()
+        }
+    }
+
+    @Test
+    fun `install state machine rejects unknown state and classifies errors`() {
+        assertTrue(P3Native.isInstallState("downloading"))
+        assertFalse(P3Native.isInstallState("bogus"))
+        assertEquals("hash_mismatch", P3Native.installErrorCode(
+            "opencode tarball sha256 mismatch: got x want y"))
+        assertEquals("download_http", P3Native.installErrorCode(
+            "download HTTP 404 for url"))
+        assertEquals("download_range", P3Native.installErrorCode(
+            "download stale partial: 9 bytes"))
+        assertEquals("install_failed",
+            P3Native.installErrorCode("something else"))
+        val state = tempDir()
+        try {
+            P3Native.writeStatus(state, "bogus")
+            error("expected unknown state rejection")
+        } catch (_: IllegalArgumentException) {
+        }
+    }
 }

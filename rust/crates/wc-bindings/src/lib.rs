@@ -20,15 +20,21 @@
 //! through the same transition table instead of a second stateful
 //! object). Channel signaling delegates to `wc-channel`: mention
 //! validation via [`CoreHandle::channel_mention_verdict`], dedup
-//! idempotency via [`CoreHandle::channel_dedup_offer`], and
+//! idempotency via [`CoreHandle::channel_dedup_offer`],
 //! per-channel sequence ordering via
-//! [`CoreHandle::channel_sequence_observe`], with dedup/sequence
-//! state held per handle session. The other workspace crates
-//! (`wc-audit`, `wc-gateway`, `wc-hand`, `wc-protocol`,
-//! `wc-storage`, `wc-task-server`) are deliberately not exposed yet:
-//! they are stateful,
-//! I/O-bearing, or server-side, and each needs its own shell contract
-//! before it crosses this boundary. The crate README carries the full
+//! [`CoreHandle::channel_sequence_observe`], and mention dedup via
+//! [`CoreHandle::offer_mention`] (one ledger per handle, i.e. per
+//! shell session), with dedup/sequence state held per handle
+//! session. The `wc-runtime` frozen `WCM1` mention codec crosses via
+//! [`CoreHandle::mention_codec_roundtrip`], and gateway routing
+//! crosses in part: the pure `wc-gateway` `decide` contract (host +
+//! user suffix rules) via [`CoreHandle::gateway_decide`];
+//! subscription parsing, node selection and health checks stay off
+//! this boundary. The other workspace crates (`wc-audit`,
+//! `wc-hand`, `wc-protocol`, `wc-storage`, `wc-task-server`) and
+//! the I/O-bearing `wc-runtime` types are deliberately not exposed
+//! yet: each needs its own shell contract before it crosses this
+//! boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
 //! generated Kotlin/Swift bindings declare this whole surface
@@ -41,11 +47,13 @@ uniffi::setup_scaffolding!();
 
 mod channel;
 mod error;
+mod gateway;
 mod handle;
 mod task;
 
-pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict};
+pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt};
 pub use error::{BindingError, BindingErrorCode};
+pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
 

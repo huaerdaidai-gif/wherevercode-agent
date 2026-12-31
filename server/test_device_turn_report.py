@@ -248,7 +248,7 @@ class TestDeviceTurnIngest(ServerMixin, unittest.TestCase):
             report_id="batch-card", sequence=2, reported_at=NOW - 10)
         self.store.submit_device_turn_report(self.dev_id, report, now=NOW)
         cards = self.store.supervision_cards(self.store.list_agents(), now=NOW)
-        self.assertEqual(cards["stall_after_seconds"], 900)
+        self.assertEqual(cards["stall_after_seconds"], 300)
         self.assertEqual(cards["lease_expiring_within_seconds"], 600)
         by_id = {c["agent_id"]: c for c in cards["cards"]}
         self.assertEqual(by_id[self.agent_a]["turn"]["percent"], 62)

@@ -528,6 +528,8 @@ dependencies = [
  "camino",
  "uniffi",
  "wc-channel",
+ "wc-gateway",
+ "wc-runtime",
  "wc-task-core",
 ]
 

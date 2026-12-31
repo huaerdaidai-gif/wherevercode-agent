@@ -198,4 +198,40 @@ class SandboxDnsTest {
         }
     }
 
+    @Test
+    fun upstreamChangeRestartsForwarderOnNewServers() {
+        val dir = Files.createTempDirectory("sandbox-dns-upstream").toFile()
+        val blocker = DatagramSocket(0, InetAddress.getByName("127.0.0.1"))
+        try {
+            SandboxDns.ensureWithUpstreams(
+                dir, listOf("192.168.1.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0)
+            val firstPort = SandboxDns.listenPort()
+            assertTrue(firstPort > 0)
+            // Same upstreams: no restart.
+            val same = SandboxDns.ensureWithUpstreams(
+                dir, listOf("192.168.1.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0)
+            assertTrue(same, same.contains("already_running"))
+            assertEquals(firstPort, SandboxDns.listenPort())
+            // Network switch: new upstream must restart the
+            // forwarder instead of forwarding to stale servers.
+            val changed = SandboxDns.ensureWithUpstreams(
+                dir, listOf("10.0.0.1"),
+                primaryPort = blocker.localPort, fallbackPort = 0)
+            assertFalse(changed, changed.contains("already_running"))
+            assertTrue(SandboxDns.isRunning())
+            assertTrue(SandboxDns.isDegraded())
+            assertTrue(changed, changed.contains("10.0.0.1"))
+            assertEquals(
+                "127.0.0.1:${SandboxDns.listenPort()}",
+                SandboxDns.endpointFile(dir).readText().trim())
+            val diag = File(dir, "p3/diag.log").readText()
+            assertTrue(diag.contains("upstream_changed"))
+        } finally {
+            SandboxDns.stop()
+            blocker.close()
+            dir.deleteRecursively()
+        }
+    }
 }

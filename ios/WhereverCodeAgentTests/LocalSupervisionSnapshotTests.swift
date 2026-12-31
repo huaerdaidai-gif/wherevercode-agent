@@ -2,7 +2,7 @@
 //
 // 本地模式监督数据源（supervision_card / supervision_snapshot）口径测试。
 // 与安卓 LocalSupervisionSnapshotTest 同口径断言：
-// - 领单即执行中、900s 停摆、600s 租约预警、待审/待决/排队计数
+// - 领单即执行中、300s 停摆、600s 租约预警、待审/待决/排队计数
 // - 本地无对应概念字段如实置空/空数组，不编造在线状态或实例
 // - source="local" 明确标注，不假装连着远程平台
 
@@ -57,7 +57,7 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
         // 1) 刚建单：queued_tasks=1, working_tasks=0
         let beforeClaim = try callOwner(service, "supervision_card")
         XCTAssertEqual(beforeClaim["source"] as? String, "local")
-        XCTAssertEqual(beforeClaim["stall_after_seconds"] as? Double, 900.0)
+        XCTAssertEqual(beforeClaim["stall_after_seconds"] as? Double, 300.0)
         XCTAssertEqual(beforeClaim["lease_expiring_within_seconds"] as? Double, 600.0)
         let beforeSummary = SupervisorSummary.from(dict: beforeClaim)
         XCTAssertEqual(beforeSummary?.workingTasks, 0)
@@ -79,12 +79,14 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
         XCTAssertNil(devSeat.presenceState)
         XCTAssertEqual(SupervisorSourceMode.from(dict: claimedCard), .local)
 
-        // 3) 推进 901 秒无进度 -> 停摆（>900s）
+        // 3) 推进 301 秒无进度 -> 停摆（>300s）
         clock.now += 901.0
         let stalledCard = try callOwner(service, "supervision_card")
         XCTAssertEqual(SupervisorSummary.from(dict: stalledCard)?.stalledSeats, 1)
         let stalledSeat = try XCTUnwrap(SupervisorSeat.list(from: stalledCard).first(where: { $0.id == "dev_1" }))
         XCTAssertEqual(stalledSeat.cardStalled, true)
+        XCTAssertEqual(stalledSeat.stalledMinutes, 15)
+        XCTAssertEqual(stalledSeat.stalledText, "停摆 15 分钟")
 
         // 4) 上报进度 -> 停摆解除
         _ = try callAgent(service, agentId: "dev_1", agentName: "Dev One", "report_progress", [
@@ -95,6 +97,8 @@ final class LocalSupervisionSnapshotTests: XCTestCase {
         XCTAssertEqual(SupervisorSummary.from(dict: resumedCard)?.stalledSeats, 0)
         let resumedSeat = try XCTUnwrap(SupervisorSeat.list(from: resumedCard).first(where: { $0.id == "dev_1" }))
         XCTAssertEqual(resumedSeat.cardStalled, false)
+        XCTAssertEqual(resumedSeat.stalledMinutes, 0)
+        XCTAssertNil(resumedSeat.stalledText)
 
         // 5) 推进至租约剩余 <600s -> lease_expiring=true
         clock.now += 6700.0

@@ -14,6 +14,10 @@
 //! Validation failures map to [`BindingError::InvalidArgument`]
 //! without echoing untrusted input back across the boundary.
 //!
+//! Additionally, the frozen `WCM1` mention codec from `wc-runtime`
+//! crosses via `mention_codec_roundtrip` returning a
+//! [`MentionReceipt`]; no `wc-runtime` public API is changed.
+//!
 //! SPDX-License-Identifier: Apache-2.0
 
 use std::collections::HashSet;
@@ -25,6 +29,51 @@ use wc_channel::{
 
 use crate::error::BindingError;
 use crate::handle::{with_active, CoreHandle};
+
+/// Owned copy of a mention after a `WCM1` encode/decode round-trip
+/// through `wc-runtime`, plus the encoded size so shells can log the
+/// wire cost without re-encoding.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct MentionReceipt {
+    pub channel_id: String,
+    pub message_id: String,
+    pub from_seat: String,
+    pub targets: Vec<String>,
+    pub sent_at_ms: u64,
+    pub encoded_len: u64,
+}
+
+/// Validate a mention with `wc-channel`, encode it with the
+/// `wc-runtime` `WCM1` codec, decode it back, and return the decoded
+/// fields. Any validation or codec failure maps to
+/// [`BindingError::InvalidArgument`] without echoing untrusted input.
+pub(crate) fn mention_codec_roundtrip(
+    channel_id: String,
+    message_id: String,
+    from_seat: String,
+    targets: Vec<String>,
+    sent_at_ms: u64,
+) -> Result<MentionReceipt, BindingError> {
+    let mention =
+        wc_channel::MentionSignal::new(channel_id, message_id, from_seat, targets, sent_at_ms)
+            .map_err(|_| BindingError::InvalidArgument)?;
+    let encoded = wc_runtime::encode_mention(&mention);
+    let decoded =
+        wc_runtime::decode_mention(&encoded).map_err(|_| BindingError::InvalidArgument)?;
+    if decoded != mention {
+        return Err(BindingError::InvalidArgument);
+    }
+    Ok(MentionReceipt {
+        channel_id: decoded.channel_id().to_owned(),
+        message_id: decoded.message_id().to_owned(),
+        from_seat: decoded.from_seat().to_owned(),
+        targets: decoded.targets().to_vec(),
+        sent_at_ms: decoded.sent_at_ms(),
+        encoded_len: encoded.len() as u64,
+    })
+}
+
+
 
 /// Outcome of offering one channel delivery to the dedup ledger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -207,6 +256,50 @@ impl CoreHandle {
             state.sequence_channels.insert(channel_id.clone());
             Ok(state.sequences.last_seq(&channel_id).unwrap_or(seq))
         })?
+    }
+}
+
+#[cfg(test)]
+mod mention_codec_tests {
+    use super::*;
+
+    #[test]
+    fn mention_roundtrip_returns_decoded_fields() {
+        let receipt = mention_codec_roundtrip(
+            "chan-1".to_owned(),
+            "msg-1".to_owned(),
+            "muse".to_owned(),
+            vec!["muse2".to_owned()],
+            1_700_000_000_000,
+        )
+        .expect("valid mention");
+        assert_eq!(receipt.channel_id, "chan-1");
+        assert_eq!(receipt.targets, vec!["muse2".to_owned()]);
+        assert!(receipt.encoded_len > 4);
+    }
+
+    #[test]
+    fn mention_roundtrip_rejects_invalid_input() {
+        assert_eq!(
+            mention_codec_roundtrip(
+                String::new(),
+                "msg-1".to_owned(),
+                "muse".to_owned(),
+                vec!["muse2".to_owned()],
+                1,
+            ),
+            Err(BindingError::InvalidArgument)
+        );
+        assert_eq!(
+            mention_codec_roundtrip(
+                "chan-1".to_owned(),
+                "msg-1".to_owned(),
+                "muse".to_owned(),
+                Vec::new(),
+                1,
+            ),
+            Err(BindingError::InvalidArgument)
+        );
     }
 }
 
