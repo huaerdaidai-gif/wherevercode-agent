@@ -33,6 +33,7 @@ sealed interface RustCoreSmokeResult {
  *
  * [probe] is injectable so unit tests can pin the error surface without
  * loading the native library (on-device loading is NOT_RUN in CI).
+ * The probe also exercises channel dedup + runtime codec wiring.
  */
 fun coreHandleSmoke(
     probe: () -> String = ::runCoreHandleSmoke,
