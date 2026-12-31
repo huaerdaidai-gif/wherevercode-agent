@@ -96,7 +96,8 @@ object RustTaskStateRules {
      * `approved` is terminal in the core but stays in the pending
      * bucket: it is approved-yet-unmerged （待合）, not history.
      */
-    fun classifyPlatform(status: String): RustTaskBucket? = try {
+    fun classifyPlatform(status: String): RustTaskBucket? {
+        return try {
         val judge = judge()
         val state = judge.parse(status) ?: return null
         val terminal = judge.isTerminal(state)
@@ -115,8 +116,9 @@ object RustTaskStateRules {
         }
     } catch (e: LinkageError) {
         null
-    } catch (e: BindingException) {
-        null
+        } catch (e: BindingException) {
+            null
+        }
     }
 
     /**
@@ -125,7 +127,8 @@ object RustTaskStateRules {
      * excluded even though it is non-terminal: a claimed task holds a
      * lease with heartbeat/progress, so age alone is not staleness.
      */
-    fun staleEligible(status: String): Boolean? = try {
+    fun staleEligible(status: String): Boolean? {
+        return try {
         val judge = judge()
         val state = judge.parse(status) ?: return null
         when (state) {
@@ -139,8 +142,9 @@ object RustTaskStateRules {
         }
     } catch (e: LinkageError) {
         null
-    } catch (e: BindingException) {
-        null
+        } catch (e: BindingException) {
+            null
+        }
     }
 
     /**
@@ -150,13 +154,15 @@ object RustTaskStateRules {
      * re-claim is a different contract action); unknown statuses and
      * native failures also return `false` rather than guessing.
      */
-    fun canClaim(status: String): Boolean = try {
+    fun canClaim(status: String): Boolean {
+        return try {
         val judge = judge()
         val state = judge.parse(status) ?: return false
         judge.validate(TaskKind.WORK, state, "claim_task") == TaskState.CLAIMED
     } catch (e: LinkageError) {
         false
-    } catch (e: BindingException) {
-        false
+        } catch (e: BindingException) {
+            false
+        }
     }
 }
