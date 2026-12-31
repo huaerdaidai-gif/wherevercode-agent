@@ -426,10 +426,8 @@ fn offer_mention_rejects_closed_handle() {
 }
 
 fn storage_temp_root(tag: &str) -> std::path::PathBuf {
-    let root = std::env::temp_dir().join(format!(
-        "wc-bindings-storage-{tag}-{}",
-        std::process::id()
-    ));
+    let root =
+        std::env::temp_dir().join(format!("wc-bindings-storage-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     root
 }
@@ -470,7 +468,9 @@ fn storage_roundtrip_overwrite_delete_and_list() {
         handle.storage_list_keys("kv".into()),
         Ok(vec!["a".to_string(), "b".to_string()])
     );
-    handle.storage_delete("kv".into(), "a".into()).expect("delete");
+    handle
+        .storage_delete("kv".into(), "a".into())
+        .expect("delete");
     handle
         .storage_delete("kv".into(), "a".into())
         .expect("delete absent is silent");

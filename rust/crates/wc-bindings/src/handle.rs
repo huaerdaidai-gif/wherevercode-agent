@@ -297,7 +297,10 @@ impl CoreHandle {
             if root_path.trim().is_empty() {
                 return Err(BindingError::InvalidArgument);
             }
-            let mut slot = self.storage.lock().map_err(|_| BindingError::InvalidHandle)?;
+            let mut slot = self
+                .storage
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
             if slot.is_some() {
                 return Err(BindingError::InvalidArgument);
             }
@@ -354,7 +357,10 @@ impl CoreHandle {
         operation: impl FnOnce(&wc_storage::FileStore) -> Result<T, wc_storage::StorageError>,
     ) -> Result<T, BindingError> {
         with_active(self, || {
-            let slot = self.storage.lock().map_err(|_| BindingError::InvalidHandle)?;
+            let slot = self
+                .storage
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
             let store = slot.as_ref().ok_or(BindingError::StorageUnavailable)?;
             operation(store).map_err(map_storage_error)
         })?
