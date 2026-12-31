@@ -29,6 +29,10 @@
 		DA0000000000000000006E02 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E01; };
 		DA0000000000000000006E03 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = WhereverCodeBindings.swift; path = Frameworks/WhereverCodeBindings.swift; sourceTree = "<group>"; };
 		DA0000000000000000006E04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006E03; };
+		DA0000000000000000006F01 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustStorageKV.swift; sourceTree = "<group>"; };
+		DA0000000000000000006F02 = {isa = PBXBuildFile; fileRef = DA0000000000000000006F01; };
+		DA0000000000000000006F03 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustStorageKVTests.swift; sourceTree = "<group>"; };
+		DA0000000000000000006F04 = {isa = PBXBuildFile; fileRef = DA0000000000000000006F03; };
 		00600EE2EA71EC2F6623B155 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsKeychainTests.swift; sourceTree = "<group>"; };
 		0762E029FB342CB47C96D83A = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 		09B55E412B3CD3EA22477AB8 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppSettings.swift; sourceTree = "<group>"; };
@@ -86,6 +90,7 @@
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 			}; name = Debug; };
 		1D41BC56CCB553459BA17CCB = {isa = PBXGroup; children = (
+			DA0000000000000000006F03,
 			DA0000000000000000006A05,
 			DA0000000000000000006B05,
 			DA0000000000000000006D05,
@@ -261,6 +266,7 @@
 		623D5A4E16C91488EB97E424 = {isa = PBXBuildFile; fileRef = FAE5B2E37F68D6FF5711A9D2; };
 		624CBBBAADC0F2E4F66F1DBB = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
 			DA0000000000000000006E04,
+			DA0000000000000000006F02,
 			DA0000000000000000006A02,
 			DA0000000000000000006A04,
 			DA0000000000000000006B02,
@@ -468,6 +474,7 @@
 		DA000000000000000000F717 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectedAppsTests.swift; sourceTree = "<group>"; };
 		DA000000000000000000F718 = {isa = PBXBuildFile; fileRef = DA000000000000000000F717; };
 		ABD4D6AD9705B560B2E73A9F = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (
+			DA0000000000000000006F04,
 			DA0000000000000000006A06,
 			DA0000000000000000006B06,
 			DA0000000000000000006D06,
@@ -789,6 +796,7 @@
 			DA0000000000000000000006,
 			DA0000000000000000000008,
 			DA000000000000000000000A,
+			DA0000000000000000006F01,
 			DA000000000000000000000C,
 			DA000000000000000000000E,
 			DA0000000000000000000010,

@@ -22,9 +22,15 @@
 //! `wc-channel` mention dedup via [`CoreHandle::offer_mention`] (one
 //! ledger per handle, i.e. per shell session) and the `wc-runtime`
 //! frozen `WCM1` mention codec via
-//! [`CoreHandle::mention_codec_roundtrip`]. The other workspace
+//! [`CoreHandle::mention_codec_roundtrip`]. `wc-storage` crosses in
+//! part: one file store per handle via
+//! [`CoreHandle::storage_open`] plus `storage_get` / `storage_put` /
+//! `storage_delete` / `storage_list_keys`, rooted at the shell's
+//! sandbox directory; not-open or I/O failure maps to
+//! [`BindingError::StorageUnavailable`] so shells fall back to their
+//! legacy storage path. The other workspace
 //! crates (`wc-audit`, `wc-gateway`, `wc-hand`, `wc-protocol`,
-//! `wc-storage`, `wc-task-server`) and the I/O-bearing `wc-runtime`
+//! `wc-task-server`) and the I/O-bearing `wc-runtime`
 //! types are deliberately not exposed yet: each needs its own shell
 //! contract before it crosses this boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership

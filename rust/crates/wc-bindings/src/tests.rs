@@ -223,7 +223,7 @@ fn illegal_transitions_return_structured_error() {
         Ok(BindingErrorCode::InvalidTransition)
     );
     assert_eq!(
-        BindingErrorCode::from_i32(8),
+        BindingErrorCode::from_i32(9),
         Err(BindingError::InvalidArgument)
     );
     // Legacy shell states are rejected before the core table is read.
@@ -423,4 +423,102 @@ fn offer_mention_rejects_closed_handle() {
         handle.offer_mention(String::new(), String::new(), String::new()),
         Err(BindingError::HandleClosed)
     );
+}
+
+fn storage_temp_root(tag: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "wc-bindings-storage-{tag}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    root
+}
+
+#[test]
+fn storage_roundtrip_overwrite_delete_and_list() {
+    let root = storage_temp_root("roundtrip");
+    let handle = CoreHandle::new().expect("handle");
+    // Not open yet: unavailable, so shells fall back to legacy storage.
+    assert_eq!(
+        handle.storage_get("kv".into(), "a".into()),
+        Err(BindingError::StorageUnavailable)
+    );
+    assert_eq!(BindingError::StorageUnavailable.code_i32(), 8);
+    handle
+        .storage_open(root.to_string_lossy().into_owned())
+        .expect("open");
+    // Duplicate open conflicts and must not re-root the live store.
+    assert_eq!(
+        handle.storage_open(root.to_string_lossy().into_owned()),
+        Err(BindingError::InvalidArgument)
+    );
+    assert_eq!(handle.storage_get("kv".into(), "a".into()), Ok(None));
+    handle
+        .storage_put("kv".into(), "a".into(), b"one".to_vec())
+        .expect("put");
+    handle
+        .storage_put("kv".into(), "a".into(), b"two".to_vec())
+        .expect("overwrite");
+    handle
+        .storage_put("kv".into(), "b".into(), vec![0, 255])
+        .expect("put binary");
+    assert_eq!(
+        handle.storage_get("kv".into(), "a".into()),
+        Ok(Some(b"two".to_vec()))
+    );
+    assert_eq!(
+        handle.storage_list_keys("kv".into()),
+        Ok(vec!["a".to_string(), "b".to_string()])
+    );
+    handle.storage_delete("kv".into(), "a".into()).expect("delete");
+    handle
+        .storage_delete("kv".into(), "a".into())
+        .expect("delete absent is silent");
+    assert_eq!(handle.storage_get("kv".into(), "a".into()), Ok(None));
+    // A second handle on the same root sees the persisted value.
+    let reopened = CoreHandle::new().expect("handle");
+    reopened
+        .storage_open(root.to_string_lossy().into_owned())
+        .expect("reopen");
+    assert_eq!(
+        reopened.storage_get("kv".into(), "b".into()),
+        Ok(Some(vec![0, 255]))
+    );
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn storage_invalid_arguments_and_closed_handle() {
+    let root = storage_temp_root("invalid");
+    let handle = CoreHandle::new().expect("handle");
+    assert_eq!(
+        handle.storage_open(String::new()),
+        Err(BindingError::InvalidArgument)
+    );
+    assert_eq!(
+        handle.storage_open("   ".into()),
+        Err(BindingError::InvalidArgument)
+    );
+    handle
+        .storage_open(root.to_string_lossy().into_owned())
+        .expect("open");
+    for (namespace, key) in [
+        ("", "a"),
+        ("kv", ""),
+        ("kv", "a/b"),
+        ("kv", ".."),
+        ("kv", &"x".repeat(126)),
+    ] {
+        assert_eq!(
+            handle.storage_put(namespace.into(), key.into(), b"v".to_vec()),
+            Err(BindingError::InvalidArgument),
+            "namespace={namespace:?} key={key:?}"
+        );
+    }
+    handle.close().expect("close");
+    assert_eq!(
+        handle.storage_get("kv".into(), "a".into()),
+        Err(BindingError::HandleClosed)
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

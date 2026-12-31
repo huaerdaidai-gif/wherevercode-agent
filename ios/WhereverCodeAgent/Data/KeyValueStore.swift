@@ -5,25 +5,64 @@ import Foundation
 /// (AgentStore's JSON, ChatHistoryStore's prefs, cursor stores).
 public final class KeyValueStore {
     private let db: SQLiteDatabase
+    private let rust: RustKVBackend?
+    private let rustNamespace: String
 
     /// 底层库是否落磁盘（false = 内存 fallback，重启即丢）。
     public var isPersistent: Bool { db.isPersistent }
 
-    public init(db: SQLiteDatabase) {
+    /// wc-storage 新路径是否已接通（false = 纯旧 SQLite 路径）。
+    public var rustStorageActive: Bool { rust != nil }
+
+    public init(db: SQLiteDatabase, rust: RustKVBackend? = nil,
+                rustNamespace: String = "kv") {
         self.db = db
+        self.rust = rust
+        self.rustNamespace = rustNamespace
     }
 
-    public func get(_ key: String) throws -> String? {
+    private func legacyGet(_ key: String) throws -> String? {
         try db.query("SELECT value FROM kv WHERE key = ?", [.text(key)]).first?["value"]?.textValue
     }
 
-    public func set(_ key: String, _ value: String?) throws {
+    private func legacySet(_ key: String, _ value: String?) throws {
         if let value {
             try db.execute(
                 "INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [.text(key), .text(value)])
         } else {
             try db.execute("DELETE FROM kv WHERE key = ?", [.text(key)])
+        }
+    }
+
+    /// 新旧并存读：wc-storage 命中即返回；未命中读旧表并回填
+    /// 新路径（旧数据迁移读穿）；原生不可用/键被拒时回退旧表，
+    /// 不因新路径失败丢读。
+    public func get(_ key: String) throws -> String? {
+        if let rust {
+            do {
+                if let value = try rust.rustGet(namespace: rustNamespace, key: key) {
+                    return value
+                }
+                let legacy = try legacyGet(key)
+                if let legacy {
+                    try? rust.rustSet(namespace: rustNamespace, key: key, value: legacy)
+                }
+                return legacy
+            } catch {
+                return try legacyGet(key)
+            }
+        }
+        return try legacyGet(key)
+    }
+
+    /// 新旧并存写：旧表先落（回退与对照、原子语义不变），再双写
+    /// wc-storage；新路径失败不回滚旧表、不报假失败，下次读走
+    /// 旧表回填。旧表写失败照旧抛错。
+    public func set(_ key: String, _ value: String?) throws {
+        try legacySet(key, value)
+        if let rust {
+            try? rust.rustSet(namespace: rustNamespace, key: key, value: value)
         }
     }
 
@@ -34,7 +73,15 @@ public final class KeyValueStore {
     public func setAtomically(_ entries: [(key: String, value: String?)]) throws {
         try db.transaction {
             for entry in entries {
-                try set(entry.key, entry.value)
+                try legacySet(entry.key, entry.value)
+            }
+        }
+        // 旧表事务提交后双写新路径；失败不回滚已提交事务，
+        // 读路径会从旧表回填。
+        if let rust {
+            for entry in entries {
+                try? rust.rustSet(
+                    namespace: rustNamespace, key: entry.key, value: entry.value)
             }
         }
     }
