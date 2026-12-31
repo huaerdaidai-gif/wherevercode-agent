@@ -1846,6 +1846,7 @@ class LocalChannelService(
                 put("current_task", currentTaskJson ?: JSONObject.NULL)
                 put("queued_count", queuedBySeat[seatId] ?: 0)
                 put("stalled", stalled)
+                put("stalled_minutes", if (stalled) ((secondsSinceProgress ?: 0.0) / 60).toInt() else 0)
                 put("seconds_since_progress", secondsSinceProgress ?: JSONObject.NULL)
                 put("lease_expiring", leaseExpiring)
             })
@@ -1926,7 +1927,7 @@ class LocalChannelService(
         const val MAX_POST_CHARS: Int = 20000
         const val WEBHOOK_PATH_PREFIX: String = "/api/open/v1/channel-webhooks/"
         const val MAX_WEBHOOK_BODY_BYTES: Int = 65_536
-        const val SUPERVISION_STALL_SECONDS: Double = 900.0
+        const val SUPERVISION_STALL_SECONDS: Double = 300.0
         const val SUPERVISION_LEASE_EXPIRING_SECONDS: Double = 600.0
         private const val SUPERVISION_PAGE_CAP: Int = 200
 
