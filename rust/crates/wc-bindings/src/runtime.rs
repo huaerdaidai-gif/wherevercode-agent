@@ -1,4 +1,4 @@
-    pub fn tcp_server_recv(&self, timeout_ms: u64) -> Result<Option<RuntimeFrame>, BindingError> {//! `wc-runtime` whole-block FFI surface for the iOS/Android shells.
+//! `wc-runtime` whole-block FFI surface for the iOS/Android shells.
 //!
 //! One [`RuntimeHandle`] rooted at the shell sandbox directory owns
 //! every runtime block: the synchronous [`ExecutorHost`] claim/complete
