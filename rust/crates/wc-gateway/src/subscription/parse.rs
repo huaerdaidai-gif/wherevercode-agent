@@ -562,56 +562,74 @@ fn parse_clash_entry(body: &[String]) -> Result<ParsedNode, String> {
 }
 fn parse_clash(text: &str) -> ParseResult {
     let lines: Vec<&str> = text.lines().collect();
-    let Some(idx) = lines
+    let sections: Vec<usize> = lines
         .iter()
-        .position(|l| l.trim_start().starts_with("proxies:"))
-    else {
+        .enumerate()
+        .filter(|(_, l)| l.trim_start().starts_with("proxies:"))
+        .map(|(i, _)| i)
+        .collect();
+    if sections.is_empty() {
         return ParseResult {
             nodes: vec![],
             errors: vec![err(0, "Clash YAML 缺少 proxies 段")],
         };
-    };
-    let indent = lines[idx].len() - lines[idx].trim_start_matches(' ').len();
-    if lines[idx].split_once("proxies:").map(|(_, v)| v.trim()) == Some("[]") {
-        return ParseResult {
-            nodes: vec![],
-            errors: vec![err(idx + 1, "Clash proxies 为空")],
-        };
     }
-    let mut entries: Vec<(usize, Vec<String>)> = Vec::new();
-    for (i, &raw) in lines.iter().enumerate().skip(idx + 1) {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+    let mut items: Vec<(usize, Result<ParsedNode, String>)> = Vec::new();
+    for (s, &idx) in sections.iter().enumerate() {
+        let end = sections.get(s + 1).copied().unwrap_or(lines.len());
+        let indent = lines[idx].len() - lines[idx].trim_start_matches(' ').len();
+        let inline = lines[idx]
+            .split_once("proxies:")
+            .map(|(_, v)| strip_comment(v.trim()))
+            .unwrap_or_default();
+        if inline == "[]" {
+            items.push((idx + 1, Err("Clash proxies 为空".into())));
             continue;
         }
-        let ind = raw.len() - raw.trim_start_matches(' ').len();
-        let is_item = trimmed == "-" || trimmed.starts_with("- ");
-        if !is_item && ind <= indent {
-            break;
+        if !inline.is_empty() {
+            items.push((idx + 1, Err("Clash proxies 不支持的行内结构".into())));
+            continue;
         }
-        if is_item && (entries.is_empty() || ind <= indent + 4) {
-            let mut body = Vec::new();
-            let rest = trimmed.trim_start_matches('-').trim();
-            if !rest.is_empty() {
-                body.push(rest.to_owned())
+        let mut entries: Vec<(usize, Vec<String>)> = Vec::new();
+        for (i, &raw) in lines.iter().enumerate().take(end).skip(idx + 1) {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
             }
-            entries.push((i + 1, body))
-        } else if let Some((_, body)) = entries.last_mut() {
-            body.push(trimmed.to_owned())
+            if raw.starts_with('\t') {
+                if let Some((_, body)) = entries.last_mut() {
+                    body.push("\\tunsupported".to_owned());
+                }
+                continue;
+            }
+            let ind = raw.len() - raw.trim_start_matches(' ').len();
+            let is_item = trimmed == "-" || trimmed.starts_with("- ");
+            if !is_item && ind <= indent {
+                break;
+            }
+            if is_item && (entries.is_empty() || ind <= indent + 4) {
+                let mut body = Vec::new();
+                let rest = trimmed.trim_start_matches('-').trim();
+                if !rest.is_empty() {
+                    body.push(rest.to_owned())
+                }
+                entries.push((i + 1, body))
+            } else if let Some((_, body)) = entries.last_mut() {
+                body.push(trimmed.to_owned())
+            } else {
+                items.push((i + 1, Err("Clash proxies 条目结构不支持".into())));
+            }
         }
+        if entries.is_empty() {
+            items.push((idx + 1, Err("Clash proxies 无条目".into())));
+        }
+        items.extend(
+            entries
+                .into_iter()
+                .map(|(l, b)| (l, parse_clash_entry(&b))),
+        );
     }
-    if entries.is_empty() {
-        return ParseResult {
-            nodes: vec![],
-            errors: vec![err(idx + 1, "Clash proxies 无条目")],
-        };
-    }
-    finish(
-        entries
-            .into_iter()
-            .map(|(l, b)| (l, parse_clash_entry(&b)))
-            .collect(),
-    )
+    finish(items)
 }
 #[cfg(test)]
 mod tests {
@@ -627,6 +645,17 @@ mod tests {
         assert!(parse_subscription(" ").nodes.is_empty());
         let r=parse_subscription("proxies:\n  - name: JP\n    type: anytls\n    server: a.example.com\n    port: 443\n    password: pw\n");
         assert_eq!(r.nodes.len(), 1)
+    }
+    #[test]
+    fn clash_boundaries() {
+        // quoted/comment + flow-map reality-opts + second section.
+        let y = "proxies:\n  - {name: 'JP #1', type: anytls, server: a.example.com, port: 443, password: pw} # ok\nproxies:\n  - name: \"VL\"\n    type: vless\n    server: b.example.com\n    port: 443\n    uuid: 123e4567-e89b-12d3-a456-426614174000\n    reality-opts: {public-key: PK, short-id: ab12}\n";
+        let r = parse_subscription(y);
+        assert_eq!(r.nodes.len(), 2, "{:?}", r.errors);
+        assert_eq!(r.nodes[0].name, "JP #1");
+        // empty section errors, unsupported anchor errors per entry.
+        let r = parse_subscription("proxies: []\nproxies:\n  - name: X\n    type: anytls\n    server: &a a.example.com\n    port: 443\n    password: pw\n");
+        assert!(r.nodes.is_empty() && r.errors.len() >= 2, "{:?}", r.errors);
     }
     #[test]
     fn base64_uri() {
