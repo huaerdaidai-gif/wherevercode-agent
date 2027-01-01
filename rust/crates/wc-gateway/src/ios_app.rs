@@ -2474,7 +2474,7 @@ mod tests {
     fn parse_base64_and_clash() {
         // base64 of the anytls link above (standard alphabet).
         let encoded =
-            "YW55dGxzOi8vc2VjcmV0QGpwLmV4YW1wbGUuY29tOjQ0M39zbmk9anAuZXhhbXBsZS5jb20jSlAtMDE=";
+            "YW55dGxzOi8vc2VjcmV0QGpwLmV4YW1wbGUuY29tOjQ0Mz9zbmk9anAuZXhhbXBsZS5jb20jSlAtMDE=";
         let result = ios_parse_subscription(encoded);
         assert_eq!(result.nodes.len(), 1);
         let clash = "proxies:\n  - name: SG-01\n    type: anytls\n    server: sg.example.com\n    port: 8443\n    password: secret\n    sni: sg.example.com\n";
