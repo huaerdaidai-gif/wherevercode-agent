@@ -779,9 +779,22 @@ class GatewayNodeSelector(
     val switchLog: List<GatewaySwitchRecord> get() = log.toList()
     private val diagnostics = mutableListOf<String>()
     private val failureCounts = mutableMapOf<String, Int>()
+    /** Test/diagnostic snapshot of consecutive probe failures. */
+    val healthFailureCounts: Map<String, Int> get() = failureCounts.toMap()
     private fun recordHealth(results: List<GatewayNodeLatency>) {
-        val byId = GatewayLatency.validById(results)
-        entries.forEach { e -> if (byId[e.id]?.latencyMs != null) failureCounts[e.id] = 0 else failureCounts[e.id] = (failureCounts[e.id] ?: 0) + 1 }
+        // Only a single explicit result counts as probed: latency>=0
+        // resets, latency==null is a real probe failure. Missing,
+        // duplicate or negative results mean not probed/invalid and
+        // must not increment (partial batches stay neutral).
+        val probed = results.groupBy { it.entryId }
+            .mapNotNull { (id, list) -> list.singleOrNull()?.let { id to it } }.toMap()
+        entries.forEach { e ->
+            val r = probed[e.id] ?: return@forEach
+            when {
+                r.latencyMs == null -> failureCounts[e.id] = (failureCounts[e.id] ?: 0) + 1
+                r.latencyMs >= 0 -> failureCounts[e.id] = 0
+            }
+        }
     }
 
     /** 切换/拒绝诊断行（只带节点 id 与脱敏原因，不含凭据）。 */
@@ -840,7 +853,7 @@ class GatewayNodeSelector(
         }
         val byId = GatewayLatency.validById(results)
         fun reachable(id: String?): Long? =
-            id?.let { byId[it]?.latencyMs }
+            id?.takeIf { (failureCounts[it] ?: 0) < 3 }?.let { byId[it]?.latencyMs }
         val fastest = entries
             .mapNotNull { e -> reachable(e.id)?.let { e to it } }
             .minByOrNull { it.second }
