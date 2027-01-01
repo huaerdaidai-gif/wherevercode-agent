@@ -83,49 +83,153 @@ enum RustRuntimeWiring {
     }
 
     // Stable local<->Rust task mapping persisted beside runtime
-    // root (verdict B): create once, transitions map to
-    // withdraw/reopen, repeat transitions are no-ops.
+    // root: create once, transitions map to withdraw/reopen,
+    // repeat transitions are no-ops. Persistence is fail-closed:
+    // absent map (first start) is distinct from corruption / I/O
+    // error, a failed save returns .failed (caller records the
+    // legacy fallback) instead of .rust, and a terminal
+    // transition is persisted as pendingWithdraw before the
+    // withdraw call and only committed after it succeeds, so a
+    // failed withdraw is retried on the next mirror of the same
+    // state instead of being masked as a no-op success. Rust
+    // withdraw_task is idempotent on an already-cancelled task,
+    // so retrying after a commit-save failure is safe.
     private static let taskMapLock = NSLock()
-    private struct TaskMapEntry: Codable { var rustId: String; var state: String }
+    static let taskMapFailureCode = "RUST_TASK_MAP_IO_FAILED"
+    /// Test-only fault injection for the save-failure path;
+    /// cleared by resetForTests.
+    static var taskMapWriteFailureForTests = false
+    private struct TaskMapEntry: Codable {
+        var rustId: String
+        var state: String
+        var pendingWithdraw: Bool?
+    }
+    private enum TaskMapLoad {
+        case absent
+        case loaded([String: TaskMapEntry])
+        case failed(code: String)
+    }
     private static func taskMapURL() -> URL? {
         rootPath.map { URL(fileURLWithPath: $0).appendingPathComponent("task-map.json") }
     }
-    private static func loadTaskMap() -> [String: TaskMapEntry] {
-        guard let url = taskMapURL(), let data = try? Data(contentsOf: url),
-              let map = try? JSONDecoder().decode([String: TaskMapEntry].self, from: data)
-        else { return [:] }
-        return map
+    private static func loadTaskMap() -> TaskMapLoad {
+        guard let url = taskMapURL() else { return .failed(code: taskMapFailureCode) }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch let error as NSError
+            where (error.domain == NSCocoaErrorDomain
+                && error.code == CocoaError.fileReadNoSuchFile.rawValue)
+                || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOENT)) {
+            return .absent  // first start: no mapping yet
+        } catch {
+            return .failed(code: taskMapFailureCode)
+        }
+        do {
+            return .loaded(try JSONDecoder().decode([String: TaskMapEntry].self, from: data))
+        } catch {
+            return .failed(code: taskMapFailureCode)  // corruption, not absent
+        }
     }
-    private static func saveTaskMap(_ map: [String: TaskMapEntry]) {
-        guard let url = taskMapURL(), let data = try? JSONEncoder().encode(map) else { return }
-        try? data.write(to: url, options: .atomic)
+    private static func saveTaskMap(_ map: [String: TaskMapEntry]) -> RustBridgeResult<Bool> {
+        if taskMapWriteFailureForTests { return .failed(code: taskMapFailureCode) }
+        guard let url = taskMapURL() else { return .failed(code: taskMapFailureCode) }
+        do {
+            let data = try JSONEncoder().encode(map)
+            try data.write(to: url, options: .atomic)
+            return .rust(true)
+        } catch {
+            return .failed(code: taskMapFailureCode)
+        }
+    }
+    private static func isTerminalState(_ state: String) -> Bool {
+        ["completed", "failed", "cancelled"].contains(state)
     }
     static func mirrorTaskResult(localId: String, state: String, agent: String) -> RustBridgeResult<Bool> {
         taskMapLock.lock(); defer { taskMapLock.unlock() }
-        if case .failed(let code) = taskRegisterAgentResult(agentId: agent) { return .failed(code: code) }
-        var map = loadTaskMap()
-        let nowS = UInt64(Date().timeIntervalSince1970)
-        let terminal = ["completed", "failed", "cancelled"].contains(state)
-        if var entry = map[localId] {
-            if entry.state == state { return .rust(true) }  // repeat transition: no-op
-            let wasTerminal = ["completed", "failed", "cancelled"].contains(entry.state)
-            let result: RustBridgeResult<Bool>
-            if terminal && !wasTerminal {
-                result = taskWithdrawResult(taskId: entry.rustId, reason: state, nowS: nowS)
-            } else if wasTerminal && !terminal {
-                result = taskReopenResult(taskId: entry.rustId, nowS: nowS)
-            } else {
-                result = .rust(true)  // active->active recorded below
-            }
-            if case .rust = result { entry.state = state; map[localId] = entry; saveTaskMap(map) }
-            return result
+        switch taskRegisterAgentResult(agentId: agent) {
+        case .rust: break
+        case .unavailable: return .unavailable
+        case .failed(let code): return .failed(code: code)
         }
-        // First sight: create exactly once (even if first seen terminal,
-        // create then withdraw so lifecycle is recorded).
+        var map: [String: TaskMapEntry]
+        switch loadTaskMap() {
+        case .absent: map = [:]
+        case .loaded(let loaded): map = loaded
+        case .failed(let code): return .failed(code: code)
+        }
+        let nowS = UInt64(Date().timeIntervalSince1970)
+        let terminal = isTerminalState(state)
+        if var entry = map[localId] {
+            if entry.pendingWithdraw == true {
+                // A previous terminal transition did not commit:
+                // finish the withdraw before anything else, even
+                // if the new state is the same terminal state.
+                switch taskWithdrawResult(taskId: entry.rustId, reason: entry.state, nowS: nowS) {
+                case .rust: break
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+                entry.pendingWithdraw = nil
+                map[localId] = entry
+                if entry.state == state {
+                    return saveTaskMap(map)  // commit; failure keeps pending on disk
+                }
+                // Fall through with the withdraw settled; the
+                // transition below re-saves before mutating Rust.
+            } else if entry.state == state {
+                return .rust(true)  // repeat transition: no-op
+            }
+            let wasTerminal = isTerminalState(entry.state)
+            if terminal {
+                // Persist pending first: if withdraw fails, the
+                // next mirror retries it instead of no-op success.
+                entry.state = state; entry.pendingWithdraw = true
+                map[localId] = entry
+                if case .failed(let code) = saveTaskMap(map) { return .failed(code: code) }
+                switch taskWithdrawResult(taskId: entry.rustId, reason: state, nowS: nowS) {
+                case .rust: break
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+                entry.pendingWithdraw = nil
+                map[localId] = entry
+                return saveTaskMap(map)
+            }
+            if wasTerminal {
+                // Probe writability before reopening so a save
+                // failure surfaces before the Rust mutation.
+                if case .failed(let code) = saveTaskMap(map) { return .failed(code: code) }
+                switch taskReopenResult(taskId: entry.rustId, nowS: nowS) {
+                case .rust: break
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+            }
+            entry.state = state; entry.pendingWithdraw = nil
+            map[localId] = entry
+            return saveTaskMap(map)
+        }
+        // First sight: probe writability before creating the Rust
+        // task, so a save failure cannot strand an unmapped task
+        // that the next call would duplicate.
+        if case .failed(let code) = saveTaskMap(map) { return .failed(code: code) }
         switch taskStartResult(agentId: agent, goal: localId, projectId: "", nowS: nowS) {
         case .rust(let rustId):
-            map[localId] = TaskMapEntry(rustId: rustId, state: state); saveTaskMap(map)
-            if terminal { return taskWithdrawResult(taskId: rustId, reason: state, nowS: nowS) }
+            var entry = TaskMapEntry(rustId: rustId, state: state,
+                                     pendingWithdraw: terminal ? true : nil)
+            map[localId] = entry
+            if case .failed(let code) = saveTaskMap(map) { return .failed(code: code) }
+            if terminal {
+                switch taskWithdrawResult(taskId: rustId, reason: state, nowS: nowS) {
+                case .rust: break
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+                entry.pendingWithdraw = nil
+                map[localId] = entry
+                return saveTaskMap(map)
+            }
             return .rust(true)
         case .unavailable: return .unavailable
         case .failed(let code): return .failed(code: code)
@@ -262,6 +366,7 @@ enum RustRuntimeWiring {
         _ = asyncShutdownResult()  // stop pool before dropping handle
         asyncLock.lock(); asyncStarted = false; asyncLock.unlock()
         lock.lock(); handle = nil; rootPath = nil; startupResult = nil; lastFailureCode = nil; failureCount = 0; lock.unlock()
+        taskMapWriteFailureForTests = false
         RustRuntimeBridge.resetForTests()
     }
 }

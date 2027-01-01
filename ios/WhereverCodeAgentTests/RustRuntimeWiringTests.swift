@@ -145,4 +145,108 @@ final class RustRuntimeWiringTests: XCTestCase {
         let good = RustRuntimeWiring.startup(root: tempRoot(), nowMs: 2_000)
         guard case .rust = good else { return XCTFail("retry after failure must open, got \(good)") }
     }
+
+    func testTaskMapCorruptionFailsClosedNoDuplicate() throws {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "queued", agent: "ios-shell") {} else {
+            XCTFail("first mirror")
+        }
+        // Corrupt the persisted mapping: load must fail closed,
+        // not fold into an empty map that creates duplicates.
+        let mapURL = URL(fileURLWithPath: root).appendingPathComponent("task-map.json")
+        try Data("not json".utf8).write(to: mapURL)
+        if case .failed(let code) = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "working", agent: "ios-shell") {
+            XCTAssertEqual(code, RustRuntimeWiring.taskMapFailureCode)
+        } else { XCTFail("corrupt map must fail") }
+        if case .failed = RustRuntimeWiring.mirrorTaskResult(localId: "local-2", state: "queued", agent: "ios-shell") {} else {
+            XCTFail("corrupt map must fail for new local id too")
+        }
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids") }
+    }
+
+    func testTaskMapSaveFailureFailsAndDoesNotCreate() {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        RustRuntimeWiring.taskMapWriteFailureForTests = true
+        if case .failed(let code) = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "queued", agent: "ios-shell") {
+            XCTAssertEqual(code, RustRuntimeWiring.taskMapFailureCode)
+        } else { XCTFail("save failure must return failed, not rust") }
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 0)
+        } else { XCTFail("task ids") }
+        // Retry after the write path recovers creates exactly once.
+        RustRuntimeWiring.taskMapWriteFailureForTests = false
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "queued", agent: "ios-shell") {} else {
+            XCTFail("retry mirror")
+        }
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids after retry") }
+        // Save failure on a later transition also fails closed.
+        RustRuntimeWiring.taskMapWriteFailureForTests = true
+        if case .failed = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "working", agent: "ios-shell") {} else {
+            XCTFail("transition save failure must fail")
+        }
+        RustRuntimeWiring.taskMapWriteFailureForTests = false
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "working", agent: "ios-shell") {} else {
+            XCTFail("transition retry")
+        }
+    }
+
+    func testWithdrawFailurePersistsPendingAndRetries() throws {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-real", state: "queued", agent: "ios-shell") {} else {
+            XCTFail("seed mirror")
+        }
+        let mapURL = URL(fileURLWithPath: root).appendingPathComponent("task-map.json")
+        let seeded = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        let realRustId = seeded?["local-real"]?["rustId"] as? String
+        XCTAssertNotNil(realRustId)
+        // Point local-x at a nonexistent Rust task: withdraw fails.
+        var map = seeded ?? [:]
+        map["local-x"] = ["rustId": "nonexistent-rust-id", "state": "working"]
+        try JSONSerialization.data(withJSONObject: map).write(to: mapURL)
+        if case .failed = RustRuntimeWiring.mirrorTaskResult(localId: "local-x", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("withdraw failure must fail")
+        }
+        // Pending state persisted; same-state retry is not a
+        // no-op success, it retries the withdraw and fails again.
+        let pending = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        XCTAssertEqual(pending?["local-x"]?["pendingWithdraw"] as? Bool, true)
+        XCTAssertEqual(pending?["local-x"]?["state"] as? String, "completed")
+        if case .failed = RustRuntimeWiring.mirrorTaskResult(localId: "local-x", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("pending retry must not mask as success")
+        }
+        // Repair the mapping to the real task: retry succeeds and
+        // commits (pending cleared), repeat is then a no-op.
+        var repaired = pending ?? [:]
+        repaired["local-x"] = ["rustId": realRustId ?? "", "state": "completed",
+                                "pendingWithdraw": true]
+        try JSONSerialization.data(withJSONObject: repaired).write(to: mapURL)
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-x", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("pending retry after repair")
+        }
+        let committed = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        XCTAssertNil(committed?["local-x"]?["pendingWithdraw"])
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-x", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("repeat terminal no-op")
+        }
+        // First-seen terminal creates then withdraws, committed.
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-term", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("first-seen terminal")
+        }
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-term", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("first-seen terminal repeat")
+        }
+    }
 }
