@@ -180,6 +180,7 @@ fn rule_matches(r: &CustomRule, h: &str) -> bool {
         _ => false,
     }
 }
+#[derive(Debug)]
 pub struct RouteTables<'a> {
     pub bytedance: &'a [String],
     pub cn: &'a [String],
@@ -455,7 +456,7 @@ pub fn parse_rule_import(text: &str) -> RuleImport {
         if line.is_empty() || line.starts_with('#') || line.starts_with("//") {
             continue;
         }
-        let mut err = |reason: String, errors: &mut Vec<String>| {
+        let err = |reason: String, errors: &mut Vec<String>| {
             errors.push(format!(
                 "第{}行: {}（{}）",
                 idx + 1,
