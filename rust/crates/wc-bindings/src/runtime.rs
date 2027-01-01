@@ -30,9 +30,8 @@ use wc_hand::{Action, Command, Executor, Outcome, Risk, Target};
 use wc_protocol::{Frame, MessageType};
 use wc_runtime::{
     AsyncExecutorHost, ChannelInbox, ExecutorHost, FrameReader, FrameWriter, HostDispatch,
-    HostExecutor, HostJob, HostOutcome, HostReceipt, HostState, PersistentAudit,
-    PersistentGateway, PersistentHand, PersistentTaskService, RuntimeError, TcpFrameConnection,
-    TcpFrameServer,
+    HostExecutor, HostJob, HostOutcome, HostReceipt, HostState, PersistentAudit, PersistentGateway,
+    PersistentHand, PersistentTaskService, RuntimeError, TcpFrameConnection, TcpFrameServer,
 };
 use wc_storage::FileStore;
 use wc_task_server::StartTask;
@@ -126,9 +125,7 @@ fn receipt(r: &HostReceipt) -> RuntimeJobReceipt {
         Some(HostOutcome::Completed { output }) => {
             ("completed".to_string(), output.clone(), String::new())
         }
-        Some(HostOutcome::Failed { error }) => {
-            ("failed".to_string(), Vec::new(), error.clone())
-        }
+        Some(HostOutcome::Failed { error }) => ("failed".to_string(), Vec::new(), error.clone()),
         Some(HostOutcome::TimedOut) => ("timed_out".to_string(), Vec::new(), String::new()),
         Some(HostOutcome::Cancelled) => ("cancelled".to_string(), Vec::new(), String::new()),
         None => (String::new(), Vec::new(), String::new()),
@@ -158,13 +155,12 @@ fn job(key: String, payload: Vec<u8>, deadline_ms: i64) -> Result<HostJob, Bindi
 }
 
 impl RuntimeState {
-    fn open(
-        root: &str,
-        capacity: u32,
-        workers: u32,
-        now_ms: u64,
-    ) -> Result<Self, BindingError> {
-        if root.trim().is_empty() || capacity == 0 || capacity > 4096 || workers == 0 || workers > 64
+    fn open(root: &str, capacity: u32, workers: u32, now_ms: u64) -> Result<Self, BindingError> {
+        if root.trim().is_empty()
+            || capacity == 0
+            || capacity > 4096
+            || workers == 0
+            || workers > 64
         {
             return Err(BindingError::InvalidArgument);
         }
@@ -242,7 +238,10 @@ impl CoreHandle {
         now_ms: u64,
     ) -> Result<RuntimeStatus, BindingError> {
         with_active(self, || {
-            let mut slot = self.runtime.lock().map_err(|_| BindingError::InvalidHandle)?;
+            let mut slot = self
+                .runtime
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
             if slot.is_some() {
                 return Err(BindingError::InvalidArgument);
             }
@@ -262,7 +261,10 @@ impl CoreHandle {
     /// state stays on disk for the next open (restart recovery).
     pub fn runtime_close(&self) -> Result<(), BindingError> {
         with_active(self, || {
-            let mut slot = self.runtime.lock().map_err(|_| BindingError::InvalidHandle)?;
+            let mut slot = self
+                .runtime
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
             if let Some(mut state) = slot.take() {
                 if let Some(async_host) = state.async_host.take() {
                     async_host.shutdown();
@@ -326,7 +328,10 @@ impl CoreHandle {
         now_ms: u64,
     ) -> Result<RuntimeJobReceipt, BindingError> {
         self.with_runtime(|s| {
-            let host = s.async_host.as_ref().ok_or(BindingError::StorageUnavailable)?;
+            let host = s
+                .async_host
+                .as_ref()
+                .ok_or(BindingError::StorageUnavailable)?;
             let r = host
                 .submit(job(key, payload, deadline_ms)?, now_ms)
                 .map_err(map_err)?;
@@ -339,7 +344,10 @@ impl CoreHandle {
         key: String,
     ) -> Result<Option<RuntimeJobReceipt>, BindingError> {
         self.with_runtime(|s| {
-            let host = s.async_host.as_ref().ok_or(BindingError::StorageUnavailable)?;
+            let host = s
+                .async_host
+                .as_ref()
+                .ok_or(BindingError::StorageUnavailable)?;
             let view = host.get(&key).map_err(map_err)?;
             Ok(view.map(|v| {
                 let (outcome, output, error) = match v.outcome() {
@@ -376,7 +384,10 @@ impl CoreHandle {
 
     pub fn runtime_async_cancel(&self, key: String) -> Result<bool, BindingError> {
         self.with_runtime(|s| {
-            let host = s.async_host.as_ref().ok_or(BindingError::StorageUnavailable)?;
+            let host = s
+                .async_host
+                .as_ref()
+                .ok_or(BindingError::StorageUnavailable)?;
             host.cancel(&key).map_err(map_err)
         })
     }
@@ -392,7 +403,11 @@ impl CoreHandle {
         if actor.is_empty() || action.is_empty() {
             return Err(BindingError::InvalidArgument);
         }
-        self.with_runtime(|s| s.audit.append(at_ms, actor, action, detail).map_err(map_err))
+        self.with_runtime(|s| {
+            s.audit
+                .append(at_ms, actor, action, detail)
+                .map_err(map_err)
+        })
     }
 
     /// Start one task in the persistent task ledger; returns id.
@@ -446,8 +461,9 @@ impl CoreHandle {
         seat_id: String,
     ) -> Result<bool, BindingError> {
         self.with_runtime(|s| {
-            let mention = MentionSignal::new(channel_id, message_id, from_seat, targets, sent_at_ms)
-                .map_err(|_| BindingError::InvalidArgument)?;
+            let mention =
+                MentionSignal::new(channel_id, message_id, from_seat, targets, sent_at_ms)
+                    .map_err(|_| BindingError::InvalidArgument)?;
             Ok(matches!(
                 s.inbox.offer_mention(&mention, &seat_id).map_err(map_err)?,
                 DedupVerdict::Fresh
@@ -508,11 +524,7 @@ impl CoreHandle {
         self.with_runtime(|s| s.hand.emergency_stop(at_ms, &actor).map_err(map_err))
     }
 
-    pub fn runtime_hand_reset_stop(
-        &self,
-        at_ms: i64,
-        actor: String,
-    ) -> Result<(), BindingError> {
+    pub fn runtime_hand_reset_stop(&self, at_ms: i64, actor: String) -> Result<(), BindingError> {
         self.with_runtime(|s| s.hand.reset_stop(at_ms, &actor).map_err(map_err))
     }
 
@@ -565,10 +577,7 @@ impl CoreHandle {
             return Err(BindingError::InvalidArgument);
         }
         self.with_runtime(|s| {
-            let nodes = node_names
-                .iter()
-                .map(|n| SubNode::new(n, None))
-                .collect();
+            let nodes = node_names.iter().map(|n| SubNode::new(n, None)).collect();
             let group = SubscriptionGroup::new(&name, nodes, SelectorStrategy::RoundRobin, 5_000);
             s.gateway.set_subscription(Some(group)).map_err(map_err)
         })
@@ -604,11 +613,7 @@ impl CoreHandle {
     }
 
     /// Bind the TCP frame server; returns its local address.
-    pub fn runtime_tcp_bind(
-        &self,
-        addr: String,
-        capacity: u32,
-    ) -> Result<String, BindingError> {
+    pub fn runtime_tcp_bind(&self, addr: String, capacity: u32) -> Result<String, BindingError> {
         if capacity == 0 || capacity > 4096 {
             return Err(BindingError::InvalidArgument);
         }
@@ -627,7 +632,10 @@ impl CoreHandle {
     /// Receive one frame payload from the TCP server (timeout ms).
     pub fn runtime_tcp_recv(&self, timeout_ms: u64) -> Result<Option<Vec<u8>>, BindingError> {
         self.with_runtime(|s| {
-            let server = s.tcp_server.as_ref().ok_or(BindingError::StorageUnavailable)?;
+            let server = s
+                .tcp_server
+                .as_ref()
+                .ok_or(BindingError::StorageUnavailable)?;
             Ok(server
                 .recv_frame_timeout(Duration::from_millis(timeout_ms))
                 .map(|f| f.payload().to_vec()))
@@ -650,7 +658,10 @@ impl CoreHandle {
         self.with_runtime(|s| {
             let frame = Frame::new(MessageType::Signal, payload)
                 .map_err(|_| BindingError::InvalidArgument)?;
-            let conn = s.tcp_conn.as_mut().ok_or(BindingError::StorageUnavailable)?;
+            let conn = s
+                .tcp_conn
+                .as_mut()
+                .ok_or(BindingError::StorageUnavailable)?;
             conn.send_frame(&frame).map_err(map_err)
         })
     }
@@ -677,7 +688,10 @@ impl CoreHandle {
         op: impl FnOnce(&mut RuntimeState) -> Result<T, BindingError>,
     ) -> Result<T, BindingError> {
         with_active(self, || {
-            let mut slot = self.runtime.lock().map_err(|_| BindingError::InvalidHandle)?;
+            let mut slot = self
+                .runtime
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
             let state = slot.as_mut().ok_or(BindingError::StorageUnavailable)?;
             op(state)
         })?
@@ -692,10 +706,8 @@ mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> String {
-        let dir = std::env::temp_dir().join(format!(
-            "wc-bindings-runtime-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("wc-bindings-runtime-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.to_string_lossy().into_owned()
     }
@@ -711,10 +723,12 @@ mod tests {
             .runtime_host_submit("k1".into(), b"ping".to_vec(), -1, 1_000)
             .unwrap();
         assert_eq!(r.state, "queued");
-        assert!(handle
-            .runtime_host_submit("k1".into(), b"ping".to_vec(), -1, 1_000)
-            .unwrap()
-            .duplicate);
+        assert!(
+            handle
+                .runtime_host_submit("k1".into(), b"ping".to_vec(), -1, 1_000)
+                .unwrap()
+                .duplicate
+        );
         let done = handle.runtime_host_run_next(1_001).unwrap().unwrap();
         assert_eq!(done.outcome, "completed");
         assert_eq!(done.output, b"ping");
@@ -772,10 +786,7 @@ mod tests {
         let addr = handle.runtime_tcp_bind("127.0.0.1:0".into(), 16).unwrap();
         handle.runtime_tcp_connect(addr).unwrap();
         handle.runtime_tcp_send(b"hello".to_vec()).unwrap();
-        assert_eq!(
-            handle.runtime_tcp_recv(2_000).unwrap().unwrap(),
-            b"hello"
-        );
+        assert_eq!(handle.runtime_tcp_recv(2_000).unwrap().unwrap(), b"hello");
         handle.runtime_close().unwrap();
         // Restart: inbox duplicate + audit/task survive.
         let handle2 = CoreHandle::new().unwrap();
