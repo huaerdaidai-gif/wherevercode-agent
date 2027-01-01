@@ -1173,7 +1173,7 @@ mod negative_tests {
         corrupt(std::path::Path::new(&r));
         match RuntimeHandle::open(r, 16) {
             Err(_) => {}
-            Ok(h) => assert_eq!(h.audit_verify().unwrap_or(false), false),
+            Ok(h) => assert!(!h.audit_verify().unwrap_or(false)),
         }
     }
 
