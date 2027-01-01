@@ -11,7 +11,24 @@ use crate::channel::{
 };
 use crate::error::BindingError;
 use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
-use crate::gateway_ios::{gateway_ios_parse_subscription, gateway_ios_validate_node, gateway_ios_region, gateway_ios_parse_rule_text, gateway_ios_rule_clash_line, gateway_ios_route_resolve, gateway_ios_load_gate, gateway_ios_store_apply_succeeded, gateway_ios_sort_latencies, gateway_ios_pick_fastest, gateway_ios_next_after_failure, gateway_ios_active_node_name, gateway_ios_failover_record_failure, gateway_ios_failover_record_success, gateway_ios_subscription_should_update, gateway_ios_subscription_is_due, gateway_ios_clamp_interval_hours, gateway_ios_speed_test_precheck, gateway_ios_speed_test_result, gateway_ios_switch_log_append, gateway_ios_switch_log_lines, gateway_ios_subscription_cleanup, gateway_ios_speed_selection, gateway_core_group_apply, gateway_validate_user_rules, gateway_dedup_user_rules, GatewayCoreGroupOperation, GatewayCoreGroupResult, GatewayCoreHealth, GatewayCoreNode, GatewayIosFailoverGate, GatewayIosFailoverOutcome, GatewayIosLoadGateDecision, GatewayIosNodeConfig, GatewayIosNodeLatency, GatewayIosRoute, GatewayIosRouteDecision, GatewayIosRule, GatewayIosRuleTextParseResult, GatewayIosSpeedSelection, GatewayIosSubscriptionCleanup, GatewayIosSubscriptionParseResult, GatewayIosSwitchRecord, GatewaySelectorStrategy};
+use crate::gateway_ios::{
+    gateway_core_group_apply, gateway_dedup_user_rules, gateway_ios_active_node_name,
+    gateway_ios_clamp_interval_hours, gateway_ios_failover_record_failure,
+    gateway_ios_failover_record_success, gateway_ios_load_gate, gateway_ios_next_after_failure,
+    gateway_ios_parse_rule_text, gateway_ios_parse_subscription, gateway_ios_pick_fastest,
+    gateway_ios_region, gateway_ios_route_resolve, gateway_ios_rule_clash_line,
+    gateway_ios_sort_latencies, gateway_ios_speed_selection, gateway_ios_speed_test_precheck,
+    gateway_ios_speed_test_result, gateway_ios_store_apply_succeeded,
+    gateway_ios_subscription_cleanup, gateway_ios_subscription_is_due,
+    gateway_ios_subscription_should_update, gateway_ios_switch_log_append,
+    gateway_ios_switch_log_lines, gateway_ios_validate_node, gateway_validate_user_rules,
+    GatewayCoreGroupOperation, GatewayCoreGroupResult, GatewayCoreHealth, GatewayCoreNode,
+    GatewayIosFailoverGate, GatewayIosFailoverOutcome, GatewayIosLoadGateDecision,
+    GatewayIosNodeConfig, GatewayIosNodeLatency, GatewayIosRoute, GatewayIosRouteDecision,
+    GatewayIosRule, GatewayIosRuleTextParseResult, GatewayIosSpeedSelection,
+    GatewayIosSubscriptionCleanup, GatewayIosSubscriptionParseResult, GatewayIosSwitchRecord,
+    GatewaySelectorStrategy,
+};
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
 use wc_storage::Store as _;
 
@@ -433,16 +450,21 @@ impl CoreHandle {
         })?
     }
 
-
     /// iOS app gateway whole block + core group judgments:
     /// see `gateway_ios` module docs. Lifecycle is checked
     /// before arguments; shells fall back to legacy Swift on
     /// any binding failure.
-    pub fn gateway_ios_parse_subscription(&self, text: String) -> Result<GatewayIosSubscriptionParseResult, BindingError> {
+    pub fn gateway_ios_parse_subscription(
+        &self,
+        text: String,
+    ) -> Result<GatewayIosSubscriptionParseResult, BindingError> {
         with_active(self, || gateway_ios_parse_subscription(text))?
     }
 
-    pub fn gateway_ios_validate_node(&self, config: GatewayIosNodeConfig) -> Result<Option<String>, BindingError> {
+    pub fn gateway_ios_validate_node(
+        &self,
+        config: GatewayIosNodeConfig,
+    ) -> Result<Option<String>, BindingError> {
         with_active(self, || gateway_ios_validate_node(config))?
     }
 
@@ -450,95 +472,262 @@ impl CoreHandle {
         with_active(self, || gateway_ios_region(name))?
     }
 
-    pub fn gateway_ios_parse_rule_text(&self, text: String) -> Result<GatewayIosRuleTextParseResult, BindingError> {
+    pub fn gateway_ios_parse_rule_text(
+        &self,
+        text: String,
+    ) -> Result<GatewayIosRuleTextParseResult, BindingError> {
         with_active(self, || gateway_ios_parse_rule_text(text))?
     }
 
-    pub fn gateway_ios_rule_clash_line(&self, rule: GatewayIosRule) -> Result<String, BindingError> {
+    pub fn gateway_ios_rule_clash_line(
+        &self,
+        rule: GatewayIosRule,
+    ) -> Result<String, BindingError> {
         with_active(self, || gateway_ios_rule_clash_line(rule))?
     }
 
-    pub fn gateway_ios_route_resolve(&self, host: String, user_rules: Vec<GatewayIosRule>, ad_block_enabled: bool, kernel_available: bool, selected_node_name: Option<String>) -> Result<GatewayIosRouteDecision, BindingError> {
-        with_active(self, || gateway_ios_route_resolve(host, user_rules, ad_block_enabled, kernel_available, selected_node_name))?
+    pub fn gateway_ios_route_resolve(
+        &self,
+        host: String,
+        user_rules: Vec<GatewayIosRule>,
+        ad_block_enabled: bool,
+        kernel_available: bool,
+        selected_node_name: Option<String>,
+    ) -> Result<GatewayIosRouteDecision, BindingError> {
+        with_active(self, || {
+            gateway_ios_route_resolve(
+                host,
+                user_rules,
+                ad_block_enabled,
+                kernel_available,
+                selected_node_name,
+            )
+        })?
     }
 
-    pub fn gateway_ios_load_gate(&self, enabled: bool, proxy_port: Option<u16>, proxy_applied: bool, route: GatewayIosRoute, kernel_available: bool, selected_node_name: Option<String>) -> Result<GatewayIosLoadGateDecision, BindingError> {
-        with_active(self, || gateway_ios_load_gate(enabled, proxy_port, proxy_applied, route, kernel_available, selected_node_name))?
+    pub fn gateway_ios_load_gate(
+        &self,
+        enabled: bool,
+        proxy_port: Option<u16>,
+        proxy_applied: bool,
+        route: GatewayIosRoute,
+        kernel_available: bool,
+        selected_node_name: Option<String>,
+    ) -> Result<GatewayIosLoadGateDecision, BindingError> {
+        with_active(self, || {
+            gateway_ios_load_gate(
+                enabled,
+                proxy_port,
+                proxy_applied,
+                route,
+                kernel_available,
+                selected_node_name,
+            )
+        })?
     }
 
-    pub fn gateway_ios_store_apply_succeeded(&self, applied: bool, needs_confirm: bool, confirmed: bool) -> Result<bool, BindingError> {
-        with_active(self, || gateway_ios_store_apply_succeeded(applied, needs_confirm, confirmed))?
+    pub fn gateway_ios_store_apply_succeeded(
+        &self,
+        applied: bool,
+        needs_confirm: bool,
+        confirmed: bool,
+    ) -> Result<bool, BindingError> {
+        with_active(self, || {
+            gateway_ios_store_apply_succeeded(applied, needs_confirm, confirmed)
+        })?
     }
 
-    pub fn gateway_ios_sort_latencies(&self, latencies: Vec<GatewayIosNodeLatency>) -> Result<Vec<GatewayIosNodeLatency>, BindingError> {
+    pub fn gateway_ios_sort_latencies(
+        &self,
+        latencies: Vec<GatewayIosNodeLatency>,
+    ) -> Result<Vec<GatewayIosNodeLatency>, BindingError> {
         with_active(self, || gateway_ios_sort_latencies(latencies))?
     }
 
-    pub fn gateway_ios_pick_fastest(&self, latencies: Vec<GatewayIosNodeLatency>) -> Result<Option<String>, BindingError> {
+    pub fn gateway_ios_pick_fastest(
+        &self,
+        latencies: Vec<GatewayIosNodeLatency>,
+    ) -> Result<Option<String>, BindingError> {
         with_active(self, || gateway_ios_pick_fastest(latencies))?
     }
 
-    pub fn gateway_ios_next_after_failure(&self, current_name: Option<String>, latencies: Vec<GatewayIosNodeLatency>, failed_names: Vec<String>) -> Result<Option<String>, BindingError> {
-        with_active(self, || gateway_ios_next_after_failure(current_name, latencies, failed_names))?
+    pub fn gateway_ios_next_after_failure(
+        &self,
+        current_name: Option<String>,
+        latencies: Vec<GatewayIosNodeLatency>,
+        failed_names: Vec<String>,
+    ) -> Result<Option<String>, BindingError> {
+        with_active(self, || {
+            gateway_ios_next_after_failure(current_name, latencies, failed_names)
+        })?
     }
 
-    pub fn gateway_ios_active_node_name(&self, current_name: Option<String>, manual_name: Option<String>, auto_name: Option<String>, available_names: Vec<String>) -> Result<Option<String>, BindingError> {
-        with_active(self, || gateway_ios_active_node_name(current_name, manual_name, auto_name, available_names))?
+    pub fn gateway_ios_active_node_name(
+        &self,
+        current_name: Option<String>,
+        manual_name: Option<String>,
+        auto_name: Option<String>,
+        available_names: Vec<String>,
+    ) -> Result<Option<String>, BindingError> {
+        with_active(self, || {
+            gateway_ios_active_node_name(current_name, manual_name, auto_name, available_names)
+        })?
     }
 
-    pub fn gateway_ios_failover_record_failure(&self, gate: GatewayIosFailoverGate, now_ms: i64) -> Result<GatewayIosFailoverOutcome, BindingError> {
+    pub fn gateway_ios_failover_record_failure(
+        &self,
+        gate: GatewayIosFailoverGate,
+        now_ms: i64,
+    ) -> Result<GatewayIosFailoverOutcome, BindingError> {
         with_active(self, || gateway_ios_failover_record_failure(gate, now_ms))?
     }
 
-    pub fn gateway_ios_failover_record_success(&self, gate: GatewayIosFailoverGate) -> Result<GatewayIosFailoverGate, BindingError> {
+    pub fn gateway_ios_failover_record_success(
+        &self,
+        gate: GatewayIosFailoverGate,
+    ) -> Result<GatewayIosFailoverGate, BindingError> {
         with_active(self, || gateway_ios_failover_record_success(gate))?
     }
 
-    pub fn gateway_ios_subscription_should_update(&self, url: String, last_updated_at_ms: i64, interval_hours: i64, now_ms: i64) -> Result<bool, BindingError> {
-        with_active(self, || gateway_ios_subscription_should_update(url, last_updated_at_ms, interval_hours, now_ms))?
+    pub fn gateway_ios_subscription_should_update(
+        &self,
+        url: String,
+        last_updated_at_ms: i64,
+        interval_hours: i64,
+        now_ms: i64,
+    ) -> Result<bool, BindingError> {
+        with_active(self, || {
+            gateway_ios_subscription_should_update(url, last_updated_at_ms, interval_hours, now_ms)
+        })?
     }
 
-    pub fn gateway_ios_subscription_is_due(&self, last_updated_at_ms: i64, interval_hours: i64, now_ms: i64) -> Result<bool, BindingError> {
-        with_active(self, || gateway_ios_subscription_is_due(last_updated_at_ms, interval_hours, now_ms))?
+    pub fn gateway_ios_subscription_is_due(
+        &self,
+        last_updated_at_ms: i64,
+        interval_hours: i64,
+        now_ms: i64,
+    ) -> Result<bool, BindingError> {
+        with_active(self, || {
+            gateway_ios_subscription_is_due(last_updated_at_ms, interval_hours, now_ms)
+        })?
     }
 
-    pub fn gateway_ios_clamp_interval_hours(&self, text: String, fallback: i64) -> Result<i64, BindingError> {
+    pub fn gateway_ios_clamp_interval_hours(
+        &self,
+        text: String,
+        fallback: i64,
+    ) -> Result<i64, BindingError> {
         with_active(self, || gateway_ios_clamp_interval_hours(text, fallback))?
     }
 
-    pub fn gateway_ios_speed_test_precheck(&self, server: String, port: i64, timeout_ms: i64) -> Result<Option<String>, BindingError> {
-        with_active(self, || gateway_ios_speed_test_precheck(server, port, timeout_ms))?
+    pub fn gateway_ios_speed_test_precheck(
+        &self,
+        server: String,
+        port: i64,
+        timeout_ms: i64,
+    ) -> Result<Option<String>, BindingError> {
+        with_active(self, || {
+            gateway_ios_speed_test_precheck(server, port, timeout_ms)
+        })?
     }
 
-    pub fn gateway_ios_speed_test_result(&self, node_name: String, latency_ms: Option<i64>, error: Option<String>) -> Result<GatewayIosNodeLatency, BindingError> {
-        with_active(self, || gateway_ios_speed_test_result(node_name, latency_ms, error))?
+    pub fn gateway_ios_speed_test_result(
+        &self,
+        node_name: String,
+        latency_ms: Option<i64>,
+        error: Option<String>,
+    ) -> Result<GatewayIosNodeLatency, BindingError> {
+        with_active(self, || {
+            gateway_ios_speed_test_result(node_name, latency_ms, error)
+        })?
     }
 
-    pub fn gateway_ios_switch_log_append(&self, records: Vec<GatewayIosSwitchRecord>, record: GatewayIosSwitchRecord, capacity: i64) -> Result<Vec<GatewayIosSwitchRecord>, BindingError> {
-        with_active(self, || gateway_ios_switch_log_append(records, record, capacity))?
+    pub fn gateway_ios_switch_log_append(
+        &self,
+        records: Vec<GatewayIosSwitchRecord>,
+        record: GatewayIosSwitchRecord,
+        capacity: i64,
+    ) -> Result<Vec<GatewayIosSwitchRecord>, BindingError> {
+        with_active(self, || {
+            gateway_ios_switch_log_append(records, record, capacity)
+        })?
     }
 
-    pub fn gateway_ios_switch_log_lines(&self, records: Vec<GatewayIosSwitchRecord>) -> Result<Vec<String>, BindingError> {
+    pub fn gateway_ios_switch_log_lines(
+        &self,
+        records: Vec<GatewayIosSwitchRecord>,
+    ) -> Result<Vec<String>, BindingError> {
         with_active(self, || gateway_ios_switch_log_lines(records))?
     }
 
-    pub fn gateway_ios_subscription_cleanup(&self, manual_name: Option<String>, auto_name: Option<String>, current_name: Option<String>, latency_names: Vec<String>, available_names: Vec<String>) -> Result<GatewayIosSubscriptionCleanup, BindingError> {
-        with_active(self, || gateway_ios_subscription_cleanup(manual_name, auto_name, current_name, latency_names, available_names))?
+    pub fn gateway_ios_subscription_cleanup(
+        &self,
+        manual_name: Option<String>,
+        auto_name: Option<String>,
+        current_name: Option<String>,
+        latency_names: Vec<String>,
+        available_names: Vec<String>,
+    ) -> Result<GatewayIosSubscriptionCleanup, BindingError> {
+        with_active(self, || {
+            gateway_ios_subscription_cleanup(
+                manual_name,
+                auto_name,
+                current_name,
+                latency_names,
+                available_names,
+            )
+        })?
     }
 
-    pub fn gateway_ios_speed_selection(&self, manual_name: Option<String>, current_name: Option<String>, latencies: Vec<GatewayIosNodeLatency>) -> Result<GatewayIosSpeedSelection, BindingError> {
-        with_active(self, || gateway_ios_speed_selection(manual_name, current_name, latencies))?
+    pub fn gateway_ios_speed_selection(
+        &self,
+        manual_name: Option<String>,
+        current_name: Option<String>,
+        latencies: Vec<GatewayIosNodeLatency>,
+    ) -> Result<GatewayIosSpeedSelection, BindingError> {
+        with_active(self, || {
+            gateway_ios_speed_selection(manual_name, current_name, latencies)
+        })?
     }
 
-    pub fn gateway_core_group_apply(&self, group_name: String, nodes: Vec<GatewayCoreNode>, strategy: GatewaySelectorStrategy, max_latency_ms: u32, health: Vec<GatewayCoreHealth>, rr_cursor: u32, last_selected: Option<u32>, operation: GatewayCoreGroupOperation, operation_index: Option<u32>) -> Result<GatewayCoreGroupResult, BindingError> {
-        with_active(self, || gateway_core_group_apply(group_name, nodes, strategy, max_latency_ms, health, rr_cursor, last_selected, operation, operation_index))?
+    pub fn gateway_core_group_apply(
+        &self,
+        group_name: String,
+        nodes: Vec<GatewayCoreNode>,
+        strategy: GatewaySelectorStrategy,
+        max_latency_ms: u32,
+        health: Vec<GatewayCoreHealth>,
+        rr_cursor: u32,
+        last_selected: Option<u32>,
+        operation: GatewayCoreGroupOperation,
+        operation_index: Option<u32>,
+    ) -> Result<GatewayCoreGroupResult, BindingError> {
+        with_active(self, || {
+            gateway_core_group_apply(
+                group_name,
+                nodes,
+                strategy,
+                max_latency_ms,
+                health,
+                rr_cursor,
+                last_selected,
+                operation,
+                operation_index,
+            )
+        })?
     }
 
-    pub fn gateway_validate_user_rules(&self, rules: Vec<GatewayUserRule>) -> Result<Option<String>, BindingError> {
+    pub fn gateway_validate_user_rules(
+        &self,
+        rules: Vec<GatewayUserRule>,
+    ) -> Result<Option<String>, BindingError> {
         with_active(self, || gateway_validate_user_rules(rules))?
     }
 
-    pub fn gateway_dedup_user_rules(&self, rules: Vec<GatewayUserRule>) -> Result<Vec<GatewayUserRule>, BindingError> {
+    pub fn gateway_dedup_user_rules(
+        &self,
+        rules: Vec<GatewayUserRule>,
+    ) -> Result<Vec<GatewayUserRule>, BindingError> {
         with_active(self, || gateway_dedup_user_rules(rules))?
     }
 
