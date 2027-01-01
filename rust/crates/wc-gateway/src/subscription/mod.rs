@@ -10,10 +10,10 @@
 //! 本模块 re-export，公开路径不变。
 
 mod group;
-pub mod judge;
-pub mod parse;
 mod health;
+pub mod judge;
 mod node;
+pub mod parse;
 mod selection;
 mod validate;
 
