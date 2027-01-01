@@ -223,7 +223,7 @@ fn illegal_transitions_return_structured_error() {
         Ok(BindingErrorCode::InvalidTransition)
     );
     assert_eq!(
-        BindingErrorCode::from_i32(9),
+        BindingErrorCode::from_i32(10),
         Err(BindingError::InvalidArgument)
     );
     // Legacy shell states are rejected before the core table is read.
@@ -331,7 +331,7 @@ fn wire_parsers_reject_out_of_range_extremes() {
             Err(BindingError::InvalidArgument)
         );
     }
-    for value in [i32::MIN, -1, 9, i32::MAX] {
+    for value in [i32::MIN, -1, 10, i32::MAX] {
         assert_eq!(
             BindingErrorCode::from_i32(value),
             Err(BindingError::InvalidArgument)
@@ -397,8 +397,7 @@ fn offer_mention_rejects_invalid_ids() {
         assert_eq!(
             handle.offer_mention(channel_id.into(), message_id.into(), seat_id.into()),
             Err(BindingError::InvalidArgument)
-        );
-    }
+        );    }
     // A rejected offer records nothing: the valid triple is still fresh.
     assert_eq!(
         handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
