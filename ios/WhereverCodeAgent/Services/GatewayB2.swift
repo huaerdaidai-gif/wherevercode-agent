@@ -14,6 +14,10 @@
 // 内核集成点是 GatewayB2OutboundKernel 协议：将来 shoes Rust
 // static lib 打 xcframework 后实现该协议即可，纯逻辑与 UI 不动。
 //
+// 整块判定 Rust 优先：各生产判定入口先经 RustGateway
+// （wc-gateway/wc-bindings/XCFramework），绑定失败回退本文件
+// 旧 Swift 判定；SPM 纯逻辑构建无绑定恒走旧路径。
+//
 // 本文件只依赖 Foundation + Security，可进 SPM 纯逻辑 target
 // （macOS swift test）与 Xcode App target 双端编译；不碰四腿
 // WebSeat 共享引擎。密钥字段不进 description / 错误信息。
@@ -110,6 +114,7 @@ public struct GatewayB2NodeConfig: Codable, Equatable, Sendable,
 
     /// 校验失败返回中文原因（不含密钥原文），通过返回 nil。
     public func validate() -> String? {
+        if let rust = RustGateway.validateNode(self) { return rust }
         if server.isEmpty || server.contains(" ") || server.contains("/") {
             return "节点 server 无效"
         }
@@ -165,6 +170,7 @@ public enum GatewayB2Region {
     /// 识别不了返回「其他」。代码匹配带字母边界，避免
     /// BUSINESS 里的 US 这类误报。
     public static func region(of name: String) -> String {
+        if let rust = RustGateway.region(of: name) { return rust }
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return other }
         for (flag, region) in flagRegions where trimmed.contains(flag) {
@@ -292,6 +298,7 @@ public enum GatewayB2SubscriptionParser {
     private struct ParseFailure: Error { let message: String }
 
     public static func parse(_ text: String) -> GatewayB2SubscriptionParseResult {
+        if let rust = RustGateway.parseSubscription(text) { return rust }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return .init(nodes: [], errors: ["订阅内容为空"])
@@ -1025,6 +1032,7 @@ public struct GatewayB2Rule: Codable, Equatable, Sendable {
     /// Clash 文本行，如 "DOMAIN-SUFFIX,example.com,PROXY"。
     /// NODE 写 PROXY，解析回来与原规则相等（source 不编码）。
     public var clashLine: String {
+        if let rust = RustGateway.ruleClashLine(self) { return rust }
         let typeText: String
         switch kind {
         case .domain: typeText = "DOMAIN"
@@ -1365,6 +1373,7 @@ public enum GatewayB2RuleTextParser {
     }
 
     public static func parse(_ text: String) -> Result {
+        if let rust = RustGateway.parseRuleText(text) { return rust }
         var rules: [GatewayB2Rule] = []
         var errors: [String] = []
         let lines = text.components(separatedBy: .newlines)
@@ -1470,16 +1479,29 @@ public enum GatewayB2NodeSpeedTest {
         timeoutMs: Int = defaultTimeoutMs,
         connect: (String, Int, Int) throws -> Int64
     ) -> GatewayB2NodeLatency {
-        if timeoutMs <= 0 {
-            return .init(nodeName: nodeName, latencyMs: nil,
-                         error: "invalid_timeout")
-        }
-        if config.server.isEmpty || !(1...65535).contains(config.port) {
-            return .init(nodeName: nodeName, latencyMs: nil,
-                         error: "invalid_config")
+        if let precheck = RustGateway.speedTestPrecheck(
+            server: config.server, port: config.port,
+            timeoutMs: timeoutMs) {
+            if let category = precheck {
+                return .init(nodeName: nodeName, latencyMs: nil,
+                             error: category)
+            }
+        } else {
+            if timeoutMs <= 0 {
+                return .init(nodeName: nodeName, latencyMs: nil,
+                             error: "invalid_timeout")
+            }
+            if config.server.isEmpty || !(1...65535).contains(config.port) {
+                return .init(nodeName: nodeName, latencyMs: nil,
+                             error: "invalid_config")
+            }
         }
         do {
             let latency = try connect(config.server, config.port, timeoutMs)
+            if let rust = RustGateway.speedTestResult(
+                nodeName: nodeName, latencyMs: latency, error: nil) {
+                return rust
+            }
             if latency < 0 {
                 return .init(nodeName: nodeName, latencyMs: nil,
                              error: "invalid_latency")
@@ -1496,6 +1518,7 @@ public enum GatewayB2NodeSpeedTest {
     public static func sortResults(
         _ results: [GatewayB2NodeLatency]
     ) -> [GatewayB2NodeLatency] {
+        if let rust = RustGateway.sortLatencies(results) { return rust }
         let ok = results.filter { $0.ok }.sorted {
             let left = $0.latencyMs ?? Int64.max
             let right = $1.latencyMs ?? Int64.max
@@ -1516,7 +1539,8 @@ public enum GatewayB2NodeSelection {
     public static func pickFastest(
         _ latencies: [GatewayB2NodeLatency]
     ) -> String? {
-        latencies
+        if let rust = RustGateway.pickFastest(latencies) { return rust }
+        return latencies
             .filter {
                 $0.ok
                     && !$0.nodeName.trimmingCharacters(
@@ -1538,6 +1562,9 @@ public enum GatewayB2NodeSelection {
         latencies: [GatewayB2NodeLatency],
         failedNames: Set<String>
     ) -> String? {
+        if let rust = RustGateway.nextAfterFailure(
+            currentName: currentName, latencies: latencies,
+            failedNames: Array(failedNames)) { return rust }
         var excluded = failedNames
         if let currentName { excluded.insert(currentName) }
         return pickFastest(latencies.filter { !excluded.contains($0.nodeName) })
@@ -1549,6 +1576,9 @@ public enum GatewayB2NodeSelection {
         manualName: String?, autoName: String?,
         availableNames: Set<String>
     ) -> String? {
+        if let rust = RustGateway.activeNodeName(
+            currentName: nil, manualName: manualName, autoName: autoName,
+            availableNames: Array(availableNames)) { return rust }
         let manual = manualName?.trimmingCharacters(
             in: .whitespaces) ?? ""
         if !manual.isEmpty && availableNames.contains(manual) { return manual }
@@ -1567,8 +1597,8 @@ public struct GatewayB2FailoverGate: Equatable, Sendable {
     public var threshold: Int
     public var windowMs: Int64
     public var cooldownMs: Int64
-    private var failureTimesMs: [Int64] = []
-    private var lastTriggeredMs: Int64?
+    var failureTimesMs: [Int64] = []
+    var lastTriggeredMs: Int64?
 
     public init(
         threshold: Int = 3, windowMs: Int64 = 60_000,
@@ -1581,6 +1611,16 @@ public struct GatewayB2FailoverGate: Equatable, Sendable {
 
     /// 记一次节点故障；返回 true 表示应立即故障切换。
     public mutating func recordFailure(nowMs: Int64) -> Bool {
+        if let outcome = RustGateway.failoverRecordFailure(
+            gate: RustGatewayFailoverState(
+                threshold: threshold, windowMs: windowMs,
+                cooldownMs: cooldownMs, failureTimesMs: failureTimesMs,
+                lastTriggeredMs: lastTriggeredMs),
+            nowMs: nowMs) {
+            failureTimesMs = outcome.gate.failureTimesMs
+            lastTriggeredMs = outcome.gate.lastTriggeredMs
+            return outcome.shouldFailover
+        }
         if let lastTriggeredMs, nowMs - lastTriggeredMs < cooldownMs {
             return false
         }
@@ -1596,6 +1636,15 @@ public struct GatewayB2FailoverGate: Equatable, Sendable {
 
     /// 节点路由成功：清累计故障（冷却不清除）。
     public mutating func recordSuccess() {
+        if let gate = RustGateway.failoverRecordSuccess(
+            gate: RustGatewayFailoverState(
+                threshold: threshold, windowMs: windowMs,
+                cooldownMs: cooldownMs, failureTimesMs: failureTimesMs,
+                lastTriggeredMs: lastTriggeredMs)) {
+            failureTimesMs = gate.failureTimesMs
+            lastTriggeredMs = gate.lastTriggeredMs
+            return
+        }
         failureTimesMs.removeAll()
     }
 }
@@ -1630,6 +1679,11 @@ public final class GatewayB2SwitchLog: @unchecked Sendable {
     public func record(_ record: GatewayB2SwitchRecord) {
         lock.lock()
         defer { lock.unlock() }
+        if let rust = RustGateway.switchLogAppend(
+            records: records, record: record, capacity: capacity) {
+            records = rust
+            return
+        }
         records.append(record)
         if records.count > capacity {
             records.removeFirst(records.count - capacity)
@@ -1657,7 +1711,10 @@ public final class GatewayB2SwitchLog: @unchecked Sendable {
 
     /// 逐行文本（旧 → 新）：`<atMs> <from|-> -> <to|-> : <reason>`。
     public func lines() -> [String] {
-        snapshot().map { record in
+        if let rust = RustGateway.switchLogLines(records: snapshot()) {
+            return rust
+        }
+        return snapshot().map { record in
             "\(record.atMs) \(oneLine(record.fromName) ?? "-") -> "
                 + "\(oneLine(record.toName) ?? "-") : "
                 + "\(oneLine(record.reason) ?? "")"
@@ -1767,6 +1824,11 @@ public enum GatewayB2RoutePolicy {
         kernelAvailable: Bool,
         selectedNodeName: String?
     ) -> GatewayB2RouteDecision {
+        if let rust = RustGateway.routeResolve(
+            host: host, userRules: userRules,
+            adBlockEnabled: adBlockEnabled,
+            kernelAvailable: kernelAvailable,
+            selectedNodeName: selectedNodeName) { return rust }
         let (route, hitRule) = decideWithRules(
             host: host, userRules: userRules,
             adBlockEnabled: adBlockEnabled)
@@ -1962,6 +2024,11 @@ public enum GatewayB2LoadGate {
         kernelAvailable: Bool,
         selectedNodeName: String?
     ) -> Decision {
+        if let rust = RustGateway.loadGateDecision(
+            enabled: enabled, proxyPort: proxyPort,
+            proxyApplied: proxyApplied, route: route,
+            kernelAvailable: kernelAvailable,
+            selectedNodeName: selectedNodeName) { return rust }
         guard enabled else { return .directAllowed }
         guard let proxyPort, proxyPort > 0 else {
             return .failClosed(
@@ -1995,7 +2062,10 @@ public enum GatewayB2LoadGate {
     public static func storeApplySucceeded(
         applied: Bool, needsConfirm: Bool, confirmed: Bool
     ) -> Bool {
-        applied && (!needsConfirm || confirmed)
+        if let rust = RustGateway.storeApplySucceeded(
+            applied: applied, needsConfirm: needsConfirm,
+            confirmed: confirmed) { return rust }
+        return applied && (!needsConfirm || confirmed)
     }
 
     /// 所有 load 入口统一经此门：failClosed 时绝不执行加载动作。
@@ -2161,6 +2231,13 @@ public struct GatewayB2SubscriptionState: Codable, Equatable, Sendable,
     /// 其次手动，再自动最快；currentName 指向已删节点时回退
     /// 手动/自动，不指向幽灵节点。都没有返回 nil。
     public func activeNode() -> GatewayB2SubscriptionNode? {
+        if let rust = RustGateway.activeNodeName(
+            currentName: currentName, manualName: manualName,
+            autoName: autoName,
+            availableNames: nodes.map { $0.name }) {
+            guard let name = rust else { return nil }
+            return nodes.first { $0.name == name }
+        }
         let names = Set(nodes.map { $0.name })
         if let currentName, names.contains(currentName) {
             return nodes.first { $0.name == currentName }
@@ -2187,6 +2264,9 @@ public enum GatewayB2SubscriptionSchedule {
     public static func isDue(
         lastUpdatedAtMs: Int64, intervalHours: Int, nowMs: Int64
     ) -> Bool {
+        if let rust = RustGateway.subscriptionIsDue(
+            lastUpdatedAtMs: lastUpdatedAtMs,
+            intervalHours: intervalHours, nowMs: nowMs) { return rust }
         if intervalHours <= 0 { return false }
         if lastUpdatedAtMs <= 0 { return true }
         let intervalMs = Int64(intervalHours) * 60 * 60 * 1000
@@ -2201,6 +2281,11 @@ public enum GatewayB2SubscriptionAutoUpdate {
     public static func shouldUpdate(
         subscription: GatewayB2SubscriptionState, nowMs: Int64
     ) -> Bool {
+        if let rust = RustGateway.subscriptionShouldUpdate(
+            url: subscription.url,
+            lastUpdatedAtMs: subscription.lastUpdatedAtMs,
+            intervalHours: subscription.intervalHours,
+            nowMs: nowMs) { return rust }
         let url = subscription.url.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard !url.isEmpty else { return false }
@@ -2212,6 +2297,8 @@ public enum GatewayB2SubscriptionAutoUpdate {
     public static func clampIntervalHours(
         text: String, fallback: Int
     ) -> Int {
+        if let rust = RustGateway.clampIntervalHours(
+            text: text, fallback: fallback) { return rust }
         let trimmed = text.trimmingCharacters(
             in: .whitespacesAndNewlines)
         guard let value = Int(trimmed), value >= 0 else {
