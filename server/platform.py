@@ -7010,7 +7010,14 @@ class Store:
                         (task_id,)).fetchall():
                     self._update(child[0], state=CANCELLED,
                                  lease_until=None, claimed_by_id=None,
-                                 claimed_by_name=None, cancel_pending=0)
+                                 claimed_by_name=None, reserved_for_id=None,
+                                 reserved_until=None, rework_pending=0,
+                                 cancel_pending=0)
+                    self._conn.execute(
+                        "UPDATE app_seat_dispatches SET status='cancelled'"
+                        " WHERE task_id=? AND status IN"
+                        " ('pending','sent','blocked')",
+                        (child[0],))
                     self._event(child[0], agent_id, "cancelled",
                                 "父单已取消，子单同取消：" + reason)
             if row.get("kind") == "review" and row.get("parent_id"):

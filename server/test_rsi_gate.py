@@ -37,6 +37,16 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(fields["branch"], "feat/x-1")
         self.assertEqual(fields["base_sha"], SHA)
 
+    def test_labelled_baseline_wins_over_head_first(self):
+        # Continuation tickets name the branch head before the
+        # labelled baseline; base_sha must be the labelled one,
+        # not the first SHA in prose (pack gate compare bug).
+        goal = (f"Repo owner/repo，现头 {SHA2}，"
+                f"基线 main {SHA}，目标分支 feat/x-1 "
+                "验收：测试绿 阻塞立刻 report_progress")
+        fields = rsi_gate.extract_dev_fields(goal)
+        self.assertEqual(fields["base_sha"], SHA)
+
     def test_missing_fields_reject(self):
         for goal in ("仓库 o/r 目标分支 feat/x 验收 report_progress",
                      f"仓库 o/r 基线 {SHA} 验收 report_progress",
