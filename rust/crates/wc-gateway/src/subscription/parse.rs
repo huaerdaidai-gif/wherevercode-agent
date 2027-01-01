@@ -1,5 +1,10 @@
 //! Subscription parsing (anytls/vless URI lines, base64, Clash
-//! proxies subset) mirroring the Android legacy parser semantics:
+//! proxies subset) mirroring the Android legacy parser semantics.
+//! Supported Clash subset: block/flow maps under one or more
+//! `proxies:` sections, quoted scalars, trailing comments and
+//! nested `reality-opts`. Anchors/aliases/tags/block scalars/lists
+//! as field values are unsupported and error per entry, never
+//! silently reclassified.
 //! per-entry errors with line+reason only, never echoing input
 //! (it carries credentials), dedupe by full config, node cap.
 use std::collections::{HashMap, HashSet};
@@ -373,11 +378,19 @@ fn unquote(v: &str) -> String {
     }
 }
 fn strip_comment(v: &str) -> String {
-    if v.starts_with(['"', '\'']) {
-        v.to_owned()
-    } else {
-        v.split(" #").next().unwrap_or(v).trim().to_owned()
+    let mut quote = None;
+    for (i, c) in v.char_indices() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == '#' && (i == 0 || v[..i].ends_with(' ')) => {
+                return v[..i].trim().to_owned()
+            }
+            None => {}
+        }
     }
+    v.trim().to_owned()
 }
 fn split_top(text: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -409,14 +422,19 @@ fn split_top(text: &str) -> Vec<String> {
 fn flatten_flow(text: &str, prefix: &str, out: &mut HashMap<String, String>) -> Result<(), String> {
     let inner = text.trim().trim_start_matches('{').trim_end_matches('}');
     for part in split_top(inner) {
-        if let Some((k, v)) = part.split_once(':') {
+        let Some((k, v)) = part.split_once(':') else {
+            return Err(format!("Clash flow-map 不支持的结构：{part}"));
+        };
+        {
             let k = unquote(k.trim());
             let v = v.trim();
             if v.starts_with('{') && v.ends_with('}') {
                 flatten_flow(v, &format!("{prefix}{k}."), out)?
+            } else if v.starts_with(['[', '|', '>', '&', '*', '!']) {
+                return Err(format!("Clash flow-map 不支持的值结构：{k}"));
             } else {
                 let key = format!("{prefix}{k}");
-                if out.insert(key.clone(), unquote(v)).is_some() {
+                if out.insert(key.clone(), unquote(&strip_comment(v))).is_some() {
                     return Err(format!("Clash 条目字段重复：{key}"));
                 }
             }
@@ -434,11 +452,19 @@ fn flatten(body: &[String]) -> Result<HashMap<String, String>, String> {
             prefix = None;
             continue;
         }
-        if let Some((k, v)) = line.split_once(':') {
+        if line.starts_with("- ") || line == "-" {
+            return Err("Clash 条目内不支持嵌套列表".into());
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(format!("Clash 条目不支持的结构：{line}"));
+        };
+        {
             let key = unquote(k.trim());
             let value = v.trim();
             if value.is_empty() {
                 prefix = Some(key)
+            } else if value.starts_with(['[', '|', '>', '&', '*', '!']) {
+                return Err(format!("Clash 条目不支持的值结构：{key}"));
             } else if value.starts_with('{') && value.ends_with('}') {
                 flatten_flow(value, &format!("{key}."), &mut out)?;
                 prefix = None
