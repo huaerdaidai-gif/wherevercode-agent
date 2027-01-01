@@ -249,6 +249,7 @@ pub struct GatewayRouteDecision {
     pub route: String,
     pub rule: String,
 }
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn gateway_judge_route(
     host: String,
     cn_direct: bool,

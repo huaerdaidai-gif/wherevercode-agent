@@ -453,6 +453,7 @@ impl CoreHandle {
             gateway_judge_selection(nodes, manual_id, current_id, failed_current)
         })?
     }
+    #[allow(clippy::too_many_arguments)]
     pub fn gateway_judge_route(
         &self,
         host: String,
