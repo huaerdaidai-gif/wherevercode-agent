@@ -397,7 +397,8 @@ fn offer_mention_rejects_invalid_ids() {
         assert_eq!(
             handle.offer_mention(channel_id.into(), message_id.into(), seat_id.into()),
             Err(BindingError::InvalidArgument)
-        );    }
+        );
+    }
     // A rejected offer records nothing: the valid triple is still fresh.
     assert_eq!(
         handle.offer_mention("chan-1".into(), "msg-1".into(), "muse2".into()),
