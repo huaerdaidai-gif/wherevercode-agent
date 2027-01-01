@@ -1,4 +1,4 @@
-// whole-runtime Android wiring
+// whole-runtime Android wiring (persistent inbox/host/audit)
 package wherevercode.agent.rustcore
 
 import com.wherevercode.bindings.CoreHandle
