@@ -110,3 +110,5 @@ object RustGatewaySubscription {
     }
     fun isPublicAddress(ip: String): Boolean? = guard { judge().isPublicAddress(ip) }
 }
+
+// Whole-gateway Rust-first wiring; legacy Kotlin fallback retained.
