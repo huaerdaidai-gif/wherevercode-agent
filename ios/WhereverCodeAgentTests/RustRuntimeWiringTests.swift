@@ -65,4 +65,42 @@ final class RustRuntimeWiringTests: XCTestCase {
         XCTAssertNil(RustRuntimeWiring.inboxOffer(
             channelId: "c", messageId: "m", seatId: "muse4"))
     }
+
+    func testFullWrapperSurfaceAndFailureContract() {
+        let root = tempRoot()
+        // Unavailable before startup is distinct from failure.
+        if case .unavailable = RustRuntimeWiring.gatewayDecideResult(host: "example.com") {} else {
+            XCTFail("expected unavailable")
+        }
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        // Bridge hooks registered for production call sites.
+        XCTAssertNotNil(RustRuntimeBridge.inboxOfferHook)
+        XCTAssertNotNil(RustRuntimeBridge.auditAppendHook)
+        XCTAssertNotNil(RustRuntimeBridge.handIsStoppedHook)
+        XCTAssertNotNil(RustRuntimeBridge.taskMirrorHook)
+        // Full surface smoke: frame, task, gateway rules, hand stop.
+        if case .rust(let encoded) = RustRuntimeWiring.frameEncodeResult(messageType: 1, payload: Data("hi".utf8)) {
+            if case .rust(let frame) = RustRuntimeWiring.frameDecodeResult(bytes: encoded) {
+                XCTAssertEqual(frame?.payload, Data("hi".utf8))
+            } else { XCTFail("frame decode") }
+        } else { XCTFail("frame encode") }
+        if case .failed = RustRuntimeWiring.tcpConnectResult(addr: "127.0.0.1:1") {} else {
+            XCTFail("tcp connect to closed port must fail, not empty")
+        }
+        if case .rust = RustRuntimeWiring.gatewaySetUserRulesResult(rules: [RuntimeGatewayRule(suffix: "example.com", action: "reject")]) {} else {
+            XCTFail("gateway rules")
+        }
+        XCTAssertEqual(RustRuntimeWiring.gatewayDecide(host: "example.com"), "reject")
+        if case .rust = RustRuntimeWiring.handEmergencyStopResult(atMs: 1, actor: "test") {} else { XCTFail("hand stop") }
+        XCTAssertEqual(RustRuntimeWiring.handIsStopped(), true)
+        if case .rust = RustRuntimeWiring.handResetStopResult(atMs: 2, actor: "test") {} else { XCTFail("hand reset") }
+    }
+
+    func testStartupFailureNotCachedRetries() {
+        let bad = RustRuntimeWiring.startup(root: "", nowMs: 1_000)
+        guard case .legacyFallback = bad else { return XCTFail("expected fallback") }
+        let good = RustRuntimeWiring.startup(root: tempRoot(), nowMs: 2_000)
+        guard case .rust = good else { return XCTFail("retry after failure must open, got \(good)") }
+    }
 }

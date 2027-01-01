@@ -274,7 +274,18 @@ public final class LocalTaskStore {
                 taskId: task.taskId, kind: "created", fromState: nil,
                 toState: task.state, note: nil, createdAtEpochSeconds: timestamp))
         }
+        mirrorToRust(task)
         return task
+    }
+
+    /// Mirror task lifecycle into the Rust persistent task service
+    /// when active; SQLite legacy store stays authoritative and a
+    /// Rust failure is recorded as a fallback, not swallowed.
+    private func mirrorToRust(_ task: LocalTask) {
+        guard let hook = RustRuntimeBridge.taskMirrorHook else { return }
+        if case .failed(let code) = hook(task.taskId, task.state, task.assignedAgentId ?? "ios-shell") {
+            RustRuntimeBridge.recordFallback(code: code)
+        }
     }
 
     public func getTask(taskId: String) throws -> LocalTask? {
@@ -321,7 +332,7 @@ public final class LocalTaskStore {
     /// the audit event — all in one transaction.
     @discardableResult
     public func transition(taskId: String, to newState: String, note: String? = nil) throws -> LocalTask {
-        try db.transaction {
+        let result = try db.transaction {
             guard var task = try getTask(taskId: taskId) else {
                 throw LocalTaskStoreError.unknownTask(taskId)
             }
@@ -345,6 +356,8 @@ public final class LocalTaskStore {
             task.version += 1
             return task
         }
+        mirrorToRust(result)
+        return result
     }
 
     /// 切换任务的独立 isPaused 暂停标记，并记录审计事件

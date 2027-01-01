@@ -75,6 +75,46 @@ public struct MessageDeduper {
     public var seenCount: Int { seen.count }
 }
 
+
+/// Outcome of a Rust-runtime bridge call. `unavailable` = Rust not
+/// started (legacy path is authoritative); `failed` = Rust was active
+/// but the operation failed, so the caller MUST run its legacy path
+/// and the failure is counted in diagnostics — never silently
+/// swallowed as an empty/nil Rust result.
+public enum RustBridgeResult<Value> {
+    case rust(Value)
+    case unavailable
+    case failed(code: String)
+}
+
+/// Injection point between SwiftPM production code and the
+/// Xcode-only Rust FFI wiring (`RustRuntimeWiring`, excluded from
+/// SwiftPM). Production call sites consult these hooks first and
+/// fall back to the legacy Swift implementation on
+/// `.unavailable`/`.failed`; the wiring registers hooks only after
+/// a successful runtime startup.
+public enum RustRuntimeBridge {
+    public static var inboxOfferHook: ((String, String, String) -> RustBridgeResult<Bool>)?
+    public static var auditAppendHook: ((String) -> RustBridgeResult<UInt64>)?
+    public static var handIsStoppedHook: (() -> RustBridgeResult<Bool>)?
+    public static var taskMirrorHook: ((String, String, String) -> RustBridgeResult<Bool>)?
+    public static var gatewayDecideHook: ((String) -> RustBridgeResult<String>)?
+
+    private static let lock = NSLock()
+    private static var _fallbackCount = 0
+    private static var _lastFailureCode: String?
+    public static var fallbackCount: Int { lock.lock(); defer { lock.unlock() }; return _fallbackCount }
+    public static var lastFailureCode: String? { lock.lock(); defer { lock.unlock() }; return _lastFailureCode }
+    public static func recordFallback(code: String) {
+        lock.lock(); _fallbackCount += 1; _lastFailureCode = code; lock.unlock()
+    }
+    public static func resetForTests() {
+        lock.lock(); _fallbackCount = 0; _lastFailureCode = nil; lock.unlock()
+        inboxOfferHook = nil; auditAppendHook = nil; handIsStoppedHook = nil
+        taskMirrorHook = nil; gatewayDecideHook = nil
+    }
+}
+
 /// Feed connection state machine. Pure transitions, unit-tested.
 public struct FeedStateMachine {
     public enum Event {
@@ -365,7 +405,27 @@ public final class ChannelFeed {
         let fresh: [ChannelMessage]
         let newestID: String?
         feedLock.lock()
-        fresh = deduper.filterFresh(messages)
+        // Rust persistent inbox is authoritative when active;
+        // unavailable/failed falls back to the legacy deduper and
+        // records the fallback instead of swallowing the error.
+        var rustFresh: [ChannelMessage] = []
+        for message in messages where !message.id.isEmpty {
+            let legacyFresh = !deduper.filterFresh([message]).isEmpty
+            if let hook = RustRuntimeBridge.inboxOfferHook {
+                switch hook(channelID, message.id, "ios-shell") {
+                case .rust(let isFresh):
+                    if isFresh { rustFresh.append(message) }
+                case .unavailable:
+                    if legacyFresh { rustFresh.append(message) }
+                case .failed(let code):
+                    RustRuntimeBridge.recordFallback(code: code)
+                    if legacyFresh { rustFresh.append(message) }
+                }
+            } else if legacyFresh {
+                rustFresh.append(message)
+            }
+        }
+        fresh = rustFresh
         newestID = fresh.max(by: { lhs, rhs in
             lhs.createdAtSeconds < rhs.createdAtSeconds
                 || (lhs.createdAtSeconds == rhs.createdAtSeconds && lhs.id < rhs.id)

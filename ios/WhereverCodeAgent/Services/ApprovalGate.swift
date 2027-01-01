@@ -36,7 +36,21 @@ extension ApprovalGate {
 
 public struct DenyApprovalGate: ApprovalGate {
     public init() {}
-    public func requestApproval(action: BrainAction) async -> Bool { false }
+    public func requestApproval(action: BrainAction) async -> Bool {
+        // Rust persistent hand emergency-stop gates production
+        // approval; a failed check falls back to legacy policy and
+        // is recorded, never treated as "not stopped" silently.
+        if let hook = RustRuntimeBridge.handIsStoppedHook {
+            switch hook() {
+            case .rust(true):
+                recordAudit("[HAND-STOPPED denied] \(action.tool) (key=\(action.idempotencyKey))")
+                return false
+            case .rust(false), .unavailable:
+                break
+            case .failed(let code):
+                RustRuntimeBridge.recordFallback(code: code)
+            }
+        } false }
 }
 
 public struct PendingApprovalItem: Identifiable, Equatable, Sendable {
@@ -100,6 +114,13 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
         lock.lock()
         _auditTrail.insert(entry, at: 0)
         lock.unlock()
+        // Mirror into the Rust persistent audit when active; legacy
+        // trail above stays authoritative on unavailable/failed.
+        if let hook = RustRuntimeBridge.auditAppendHook {
+            if case .failed(let code) = hook(entry) {
+                RustRuntimeBridge.recordFallback(code: code)
+            }
+        }
         notifyObservers()
     }
 
@@ -114,6 +135,18 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
     }
 
     public func requestApproval(action: BrainAction) async -> Bool {
+        if let hook = RustRuntimeBridge.handIsStoppedHook {
+            switch hook() {
+            case .rust(true):
+                recordAudit("[HAND-STOPPED denied] \(action.tool) (key=\(action.idempotencyKey))")
+                return false
+            case .rust(false), .unavailable:
+                break
+            case .failed(let code):
+                RustRuntimeBridge.recordFallback(code: code)
+            }
+        }
+
         // 自主度策略进入执行决策：全权模式下白名单是实际执行门禁，
         // 必须先于调用方的 requiresApproval 标记判定。白名单外工具
         // 即使被标记 requiresApproval=false，也一律入队等用户确认，

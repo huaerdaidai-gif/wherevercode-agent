@@ -94,4 +94,15 @@ final class ChannelFeedTests: XCTestCase {
             }
         }
     }
+
+    func testRustBridgeFailureRecordsFallback() {
+        RustRuntimeBridge.resetForTests()
+        RustRuntimeBridge.inboxOfferHook = { _, _, _ in .failed(code: "RUST_RUNTIME_UNAVAILABLE") }
+        if case .failed(let code) = RustRuntimeBridge.inboxOfferHook!("c", "m", "s") {
+            RustRuntimeBridge.recordFallback(code: code)
+        } else { XCTFail("expected failed") }
+        XCTAssertEqual(RustRuntimeBridge.fallbackCount, 1)
+        XCTAssertEqual(RustRuntimeBridge.lastFailureCode, "RUST_RUNTIME_UNAVAILABLE")
+        RustRuntimeBridge.resetForTests()
+    }
 }
