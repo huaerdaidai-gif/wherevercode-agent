@@ -1242,10 +1242,11 @@ fn parse_clash_block_items(
         {
             break;
         }
-        if !is_dash && nested_key.is_none() {
-            if field_indent.is_none() || indent < field_indent.unwrap() {
-                field_indent = Some(indent);
-            }
+        if !is_dash
+            && nested_key.is_none()
+            && (field_indent.is_none() || indent < field_indent.unwrap())
+        {
+            field_indent = Some(indent);
         }
         if is_dash {
             continue;
@@ -1689,7 +1690,7 @@ pub fn ios_parse_ipv6(raw: &str) -> Option<Vec<u8>> {
             return None;
         }
         let mut v = head;
-        v.extend(std::iter::repeat(0u16).take(missing));
+        v.extend(std::iter::repeat_n(0u16, missing));
         v.extend(tail);
         v
     } else {
@@ -2352,8 +2353,7 @@ pub fn ios_switch_log_append(
 pub fn ios_switch_log_lines(records: &[IosSwitchRecord]) -> Vec<String> {
     fn one_line(value: Option<&str>) -> Option<String> {
         let flattened = value?
-            .replace('\n', " ")
-            .replace('\r', " ")
+            .replace(['\n', '\r'], " ")
             .trim()
             .to_owned();
         if flattened.is_empty() {
