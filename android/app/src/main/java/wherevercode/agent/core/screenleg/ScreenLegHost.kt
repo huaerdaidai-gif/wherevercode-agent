@@ -205,7 +205,7 @@ object ScreenLegHost {
 
     /** Pending request for the in-app approval UI (exact
      * action + package the human is asked to approve). */
-    fun pendingHandConfirmationForHuman():
+    internal fun pendingHandConfirmationForHuman():
         ScreenHandConfirmation.Pending? =
         ScreenHandConfirmation.pending(System.currentTimeMillis())
 
