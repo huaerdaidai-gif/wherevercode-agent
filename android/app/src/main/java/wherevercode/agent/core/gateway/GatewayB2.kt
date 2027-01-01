@@ -49,6 +49,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONObject
+import wherevercode.agent.rustcore.RustGatewaySubscription
 
 /** 节点协议类型：旧存量 JSON 无 type 字段时按 VLESS+REALITY 兼容。 */
 enum class GatewayNodeType { VLESS_REALITY, ANYTLS }
@@ -162,6 +163,7 @@ object GatewayB2RoutePolicy {
         host: String,
         settings: GatewayRuleSettings,
     ): Pair<GatewayRoute, String> {
+        RustGatewaySubscription.route(host, settings)?.let { return it }
         val h = GatewayDestinationPolicy.normalizeHost(host)
         if (h.isEmpty()) return GatewayRoute.NODE to "final:NODE(empty-host)"
         if (h == "localhost" || h.endsWith(".local") || h.endsWith(".ts.net") ||
