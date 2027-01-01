@@ -22,25 +22,33 @@ pub fn judge_selection(
     current_id: Option<&str>,
     failed_current: bool,
 ) -> SelectionDecision {
+    // Single health predicate: failures>=3 is unhealthy even with stale latency.
+    let healthy = |n: &SelectionNode| n.latency_ms.is_some() && n.consecutive_failures < 3;
     let mut ranked: Vec<&SelectionNode> = nodes.iter().collect();
     ranked.sort_by(|a, b| {
-        a.latency_ms
-            .unwrap_or(u32::MAX)
-            .cmp(&b.latency_ms.unwrap_or(u32::MAX))
+        healthy(b)
+            .cmp(&healthy(a))
+            .then(
+                a.latency_ms
+                    .unwrap_or(u32::MAX)
+                    .cmp(&b.latency_ms.unwrap_or(u32::MAX)),
+            )
             .then(a.name.cmp(&b.name))
     });
     let ranked_ids = ranked.iter().map(|n| n.id.clone()).collect();
     let healthy_ids = nodes
         .iter()
-        .filter(|n| n.latency_ms.is_some() && n.consecutive_failures < 3)
+        .filter(|n| healthy(n))
         .map(|n| n.id.clone())
         .collect();
     let reachable = |id: Option<&str>| {
         id.and_then(|i| nodes.iter().find(|n| n.id == i))
+            .filter(|n| healthy(n))
             .and_then(|n| n.latency_ms.map(|l| (n, l)))
     };
     let fastest = nodes
         .iter()
+        .filter(|n| healthy(n))
         .filter(|n| !(failed_current && Some(n.id.as_str()) == current_id))
         .filter_map(|n| n.latency_ms.map(|l| (n, l)))
         .min_by_key(|(_, l)| *l);
@@ -570,6 +578,19 @@ mod tests {
             Some("b")
         );
         assert!(judge_selection(&[n("a", None)], None, Some("a"), false).all_unreachable);
+        let mut sick = n("sick", Some(1));
+        sick.consecutive_failures = 3;
+        let d = judge_selection(
+            &[sick.clone(), n("ok", Some(50))],
+            Some("sick"),
+            Some("sick"),
+            false,
+        );
+        assert_eq!(d.selected_id.as_deref(), Some("ok"));
+        assert_eq!(d.healthy_ids, vec!["ok".to_string()]);
+        assert_eq!(d.ranked_ids[0], "ok");
+        let d = judge_selection(&[n("cur", None), sick], None, Some("cur"), true);
+        assert!(d.all_unreachable && d.healthy_ids.is_empty());
         assert_eq!(judge_selection(&[], None, None, false).selected_id, None)
     }
     #[test]
