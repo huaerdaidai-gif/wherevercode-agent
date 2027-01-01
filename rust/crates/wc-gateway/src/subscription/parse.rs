@@ -449,7 +449,8 @@ fn flatten(body: &[String]) -> Result<HashMap<String, String>, String> {
     let mut out = HashMap::new();
     let mut prefix: Option<String> = None;
     for raw in body {
-        let line = raw.trim();
+        let stripped = strip_comment(raw.trim());
+        let line = stripped.as_str();
         if line.starts_with('{') && line.ends_with('}') {
             flatten_flow(line, "", &mut out)?;
             prefix = None;
