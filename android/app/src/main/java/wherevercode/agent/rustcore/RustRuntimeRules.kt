@@ -15,16 +15,25 @@ import java.io.File
  * TCP frame transport, PersistentAudit, PersistentTaskService,
  * ChannelInbox, PersistentHand and PersistentGateway.
  *
- * Round 2 (GPT rework): every one of the 27 runtime methods is
- * consumed from a production entry as a dual-write / shadow
- * comparison / gate (see call sites in AgentService,
- * TaskScheduler, ControlPlane, LocalTaskRunner, ChannelAgentRelay,
- * ScreenLegHost, GatewayRules, GatewaySubscription,
- * NativeHandServer, DirectTransport and CoreHandleSmoke). The
- * legacy Kotlin path stays authoritative everywhere except the
- * ScreenLegHost hand gate, where only an explicit Rust `denied`
- * verdict blocks dispatch (`needs_confirmation` / `executed` /
- * no verdict never replace the legacy execution path).
+ * Scope, stated plainly (GPT round 3): this is NOT a whole
+ * runtime takeover and NOT fail-closed overall. Exactly one
+ * call site is an effective gate: the ScreenLegHost hand gate,
+ * where `denied` / `needs_confirmation` never reach legacy
+ * dispatch and dangerous actions fail closed on no/unknown
+ * verdict or untrusted confirmation (args confirm booleans are
+ * never trusted; only in-app human approval counts).
+ * Every other production call site is shadow / dual-write only
+ * and does NOT own scheduling, routing or execution:
+ * AgentService (open/status/close), TaskScheduler and
+ * LocalTaskRunner (host/async/task shadow), ControlPlane
+ * (audit dual-write), ChannelAgentRelay (inbox/host/audit
+ * shadow beside the legacy relay verdict), GatewayRules and
+ * GatewaySubscription (decide/select/health/subscription
+ * shadow; legacy gateway stays authoritative), NativeHandServer
+ * (TCP bind/recv shadow), DirectTransport (frame/TCP loopback
+ * shadow) and CoreHandleSmoke (self-check). Migration rule:
+ * shadow results must never weaken or bypass the legacy safety
+ * policy that remains authoritative at those sites.
  *
  * The session root is injected by [RustRuntimeRules.init] from
  * the app `filesDir` (`filesDir/wc-runtime`); there is no tmpdir
