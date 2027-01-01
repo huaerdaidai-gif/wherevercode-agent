@@ -68,7 +68,7 @@ pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
 pub use runtime::{
-    RuntimeClaim, RuntimeFrame, RuntimeGatewayRule, RuntimeHandle, RuntimeHandExecutor,
+    RuntimeClaim, RuntimeFrame, RuntimeGatewayRule, RuntimeHandExecutor, RuntimeHandle,
     RuntimeJobExecutor, RuntimeJobReceipt, RuntimeStatus,
 };
 pub use task::{TaskKind, TaskSnapshot, TaskState};
