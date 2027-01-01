@@ -688,6 +688,7 @@ impl CoreHandle {
         })?
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn gateway_core_group_apply(
         &self,
         group_name: String,
