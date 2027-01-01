@@ -176,6 +176,25 @@ public enum RustRuntimeBridge {
     public static var handIsStoppedHook: HandHook? { get { hooks.handIsStopped } set { lock.lock(); _hooks.handIsStopped = newValue; lock.unlock() } }
     public static var taskMirrorHook: TaskHook? { get { hooks.taskMirror } set { lock.lock(); _hooks.taskMirror = newValue; lock.unlock() } }
     public static var gatewayDecideHook: GatewayHook? { get { hooks.gatewayDecide } set { lock.lock(); _hooks.gatewayDecide = newValue; lock.unlock() } }
+    /// Diagnostic code recorded when frame encode/decode
+    /// validation returns `.rust(false)` (round-trip mismatch):
+    /// a validation failure, not a successful Rust delivery.
+    public static let frameValidationFailureCode = "RUST_FRAME_VALIDATION_FAILED"
+    /// Fallback diagnostic for a frame round-trip result, or nil
+    /// when Rust validated the frame (`.rust(true)`) or Rust is
+    /// not started (`.unavailable`/no hook: legacy is the normal
+    /// path, not a fallback). `.rust(false)` and `.failed` both
+    /// mean validation did not pass: the caller records the
+    /// fallback and delivers through the legacy path.
+    public static func frameFallbackCode(
+        for result: RustBridgeResult<Bool>?
+    ) -> String? {
+        switch result {
+        case .failed(let code): return code
+        case .rust(false): return frameValidationFailureCode
+        case .rust(true), .unavailable, nil: return nil
+        }
+    }
     public static var fallbackCount: Int { lock.lock(); defer { lock.unlock() }; return _fallbackCount }
     public static var lastFailureCode: String? { lock.lock(); defer { lock.unlock() }; return _lastFailureCode }
     public static func recordFallback(code: String) {
@@ -488,10 +507,13 @@ public final class ChannelFeed {
             }
             if dedupCoordinator.decide(id: message.id, rust: rustResult) {
                 // Frame block in production path: encode/decode
-                // round-trip validation; failure falls back to
-                // legacy delivery (message is never dropped).
+                // round-trip validation. `.failed` and
+                // `.rust(false)` (validation mismatch) both fall
+                // back to legacy delivery with the fallback
+                // recorded; the message is never dropped.
                 if let frame = hooks.frameRoundTrip,
-                   case .failed(let code) = frame(Data(message.id.utf8)) {
+                   let code = RustRuntimeBridge.frameFallbackCode(
+                       for: frame(Data(message.id.utf8))) {
                     RustRuntimeBridge.recordFallback(code: code)
                 }
                 rustFresh.append(message)
