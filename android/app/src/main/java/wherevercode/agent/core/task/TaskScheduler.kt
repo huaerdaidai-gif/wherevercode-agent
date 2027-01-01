@@ -1,6 +1,7 @@
 package wherevercode.agent.core.task
 
 import wherevercode.agent.AgentDiscovery
+import wherevercode.agent.rustcore.RustRuntimeRules
 import wherevercode.agent.rustcore.RustTaskStateRules
 
 /**
@@ -71,8 +72,14 @@ class TaskScheduler(
         RustTaskStateRules.canClaimVerdict(state) ?: TaskStates.isClaimable(state)
 
     /** Work in hand: assigned or working. Review does NOT count. */
-    fun activeWorkCount(): Int =
-        taskStore.listTasks().count { it.state == "assigned" || it.state == "working" }
+    fun activeWorkCount(): Int {
+        val count = taskStore.listTasks()
+            .count { it.state == "assigned" || it.state == "working" }
+        // Shadow comparison only: persistent Rust task ledger count
+        // is read alongside; the legacy count stays authoritative.
+        RustRuntimeRules.taskCount()
+        return count
+    }
 
     /**
      * Work in hand for ONE member (memberId or assignedAgentId match):
@@ -161,18 +168,33 @@ class TaskScheduler(
 
     /** Start only the claim attempt supplied by the caller, under the same
      * task lock and control transaction used by pause/stop. */
-    fun startTask(taskId: String, expectedAttemptId: String?): TaskRecord? = taskStore.withTaskLock {
-        freezePort.runDispatchTransaction {
-            if (!isTaskRunnable(taskId)) return@runDispatchTransaction null
-            val task = taskStore.getTask(taskId) ?: return@runDispatchTransaction null
-            if (task.state != "assigned") return@runDispatchTransaction null
-            if (expectedAttemptId != null && task.attemptId != expectedAttemptId) return@runDispatchTransaction null
-            try {
-                taskStore.updateTask(taskId, mapOf("state" to "working"), task.version, task.goalVersion, task.authEpoch)
-            } catch (_: Exception) {
-                null
+    fun startTask(taskId: String, expectedAttemptId: String?): TaskRecord? {
+        val started = taskStore.withTaskLock {
+            freezePort.runDispatchTransaction {
+                if (!isTaskRunnable(taskId)) return@runDispatchTransaction null
+                val task = taskStore.getTask(taskId) ?: return@runDispatchTransaction null
+                if (task.state != "assigned") return@runDispatchTransaction null
+                if (expectedAttemptId != null && task.attemptId != expectedAttemptId) return@runDispatchTransaction null
+                try {
+                    taskStore.updateTask(taskId, mapOf("state" to "working"), task.version, task.goalVersion, task.authEpoch)
+                } catch (_: Exception) {
+                    null
+                }
             }
         }
+        if (started != null) {
+            // Dual-write into the persistent Rust task ledger after
+            // the legacy transition succeeds; no verdict changes
+            // nothing (legacy store stays authoritative).
+            RustRuntimeRules.taskStart(
+                started.assignedAgentId ?: started.memberId ?: "android-local",
+                started.title.ifBlank { started.taskId },
+                started.projectId ?: "android",
+                System.currentTimeMillis(),
+            )
+            RustRuntimeRules.taskCount()
+        }
+        return started
     }
 
     private fun isTaskRunnable(taskId: String): Boolean =

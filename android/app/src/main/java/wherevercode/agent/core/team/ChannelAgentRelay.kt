@@ -223,6 +223,18 @@ class ChannelAgentRelay(
         if (alreadyHandled) return emptyList()
         val mentions = findMentions(message.text, agents)
         if (mentions.isEmpty()) return emptyList()
+        // Dual-write each mention hit into the persistent Rust
+        // ChannelInbox (per-agent seat); relay decision unchanged.
+        for (agent in mentions) {
+            RustRuntimeRules.inboxOfferMention(
+                channelId,
+                message.id,
+                message.agentId.ifBlank { "unknown" },
+                listOf(agent.agentId),
+                (message.createdAtSeconds * 1000.0).toLong().coerceAtLeast(0L),
+                agent.agentId,
+            )
+        }
         val trusted = try {
             isTrustedSender(message)
         } catch (_: Exception) {
