@@ -113,8 +113,16 @@ object ScreenLegHost {
     ): JSONObject {
         if (action in RUST_HAND_GATE_EXEMPT) return legacy()
         val dangerous = isDangerousHandAction(action)
+        // Atomic one-time claim BEFORE the verdict provider and
+        // legacy: a single synchronized check of exact
+        // action+package+TTL that also consumes the approval.
+        // Two concurrent requests can never both observe it;
+        // the loser gets trustedConfirmed=false and blocks as
+        // needs_confirmation. The approval is spent even if
+        // the verdict then denies / is unavailable (fail
+        // closed; a fresh human approval is required).
         val trustedConfirmed = dangerous &&
-            ScreenHandConfirmation.hasApproved(action, packageName, nowMs)
+            ScreenHandConfirmation.claimApproved(action, packageName, nowMs)
         val verdict = try {
             verdictProvider(trustedConfirmed)
         } catch (_: RuntimeException) {
@@ -123,14 +131,7 @@ object ScreenLegHost {
             null
         }
         return when (handGateDecision(action, verdict, trustedConfirmed)) {
-            HandGateDecision.ALLOW_LEGACY -> {
-                if (dangerous) {
-                    // One-time approval: consume only on allow.
-                    ScreenHandConfirmation.consumeApproved(
-                        action, packageName, nowMs)
-                }
-                legacy()
-            }
+            HandGateDecision.ALLOW_LEGACY -> legacy()
             HandGateDecision.DENIED -> error(
                 "screen_hand_denied",
                 "Rust hand gate denied $action: $verdict",
@@ -201,6 +202,12 @@ object ScreenLegHost {
 
     fun rejectHandConfirmationByHuman(id: Long): Boolean =
         ScreenHandConfirmation.reject(id)
+
+    /** Pending request for the in-app approval UI (exact
+     * action + package the human is asked to approve). */
+    fun pendingHandConfirmationForHuman():
+        ScreenHandConfirmation.Pending? =
+        ScreenHandConfirmation.pending(System.currentTimeMillis())
 
     private fun handleLegacy(
         action: String,
@@ -1199,19 +1206,21 @@ internal object ScreenHandConfirmation {
         return current
     }
 
+    /**
+     * Atomically claim the one-time approval: exact
+     * action+package+TTL checked and the slot consumed in
+     * this single synchronized operation, so concurrent
+     * callers cannot both pass (no has/consume window).
+     */
     @Synchronized
-    fun hasApproved(action: String, packageName: String, nowMs: Long): Boolean =
-        approved(nowMs)?.let {
-            it.action == action && it.packageName == packageName
-        } ?: false
-
-    @Synchronized
-    fun consumeApproved(
+    fun claimApproved(
         action: String,
         packageName: String,
         nowMs: Long,
     ): Boolean {
-        if (!hasApproved(action, packageName, nowMs)) return false
+        val current = approved(nowMs) ?: return false
+        if (current.action != action ||
+            current.packageName != packageName) return false
         approvedSlot = null
         return true
     }
