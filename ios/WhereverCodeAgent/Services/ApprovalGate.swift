@@ -36,21 +36,7 @@ extension ApprovalGate {
 
 public struct DenyApprovalGate: ApprovalGate {
     public init() {}
-    public func requestApproval(action: BrainAction) async -> Bool {
-        // Rust persistent hand emergency-stop gates production
-        // approval; a failed check falls back to legacy policy and
-        // is recorded, never treated as "not stopped" silently.
-        if let hook = RustRuntimeBridge.handIsStoppedHook {
-            switch hook() {
-            case .rust(true):
-                recordAudit("[HAND-STOPPED denied] \(action.tool) (key=\(action.idempotencyKey))")
-                return false
-            case .rust(false), .unavailable:
-                break
-            case .failed(let code):
-                RustRuntimeBridge.recordFallback(code: code)
-            }
-        } false }
+    public func requestApproval(action: BrainAction) async -> Bool { false }
 }
 
 public struct PendingApprovalItem: Identifiable, Equatable, Sendable {
