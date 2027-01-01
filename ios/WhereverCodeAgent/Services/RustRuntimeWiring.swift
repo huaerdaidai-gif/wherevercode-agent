@@ -33,21 +33,141 @@ enum RustRuntimeWiring {
     private(set) static var startupResult: RustRuntimeStartup?
     private(set) static var lastFailureCode: String?
     private(set) static var failureCount = 0
-    private static let asyncLock = NSLock()
-    private static var asyncStarted = false
+    static let jobOutcomeConflictCode = "RUST_JOB_OUTCOME_CONFLICT"
 
-    /// Async pool starts lazily on first jobSubmit, never at boot:
-    /// startup() holds `lock` while registering hooks and run()
-    /// re-acquires it (NSLock is non-recursive), so starting the
-    /// pool at boot deadlocked the startup thread.
-    private static func ensureAsyncStarted() -> RustBridgeResult<Bool> {
-        asyncLock.lock(); defer { asyncLock.unlock() }
-        if asyncStarted { return .rust(true) }
-        switch startAsyncResult(workers: 2, nowMs: UInt64(Date().timeIntervalSince1970 * 1_000), handler: { _, payload, _ in payload }) {
-        case .rust: asyncStarted = true; return .rust(true)
+    private static func nowMs() -> UInt64 {
+        UInt64(Date().timeIntervalSince1970 * 1_000)
+    }
+
+    /// Claim queued jobs until `key` is running. Jobs claimed
+    /// along the way are other working tasks recovered from the
+    /// ledger; claiming them is their execution start. Bounded
+    /// so a corrupt ledger cannot spin forever.
+    private static func claimJobResult(key: String) -> RustBridgeResult<Bool> {
+        for _ in 0..<1_024 {
+            switch claimNextJobResult(nowMs: nowMs()) {
+            case .rust(let claim):
+                guard let claim else { return .failed(code: failureCode) }
+                if claim.key == key { return .rust(true) }
+            case .unavailable: return .unavailable
+            case .failed(let code): return .failed(code: code)
+            }
+        }
+        return .failed(code: failureCode)
+    }
+
+    /// Production job entry (single ExecutorHost ledger, no
+    /// echo async pool: the Rust async host and sync host are
+    /// mutually exclusive owners of one ledger, and an async
+    /// worker plus a synchronous complete would double-settle).
+    /// A working task submits its real execution payload and is
+    /// claimed for its assigned agent, whose lifecycle then
+    /// settles the job exactly once via `completeTaskJobResult`.
+    /// A duplicate submit of a finished job fails closed instead
+    /// of resurrecting it.
+    static func submitTaskJobResult(key: String, payload: Data) -> RustBridgeResult<Bool> {
+        switch submitJobResult(key: key, payload: payload, deadlineMs: nil, nowMs: nowMs()) {
+        case .rust(let receipt):
+            if receipt.state == "finished" {
+                return .failed(code: jobOutcomeConflictCode)
+            }
+            if receipt.state == "running" { return .rust(true) }
+            return claimJobResult(key: key)
         case .unavailable: return .unavailable
         case .failed(let code): return .failed(code: code)
         }
+    }
+
+    /// Settle a task job with its real terminal outcome:
+    /// completed -> success with result output, failed -> error,
+    /// cancelled -> host cancel (outcome `cancelled`, never
+    /// success). Repeating the same terminal state is an
+    /// idempotent no-op; a different outcome for a finished job
+    /// fails closed. A first-seen terminal task (no prior
+    /// working submit) is submitted and claimed first, so the
+    /// outcome is still recorded exactly once. After a restart
+    /// the persisted ledger recovers the job and this path
+    /// claims/completes it the same way.
+    static func completeTaskJobResult(
+        key: String, state: String, output: Data, error: String,
+        payload: Data
+    ) -> RustBridgeResult<Bool> {
+        guard ["completed", "failed", "cancelled"].contains(state) else {
+            return .failed(code: jobOutcomeConflictCode)
+        }
+        switch getJobResult(key: key) {
+        case .rust(let receipt):
+            if let receipt {
+                if receipt.state == "finished" {
+                    return receipt.outcomeKind == state
+                        ? .rust(true)
+                        : .failed(code: jobOutcomeConflictCode)
+                }
+                if receipt.state == "queued" {
+                    switch claimJobResult(key: key) {
+                    case .rust: break
+                    case .unavailable: return .unavailable
+                    case .failed(let code): return .failed(code: code)
+                    }
+                }
+            } else {
+                // First-seen terminal: submit + claim, then settle.
+                switch submitTaskJobResult(key: key, payload: payload) {
+                case .rust: break
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+            }
+        case .unavailable: return .unavailable
+        case .failed(let code): return .failed(code: code)
+        }
+        switch state {
+        case "completed":
+            switch completeJobResult(key: key, success: true, output: output, error: "") {
+            case .rust: return .rust(true)
+            case .unavailable: return .unavailable
+            case .failed(let code): return .failed(code: code)
+            }
+        case "failed":
+            switch completeJobResult(
+                key: key, success: false, output: Data(),
+                error: error.isEmpty ? "task failed" : error) {
+            case .rust: return .rust(true)
+            case .unavailable: return .unavailable
+            case .failed(let code): return .failed(code: code)
+            }
+        default:  // cancelled
+            switch cancelJobResult(key: key) {
+            case .rust(true): return .rust(true)
+            case .rust(false):
+                // Already settled concurrently: idempotent only
+                // when the recorded outcome is cancelled.
+                if case .rust(let receipt) = getJobResult(key: key),
+                   receipt?.outcomeKind == "cancelled" {
+                    return .rust(true)
+                }
+                return .failed(code: jobOutcomeConflictCode)
+            case .unavailable: return .unavailable
+            case .failed(let code): return .failed(code: code)
+            }
+        }
+    }
+
+    /// Parse a LocalTaskStore job payload (JSON with state /
+    /// result / error); a non-JSON payload is the bare state
+    /// string from older callers.
+    private static func jobOutcomeFields(
+        _ payload: String
+    ) -> (state: String, output: Data, error: String) {
+        if let data = payload.data(using: .utf8),
+           let object = try? JSONSerialization.jsonObject(with: data)
+               as? [String: Any],
+           let state = object["state"] as? String {
+            return (state,
+                    Data(((object["result"] as? String) ?? "").utf8),
+                    (object["error"] as? String) ?? "")
+        }
+        return (payload, Data(), "")
     }
 
     /// Persistent root only (verdict D): nil when Application
@@ -237,10 +357,9 @@ enum RustRuntimeWiring {
     }
 
     private static func registerBridgeHooks() {
-        // Whole-block production hooks (verdict C): inbox/audit/
-        // hand/task/gateway + ExecutorHost jobs + frame + TCP probe.
-        // Async pool is NOT started here (see ensureAsyncStarted);
-        // first jobSubmit starts it lazily.
+        // Whole-block production hooks: inbox/audit/hand/task/
+        // gateway + ExecutorHost job ledger + frame + TCP probe
+        // (consumed by LoopbackProbe's production network path).
         RustRuntimeBridge.install(RustRuntimeBridge.Hooks(
             inboxOffer: { c, m, s in inboxOfferResult(channelId: c, messageId: m, seatId: s) },
             auditAppend: { entry in
@@ -250,24 +369,13 @@ enum RustRuntimeWiring {
             taskMirror: { taskId, state, agent in mirrorTaskResult(localId: taskId, state: state, agent: agent) },
             gatewayDecide: { host in gatewayDecideResult(host: host) },
             jobSubmit: { key, payload in
-                switch ensureAsyncStarted() {
-                case .rust: break
-                case .unavailable: return .unavailable
-                case .failed(let code): return .failed(code: code)
-                }
-                switch asyncSubmitResult(key: key, payload: Data(payload.utf8), deadlineMs: nil,
-                                         nowMs: UInt64(Date().timeIntervalSince1970 * 1_000)) {
-                case .rust: return .rust(true)
-                case .unavailable: return .unavailable
-                case .failed(let code): return .failed(code: code)
-                }
+                submitTaskJobResult(key: key, payload: Data(payload.utf8))
             },
-            jobComplete: { key, _ in
-                switch completeJobResult(key: key, success: true, output: Data(), error: "") {
-                case .rust: return .rust(true)
-                case .unavailable: return .unavailable
-                case .failed(let code): return .failed(code: code)
-                }
+            jobComplete: { key, payload in
+                let fields = jobOutcomeFields(payload)
+                return completeTaskJobResult(
+                    key: key, state: fields.state, output: fields.output,
+                    error: fields.error, payload: Data(payload.utf8))
             },
             frameRoundTrip: { payload in
                 switch frameEncodeResult(messageType: 1, payload: payload) {
@@ -282,9 +390,21 @@ enum RustRuntimeWiring {
                 }
             },
             tcpProbe: { addr in
+                // Real TCP data path, not connect-only: connect,
+                // send one probe frame, disconnect. Any failure
+                // returns .failed so the production caller
+                // (LoopbackProbe) records the fallback and runs
+                // its legacy NWConnection path.
                 switch tcpConnectResult(addr: addr) {
                 case .rust:
-                    _ = tcpDisconnectResult(); return .rust(true)
+                    let sent = tcpSendFrameResult(
+                        messageType: 1, payload: Data("ios-tcp-probe".utf8))
+                    _ = tcpDisconnectResult()
+                    switch sent {
+                    case .rust: return .rust(true)
+                    case .unavailable: return .unavailable
+                    case .failed(let code): return .failed(code: code)
+                    }
                 case .unavailable: return .unavailable
                 case .failed(let code): return .failed(code: code)
                 }
@@ -364,7 +484,6 @@ enum RustRuntimeWiring {
 
     static func resetForTests() {
         _ = asyncShutdownResult()  // stop pool before dropping handle
-        asyncLock.lock(); asyncStarted = false; asyncLock.unlock()
         lock.lock(); handle = nil; rootPath = nil; startupResult = nil; lastFailureCode = nil; failureCount = 0; lock.unlock()
         taskMapWriteFailureForTests = false
         RustRuntimeBridge.resetForTests()
