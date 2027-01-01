@@ -6961,7 +6961,7 @@ class Store:
             row = self._coordinator_guard(agent_id, task_id,
                                           expected_version, unrestricted)
             if row["state"] not in (QUEUED, DISPATCHED, CLAIMED,
-                                    NEEDS_DECISION):
+                                    NEEDS_DECISION, REVIEWING, SUBMITTED):
                 raise PlatformError(
                     f"任务当前状态是{STATE_LABELS.get(row['state'], row['state'])}，不能取消",
                     409, "task_state_" + row["state"])
@@ -6999,6 +6999,20 @@ class Store:
             # requeue the parent in the same transaction, mirroring
             # mcp_top3.cancel_review. Only a parent still awaiting
             # that review moves; a decided parent is untouched.
+            # Cancelling a reviewing/submitted parent must also cancel
+            # its open pack/review children in the same transaction,
+            # else they strand queued and block the chair's next pack.
+            if row["state"] in (REVIEWING, SUBMITTED):
+                for child in self._conn.execute(
+                        "SELECT task_id FROM tasks WHERE parent_id=?"
+                        " AND kind IN ('pack','review')"
+                        " AND state NOT IN ('done','cancelled','approved')",
+                        (task_id,)).fetchall():
+                    self._update(child[0], state=CANCELLED,
+                                 lease_until=None, claimed_by_id=None,
+                                 claimed_by_name=None, cancel_pending=0)
+                    self._event(child[0], agent_id, "cancelled",
+                                "父单已取消，子单同取消：" + reason)
             if row.get("kind") == "review" and row.get("parent_id"):
                 parent = self._row(row["parent_id"])
                 if parent is not None and parent["state"] in (
