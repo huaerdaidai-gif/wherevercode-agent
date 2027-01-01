@@ -444,6 +444,20 @@ public enum RustGateway {
                 operation: operation, operationIndex: operationIndex)
         }
     }
+
+    /// Double optional: outer `nil` = Rust unavailable (legacy
+    /// fallback), inner `nil` = Rust verdict "valid".
+    public static func validateUserRules(
+        _ rules: [(suffix: String, action: GatewayB2RuleAction)]
+    ) -> String?? {
+        attempt { try $0.validateUserRules(rules) }
+    }
+
+    public static func dedupUserRules(
+        _ rules: [(suffix: String, action: GatewayB2RuleAction)]
+    ) -> [(suffix: String, action: GatewayB2RuleAction)]? {
+        attempt { try $0.dedupUserRules(rules) }
+    }
 }
 
 #if canImport(WhereverCodeBindingsFFI)
