@@ -87,7 +87,13 @@ object RustGatewaySubscription {
         judge().judgeSelection(entries.map { e -> GatewaySelectionNode(e.id, e.name,
             byId[e.id]?.latencyMs?.coerceAtMost(UInt.MAX_VALUE.toLong())?.toUInt(),
             (failures[e.id] ?: 0).coerceAtLeast(0).toUInt()) }, manualId, currentId, failedCurrent)
-            ?.takeIf { d -> d.rankedIds.toSet() == entries.map { it.id }.toSet() }
+            ?.takeIf { d ->
+                val ids = entries.map { it.id }.toSet()
+                d.rankedIds.toSet() == ids && d.rankedIds.size == ids.size &&
+                    d.healthyIds.all { it in ids } &&
+                    (d.selectedId == null || d.selectedId in ids) &&
+                    d.reason in setOf("MANUAL", "MANUAL_RECOVERY", "AUTO_FASTEST", "FAILOVER", "KEEP_CURRENT")
+            }
     }
     fun route(host: String, settings: GatewayRuleSettings): Pair<GatewayRoute, String>? = guard {
         val d = judge().judgeRoute(host, settings) ?: return@guard null
