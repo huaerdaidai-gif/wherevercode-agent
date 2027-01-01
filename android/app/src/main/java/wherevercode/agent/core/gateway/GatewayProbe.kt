@@ -36,6 +36,7 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
+import wherevercode.agent.rustcore.RustGatewaySubscription
 
 /** 探针开关与加载决策（纯逻辑，可单测）。 */
 object GatewayProbePolicy {
@@ -233,6 +234,7 @@ object GatewayDestinationPolicy {
     }
 
     fun isPublicAddress(address: InetAddress): Boolean {
+        RustGatewaySubscription.isPublicAddress(address.hostAddress ?: "")?.let { return it }
         val bytes = address.address
         return when (bytes.size) {
             4 -> isPublicIpv4(bytes)
