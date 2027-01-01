@@ -434,7 +434,10 @@ fn flatten_flow(text: &str, prefix: &str, out: &mut HashMap<String, String>) -> 
                 return Err(format!("Clash flow-map 不支持的值结构：{k}"));
             } else {
                 let key = format!("{prefix}{k}");
-                if out.insert(key.clone(), unquote(&strip_comment(v))).is_some() {
+                if out
+                    .insert(key.clone(), unquote(&strip_comment(v)))
+                    .is_some()
+                {
                     return Err(format!("Clash 条目字段重复：{key}"));
                 }
             }
@@ -623,11 +626,7 @@ fn parse_clash(text: &str) -> ParseResult {
         if entries.is_empty() {
             items.push((idx + 1, Err("Clash proxies 无条目".into())));
         }
-        items.extend(
-            entries
-                .into_iter()
-                .map(|(l, b)| (l, parse_clash_entry(&b))),
-        );
+        items.extend(entries.into_iter().map(|(l, b)| (l, parse_clash_entry(&b))));
     }
     finish(items)
 }
