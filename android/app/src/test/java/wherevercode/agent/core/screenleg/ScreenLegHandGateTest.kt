@@ -7,6 +7,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Integration tests for the ScreenLegHost Rust hand gate state
@@ -157,6 +162,76 @@ class ScreenLegHandGateTest {
         val id = first.optLong("confirmation_id")
         // Pending TTL is 60s; approving after expiry fails.
         assertFalse(ScreenHandConfirmation.approve(id, 1_000L + 60_001L))
+        assertEquals(0, legacyCalls)
+    }
+
+    @Test
+    fun concurrentRetryClaimsApprovalExactlyOnce() {
+        val first = ScreenLegHost.gatedHandle(
+            "screen_app_uninstall", "com.example.app", 1_000L,
+            verdictProvider = { "needs_confirmation" },
+            legacy = legacy)
+        val id = first.optLong("confirmation_id")
+        assertTrue(ScreenHandConfirmation.approve(id, 1_500L))
+        // Two threads race the same one-time approval: the
+        // atomic claim lets at most one reach legacy; the
+        // loser must block as needs_confirmation.
+        val legacyCount = AtomicInteger(0)
+        val outcomes = ConcurrentLinkedQueue<String>()
+        val start = CountDownLatch(1)
+        val pool = Executors.newFixedThreadPool(2)
+        repeat(2) {
+            pool.submit {
+                start.await()
+                val out = ScreenLegHost.gatedHandle(
+                    "screen_app_uninstall", "com.example.app",
+                    2_000L,
+                    verdictProvider = { trusted ->
+                        if (trusted) "executed:validated"
+                        else "needs_confirmation"
+                    },
+                    legacy = {
+                        legacyCount.incrementAndGet()
+                        JSONObject().put("outcome", "LEGACY_RAN")
+                    })
+                outcomes.add(
+                    out.optString("outcome").ifBlank {
+                        out.optString("error") })
+            }
+        }
+        start.countDown()
+        pool.shutdown()
+        assertTrue(pool.awaitTermination(30, TimeUnit.SECONDS))
+        assertEquals(1, legacyCount.get())
+        assertEquals(
+            listOf("LEGACY_RAN", "screen_hand_needs_confirmation"),
+            outcomes.sorted())
+    }
+
+    @Test
+    fun deniedVerdictSpendsClaimedApproval() {
+        val first = ScreenLegHost.gatedHandle(
+            "screen_app_uninstall", "com.example.app", 1_000L,
+            verdictProvider = { "needs_confirmation" },
+            legacy = legacy)
+        val id = first.optLong("confirmation_id")
+        assertTrue(ScreenHandConfirmation.approve(id, 1_500L))
+        val denied = ScreenLegHost.gatedHandle(
+            "screen_app_uninstall", "com.example.app", 2_000L,
+            verdictProvider = { "denied:EmergencyStop" },
+            legacy = legacy)
+        assertEquals("screen_hand_denied",
+            denied.optString("error"))
+        // Claim was consumed before the verdict: no replay.
+        val retry = ScreenLegHost.gatedHandle(
+            "screen_app_uninstall", "com.example.app", 3_000L,
+            verdictProvider = { trusted ->
+                if (trusted) "executed:validated"
+                else "needs_confirmation"
+            },
+            legacy = legacy)
+        assertEquals("screen_hand_needs_confirmation",
+            retry.optString("error"))
         assertEquals(0, legacyCalls)
     }
 
