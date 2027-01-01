@@ -102,7 +102,7 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
         lock.unlock()
         // Mirror into the Rust persistent audit when active; legacy
         // trail above stays authoritative on unavailable/failed.
-        if let hook = RustRuntimeBridge.auditAppendHook {
+        if let hook = RustRuntimeBridge.hooks.auditAppend {
             if case .failed(let code) = hook(entry) {
                 RustRuntimeBridge.recordFallback(code: code)
             }
@@ -121,7 +121,7 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
     }
 
     public func requestApproval(action: BrainAction) async -> Bool {
-        if let hook = RustRuntimeBridge.handIsStoppedHook {
+        if let hook = RustRuntimeBridge.hooks.handIsStopped {
             switch hook() {
             case .rust(true):
                 recordAudit("[HAND-STOPPED denied] \(action.tool) (key=\(action.idempotencyKey))")

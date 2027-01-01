@@ -105,4 +105,37 @@ final class ChannelFeedTests: XCTestCase {
         XCTAssertEqual(RustRuntimeBridge.lastFailureCode, "RUST_RUNTIME_UNAVAILABLE")
         RustRuntimeBridge.resetForTests()
     }
+
+    func testDedupCoordinatorRustDuplicateThenFallbackNoLossNoRedeliver() {
+        var c = FeedDedupCoordinator()
+        // Rust duplicate must NOT consume legacy deduper.
+        XCTAssertFalse(c.decide(id: "m1", rust: .rust(false)))
+        // Fallback later: m1 was Rust-seen, not redelivered...
+        XCTAssertFalse(c.decide(id: "m1", rust: .failed(code: "X")))
+        // ...but a never-seen message is not dropped on fallback.
+        XCTAssertTrue(c.decide(id: "m2", rust: .failed(code: "X")))
+        XCTAssertFalse(c.decide(id: "m2", rust: .unavailable))
+        // Rust fresh delivered once; fallback redelivery dedups.
+        XCTAssertTrue(c.decide(id: "m3", rust: .rust(true)))
+        XCTAssertFalse(c.decide(id: "m3", rust: .unavailable))
+        XCTAssertFalse(c.decide(id: "m3", rust: .rust(false)))
+    }
+
+    func testBridgeHooksConcurrentInstallReadReset() {
+        RustRuntimeBridge.resetForTests()
+        DispatchQueue.concurrentPerform(iterations: 200) { i in
+            if i % 3 == 0 {
+                RustRuntimeBridge.install(RustRuntimeBridge.Hooks(
+                    inboxOffer: { _, _, _ in .rust(true) }))
+            } else if i % 3 == 1 {
+                _ = RustRuntimeBridge.hooks.inboxOffer?("c", "m", "s")
+            } else {
+                RustRuntimeBridge.recordFallback(code: "X")
+            }
+        }
+        XCTAssertGreaterThan(RustRuntimeBridge.fallbackCount, 0)
+        RustRuntimeBridge.resetForTests()
+        XCTAssertNil(RustRuntimeBridge.hooks.inboxOffer)
+        XCTAssertEqual(RustRuntimeBridge.fallbackCount, 0)
+    }
 }

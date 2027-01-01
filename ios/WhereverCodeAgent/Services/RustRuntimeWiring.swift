@@ -29,23 +29,28 @@ enum RustRuntimeWiring {
     static let failureCode = "RUST_RUNTIME_UNAVAILABLE"
     private static let lock = NSLock()
     private static var handle: RuntimeHandle?
+    private static var rootPath: String?
     private(set) static var startupResult: RustRuntimeStartup?
     private(set) static var lastFailureCode: String?
     private(set) static var failureCount = 0
 
-    static func defaultRoot() -> String {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
-        return base.appendingPathComponent("rust-runtime").path
+    /// Persistent root only (verdict D): nil when Application
+    /// Support is unavailable — startup then fails explicitly and
+    /// legacy path runs; never silently use temporaryDirectory.
+    static func defaultRoot() -> String? {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("rust-runtime").path
     }
 
     @discardableResult
-    static func startup(root: String = defaultRoot(), capacity: UInt32 = 1_024,
+    static func startup(root: String? = defaultRoot(), capacity: UInt32 = 1_024,
                         nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000)) -> RustRuntimeStartup {
         lock.lock(); defer { lock.unlock() }
         if let existing = startupResult, case .rust = existing { return existing }
         do {
+            guard let root, !root.isEmpty else { throw NSError(domain: failureCode, code: 1) }
             let runtime = try RuntimeHandle.open(rootPath: root, capacity: capacity)
+            rootPath = root
             _ = try runtime.auditAppend(atMs: nowMs, actor: "ios-shell", action: "runtime_boot", detail: "whole-block open")
             let status = try runtime.status()
             handle = runtime
@@ -61,30 +66,104 @@ enum RustRuntimeWiring {
         }
     }
 
-    private static func registerBridgeHooks() {
-        RustRuntimeBridge.inboxOfferHook = { c, m, s in inboxOfferResult(channelId: c, messageId: m, seatId: s) }
-        RustRuntimeBridge.auditAppendHook = { entry in
-            auditAppendResult(atMs: UInt64(Date().timeIntervalSince1970 * 1_000), actor: "ios-shell", action: "approval_audit", detail: entry)
+    // Stable local<->Rust task mapping persisted beside runtime
+    // root (verdict B): create once, transitions map to
+    // withdraw/reopen, repeat transitions are no-ops.
+    private static let taskMapLock = NSLock()
+    private struct TaskMapEntry: Codable { var rustId: String; var state: String }
+    private static func taskMapURL() -> URL? {
+        rootPath.map { URL(fileURLWithPath: $0).appendingPathComponent("task-map.json") }
+    }
+    private static func loadTaskMap() -> [String: TaskMapEntry] {
+        guard let url = taskMapURL(), let data = try? Data(contentsOf: url),
+              let map = try? JSONDecoder().decode([String: TaskMapEntry].self, from: data)
+        else { return [:] }
+        return map
+    }
+    private static func saveTaskMap(_ map: [String: TaskMapEntry]) {
+        guard let url = taskMapURL(), let data = try? JSONEncoder().encode(map) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+    static func mirrorTaskResult(localId: String, state: String, agent: String) -> RustBridgeResult<Bool> {
+        taskMapLock.lock(); defer { taskMapLock.unlock() }
+        if case .failed(let code) = taskRegisterAgentResult(agentId: agent) { return .failed(code: code) }
+        var map = loadTaskMap()
+        let nowS = UInt64(Date().timeIntervalSince1970)
+        let terminal = ["completed", "failed", "cancelled"].contains(state)
+        if var entry = map[localId] {
+            if entry.state == state { return .rust(true) }  // repeat transition: no-op
+            let wasTerminal = ["completed", "failed", "cancelled"].contains(entry.state)
+            let result: RustBridgeResult<Bool>
+            if terminal && !wasTerminal {
+                result = taskWithdrawResult(taskId: entry.rustId, reason: state, nowS: nowS)
+            } else if wasTerminal && !terminal {
+                result = taskReopenResult(taskId: entry.rustId, nowS: nowS)
+            } else {
+                result = .rust(true)  // active->active recorded below
+            }
+            if case .rust = result { entry.state = state; map[localId] = entry; saveTaskMap(map) }
+            return result
         }
-        RustRuntimeBridge.handIsStoppedHook = { handIsStoppedResult() }
-        RustRuntimeBridge.taskMirrorHook = { taskId, state, agent in
-            // Register agent + start/withdraw mirror; duplicate or
-            // unknown transitions surface as .failed for diagnostics.
-            switch taskRegisterAgentResult(agentId: agent) {
-            case .failed(let code): return .failed(code: code)
-            case .unavailable: return .unavailable
-            case .rust:
-                if state == "queued" || state == "working" {
-                    switch taskStartResult(agentId: agent, goal: taskId, projectId: "", nowS: UInt64(Date().timeIntervalSince1970)) {
-                    case .rust: return .rust(true)
+        // First sight: create exactly once (even if first seen terminal,
+        // create then withdraw so lifecycle is recorded).
+        switch taskStartResult(agentId: agent, goal: localId, projectId: "", nowS: nowS) {
+        case .rust(let rustId):
+            map[localId] = TaskMapEntry(rustId: rustId, state: state); saveTaskMap(map)
+            if terminal { return taskWithdrawResult(taskId: rustId, reason: state, nowS: nowS) }
+            return .rust(true)
+        case .unavailable: return .unavailable
+        case .failed(let code): return .failed(code: code)
+        }
+    }
+
+    private static func registerBridgeHooks() {
+        // Whole-block production hooks (verdict C): inbox/audit/
+        // hand/task/gateway + ExecutorHost jobs + frame + TCP probe.
+        // Async pool started at boot; job submit/complete drive it.
+        _ = startAsyncResult(workers: 2, nowMs: UInt64(Date().timeIntervalSince1970 * 1_000)) { _, payload, _ in payload }
+        RustRuntimeBridge.install(RustRuntimeBridge.Hooks(
+            inboxOffer: { c, m, s in inboxOfferResult(channelId: c, messageId: m, seatId: s) },
+            auditAppend: { entry in
+                auditAppendResult(atMs: UInt64(Date().timeIntervalSince1970 * 1_000), actor: "ios-shell", action: "approval_audit", detail: entry)
+            },
+            handIsStopped: { handIsStoppedResult() },
+            taskMirror: { taskId, state, agent in mirrorTaskResult(localId: taskId, state: state, agent: agent) },
+            gatewayDecide: { host in gatewayDecideResult(host: host) },
+            jobSubmit: { key, payload in
+                switch asyncSubmitResult(key: key, payload: Data(payload.utf8), deadlineMs: nil,
+                                         nowMs: UInt64(Date().timeIntervalSince1970 * 1_000)) {
+                case .rust: return .rust(true)
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+            },
+            jobComplete: { key, _ in
+                switch completeJobResult(key: key, success: true, output: Data(), error: "") {
+                case .rust: return .rust(true)
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+            },
+            frameRoundTrip: { payload in
+                switch frameEncodeResult(messageType: 1, payload: payload) {
+                case .rust(let encoded):
+                    switch frameDecodeResult(bytes: encoded) {
+                    case .rust(let frame): return .rust(frame?.payload == payload)
                     case .unavailable: return .unavailable
                     case .failed(let code): return .failed(code: code)
                     }
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
                 }
-                return .rust(true)
-            }
-        }
-        RustRuntimeBridge.gatewayDecideHook = { host in gatewayDecideResult(host: host) }
+            },
+            tcpProbe: { addr in
+                switch tcpConnectResult(addr: addr) {
+                case .rust:
+                    _ = tcpDisconnectResult(); return .rust(true)
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+            }))
     }
 
     static var isRustActive: Bool { lock.lock(); defer { lock.unlock() }; return handle != nil }
@@ -159,7 +238,7 @@ enum RustRuntimeWiring {
     static func status() -> RuntimeStatus? { opt(statusResult()) }
 
     static func resetForTests() {
-        lock.lock(); handle = nil; startupResult = nil; lastFailureCode = nil; failureCount = 0; lock.unlock()
+        lock.lock(); handle = nil; rootPath = nil; startupResult = nil; lastFailureCode = nil; failureCount = 0; lock.unlock()
         RustRuntimeBridge.resetForTests()
     }
 }

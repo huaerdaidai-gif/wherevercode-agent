@@ -97,6 +97,48 @@ final class RustRuntimeWiringTests: XCTestCase {
         if case .rust = RustRuntimeWiring.handResetStopResult(atMs: 2, actor: "test") {} else { XCTFail("hand reset") }
     }
 
+    func testTaskMirrorStableMappingTransitionsAndRestart() {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        // Create once, repeat + active transitions do not duplicate.
+        for state in ["queued", "queued", "working", "working", "review"] {
+            if case .rust = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: state, agent: "ios-shell") {} else {
+                XCTFail("mirror \(state)")
+            }
+        }
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids") }
+        // Terminal withdraws; repeat terminal no-op; reopen reuses id.
+        _ = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "completed", agent: "ios-shell")
+        _ = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "completed", agent: "ios-shell")
+        _ = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "queued", agent: "ios-shell")
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids after reopen") }
+        // Restart: mapping persisted, still one Rust task.
+        RustRuntimeWiring.resetForTests()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 2_000)
+        _ = RustRuntimeWiring.mirrorTaskResult(localId: "local-1", state: "working", agent: "ios-shell")
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids after restart") }
+        // Production hooks for whole block registered.
+        let hooks = RustRuntimeBridge.hooks
+        XCTAssertNotNil(hooks.jobSubmit); XCTAssertNotNil(hooks.jobComplete)
+        XCTAssertNotNil(hooks.frameRoundTrip); XCTAssertNotNil(hooks.tcpProbe)
+        XCTAssertNotNil(hooks.gatewayDecide)
+        if case .rust(true) = hooks.frameRoundTrip!(Data("hi".utf8)) {} else { XCTFail("frame hook") }
+        if case .failed = hooks.tcpProbe!("127.0.0.1:1") {} else { XCTFail("tcp probe closed port") }
+    }
+
+    func testNilRootFailsClosedNoTempFallback() {
+        let result = RustRuntimeWiring.startup(root: nil, nowMs: 1_000)
+        XCTAssertEqual(result, .legacyFallback(code: RustRuntimeWiring.failureCode))
+        XCTAssertFalse(RustRuntimeWiring.isRustActive)
+    }
+
     func testStartupFailureNotCachedRetries() {
         let bad = RustRuntimeWiring.startup(root: "", nowMs: 1_000)
         guard case .legacyFallback = bad else { return XCTFail("expected fallback") }

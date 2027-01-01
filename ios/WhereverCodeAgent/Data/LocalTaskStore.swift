@@ -282,8 +282,20 @@ public final class LocalTaskStore {
     /// when active; SQLite legacy store stays authoritative and a
     /// Rust failure is recorded as a fallback, not swallowed.
     private func mirrorToRust(_ task: LocalTask) {
-        guard let hook = RustRuntimeBridge.taskMirrorHook else { return }
-        if case .failed(let code) = hook(task.taskId, task.state, task.assignedAgentId ?? "ios-shell") {
+        let hooks = RustRuntimeBridge.hooks
+        if let hook = hooks.taskMirror,
+           case .failed(let code) = hook(task.taskId, task.state, task.assignedAgentId ?? "ios-shell") {
+            RustRuntimeBridge.recordFallback(code: code)
+        }
+        // ExecutorHost/Async in production path: working tasks are
+        // submitted as Rust jobs, terminal tasks complete them;
+        // failure falls back to legacy SQLite lifecycle above.
+        if task.state == "working", let submit = hooks.jobSubmit,
+           case .failed(let code) = submit(task.taskId, task.state) {
+            RustRuntimeBridge.recordFallback(code: code)
+        }
+        if TaskStates.isTerminal(task.state), let complete = hooks.jobComplete,
+           case .failed(let code) = complete(task.taskId, task.state) {
             RustRuntimeBridge.recordFallback(code: code)
         }
     }

@@ -73,6 +73,54 @@ public struct MessageDeduper {
     }
 
     public var seenCount: Int { seen.count }
+
+    /// Mark ids seen without delivering (Rust already delivered).
+    public mutating func markSeen(_ ids: [String]) {
+        for id in ids where !id.isEmpty && seenSet.insert(id).inserted { seen.append(id) }
+        if seen.count > Self.maxSeenIDs {
+            let drop = seen.count - Self.maxSeenIDs
+            let dropped = seen.prefix(drop); seen.removeFirst(drop)
+            for id in dropped { seenSet.remove(id) }
+        }
+    }
+    public func hasSeen(_ id: String) -> Bool { seenSet.contains(id) }
+    public mutating func filterFreshID(_ id: String) -> Bool {
+        guard !id.isEmpty, !seenSet.contains(id) else { return false }
+        markSeen([id]); return true
+    }
+}
+
+/// Exactly-once dedup across Rust/legacy switch (verdict A).
+/// Rust is consulted FIRST; legacy deduper advances only on
+/// unavailable/failed, or when Rust delivered fresh (markSeen so a
+/// later fallback redelivery dedups). Rust duplicates are remembered
+/// so fallback neither drops a never-delivered message nor
+/// redelivers a Rust-seen one.
+public struct FeedDedupCoordinator {
+    public private(set) var deduper = MessageDeduper()
+    private var rustSeen: [String] = []
+    private var rustSeenSet: Set<String> = []
+    public init() {}
+    public mutating func decide(id: String, rust: RustBridgeResult<Bool>?) -> Bool {
+        guard !id.isEmpty else { return false }
+        switch rust {
+        case .rust(true):
+            rememberRust(id); deduper.markSeen([id]); return true
+        case .rust(false):
+            rememberRust(id); return false
+        case .unavailable, .failed, nil:
+            if rustSeenSet.contains(id) { deduper.markSeen([id]); return false }
+            return deduper.filterFreshID(id)
+        }
+    }
+    private mutating func rememberRust(_ id: String) {
+        if rustSeenSet.insert(id).inserted { rustSeen.append(id) }
+        if rustSeen.count > MessageDeduper.maxSeenIDs {
+            let drop = rustSeen.count - MessageDeduper.maxSeenIDs
+            let dropped = rustSeen.prefix(drop); rustSeen.removeFirst(drop)
+            for d in dropped { rustSeenSet.remove(d) }
+        }
+    }
 }
 
 
@@ -94,24 +142,47 @@ public enum RustBridgeResult<Value> {
 /// `.unavailable`/`.failed`; the wiring registers hooks only after
 /// a successful runtime startup.
 public enum RustRuntimeBridge {
-    public static var inboxOfferHook: ((String, String, String) -> RustBridgeResult<Bool>)?
-    public static var auditAppendHook: ((String) -> RustBridgeResult<UInt64>)?
-    public static var handIsStoppedHook: (() -> RustBridgeResult<Bool>)?
-    public static var taskMirrorHook: ((String, String, String) -> RustBridgeResult<Bool>)?
-    public static var gatewayDecideHook: ((String) -> RustBridgeResult<String>)?
+    public typealias InboxHook = (String, String, String) -> RustBridgeResult<Bool>
+    public typealias AuditHook = (String) -> RustBridgeResult<UInt64>
+    public typealias HandHook = () -> RustBridgeResult<Bool>
+    public typealias TaskHook = (String, String, String) -> RustBridgeResult<Bool>
+    public typealias GatewayHook = (String) -> RustBridgeResult<String>
+    public typealias JobHook = (String, String) -> RustBridgeResult<Bool>
+    public typealias FrameHook = (Data) -> RustBridgeResult<Bool>
+    public typealias TcpProbeHook = (String) -> RustBridgeResult<Bool>
 
+    /// Immutable snapshot taken under lock (verdict E): production
+    /// readers never touch mutable statics directly.
+    public struct Hooks {
+        public var inboxOffer: InboxHook?
+        public var auditAppend: AuditHook?
+        public var handIsStopped: HandHook?
+        public var taskMirror: TaskHook?
+        public var gatewayDecide: GatewayHook?
+        public var jobSubmit: JobHook?
+        public var jobComplete: JobHook?
+        public var frameRoundTrip: FrameHook?
+        public var tcpProbe: TcpProbeHook?
+    }
     private static let lock = NSLock()
+    private static var _hooks = Hooks()
     private static var _fallbackCount = 0
     private static var _lastFailureCode: String?
+    public static var hooks: Hooks { lock.lock(); defer { lock.unlock() }; return _hooks }
+    public static func install(_ hooks: Hooks) { lock.lock(); _hooks = hooks; lock.unlock() }
+    // Locked accessors kept for existing call sites/tests.
+    public static var inboxOfferHook: InboxHook? { get { hooks.inboxOffer } set { lock.lock(); _hooks.inboxOffer = newValue; lock.unlock() } }
+    public static var auditAppendHook: AuditHook? { get { hooks.auditAppend } set { lock.lock(); _hooks.auditAppend = newValue; lock.unlock() } }
+    public static var handIsStoppedHook: HandHook? { get { hooks.handIsStopped } set { lock.lock(); _hooks.handIsStopped = newValue; lock.unlock() } }
+    public static var taskMirrorHook: TaskHook? { get { hooks.taskMirror } set { lock.lock(); _hooks.taskMirror = newValue; lock.unlock() } }
+    public static var gatewayDecideHook: GatewayHook? { get { hooks.gatewayDecide } set { lock.lock(); _hooks.gatewayDecide = newValue; lock.unlock() } }
     public static var fallbackCount: Int { lock.lock(); defer { lock.unlock() }; return _fallbackCount }
     public static var lastFailureCode: String? { lock.lock(); defer { lock.unlock() }; return _lastFailureCode }
     public static func recordFallback(code: String) {
         lock.lock(); _fallbackCount += 1; _lastFailureCode = code; lock.unlock()
     }
     public static func resetForTests() {
-        lock.lock(); _fallbackCount = 0; _lastFailureCode = nil; lock.unlock()
-        inboxOfferHook = nil; auditAppendHook = nil; handIsStoppedHook = nil
-        taskMirrorHook = nil; gatewayDecideHook = nil
+        lock.lock(); _fallbackCount = 0; _lastFailureCode = nil; _hooks = Hooks(); lock.unlock()
     }
 }
 
@@ -170,7 +241,7 @@ public final class ChannelFeed {
     private let localSubscribe: ((String, @escaping (String) -> Void) -> () -> Void)?
 
     private var stateMachine = FeedStateMachine()
-    private var deduper = MessageDeduper()
+    private var dedupCoordinator = FeedDedupCoordinator()
     private var lastSeenID: String?
     private let feedLock = NSLock()
     private var webSocketTask: URLSessionWebSocketTask?
@@ -409,19 +480,20 @@ public final class ChannelFeed {
         // unavailable/failed falls back to the legacy deduper and
         // records the fallback instead of swallowing the error.
         var rustFresh: [ChannelMessage] = []
+        let hooks = RustRuntimeBridge.hooks
         for message in messages where !message.id.isEmpty {
-            let legacyFresh = !deduper.filterFresh([message]).isEmpty
-            if let hook = RustRuntimeBridge.inboxOfferHook {
-                switch hook(channelID, message.id, "ios-shell") {
-                case .rust(let isFresh):
-                    if isFresh { rustFresh.append(message) }
-                case .unavailable:
-                    if legacyFresh { rustFresh.append(message) }
-                case .failed(let code):
+            let rustResult = hooks.inboxOffer?(channelID, message.id, "ios-shell")
+            if case .failed(let code) = rustResult {
+                RustRuntimeBridge.recordFallback(code: code)
+            }
+            if dedupCoordinator.decide(id: message.id, rust: rustResult) {
+                // Frame block in production path: encode/decode
+                // round-trip validation; failure falls back to
+                // legacy delivery (message is never dropped).
+                if let frame = hooks.frameRoundTrip,
+                   case .failed(let code) = frame(Data(message.id.utf8)) {
                     RustRuntimeBridge.recordFallback(code: code)
-                    if legacyFresh { rustFresh.append(message) }
                 }
-            } else if legacyFresh {
                 rustFresh.append(message)
             }
         }
