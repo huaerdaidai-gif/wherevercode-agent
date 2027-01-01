@@ -249,4 +249,107 @@ final class RustRuntimeWiringTests: XCTestCase {
             XCTFail("first-seen terminal repeat")
         }
     }
+
+    // Round5 verdict 1+3: terminal states map to distinct job
+    // outcomes (never all success), repeat is idempotent, a
+    // conflicting outcome fails closed, and a working job
+    // submitted before restart settles after restart.
+    func testJobTerminalOutcomesDistinctIdempotentAndRestart() {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        for (key, state) in [("job-ok", "completed"),
+                             ("job-bad", "failed"),
+                             ("job-stop", "cancelled")] {
+            if case .rust = RustRuntimeWiring.submitTaskJobResult(
+                key: key, payload: Data("{\"state\":\"working\"}".utf8)) {} else {
+                XCTFail("submit \(key)")
+            }
+            if case .rust = RustRuntimeWiring.completeTaskJobResult(
+                key: key, state: state, output: Data("out".utf8),
+                error: "boom", payload: Data()) {} else {
+                XCTFail("complete \(key) \(state)")
+            }
+            if case .rust(let receipt) = RustRuntimeWiring.getJobResult(key: key) {
+                XCTAssertEqual(receipt?.state, "finished")
+                XCTAssertEqual(receipt?.outcomeKind, state,
+                               "\(state) must not record as another outcome")
+            } else { XCTFail("get \(key)") }
+            // Repeat same terminal: idempotent no-op.
+            if case .rust = RustRuntimeWiring.completeTaskJobResult(
+                key: key, state: state, output: Data(), error: "",
+                payload: Data()) {} else {
+                XCTFail("repeat \(state) must be idempotent")
+            }
+            // Conflicting terminal outcome fails closed.
+            let other = state == "completed" ? "failed" : "completed"
+            if case .failed(let code) = RustRuntimeWiring.completeTaskJobResult(
+                key: key, state: other, output: Data(), error: "",
+                payload: Data()) {
+                XCTAssertEqual(code, RustRuntimeWiring.jobOutcomeConflictCode)
+            } else { XCTFail("conflict \(state)->\(other) must fail") }
+            // Resubmitting a finished job must not resurrect it.
+            if case .failed = RustRuntimeWiring.submitTaskJobResult(
+                key: key, payload: Data()) {} else {
+                XCTFail("resubmit finished \(key) must fail")
+            }
+        }
+        // First-seen terminal (no working submit) still recorded.
+        if case .rust = RustRuntimeWiring.completeTaskJobResult(
+            key: "job-first", state: "failed", output: Data(),
+            error: "first", payload: Data("{\"state\":\"failed\"}".utf8)) {} else {
+            XCTFail("first-seen terminal")
+        }
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(key: "job-first") {
+            XCTAssertEqual(receipt?.outcomeKind, "failed")
+        } else { XCTFail("get first-seen") }
+        // Restart recovery: working job survives, settles once.
+        if case .rust = RustRuntimeWiring.submitTaskJobResult(
+            key: "job-restart", payload: Data("{\"state\":\"working\"}".utf8)) {} else {
+            XCTFail("submit restart job")
+        }
+        RustRuntimeWiring.resetForTests()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 2_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        if case .rust = RustRuntimeWiring.completeTaskJobResult(
+            key: "job-restart", state: "cancelled", output: Data(),
+            error: "", payload: Data()) {} else {
+            XCTFail("settle after restart")
+        }
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(key: "job-restart") {
+            XCTAssertEqual(receipt?.outcomeKind, "cancelled")
+        } else { XCTFail("get restart job") }
+    }
+
+    // Round5 verdict 4: frame `.rust(false)` is a validation
+    // failure with a recorded fallback code, not a delivery.
+    func testFrameFalseIsValidationFallback() {
+        XCTAssertEqual(
+            RustRuntimeBridge.frameFallbackCode(for: .rust(false)),
+            RustRuntimeBridge.frameValidationFailureCode)
+        XCTAssertNil(RustRuntimeBridge.frameFallbackCode(for: .rust(true)))
+        XCTAssertNil(RustRuntimeBridge.frameFallbackCode(for: .unavailable))
+        XCTAssertNil(RustRuntimeBridge.frameFallbackCode(for: nil))
+        XCTAssertEqual(
+            RustRuntimeBridge.frameFallbackCode(for: .failed(code: "X")), "X")
+    }
+
+    // Round5 verdict 2: production TCP entry (LoopbackProbe)
+    // consumes the Rust tcpProbe hook; a Rust failure records
+    // fallback and the legacy path decides (closed port here,
+    // so unreachable), while `.rust(true)` short-circuits.
+    func testTcpProductionEntryFallbackAndRustPath() async {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        XCTAssertNotNil(RustRuntimeBridge.hooks.tcpProbe)
+        // Closed loopback port: Rust connect fails, fallback is
+        // recorded, legacy NWConnection also fails -> false.
+        let before = RustRuntimeBridge.fallbackCount
+        let closed = await LoopbackProbe.probeOne(
+            host: "127.0.0.1", port: 1, timeout: 2)
+        XCTAssertFalse(closed)
+        XCTAssertGreaterThan(RustRuntimeBridge.fallbackCount, before)
+        XCTAssertNotNil(RustRuntimeBridge.lastFailureCode)
+    }
 }
