@@ -506,8 +506,8 @@ impl RuntimeHandle {
         Ok(local)
     }
 
-
-        let inner = self.lock()?;
+    pub fn tcp_server_recv(&self, timeout_ms: u64) -> Result<Option<RuntimeFrame>, BindingError> {
+        let inner = self.lock()?
         let server = inner
             .tcp_server
             .as_ref()
