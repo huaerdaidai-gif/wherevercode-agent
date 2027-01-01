@@ -443,11 +443,11 @@ fn flatten(body: &[String]) -> Result<HashMap<String, String>, String> {
                 flatten_flow(value, &format!("{key}."), &mut out)?;
                 prefix = None
             } else {
-                let full = if prefix.is_some() && ["public-key", "short-id"].contains(&key.as_str())
-                {
-                    format!("{}.{key}", prefix.as_ref().unwrap())
-                } else {
-                    key.clone()
+                let full = match &prefix {
+                    Some(p) if ["public-key", "short-id"].contains(&key.as_str()) => {
+                        format!("{p}.{key}")
+                    }
+                    _ => key.clone(),
                 };
                 if out
                     .insert(full.clone(), unquote(&strip_comment(value)))
@@ -553,8 +553,7 @@ fn parse_clash(text: &str) -> ParseResult {
         };
     }
     let mut entries: Vec<(usize, Vec<String>)> = Vec::new();
-    for i in idx + 1..lines.len() {
-        let raw = lines[i];
+    for (i, &raw) in lines.iter().enumerate().skip(idx + 1) {
         let trimmed = raw.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
