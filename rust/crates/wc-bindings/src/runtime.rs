@@ -93,7 +93,7 @@ impl Executor for RecordingHandExecutor {
 
 /// The whole runtime session. `Debug` is manual: several blocks
 /// hold threads/sockets.
-pub struct RuntimeState {
+pub(crate) struct RuntimeState {
     host: ExecutorHost<FileStore>,
     async_host: Option<AsyncExecutorHost>,
     audit: PersistentAudit<FileStore>,
@@ -702,7 +702,7 @@ impl CoreHandle {
 }
 
 /// Slot type for the handle field.
-pub type RuntimeSlot = Mutex<Option<RuntimeState>>;
+pub(crate) type RuntimeSlot = Mutex<Option<RuntimeState>>;
 
 #[cfg(test)]
 mod tests {

@@ -1,3 +1,4 @@
+// whole-runtime Android wiring
 package wherevercode.agent.rustcore
 
 import com.wherevercode.bindings.CoreHandle
