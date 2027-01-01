@@ -62,11 +62,11 @@ fn parse_uri_lines(text:&str)->ParseResult{
  finish(items)}
 fn parse_uri(line:&str)->Result<ParsedNode,String>{
  let (scheme,rest)=line.split_once("://").ok_or("链接缺少协议")?;let scheme=scheme.to_lowercase();
- let (main,frag)=match rest.split_once('#'){(a,Some(b))=>(a,Some(b)),(a,None)=>(a,None)};
- let (authority,query)=match main.split_once('?'){(a,Some(b))=>(a,Some(b)),(a,None)=>(a,None)};
+ let (main,frag)=match rest.split_once('#'){Some((a,b))=>(a,Some(b)),None=>(rest,None)};
+ let (authority,query)=match main.split_once('?'){Some((a,b))=>(a,Some(b)),None=>(main,None)};
  let (userinfo,hostport)=authority.rsplit_once('@').ok_or("链接缺少凭据")?;
  let (host,port)=if let Some(end)=hostport.find(']'){let h=&hostport[1..end];let p=hostport[end+1..].strip_prefix(':').and_then(|s|s.parse().ok()).unwrap_or(443);(h.to_owned(),p)}
-  else{match hostport.rsplit_once(':'){(h,Some(p))if p.bytes().all(|c|c.is_ascii_digit())&&(h.to_owned(),p.parse().unwrap_or(0)),_ =>(hostport.to_owned(),443)}};
+  else{match hostport.rsplit_once(':'){Some((h,p)) if !p.is_empty()&&p.bytes().all(|c|c.is_ascii_digit())=>(h.to_owned(),p.parse().unwrap_or(0)),_ =>(hostport.to_owned(),443)}};
  if host.is_empty(){return Err("链接缺少 server".into())}
  let mut params:HashMap<String,String>=HashMap::new();
  if let Some(q)=query{for pair in q.split('&'){if let Some((k,v))=pair.split_once('='){let k=pct(k).to_lowercase();if params.insert(k.clone(),pct(v)).is_some(){return Err(format!("链接参数重复：{k}"))}}}}
@@ -87,7 +87,7 @@ fn unquote(v:&str)->String{let v=v.trim();
  else if v.len()>=2&&v.starts_with('\'')&&v.ends_with('\''){v[1..v.len()-1].replace("''","'")}else{v.to_owned()}}
 fn strip_comment(v:&str)->String{if v.starts_with(['"','\'']){v.to_owned()}else{v.split(" #").next().unwrap_or(v).trim().to_owned()}}
 fn split_top(text:&str)->Vec<String>{let mut out=Vec::new();let mut depth=0;let mut quote=None;let mut start=0;
- for(i,c)in text.char_indices(){match quote{Some(q)=>if c==q{quote=None},None=>match c{'"'|'\''=>quote=Some(c),'{' =>depth+=1,'}'=>depth-=1,','if depth==0=>{out.push(text[start..i].trim().to_owned());start=i+1},_=>{}}}}
+ for(i,c)in text.char_indices(){match quote{Some(q)=>if c==q{quote=None},None=>match c{'"'|'\''=>quote=Some(c),'{' =>depth+=1,'}'=>depth-=1,',' if depth==0=>{out.push(text[start..i].trim().to_owned());start=i+1},_=>{}}}}
  out.push(text[start..].trim().to_owned());out.into_iter().filter(|s|!s.is_empty()).collect()}
 fn flatten_flow(text:&str,prefix:&str,out:&mut HashMap<String,String>)->Result<(),String>{
  let inner=text.trim().trim_start_matches('{').trim_end_matches('}');
