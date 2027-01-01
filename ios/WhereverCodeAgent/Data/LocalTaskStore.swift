@@ -287,17 +287,44 @@ public final class LocalTaskStore {
            case .failed(let code) = hook(task.taskId, task.state, task.assignedAgentId ?? "ios-shell") {
             RustRuntimeBridge.recordFallback(code: code)
         }
-        // ExecutorHost/Async in production path: working tasks are
-        // submitted as Rust jobs, terminal tasks complete them;
-        // failure falls back to legacy SQLite lifecycle above.
+        // ExecutorHost in production path (single job ledger):
+        // a working task submits its real execution payload
+        // (title/description/assigned agent, not just the state
+        // string) and is claimed for the assigned agent; a
+        // terminal task settles the same job with its real
+        // outcome (state + result/error), mapped by the wiring
+        // to completed/failed/cancelled. Failure falls back to
+        // the legacy SQLite lifecycle above and is recorded.
         if task.state == "working", let submit = hooks.jobSubmit,
-           case .failed(let code) = submit(task.taskId, task.state) {
+           case .failed(let code) = submit(task.taskId, Self.jobPayload(task)) {
             RustRuntimeBridge.recordFallback(code: code)
         }
         if TaskStates.isTerminal(task.state), let complete = hooks.jobComplete,
-           case .failed(let code) = complete(task.taskId, task.state) {
+           case .failed(let code) = complete(task.taskId, Self.jobPayload(task)) {
             RustRuntimeBridge.recordFallback(code: code)
         }
+    }
+
+    /// Real execution payload handed to the Rust job ledger:
+    /// what the assigned agent is to execute on `working`, and
+    /// the settled outcome on a terminal state. JSON so the
+    /// wiring can read state/result/error without a second hook.
+    private static func jobPayload(_ task: LocalTask) -> String {
+        let object: [String: Any] = [
+            "taskId": task.taskId,
+            "title": task.title,
+            "description": task.description ?? "",
+            "state": task.state,
+            "assignedAgentId": task.assignedAgentId ?? "",
+            "result": task.result ?? "",
+            "error": task.error ?? "",
+            "attempt": task.attempt,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: object),
+              let text = String(data: data, encoding: .utf8) else {
+            return task.state
+        }
+        return text
     }
 
     public func getTask(taskId: String) throws -> LocalTask? {
