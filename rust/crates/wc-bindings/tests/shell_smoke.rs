@@ -78,7 +78,7 @@ fn wire_values_are_stable_for_shells() {
         assert_eq!(code.to_i32(), value);
     }
     assert_eq!(
-        BindingErrorCode::from_i32(9),
+        BindingErrorCode::from_i32(10),
         Err(BindingError::InvalidArgument)
     );
 }
