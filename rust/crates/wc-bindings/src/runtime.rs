@@ -810,6 +810,322 @@ impl RuntimeHandle {
     }
 
     /// Replace the subscription group. `latencies_ms` parallels
+    /// `node_names`; negative means unprobed. `strategy`:
+    /// 0 ordered, 1 lowest latency, 2 round robin.
+    pub fn gateway_set_subscription(
+        &self,
+        name: String,
+        node_names: Vec<String>,
+        latencies_ms: Vec<i64>,
+        strategy: u8,
+        max_latency_ms: u32,
+    ) -> Result<(), BindingError> {
+        if node_names.len() != latencies_ms.len() {
+            return Err(BindingError::InvalidArgument);
+        }
+        let strategy = match strategy {
+            0 => SelectorStrategy::Ordered,
+            1 => SelectorStrategy::LowestLatency,
+            2 => SelectorStrategy::RoundRobin,
+            _ => return Err(BindingError::InvalidArgument),
+        };
+        let nodes = node_names
+            .iter()
+            .zip(latencies_ms.iter())
+            .map(|(name, latency)| {
+                SubNode::new(
+                    name,
+                    if *latency < 0 {
+                        None
+                    } else {
+                        Some(*latency as u32)
+                    },
+                )
+            })
+            .collect();
+        let group = SubscriptionGroup::new(&name, nodes, strategy, max_latency_ms);
+        let mut inner = self.lock()?;
+        inner
+            .gateway
+            .set_subscription(Some(group))
+            .map_err(map_runtime_error)
+    }
+
+    pub fn gateway_add_node(&self, name: String, latency_ms: i64) -> Result<(), BindingError> {
+        let node = SubNode::new(
+            &name,
+            if latency_ms < 0 {
+                None
+            } else {
+                Some(latency_ms as u32)
+            },
+        );
+        let mut inner = self.lock()?;
+        inner.gateway.add_node(node).map_err(map_runtime_error)
+    }
+
+    pub fn gateway_select(&self) -> Result<Option<u64>, BindingError> {
+        let mut inner = self.lock()?;
+        Ok(inner
+            .gateway
+            .select()
+            .map_err(map_runtime_error)?
+            .map(|idx| idx as u64))
+    }
+
+    pub fn gateway_failover(&self) -> Result<Option<u64>, BindingError> {
+        let mut inner = self.lock()?;
+        Ok(inner
+            .gateway
+            .failover()
+            .map_err(map_runtime_error)?
+            .map(|idx| idx as u64))
+    }
+
+    pub fn gateway_mark(&self, index: u64, success: bool) -> Result<bool, BindingError> {
+        let mut inner = self.lock()?;
+        let idx = usize::try_from(index).map_err(|_| BindingError::InvalidArgument)?;
+        if success {
+            inner.gateway.mark_success(idx).map_err(map_runtime_error)
+        } else {
+            inner.gateway.mark_failure(idx).map_err(map_runtime_error)
+        }
+    }
+
+    // ---- Status ----
+
+    pub fn status(&self) -> Result<RuntimeStatus, BindingError> {
+        let mut inner = self.lock()?;
+        let host_pending = if let Some(async_host) = &inner.async_host {
+            async_host.pending_len().map_err(map_runtime_error)? as u64
+        } else if inner.host.is_some() {
+            inner.host()?.pending_len() as u64
+        } else {
+            0
+        };
+        Ok(RuntimeStatus {
+            host_pending,
+            async_running: inner.async_host.is_some(),
+            audit_len: inner.audit.log().len() as u64,
+            inbox_len: inner.inbox.len() as u64,
+            task_count: inner.tasks.service().list_visible().len() as u64,
+            hand_stopped: inner.hand.is_stopped(),
+            gateway_rules: inner.gateway.user_rules().len() as u64,
+            tcp_connected: inner.tcp_conn.is_some(),
+            tcp_listening: inner.tcp_server.is_some(),
+        })
+    }
+}
+
+fn make_frame(message_type: u8, payload: Vec<u8>) -> Result<Frame, BindingError> {
+    let kind = MessageType::from_byte(message_type).map_err(|_| BindingError::InvalidArgument)?;
+    Frame::new(kind, payload).map_err(|_| BindingError::InvalidArgument)
+}
+
+fn frame_of(frame: &Frame, skipped_bytes: u64) -> RuntimeFrame {
+    RuntimeFrame {
+        message_type: frame.message_type().to_byte(),
+        payload: frame.payload().to_vec(),
+        skipped_bytes,
+    }
+}
+
+fn verdict_name(verdict: DedupVerdict) -> &'static str {
+    match verdict {
+        DedupVerdict::Fresh => "fresh",
+        DedupVerdict::Duplicate => "duplicate",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_root(tag: &str) -> String {
+        let dir = std::env::temp_dir().join(format!("wc-runtime-ffi-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.to_string_lossy().into_owned()
+    }
+
+    struct EchoExecutor;
+    impl RuntimeJobExecutor for EchoExecutor {
+        fn execute(
+            &self,
+            _key: String,
+            payload: Vec<u8>,
+            _attempt: u32,
+        ) -> Result<Vec<u8>, BindingError> {
+            Ok(payload)
+        }
+    }
+    struct OkHandExecutor;
+    impl RuntimeHandExecutor for OkHandExecutor {
+        fn execute(
+            &self,
+            _action: String,
+            _target_package: String,
+        ) -> Result<String, BindingError> {
+            Ok("done".to_string())
+        }
+    }
+
+    #[test]
+    fn whole_block_roundtrip_and_restart_recovery() {
+        let root = temp_root("whole");
+        {
+            let runtime = RuntimeHandle::open(root.clone(), 16).expect("open");
+            // Host claim/complete + duplicate submit.
+            let receipt = runtime
+                .host_submit("job-1".into(), b"ping".to_vec(), None, 1_000)
+                .expect("submit");
+            assert_eq!(receipt.state, "queued");
+            let dup = runtime
+                .host_submit("job-1".into(), b"ping".to_vec(), None, 1_001)
+                .expect("dup submit");
+            assert!(dup.duplicate);
+            let claim = runtime.host_claim_next(1_002).expect("claim").expect("job");
+            assert_eq!(claim.payload, b"ping");
+            let done = runtime
+                .host_complete("job-1".into(), true, b"pong".to_vec(), String::new())
+                .expect("complete");
+            assert_eq!(done.outcome_kind, "completed");
+            assert_eq!(done.output, b"pong");
+            // Audit + inbox + task + gateway + hand.
+            runtime
+                .audit_append(1_000, "muse4".into(), "boot".into(), "ok".into())
+                .expect("audit");
+            assert!(runtime.audit_verify().expect("verify"));
+            assert_eq!(
+                runtime
+                    .inbox_offer("c".into(), "m".into(), "muse4".into())
+                    .expect("inbox"),
+                "fresh"
+            );
+            runtime.task_register_agent("muse4".into()).expect("agent");
+            let task_id = runtime
+                .task_start("muse4".into(), "goal".into(), "proj".into(), 1_000)
+                .expect("task");
+            assert_eq!(runtime.task_ids().expect("ids"), vec![task_id]);
+            runtime
+                .gateway_set_user_rules(vec![RuntimeGatewayRule {
+                    suffix: "example.com".into(),
+                    action: "reject".into(),
+                }])
+                .expect("rules");
+            assert_eq!(
+                runtime
+                    .gateway_decide("a.example.com".into())
+                    .expect("decide"),
+                "reject"
+            );
+            runtime
+                .gateway_set_subscription(
+                    "sub".into(),
+                    vec!["n1".into(), "n2".into()],
+                    vec![10, 20],
+                    1,
+                    1_000,
+                )
+                .expect("subscription");
+            assert_eq!(runtime.gateway_select().expect("select"), Some(0));
+            let outcome = runtime
+                .hand_submit(
+                    1_000,
+                    "cmd-1".into(),
+                    "muse4".into(),
+                    "screenshot".into(),
+                    0,
+                    0,
+                    String::new(),
+                    wc_hand::OWN_PACKAGE.to_string(),
+                    false,
+                    false,
+                    5_000,
+                    false,
+                    Box::new(OkHandExecutor),
+                )
+                .expect("hand");
+            assert_eq!(outcome, "executed:done");
+            // Frame stream encode/decode with garbage resync.
+            let encoded = runtime.frame_encode(2, b"hi".to_vec()).expect("encode");
+            let mut noisy = vec![0u8, 1, 2];
+            noisy.extend_from_slice(&encoded);
+            let decoded = runtime.frame_decode(noisy).expect("decode").expect("frame");
+            assert_eq!(decoded.payload, b"hi");
+            assert_eq!(decoded.skipped_bytes, 3);
+        }
+        // Restart: persistent blocks recover, inbox stays duplicate.
+        let runtime = RuntimeHandle::open(root.clone(), 16).expect("reopen");
+        assert_eq!(
+            runtime
+                .inbox_offer("c".into(), "m".into(), "muse4".into())
+                .expect("inbox after restart"),
+            "duplicate"
+        );
+        let status = runtime.status().expect("status");
+        assert_eq!(status.audit_len, 1);
+        assert_eq!(status.task_count, 1);
+        assert_eq!(status.gateway_rules, 1);
+        let done = runtime.host_get("job-1".into()).expect("get").expect("job");
+        assert_eq!(done.outcome_kind, "completed");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn async_host_and_tcp_loopback() {
+        let root = temp_root("async");
+        let runtime = RuntimeHandle::open(root.clone(), 16).expect("open");
+        runtime
+            .async_start(2, 1_000, Box::new(EchoExecutor))
+            .expect("async start");
+        runtime
+            .async_submit("job-a".into(), b"echo".to_vec(), None, 1_001)
+            .expect("async submit");
+        let mut finished = None;
+        for _ in 0..100 {
+            if let Some(view) = runtime.host_get("job-a".into()).expect("get") {
+                if view.state == "finished" {
+                    finished = Some(view);
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let finished = finished.expect("async job finished");
+        assert_eq!(finished.output, b"echo");
+        runtime.async_shutdown().expect("shutdown");
+        // TCP server + client over loopback.
+        let local = runtime.tcp_listen("127.0.0.1:0".into(), 8).expect("listen");
+        runtime.tcp_connect(local).expect("connect");
+        runtime.tcp_send_frame(5, b"hb".to_vec()).expect("send");
+        let received = runtime
+            .tcp_server_recv(2_000)
+            .expect("recv")
+            .expect("frame");
+        assert_eq!(received.payload, b"hb");
+        runtime.tcp_disconnect().expect("disconnect");
+        runtime.tcp_server_shutdown().expect("server shutdown");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn invalid_inputs_fail_closed() {
+        assert!(RuntimeHandle::open(String::new(), 16).is_err());
+        assert!(RuntimeHandle::open(temp_root("cap"), 0).is_err());
+        let root = temp_root("invalid");
+        let runtime = RuntimeHandle::open(root.clone(), 4).expect("open");
+        assert!(runtime.frame_encode(99, Vec::new()).is_err());
+        assert!(runtime.tcp_connect("256.256.256.256:1".into()).is_err());
+        assert!(runtime
+            .gateway_set_user_rules(vec![RuntimeGatewayRule {
+                suffix: "x.com".into(),
+                action: "bogus".into(),
+            }])
+            .is_err());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
 #[cfg(test)]
 mod negative_tests {
     use super::*;
