@@ -30,11 +30,19 @@
 //! (mention + per-channel sequence) via
 //! [`CoreHandle::encode_signal_frame`] /
 //! [`CoreHandle::consume_signal_frame`] (same bounded per-handle
-//! sequence state + dedup ledger). Gateway routing crosses in
-//! part: the pure `wc-gateway` `decide` contract (host + user
-//! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
-//! parsing, node selection and health checks stay off this
-//! boundary. `wc-storage` crosses in
+//! sequence state + dedup ledger). Gateway routing crosses whole: the pure
+//! `wc-gateway` `decide` contract via
+//! [`CoreHandle::gateway_decide`], the iOS app gateway block
+//! (subscription parsing, node validation/region, rule engine and
+//! text import, route/load-gate fail-closed, latency selection,
+//! failover health gate, subscription scheduling) via the
+//! `gateway_ios_*` methods, and the core subscription-group
+//! selection/health/validation judgments via
+//! [`CoreHandle::gateway_core_group_apply`],
+//! [`CoreHandle::gateway_validate_user_rules`] and
+//! [`CoreHandle::gateway_dedup_user_rules`]. Shells keep network,
+//! kernel and UI I/O and fall back to their legacy path on any
+//! binding failure. `wc-storage` crosses in
 //! part: one file store per handle via
 //! [`CoreHandle::storage_open`] plus `storage_get` / `storage_put` /
 //! `storage_delete` / `storage_list_keys`, rooted at the shell's
@@ -58,6 +66,7 @@ uniffi::setup_scaffolding!();
 mod channel;
 mod error;
 mod gateway;
+mod gateway_ios;
 mod handle;
 mod runtime;
 mod task;
@@ -65,6 +74,15 @@ mod task;
 pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt, SignalFrameReceipt};
 pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
+pub use gateway_ios::{
+    GatewayCoreGroupOperation, GatewayCoreGroupResult, GatewayCoreHealth, GatewayCoreNode,
+    GatewayIosFailoverGate, GatewayIosFailoverOutcome, GatewayIosLoadGateDecision,
+    GatewayIosLoadGateKind, GatewayIosNodeConfig, GatewayIosNodeLatency, GatewayIosNodeType,
+    GatewayIosRoute, GatewayIosRouteDecision, GatewayIosRule, GatewayIosRuleKind,
+    GatewayIosRuleTextParseResult, GatewayIosSpeedSelection, GatewayIosSubscriptionCleanup,
+    GatewayIosSubscriptionNode, GatewayIosSubscriptionParseResult, GatewayIosSwitchRecord,
+    GatewaySelectorStrategy,
+};
 pub use handle::{CoreHandle, HandleState};
 pub use runtime::{RuntimeJobReceipt, RuntimeStatus};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
