@@ -6,6 +6,7 @@
 //!   公开路径不变）
 //! - [`subscription`]：订阅节点选择与故障转移
 //! - [`validation`]：规则与节点配置的校验
+//! - [`ios_app`]：iOS App 网关整块判定（订阅解析/规则/路由/选择/健康门）
 //!
 //! # 规则匹配优先级（从高到低）
 //! 1. 用户规则（后缀匹配，后添加的覆盖先添加的）
@@ -22,6 +23,7 @@ mod rule;
 mod suffix;
 mod table;
 
+pub mod ios_app;
 pub mod subscription;
 pub mod validation;
 
