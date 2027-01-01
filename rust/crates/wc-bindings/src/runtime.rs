@@ -813,17 +813,20 @@
 #[cfg(test)]
 mod negative_tests {
     use super::*;
+
     fn root(tag: &str) -> String {
         let d = std::env::temp_dir().join(format!("wc-rt-neg-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d.to_string_lossy().into_owned()
     }
+
     #[test]
     fn capacity_caps_fail_closed() {
         assert!(RuntimeHandle::open(root("cap0"), 0).is_err());
         assert!(RuntimeHandle::open(root("capbig"), MAX_CAPACITY + 1).is_err());
         assert!(RuntimeHandle::open(String::new(), 16).is_err());
     }
+
     #[test]
     fn tcp_failures_are_errors_not_empty() {
         let h = RuntimeHandle::open(root("tcp"), 16).unwrap();
@@ -832,17 +835,23 @@ mod negative_tests {
         assert!(h.tcp_connect("127.0.0.1:1".into()).is_err());
         assert!(h.tcp_listen("127.0.0.1:0".into(), 0).is_err());
     }
+
     #[test]
     fn corrupt_persistence_fails_closed_on_reopen() {
         let r = root("corrupt");
         {
             let h = RuntimeHandle::open(r.clone(), 16).unwrap();
-            h.audit_append(1, "t".into(), "a".into(), "d".into()).unwrap();
+            h.audit_append(1, "t".into(), "a".into(), "d".into())
+                .unwrap();
         }
         fn corrupt(dir: &std::path::Path) {
             for e in std::fs::read_dir(dir).unwrap().flatten() {
                 let p = e.path();
-                if p.is_dir() { corrupt(&p); } else { std::fs::write(&p, b"garbage-not-valid").unwrap(); }
+                if p.is_dir() {
+                    corrupt(&p);
+                } else {
+                    std::fs::write(&p, b"garbage-not-valid").unwrap();
+                }
             }
         }
         corrupt(std::path::Path::new(&r));
@@ -851,6 +860,7 @@ mod negative_tests {
             Ok(h) => assert_eq!(h.audit_verify().unwrap_or(false), false),
         }
     }
+
     #[test]
     fn concurrent_inbox_offer_single_fresh() {
         let h = Arc::new(RuntimeHandle::open(root("conc"), 1024).unwrap());
@@ -861,15 +871,22 @@ mod negative_tests {
                 h.inbox_offer("c".into(), "m".into(), "s".into()).unwrap()
             }));
         }
-        let fresh = joins.into_iter().map(|j| j.join().unwrap())
-            .filter(|v| v == "fresh").count();
+        let fresh = joins
+            .into_iter()
+            .map(|j| j.join().unwrap())
+            .filter(|v| v == "fresh")
+            .count();
         assert_eq!(fresh, 1);
     }
+
     #[test]
     fn invalid_gateway_and_hand_inputs_rejected() {
         let h = RuntimeHandle::open(root("inv"), 16).unwrap();
-        assert!(h.gateway_set_user_rules(vec![RuntimeGatewayRule {
-            suffix: "x.example".into(), action: "bogus".into(),
-        }]).is_err());
+        assert!(h
+            .gateway_set_user_rules(vec![RuntimeGatewayRule {
+                suffix: "x.example".into(),
+                action: "bogus".into(),
+            }])
+            .is_err());
     }
 }
