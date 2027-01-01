@@ -1539,6 +1539,13 @@ public enum GatewayB2NodeSelection {
     public static func pickFastest(
         _ latencies: [GatewayB2NodeLatency]
     ) -> String? {
+        // Core subscription-group selector/health first: failed
+        // probes are marked unhealthy (core treats an unprobed
+        // node as available, so health is the exclusion), then
+        // lowest-latency selection runs in Rust.
+        if let core = coreGroupSelect(
+            latencies: latencies, excludedNames: [],
+            currentName: nil) { return core }
         if let rust = RustGateway.pickFastest(latencies) { return rust }
         return latencies
             .filter {
@@ -1562,12 +1569,76 @@ public enum GatewayB2NodeSelection {
         latencies: [GatewayB2NodeLatency],
         failedNames: Set<String>
     ) -> String? {
+        // Core group failover: current + failed nodes are marked
+        // unhealthy and excluded by the Rust health gate.
+        var excluded = failedNames
+        if let currentName { excluded.insert(currentName) }
+        if let core = coreGroupSelect(
+            latencies: latencies, excludedNames: excluded,
+            currentName: currentName) { return core }
         if let rust = RustGateway.nextAfterFailure(
             currentName: currentName, latencies: latencies,
             failedNames: Array(failedNames)) { return rust }
-        var excluded = failedNames
-        if let currentName { excluded.insert(currentName) }
-        return pickFastest(latencies.filter { !excluded.contains($0.nodeName) })
+        return pickFastest(
+            latencies.filter { !excluded.contains($0.nodeName) })
+    }
+
+    /// Rust core subscription-group selection (selector + health
+    /// gate). Returns the selected name, or `nil` when Rust is
+    /// unavailable / the group is structurally invalid, so the
+    /// caller falls through to the ios_app judgment and then the
+    /// legacy Swift selection. A core verdict of "no available
+    /// node" is also `nil` here: the legacy path reaches the same
+    /// fail-closed `nil`, never a direct-connect fallback.
+    /// Candidates are sorted by name descending so the core
+    /// lowest-latency tie-break (last minimum wins) matches the
+    /// legacy name-ascending tie-break.
+    private static func coreGroupSelect(
+        latencies: [GatewayB2NodeLatency],
+        excludedNames: Set<String>,
+        currentName: String?
+    ) -> String? {
+        let candidates = latencies
+            .filter {
+                !$0.nodeName.trimmingCharacters(
+                    in: .whitespaces).isEmpty
+            }
+            .sorted { $0.nodeName > $1.nodeName }
+        guard !candidates.isEmpty else { return nil }
+        let nodes = candidates.map { latency in
+            RustGatewayCoreNode(
+                name: latency.nodeName,
+                latencyMs: latency.ok
+                    ? UInt32(min(
+                        latency.latencyMs ?? 0,
+                        Int64(UInt32.max)))
+                    : nil)
+        }
+        let health = candidates.map { latency in
+            let unhealthy = !latency.ok
+                || excludedNames.contains(latency.nodeName)
+            return RustGatewayCoreHealth(
+                consecutiveFailures: unhealthy ? 3 : 0,
+                failureThreshold: 3)
+        }
+        let currentIndex = currentName.flatMap { name in
+            candidates.firstIndex { $0.nodeName == name }
+        }.map { UInt32($0) }
+        guard let result = RustGateway.coreGroupApply(
+            groupName: "ios-subscription",
+            nodes: nodes,
+            strategy: .lowestLatency,
+            maxLatencyMs: UInt32.max,
+            health: health,
+            rrCursor: 0,
+            lastSelected: currentIndex,
+            operation: currentIndex == nil ? .select : .failover,
+            operationIndex: nil),
+            result.validationError == nil,
+            let selected = result.selectedIndex,
+            candidates.indices.contains(Int(selected))
+        else { return nil }
+        return candidates[Int(selected)].nodeName
     }
 
     /// 最终使用节点：手动指定优先；手动名空/不存在用自动名；
@@ -2340,6 +2411,191 @@ public struct GatewayB2State: Codable, Equatable, Sendable {
             [GatewayB2Rule].self, forKey: .userRules) ?? []
         adBlockEnabled = try box.decodeIfPresent(
             Bool.self, forKey: .adBlockEnabled) ?? false
+    }
+}
+
+
+/// User-rule table production entry (rule import / single add):
+/// domain-suffix user rules are deduped and validated by the Rust
+/// core user-rule table (`gateway_dedup_user_rules` /
+/// `gateway_validate_user_rules`), later occurrence wins, and the
+/// surviving rules keep their original relative order so first-hit
+/// priority against other rule kinds is unchanged. Non-suffix
+/// rules (domain / keyword / CIDR) are not core suffix rules and
+/// pass through untouched. Binding failure falls back to the
+/// legacy Swift dedup/validation below. A validation error
+/// rejects the whole apply and leaves the existing rules intact.
+public enum GatewayB2UserRuleTable {
+    /// Normalized dedup key: trim, strip leading dots, lowercase,
+    /// strip trailing dots (same key the core table uses).
+    static func normalizedSuffix(_ raw: String) -> String {
+        var value = raw.trimmingCharacters(in: .whitespaces)
+            .lowercased()
+        while value.hasPrefix(".") { value.removeFirst() }
+        while value.hasSuffix(".") { value.removeLast() }
+        return value
+    }
+
+    private static func isSuffixUserRule(_ rule: GatewayB2Rule) -> Bool {
+        rule.kind == .domainSuffix && rule.source == "user"
+    }
+
+    /// Apply incoming user rules onto the existing list.
+    /// Returns the new list, or an error string with the existing
+    /// list unchanged.
+    public static func applying(
+        _ incoming: [GatewayB2Rule],
+        to existing: [GatewayB2Rule]
+    ) -> (rules: [GatewayB2Rule], error: String?) {
+        let combined = existing + incoming
+        let suffixRules = combined.filter(isSuffixUserRule)
+        let tuples = suffixRules.map {
+            (suffix: $0.value, action: $0.action)
+        }
+        // Dedup first (later wins), then validate the survivors:
+        // core validation rejects duplicate suffixes, which dedup
+        // has already resolved.
+        let deduped: [(suffix: String, action: GatewayB2RuleAction)]
+        if let rust = RustGateway.dedupUserRules(tuples) {
+            deduped = rust
+        } else {
+            var byKey: [String: (suffix: String,
+                                 action: GatewayB2RuleAction)] = [:]
+            for tuple in tuples {
+                let key = normalizedSuffix(tuple.suffix)
+                byKey[key] = (suffix: key, action: tuple.action)
+            }
+            deduped = byKey.values.sorted { $0.suffix < $1.suffix }
+        }
+        if let verdict = RustGateway.validateUserRules(deduped) {
+            if let error = verdict {
+                return (existing, "用户规则校验失败：\(error)")
+            }
+        } else {
+            // Legacy Swift validation (binding unavailable).
+            for tuple in deduped {
+                let key = normalizedSuffix(tuple.suffix)
+                if key.isEmpty
+                    || key.contains(where: { $0.isWhitespace })
+                    || key.contains("/") || key.contains("://") {
+                    return (existing,
+                            "用户规则校验失败：后缀无效 '\(tuple.suffix)'")
+                }
+            }
+        }
+        let surviving = Dictionary(
+            deduped.map {
+                (normalizedSuffix($0.suffix), $0)
+            },
+            uniquingKeysWith: { _, later in later })
+        var lastIndexByKey: [String: Int] = [:]
+        for (index, rule) in combined.enumerated()
+        where isSuffixUserRule(rule) {
+            lastIndexByKey[normalizedSuffix(rule.value)] = index
+        }
+        var result: [GatewayB2Rule] = []
+        for (index, rule) in combined.enumerated() {
+            guard isSuffixUserRule(rule) else {
+                result.append(rule)
+                continue
+            }
+            let key = normalizedSuffix(rule.value)
+            guard lastIndexByKey[key] == index,
+                  let kept = surviving[key] else { continue }
+            result.append(GatewayB2Rule(
+                kind: .domainSuffix,
+                value: normalizedSuffix(kept.suffix),
+                action: kept.action, source: "user"))
+        }
+        return (result, nil)
+    }
+}
+
+extension GatewayB2State {
+    /// Production user-rule apply used by rule import and single
+    /// add in the gateway view. Mutates only on success; returns
+    /// an error string (rules unchanged) on validation failure.
+    @discardableResult
+    public mutating func applyUserRules(
+        _ incoming: [GatewayB2Rule]
+    ) -> String? {
+        let outcome = GatewayB2UserRuleTable.applying(
+            incoming, to: userRules)
+        if let error = outcome.error { return error }
+        userRules = outcome.rules
+        return nil
+    }
+}
+
+/// Subscription-import cleanup production entry: manual/auto/
+/// current names and stored latencies that point at nodes absent
+/// from the freshly imported list are dropped, Rust first with
+/// legacy Swift fallback. Used by the gateway view import path.
+public enum GatewayB2SubscriptionImportCleanup {
+    public static func apply(
+        to subscription: inout GatewayB2SubscriptionState,
+        availableNames: Set<String>
+    ) {
+        if let cleanup = RustGateway.subscriptionCleanup(
+            manualName: subscription.manualName,
+            autoName: subscription.autoName,
+            currentName: subscription.currentName,
+            latencyNames: Array(subscription.latenciesMs.keys),
+            availableNames: Array(availableNames)) {
+            subscription.manualName = cleanup.manualName
+            subscription.autoName = cleanup.autoName
+            subscription.currentName = cleanup.currentName
+            let keep = Set(cleanup.latencyNames)
+            subscription.latenciesMs = subscription.latenciesMs.filter {
+                keep.contains($0.key)
+            }
+            return
+        }
+        if let manual = subscription.manualName,
+           !availableNames.contains(manual) {
+            subscription.manualName = nil
+        }
+        if let auto = subscription.autoName,
+           !availableNames.contains(auto) {
+            subscription.autoName = nil
+        }
+        if let current = subscription.currentName,
+           !availableNames.contains(current) {
+            subscription.currentName = nil
+        }
+        subscription.latenciesMs = subscription.latenciesMs.filter {
+            availableNames.contains($0.key)
+        }
+    }
+}
+
+/// Speed-test selection production entry: manual node reachable
+/// again restores manual, otherwise current follows the fastest
+/// auto pick; Rust first with legacy Swift fallback. Used by the
+/// gateway view speed-test path.
+public enum GatewayB2SpeedTestSelection {
+    public static func apply(
+        to subscription: inout GatewayB2SubscriptionState,
+        results: [GatewayB2NodeLatency]
+    ) {
+        if let selection = RustGateway.speedSelection(
+            manualName: subscription.manualName,
+            currentName: subscription.currentName,
+            latencies: results) {
+            subscription.autoName = selection.autoName
+            subscription.currentName = selection.currentName
+            return
+        }
+        subscription.autoName =
+            GatewayB2NodeSelection.pickFastest(results)
+        let reachable = Set(
+            results.filter { $0.ok }.map { $0.nodeName })
+        if let manual = subscription.manualName,
+           reachable.contains(manual) {
+            subscription.currentName = manual
+        } else if subscription.manualName == nil {
+            subscription.currentName = subscription.autoName
+        }
     }
 }
 
