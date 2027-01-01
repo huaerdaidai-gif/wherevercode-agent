@@ -1,4 +1,4 @@
-//! `wc-runtime` whole-block FFI surface for the iOS/Android shells.
+    pub fn tcp_server_recv(&self, timeout_ms: u64) -> Result<Option<RuntimeFrame>, BindingError> {//! `wc-runtime` whole-block FFI surface for the iOS/Android shells.
 //!
 //! One [`RuntimeHandle`] rooted at the shell sandbox directory owns
 //! every runtime block: the synchronous [`ExecutorHost`] claim/complete
@@ -227,9 +227,7 @@ impl RuntimeHandle {
         if root_path.trim().is_empty() || capacity == 0 || capacity > MAX_CAPACITY {
             return Err(BindingError::InvalidArgument);
         }
-        let store = |root: &str| {
-            FileStore::new(root).map_err(|_| BindingError::RuntimeUnavailable)
-        };
+        let store = |root: &str| FileStore::new(root).map_err(|_| BindingError::RuntimeUnavailable);
         let inner = Inner {
             root: root_path.clone(),
             capacity: capacity as usize,
@@ -237,11 +235,9 @@ impl RuntimeHandle {
             async_host: None,
             audit: PersistentAudit::open(store(&root_path)?).map_err(map_runtime_error)?,
             inbox: ChannelInbox::open(store(&root_path)?).map_err(map_runtime_error)?,
-            tasks: PersistentTaskService::open(store(&root_path)?)
-                .map_err(map_runtime_error)?,
+            tasks: PersistentTaskService::open(store(&root_path)?).map_err(map_runtime_error)?,
             hand: PersistentHand::open(store(&root_path)?).map_err(map_runtime_error)?,
-            gateway: PersistentGateway::open(store(&root_path)?)
-                .map_err(map_runtime_error)?,
+            gateway: PersistentGateway::open(store(&root_path)?).map_err(map_runtime_error)?,
             tcp_conn: None,
             tcp_server: None,
         };
@@ -274,10 +270,7 @@ impl RuntimeHandle {
         Ok(receipt_of(&receipt, attempts))
     }
 
-    pub fn host_claim_next(
-        &self,
-        now_ms: u64,
-    ) -> Result<Option<RuntimeClaim>, BindingError> {
+    pub fn host_claim_next(&self, now_ms: u64) -> Result<Option<RuntimeClaim>, BindingError> {
         let mut inner = self.lock()?;
         let host = inner.host()?;
         let claim = host.claim_next(now_ms).map_err(map_runtime_error)?;
@@ -337,9 +330,7 @@ impl RuntimeHandle {
                     Some(HostOutcome::Completed { output }) => {
                         ("completed", output.clone(), String::new())
                     }
-                    Some(HostOutcome::Failed { error }) => {
-                        ("failed", Vec::new(), error.clone())
-                    }
+                    Some(HostOutcome::Failed { error }) => ("failed", Vec::new(), error.clone()),
                     Some(HostOutcome::TimedOut) => ("timed_out", Vec::new(), String::new()),
                     Some(HostOutcome::Cancelled) => ("cancelled", Vec::new(), String::new()),
                 };
@@ -403,7 +394,7 @@ impl RuntimeHandle {
         &self,
         workers: u32,
         now_ms: u64,
-        executor: Arc<dyn RuntimeJobExecutor>,
+        executor: Box<dyn RuntimeJobExecutor>,
     ) -> Result<u64, BindingError> {
         if workers == 0 || workers > MAX_WORKERS {
             return Err(BindingError::InvalidArgument);
@@ -414,16 +405,14 @@ impl RuntimeHandle {
         }
         let store = inner.store()?;
         let capacity = inner.capacity;
-        let async_host = AsyncExecutorHost::open(
-            store,
-            capacity,
-            workers as usize,
-            now_ms,
-            move || CallbackExecutor {
-                callback: Arc::clone(&executor),
-            },
-        )
-        .map_err(map_runtime_error)?;
+        let executor: Arc<dyn RuntimeJobExecutor> = Arc::from(executor);
+        let async_host =
+            AsyncExecutorHost::open(store, capacity, workers as usize, now_ms, move || {
+                CallbackExecutor {
+                    callback: Arc::clone(&executor),
+                }
+            })
+            .map_err(map_runtime_error)?;
         let recovered = async_host.recovered_running() as u64;
         inner.async_host = Some(async_host);
         Ok(recovered)
@@ -470,11 +459,7 @@ impl RuntimeHandle {
         Ok(peer)
     }
 
-    pub fn tcp_send_frame(
-        &self,
-        message_type: u8,
-        payload: Vec<u8>,
-    ) -> Result<(), BindingError> {
+    pub fn tcp_send_frame(&self, message_type: u8, payload: Vec<u8>) -> Result<(), BindingError> {
         let mut inner = self.lock()?;
         let frame = make_frame(message_type, payload)?;
         let conn = inner
@@ -514,17 +499,14 @@ impl RuntimeHandle {
         if inner.tcp_server.is_some() {
             return Err(BindingError::InvalidArgument);
         }
-        let server = TcpFrameServer::bind(addr.as_str(), capacity as usize)
-            .map_err(map_runtime_error)?;
+        let server =
+            TcpFrameServer::bind(addr.as_str(), capacity as usize).map_err(map_runtime_error)?;
         let local = server.local_addr().to_string();
         inner.tcp_server = Some(server);
         Ok(local)
     }
 
-    pub fn tcp_server_recv(
-        &self,
-        timeout_ms: u64,
-    ) -> Result<Option<RuntimeFrame>, BindingError> {
+
         let inner = self.lock()?;
         let server = inner
             .tcp_server
@@ -649,8 +631,8 @@ impl RuntimeHandle {
         project_id: String,
         now_s: u64,
     ) -> Result<String, BindingError> {
-        let request =
-            StartTask::new(agent_id, goal, project_id).map_err(|_| BindingError::InvalidArgument)?;
+        let request = StartTask::new(agent_id, goal, project_id)
+            .map_err(|_| BindingError::InvalidArgument)?;
         let mut inner = self.lock()?;
         inner
             .tasks
@@ -700,11 +682,7 @@ impl RuntimeHandle {
         Ok(inner.hand.is_stopped())
     }
 
-    pub fn hand_emergency_stop(
-        &self,
-        at_ms: i64,
-        actor: String,
-    ) -> Result<(), BindingError> {
+    pub fn hand_emergency_stop(&self, at_ms: i64, actor: String) -> Result<(), BindingError> {
         let mut inner = self.lock()?;
         inner
             .hand
@@ -737,7 +715,7 @@ impl RuntimeHandle {
         dangerous: bool,
         timeout_ms: u64,
         user_confirmed: bool,
-        executor: Arc<dyn RuntimeHandExecutor>,
+        executor: Box<dyn RuntimeHandExecutor>,
     ) -> Result<String, BindingError> {
         let action = match action_kind.as_str() {
             "tap" => Action::Tap { x, y },
@@ -766,7 +744,9 @@ impl RuntimeHandle {
             user_confirmed,
         };
         let mut inner = self.lock()?;
-        let mut executor = CallbackHandExecutor { callback: executor };
+        let mut executor = CallbackHandExecutor {
+            callback: Arc::from(executor),
+        };
         let outcome = inner
             .hand
             .submit(at_ms, &command, &mut executor)
@@ -871,11 +851,7 @@ impl RuntimeHandle {
             .map_err(map_runtime_error)
     }
 
-    pub fn gateway_add_node(
-        &self,
-        name: String,
-        latency_ms: i64,
-    ) -> Result<(), BindingError> {
+    pub fn gateway_add_node(&self, name: String, latency_ms: i64) -> Result<(), BindingError> {
         let node = SubNode::new(
             &name,
             if latency_ms < 0 {
@@ -966,10 +942,7 @@ mod tests {
     use super::*;
 
     fn temp_root(tag: &str) -> String {
-        let dir = std::env::temp_dir().join(format!(
-            "wc-runtime-ffi-{tag}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("wc-runtime-ffi-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir.to_string_lossy().into_owned()
     }
@@ -1040,7 +1013,9 @@ mod tests {
                 }])
                 .expect("rules");
             assert_eq!(
-                runtime.gateway_decide("a.example.com".into()).expect("decide"),
+                runtime
+                    .gateway_decide("a.example.com".into())
+                    .expect("decide"),
                 "reject"
             );
             runtime
@@ -1067,7 +1042,7 @@ mod tests {
                     false,
                     5_000,
                     false,
-                    Arc::new(OkHandExecutor),
+                    Box::new(OkHandExecutor),
                 )
                 .expect("hand");
             assert_eq!(outcome, "executed:done");
@@ -1101,7 +1076,7 @@ mod tests {
         let root = temp_root("async");
         let runtime = RuntimeHandle::open(root.clone(), 16).expect("open");
         runtime
-            .async_start(2, 1_000, Arc::new(EchoExecutor))
+            .async_start(2, 1_000, Box::new(EchoExecutor))
             .expect("async start");
         runtime
             .async_submit("job-a".into(), b"echo".to_vec(), None, 1_001)
@@ -1120,9 +1095,7 @@ mod tests {
         assert_eq!(finished.output, b"echo");
         runtime.async_shutdown().expect("shutdown");
         // TCP server + client over loopback.
-        let local = runtime
-            .tcp_listen("127.0.0.1:0".into(), 8)
-            .expect("listen");
+        let local = runtime.tcp_listen("127.0.0.1:0".into(), 8).expect("listen");
         runtime.tcp_connect(local).expect("connect");
         runtime.tcp_send_frame(5, b"hb".to_vec()).expect("send");
         let received = runtime
