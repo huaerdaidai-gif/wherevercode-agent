@@ -335,14 +335,16 @@ pub(crate) fn gateway_ios_parse_rule_text(
     check_text(&text)?;
     let result = app::ios_parse_rule_text(&text);
     Ok(GatewayIosRuleTextParseResult {
-        rules: result.rules.into_iter().map(GatewayIosRule::from_core).collect(),
+        rules: result
+            .rules
+            .into_iter()
+            .map(GatewayIosRule::from_core)
+            .collect(),
         errors: result.errors,
     })
 }
 
-pub(crate) fn gateway_ios_rule_clash_line(
-    rule: GatewayIosRule,
-) -> Result<String, BindingError> {
+pub(crate) fn gateway_ios_rule_clash_line(rule: GatewayIosRule) -> Result<String, BindingError> {
     Ok(rule.to_core().clash_line())
 }
 
@@ -421,8 +423,7 @@ pub(crate) fn gateway_ios_sort_latencies(
     latencies: Vec<GatewayIosNodeLatency>,
 ) -> Result<Vec<GatewayIosNodeLatency>, BindingError> {
     check_items(&latencies)?;
-    let core: Vec<app::IosNodeLatency> =
-        latencies.iter().map(|l| l.to_core()).collect();
+    let core: Vec<app::IosNodeLatency> = latencies.iter().map(|l| l.to_core()).collect();
     Ok(app::ios_sort_latencies(&core)
         .into_iter()
         .map(GatewayIosNodeLatency::from_core)
@@ -433,8 +434,7 @@ pub(crate) fn gateway_ios_pick_fastest(
     latencies: Vec<GatewayIosNodeLatency>,
 ) -> Result<Option<String>, BindingError> {
     check_items(&latencies)?;
-    let core: Vec<app::IosNodeLatency> =
-        latencies.iter().map(|l| l.to_core()).collect();
+    let core: Vec<app::IosNodeLatency> = latencies.iter().map(|l| l.to_core()).collect();
     Ok(app::ios_pick_fastest(&core))
 }
 
@@ -445,8 +445,7 @@ pub(crate) fn gateway_ios_next_after_failure(
 ) -> Result<Option<String>, BindingError> {
     check_items(&latencies)?;
     check_items(&failed_names)?;
-    let core: Vec<app::IosNodeLatency> =
-        latencies.iter().map(|l| l.to_core()).collect();
+    let core: Vec<app::IosNodeLatency> = latencies.iter().map(|l| l.to_core()).collect();
     Ok(app::ios_next_after_failure(
         current_name.as_deref(),
         &core,
@@ -558,11 +557,9 @@ pub(crate) fn gateway_ios_speed_test_result(
     latency_ms: Option<i64>,
     error: Option<String>,
 ) -> Result<GatewayIosNodeLatency, BindingError> {
-    Ok(GatewayIosNodeLatency::from_core(app::ios_speed_test_result(
-        &node_name,
-        latency_ms,
-        error,
-    )))
+    Ok(GatewayIosNodeLatency::from_core(
+        app::ios_speed_test_result(&node_name, latency_ms, error),
+    ))
 }
 
 pub(crate) fn gateway_ios_switch_log_append(
@@ -647,13 +644,9 @@ pub(crate) fn gateway_ios_speed_selection(
     latencies: Vec<GatewayIosNodeLatency>,
 ) -> Result<GatewayIosSpeedSelection, BindingError> {
     check_items(&latencies)?;
-    let core: Vec<app::IosNodeLatency> =
-        latencies.iter().map(|l| l.to_core()).collect();
-    let selection = app::ios_speed_selection(
-        manual_name.as_deref(),
-        current_name.as_deref(),
-        &core,
-    );
+    let core: Vec<app::IosNodeLatency> = latencies.iter().map(|l| l.to_core()).collect();
+    let selection =
+        app::ios_speed_selection(manual_name.as_deref(), current_name.as_deref(), &core);
     Ok(GatewayIosSpeedSelection {
         auto_name: selection.auto_name,
         current_name: selection.current_name,
@@ -674,9 +667,7 @@ impl GatewaySelectorStrategy {
     fn to_core(self) -> wc_gateway::subscription::SelectorStrategy {
         match self {
             Self::Ordered => wc_gateway::subscription::SelectorStrategy::Ordered,
-            Self::LowestLatency => {
-                wc_gateway::subscription::SelectorStrategy::LowestLatency
-            }
+            Self::LowestLatency => wc_gateway::subscription::SelectorStrategy::LowestLatency,
             Self::RoundRobin => wc_gateway::subscription::SelectorStrategy::RoundRobin,
         }
     }
@@ -749,8 +740,7 @@ pub(crate) fn gateway_core_group_apply(
                     rr_cursor,
                     last_selected,
                     validation_error: Some(
-                        "invalid restored health state: zero failure threshold"
-                            .to_owned(),
+                        "invalid restored health state: zero failure threshold".to_owned(),
                     ),
                 });
             }
@@ -777,8 +767,9 @@ pub(crate) fn gateway_core_group_apply(
             });
         }
     };
-    let validation_error =
-        wc_gateway::subscription::validate_group(&group).err().map(|e| e.to_string());
+    let validation_error = wc_gateway::subscription::validate_group(&group)
+        .err()
+        .map(|e| e.to_string());
     let selected = match operation {
         GatewayCoreGroupOperation::Select => group.select(),
         GatewayCoreGroupOperation::Failover => group.failover(),
@@ -812,9 +803,7 @@ pub(crate) fn gateway_core_group_apply(
     })
 }
 
-fn core_user_rules(
-    rules: &[GatewayUserRule],
-) -> Result<Vec<wc_gateway::Rule>, BindingError> {
+fn core_user_rules(rules: &[GatewayUserRule]) -> Result<Vec<wc_gateway::Rule>, BindingError> {
     check_items(rules)?;
     Ok(rules
         .iter()
@@ -881,14 +870,9 @@ mod tests {
             .expect("empty clash is a result, not a binding error");
         assert!(bad.nodes.is_empty());
         assert!(!bad.errors.is_empty());
-        let decision = gateway_ios_route_resolve(
-            "example.com".to_owned(),
-            vec![],
-            true,
-            false,
-            None,
-        )
-        .expect("route");
+        let decision =
+            gateway_ios_route_resolve("example.com".to_owned(), vec![], true, false, None)
+                .expect("route");
         assert_eq!(decision.route, GatewayIosRoute::Node);
         assert!(decision.fail_closed_reason.is_some());
     }
