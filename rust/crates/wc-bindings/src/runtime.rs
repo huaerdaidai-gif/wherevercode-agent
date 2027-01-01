@@ -217,6 +217,12 @@ impl wc_hand::Executor for CallbackHandExecutor {
     }
 }
 
+impl RuntimeHandle {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, BindingError> {
+        self.inner.lock().map_err(|_| BindingError::InvalidHandle)
+    }
+}
+
 #[uniffi::export]
 impl RuntimeHandle {
     /// Open every persistent block under `root_path` (shell sandbox).
@@ -246,9 +252,6 @@ impl RuntimeHandle {
         })
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, BindingError> {
-        self.inner.lock().map_err(|_| BindingError::InvalidHandle)
-    }
 
     // ---- ExecutorHost (sync claim/complete) ----
 
