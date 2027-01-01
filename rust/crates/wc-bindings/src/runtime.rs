@@ -422,7 +422,10 @@ impl CoreHandle {
             let req = StartTask::new(agent_id, goal, project_id)
                 .map_err(|_| BindingError::InvalidArgument)?;
             s.tasks
-                .mutate(|svc| svc.start_task(req, now_ms / 1000))
+                .mutate(|svc| {
+                    svc.register_agent(req.agent_id())?;
+                    svc.start_task(req, now_ms / 1000)
+                })
                 .map_err(map_err)?
                 .map_err(|_| BindingError::InvalidArgument)
         })
