@@ -13,7 +13,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use wc_bindings::{
-    BindingError, BindingErrorCode, CoreHandle, GatewayAction, GatewayUserRule, HandleState,
+    BindingError, BindingErrorCode, CoreHandle, GatewayAction, GatewayCoreGroupOperation, GatewayCoreHealth, GatewayCoreNode,
+    GatewayIosRoute, GatewaySelectorStrategy, GatewayUserRule, HandleState,
     TaskKind, TaskSnapshot, TaskState,
 };
 
@@ -296,6 +297,52 @@ fn gateway_decide_contract_and_lifecycle_precedence() {
     assert_eq!(handle.close(), Ok(()));
     assert_eq!(
         handle.gateway_decide("bad host".to_string(), true, true, false, vec![]),
+        Err(BindingError::HandleClosed)
+    );
+}
+
+#[test]
+fn gateway_ios_whole_block_contract() {
+    let handle = CoreHandle::new().expect("handle id available");
+    let parsed = handle
+        .gateway_ios_parse_subscription(
+            "anytls://secret@jp.example.com:443?sni=jp.example.com#JP-01".to_string(),
+        )
+        .expect("valid subscription");
+    assert_eq!(parsed.nodes.len(), 1);
+    assert_eq!(handle.gateway_ios_region("JP-01".to_string()).expect("region"), "日本");
+    let bad = handle
+        .gateway_ios_parse_subscription("proxies: []".to_string())
+        .expect("empty nodes is a result");
+    assert!(bad.nodes.is_empty() && !bad.errors.is_empty());
+    let decision = handle
+        .gateway_ios_route_resolve("example.com".to_string(), vec![], true, false, None)
+        .expect("route");
+    assert_eq!(decision.route, GatewayIosRoute::Node);
+    assert!(decision.fail_closed_reason.is_some());
+    let group = handle
+        .gateway_core_group_apply(
+            "g".to_string(),
+            vec![
+                GatewayCoreNode { name: "a".to_string(), latency_ms: Some(10) },
+                GatewayCoreNode { name: "b".to_string(), latency_ms: Some(20) },
+            ],
+            GatewaySelectorStrategy::Ordered,
+            500,
+            vec![
+                GatewayCoreHealth { consecutive_failures: 3, failure_threshold: 3 },
+                GatewayCoreHealth { consecutive_failures: 0, failure_threshold: 3 },
+            ],
+            0,
+            Some(0),
+            GatewayCoreGroupOperation::Failover,
+            None,
+        )
+        .expect("core group");
+    assert_eq!(group.selected_index, Some(1));
+    assert_eq!(handle.close(), Ok(()));
+    assert_eq!(
+        handle.gateway_ios_region("JP-01".to_string()),
         Err(BindingError::HandleClosed)
     );
 }

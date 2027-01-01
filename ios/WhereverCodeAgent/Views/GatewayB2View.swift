@@ -228,20 +228,10 @@ final class GatewayB2Model: ObservableObject {
         subscription.lastError = result.errors.isEmpty
             ? nil : result.errors.joined(separator: "；")
         // 手动名在新列表里不存在就清掉，避免指向幽灵节点。
+        // 整块判定 Rust 优先，绑定失败回退旧 Swift 清理。
         let names = Set(result.nodes.map { $0.name })
-        if let manual = subscription.manualName, !names.contains(manual) {
-            subscription.manualName = nil
-        }
-        if let auto = subscription.autoName, !names.contains(auto) {
-            subscription.autoName = nil
-        }
-        if let current = subscription.currentName,
-           !names.contains(current) {
-            subscription.currentName = nil
-        }
-        subscription.latenciesMs = subscription.latenciesMs.filter {
-            names.contains($0.key)
-        }
+        GatewayB2SubscriptionImportCleanup.apply(
+            to: &subscription, availableNames: names)
         state.subscription = subscription
         persist()
         appendStatus(
@@ -314,17 +304,11 @@ final class GatewayB2Model: ObservableObject {
                 }
             }
             let previousActive = activeNodeName
-            subscription.autoName =
-                GatewayB2NodeSelection.pickFastest(results)
             // 手动节点测速可达则恢复手动（故障切换保留的偏好）；
             // 无手动时当前跟随自动最快；手动不可达保持当前备选。
-            let reachable = Set(results.filter { $0.ok }.map { $0.nodeName })
-            if let manual = subscription.manualName,
-               reachable.contains(manual) {
-                subscription.currentName = manual
-            } else if subscription.manualName == nil {
-                subscription.currentName = subscription.autoName
-            }
+            // 整块判定 Rust 优先，绑定失败回退旧 Swift 选择。
+            GatewayB2SpeedTestSelection.apply(
+                to: &subscription, results: results)
             state.subscription = subscription
             persist()
             let okCount = results.filter { $0.ok }.count
@@ -505,12 +489,17 @@ final class GatewayB2Model: ObservableObject {
             appendStatus("规则导入：无合法规则，现有用户规则不变。")
             return
         }
-        state.userRules.append(contentsOf: result.rules)
+        // Core user-rule dedup/validation production entry;
+        // validation failure leaves existing rules unchanged.
+        if let error = state.applyUserRules(result.rules) {
+            appendStatus("规则导入被拒绝：\(error)，现有用户规则不变。")
+            return
+        }
         ruleImportText = ""
         persist()
         appendStatus(
-            "规则导入完成：新增 \(result.rules.count) 条，"
-                + "错误 \(result.errors.count) 条，用户规则共 "
+            "规则导入完成：导入 \(result.rules.count) 条，"
+                + "错误 \(result.errors.count) 条，去重校验后用户规则共 "
                 + "\(state.userRules.count) 条（优先级最高）。")
     }
 
@@ -526,7 +515,10 @@ final class GatewayB2Model: ObservableObject {
                 "规则无效，未添加：\(checked.errors.first ?? "未知错误")")
             return
         }
-        state.userRules.append(rule)
+        if let error = state.applyUserRules([rule]) {
+            appendStatus("规则无效，未添加：\(error)")
+            return
+        }
         newRuleValue = ""
         persist()
         appendStatus("已添加用户规则 \(rule.clashLine)")
