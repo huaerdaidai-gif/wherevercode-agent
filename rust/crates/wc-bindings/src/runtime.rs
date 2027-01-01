@@ -475,7 +475,7 @@ impl CoreHandle {
     }
 
     /// Submit one hand command through the persistent gate.
-    /// Returns executed / needs_confirmation / denied:<reason>.
+    /// Returns executed / needs_confirmation / denied:reason.
     #[allow(clippy::too_many_arguments)]
     pub fn runtime_hand_submit(
         &self,
