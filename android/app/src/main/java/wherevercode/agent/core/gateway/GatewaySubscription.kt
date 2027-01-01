@@ -22,6 +22,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.rustcore.RustGatewaySubscription
 
 /** 订阅导入的一个节点：名称 + 现有内核节点配置。id 不含凭据。 */
 data class GatewayNodeEntry(
@@ -86,7 +87,10 @@ object GatewaySubscriptionParser {
     const val MAX_INPUT_CHARS = 2_000_000
     const val MAX_NODES = 500
 
-    fun parse(input: String): GatewayParseResult {
+    fun parse(input: String): GatewayParseResult =
+        RustGatewaySubscription.parse(input) ?: parseLegacy(input)
+
+    internal fun parseLegacy(input: String): GatewayParseResult {
         if (input.length > MAX_INPUT_CHARS) {
             return GatewayParseResult(
                 emptyList(),
@@ -542,6 +546,7 @@ object GatewayTlsProbeParameters {
         sni: String,
         tlsVerify: Boolean,
     ): GatewayTlsProbePlan {
+        RustGatewaySubscription.tlsProbePlan(server, sni, tlsVerify)?.let { return it }
         val (peerHost, sniHostName) =
             validDomainOrNull(sni)?.let { it to it }
                 ?: ipLiteralOrNull(sni)?.let { it to null }
@@ -685,6 +690,10 @@ object GatewayLatency {
         results: List<GatewayNodeLatency>,
     ): List<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
         val byId = validById(results)
+        RustGatewaySubscription.selection(entries, results, emptyMap(), null, null, false)?.let { d ->
+            val order = d.rankedIds.withIndex().associate { it.value to it.index }
+            return entries.map { it to byId[it.id] }.sortedBy { order[it.first.id] ?: Int.MAX_VALUE }
+        }
         return entries.map { it to byId[it.id] }.sortedWith(
             compareBy<Pair<GatewayNodeEntry, GatewayNodeLatency?>> {
                 it.second?.latencyMs ?: Long.MAX_VALUE
@@ -769,6 +778,11 @@ class GatewayNodeSelector(
     private val log = mutableListOf<GatewaySwitchRecord>()
     val switchLog: List<GatewaySwitchRecord> get() = log.toList()
     private val diagnostics = mutableListOf<String>()
+    private val failureCounts = mutableMapOf<String, Int>()
+    private fun recordHealth(results: List<GatewayNodeLatency>) {
+        val byId = GatewayLatency.validById(results)
+        entries.forEach { e -> if (byId[e.id]?.latencyMs != null) failureCounts[e.id] = 0 else failureCounts[e.id] = (failureCounts[e.id] ?: 0) + 1 }
+    }
 
     /** 切换/拒绝诊断行（只带节点 id 与脱敏原因，不含凭据）。 */
     val diagnosticLog: List<String> get() = diagnostics.toList()
@@ -806,6 +820,24 @@ class GatewayNodeSelector(
 
     /** 喂一轮测速结果，返回当前节点（可能不变）。 */
     fun applyLatencies(results: List<GatewayNodeLatency>): GatewayNodeEntry? {
+        recordHealth(results)
+        RustGatewaySubscription.selection(entries, results, failureCounts, manualId, currentId, false)?.let { d ->
+            if (d.allUnreachable) {
+                lastError = "全部节点不可达，保持当前节点（fail-closed，不直连）"
+                return current()
+            }
+            lastError = null
+            val target = d.selectedId
+            if (target != null && target != currentId) {
+                switchTo(target, when (d.reason) {
+                    "FAILOVER" -> GatewaySwitchReason.FAILOVER
+                    "MANUAL_RECOVERY" -> GatewaySwitchReason.MANUAL_RECOVERY
+                    "MANUAL" -> GatewaySwitchReason.MANUAL
+                    else -> GatewaySwitchReason.AUTO_FASTEST
+                })
+            }
+            return current()
+        }
         val byId = GatewayLatency.validById(results)
         fun reachable(id: String?): Long? =
             id?.let { byId[it]?.latencyMs }
@@ -868,6 +900,19 @@ class GatewayNodeSelector(
         results: List<GatewayNodeLatency>,
         detail: String,
     ): GatewayNodeEntry? {
+        recordHealth(results)
+        RustGatewaySubscription.selection(entries, results, failureCounts, manualId, currentId, true)?.let { d ->
+            val failedId = currentId
+            if (d.allUnreachable || d.selectedId == null || d.selectedId == failedId) {
+                lastError = "当前节点故障且无可达备选，保持当前（fail-closed，不直连）"
+                diagnose("failover 拒绝：${failedId ?: "-"} 无可达备选，保持当前 fail-closed 不直连（$detail）")
+                return current()
+            }
+            lastError = null
+            switchTo(d.selectedId, GatewaySwitchReason.FAILOVER)
+            diagnose("failover 切换：${failedId ?: "-"} -> ${d.selectedId}（$detail；手动偏好=${manualId ?: "-"} 保留）")
+            return current()
+        }
         val failed = currentId
         val next = entries
             .filter { it.id != failed }
