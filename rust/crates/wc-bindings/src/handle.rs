@@ -10,7 +10,7 @@ use crate::channel::{
     MentionReceipt, SignalFrameReceipt,
 };
 use crate::error::BindingError;
-use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
+use crate::gateway::{gateway_decide, gateway_is_public_address, gateway_judge_route, gateway_judge_selection, gateway_parse_rule_import, gateway_parse_subscription, gateway_tls_probe_plan, GatewayCustomRule, GatewayDecision, GatewayRouteDecision, GatewayRuleImport, GatewaySelectionDecision, GatewaySelectionNode, GatewaySubscriptionParse, GatewayTlsProbePlan, GatewayUserRule};
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
 use wc_storage::Store as _;
 
@@ -429,6 +429,13 @@ impl CoreHandle {
             )
         })?
     }
+
+    pub fn gateway_parse_subscription(&self,input:String)->Result<GatewaySubscriptionParse,BindingError>{with_active(self,||gateway_parse_subscription(input))?}
+    pub fn gateway_judge_selection(&self,nodes:Vec<GatewaySelectionNode>,manual_id:Option<String>,current_id:Option<String>,failed_current:bool)->Result<GatewaySelectionDecision,BindingError>{with_active(self,||gateway_judge_selection(nodes,manual_id,current_id,failed_current))?}
+    pub fn gateway_judge_route(&self,host:String,cn_direct:bool,foreign_node:bool,ad_block:bool,custom:Vec<GatewayCustomRule>,bytedance:Vec<String>,cn:Vec<String>,foreign:Vec<String>,ad:Vec<String>)->Result<GatewayRouteDecision,BindingError>{with_active(self,||gateway_judge_route(host,cn_direct,foreign_node,ad_block,custom,bytedance,cn,foreign,ad))?}
+    pub fn gateway_parse_rule_import(&self,input:String)->Result<GatewayRuleImport,BindingError>{with_active(self,||gateway_parse_rule_import(input))?}
+    pub fn gateway_tls_probe_plan(&self,server:String,sni:String,tls_verify:bool)->Result<GatewayTlsProbePlan,BindingError>{with_active(self,||Ok(gateway_tls_probe_plan(server,sni,tls_verify)))?}
+    pub fn gateway_is_public_address(&self,ip:String)->Result<bool,BindingError>{with_active(self,||Ok(gateway_is_public_address(ip)))?}
 
     pub fn apply_task_transition(
         &self,
