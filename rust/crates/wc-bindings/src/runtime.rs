@@ -1,3 +1,4 @@
+// whole-runtime session wiring
 //! Whole `wc-runtime` session across the FFI boundary.
 //!
 //! One [`RuntimeState`] per [`CoreHandle`], opened under a shell
