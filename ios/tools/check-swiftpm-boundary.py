@@ -19,7 +19,8 @@ import re
 import sys
 from pathlib import Path
 
-EXCLUDED = ("Services/RustCoreWiring.swift", "RustCoreWiringTests.swift")
+EXCLUDED = ("Services/RustCoreWiring.swift", "RustCoreWiringTests.swift",
+            "Services/RustRuntimeWiring.swift", "RustRuntimeWiringTests.swift")
 FORBIDDEN_IN_PACKAGE = ("Generated/WhereverCodeBindings", "WhereverCodeBindings.xcframework")
 
 
@@ -66,7 +67,8 @@ def check(package_text, pbxproj_text):
     for bad in FORBIDDEN_IN_PACKAGE:
         if bad in package_text:
             errors.append("Package.swift must not reference %s (Xcode-only)" % bad)
-    for name in ("RustCoreWiring.swift", "RustCoreWiringTests.swift"):
+    for name in ("RustCoreWiring.swift", "RustCoreWiringTests.swift",
+                 "RustRuntimeWiring.swift", "RustRuntimeWiringTests.swift"):
         if name not in pbxproj_text:
             errors.append("%s missing from project.pbxproj (Xcode FFI path)" % name)
     return errors
@@ -74,10 +76,10 @@ def check(package_text, pbxproj_text):
 
 def self_test():
     good_pkg = (
-        '.target(path: "WhereverCodeAgent", exclude: ["Services/RustCoreWiring.swift"])\n'
-        '.testTarget(path: "WhereverCodeAgentTests", exclude: ["RustCoreWiringTests.swift"])\n'
+        '.target(path: "WhereverCodeAgent", exclude: ["Services/RustCoreWiring.swift", "Services/RustRuntimeWiring.swift"])\n'
+        '.testTarget(path: "WhereverCodeAgentTests", exclude: ["RustCoreWiringTests.swift", "RustRuntimeWiringTests.swift"])\n'
     )
-    good_pbx = "RustCoreWiring.swift RustCoreWiringTests.swift"
+    good_pbx = "RustCoreWiring.swift RustCoreWiringTests.swift RustRuntimeWiring.swift RustRuntimeWiringTests.swift"
     assert check(good_pkg, good_pbx) == [], check(good_pkg, good_pbx)
     bad_sources = good_pkg.replace("exclude:", "sources:")
     assert check(bad_sources, good_pbx), "sources: variant must fail"

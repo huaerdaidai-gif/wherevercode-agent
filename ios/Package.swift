@@ -44,6 +44,7 @@ let package = Package(
                 // bindings + XCFramework in the Xcode app target;
                 // SPM pure-logic tests cannot link it.
                 "Services/RustCoreWiring.swift",
+                "Services/RustRuntimeWiring.swift",
             ],
             linkerSettings: [
                 .linkedLibrary("sqlite3")
@@ -62,6 +63,7 @@ let package = Package(
                 // real FFI probe runs only in the Xcode Simulator
                 // test target that links the generated bindings.
                 "RustCoreWiringTests.swift",
+                "RustRuntimeWiringTests.swift",
                 "ScreenshotRenderTests.swift",
                 "SettingsKeychainTests.swift",
                 "SupervisorDecisionTests.swift",

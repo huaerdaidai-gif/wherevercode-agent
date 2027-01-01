@@ -40,11 +40,12 @@
 //! `storage_delete` / `storage_list_keys`, rooted at the shell's
 //! sandbox directory; not-open or I/O failure maps to
 //! [`BindingError::StorageUnavailable`] so shells fall back to their
-//! legacy storage path. The other workspace
-//! crates (`wc-audit`, `wc-hand`, `wc-protocol`,
-//! `wc-task-server`) and the I/O-bearing `wc-runtime`
-//! types are deliberately not exposed yet: each needs its own shell
-//! contract before it crosses this boundary. The crate README carries the full
+//! legacy storage path. The I/O-bearing `wc-runtime`
+//! whole block crosses via [`RuntimeHandle`] (executor host, async
+//! pool, TCP frame transport, frame stream, and the persistent
+//! audit/task/hand/gateway/inbox blocks), rooted at the shell
+//! sandbox directory with legacy fallback on
+//! [`BindingError::RuntimeUnavailable`]. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
 //! generated Kotlin/Swift bindings declare this whole surface
@@ -59,12 +60,17 @@ mod channel;
 mod error;
 mod gateway;
 mod handle;
+mod runtime;
 mod task;
 
 pub use channel::{ChannelDedupVerdict, ChannelMentionVerdict, MentionReceipt, SignalFrameReceipt};
 pub use error::{BindingError, BindingErrorCode};
 pub use gateway::{GatewayAction, GatewayDecision, GatewayUserRule};
 pub use handle::{CoreHandle, HandleState};
+pub use runtime::{
+    RuntimeClaim, RuntimeFrame, RuntimeGatewayRule, RuntimeHandle, RuntimeHandExecutor,
+    RuntimeJobExecutor, RuntimeJobReceipt, RuntimeStatus,
+};
 pub use task::{TaskKind, TaskSnapshot, TaskState};
 
 #[cfg(test)]

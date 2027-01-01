@@ -68,6 +68,9 @@ METHODS = [
     "channelSequenceObserve",
     "encodeSignalFrame", "consumeSignalFrame",
 ]
+RUNTIME_METHODS = [
+    "hostSubmit", "hostClaimNext", "hostComplete", "hostCancel", "hostExpire", "hostGet", "hostPendingKeys", "asyncStart", "asyncSubmit", "asyncShutdown", "tcpConnect", "tcpSendFrame", "tcpRecvFrame", "tcpDisconnect", "tcpListen", "tcpServerRecv", "tcpServerShutdown", "frameEncode", "frameDecode", "auditAppend", "auditLen", "auditVerify", "inboxOffer", "inboxOfferMention", "inboxLen", "taskRegisterAgent", "taskStart", "taskWithdraw", "taskReopen", "taskIds", "handIsStopped", "handEmergencyStop", "handResetStop", "handSubmit", "gatewayDecide", "gatewaySetConfig", "gatewaySetUserRules", "gatewaySetSubscription", "gatewayAddNode", "gatewaySelect", "gatewayFailover", "gatewayMark", "status",
+]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]
 # Enum variants with exact wire values: (kotlin name, swift name, value).
@@ -94,13 +97,14 @@ ENUMS = {
         ("HANDLE_ID_EXHAUSTED", "handleIdExhausted", 6),
         ("INVALID_TRANSITION", "invalidTransition", 7),
         ("STORAGE_UNAVAILABLE", "storageUnavailable", 8),
+        ("RUNTIME_UNAVAILABLE", "runtimeUnavailable", 9),
     ],
 }
 # BindingError variants (no Ok: success returns a value, not an error).
 ERROR_VARIANTS = [
     "InvalidArgument", "InvalidTaskState", "InvalidHandle",
     "HandleClosed", "AlreadyClosed", "HandleIdExhausted",
-    "InvalidTransition", "StorageUnavailable",
+    "InvalidTransition", "StorageUnavailable", "RuntimeUnavailable",
 ]
 
 TOKEN = re.compile(r"/\*|//|\"|'")
@@ -222,6 +226,16 @@ def build_items():
         items.append((lang, "CoreHandle class", None, klass))
         for n in METHODS:
             items.append((lang, "CoreHandle method " + n, iface, method(n)))
+        if lang == "kotlin":
+            r_iface = r"public\s+interface\s+(?P<name>RuntimeHandleInterface)\b"
+            r_klass = r"open\s+class\s+(?P<name>RuntimeHandle)\b"
+        else:
+            r_iface = r"public\s+protocol\s+(?P<name>RuntimeHandleProtocol)\b"
+            r_klass = r"open\s+class\s+(?P<name>RuntimeHandle)\b"
+        items.append((lang, "RuntimeHandle interface/protocol", None, r_iface))
+        items.append((lang, "RuntimeHandle class", None, r_klass))
+        for n in RUNTIME_METHODS:
+            items.append((lang, "RuntimeHandle method " + n, r_iface, method(n)))
         items.append((lang, "TaskSnapshot record", None, record))
         for n, t in FIELDS:
             items.append((lang, "TaskSnapshot field " + n + ": " + t,

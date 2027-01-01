@@ -20,6 +20,7 @@ pub enum BindingErrorCode {
     HandleIdExhausted = 6,
     InvalidTransition = 7,
     StorageUnavailable = 8,
+    RuntimeUnavailable = 9,
 }
 
 impl BindingErrorCode {
@@ -28,7 +29,7 @@ impl BindingErrorCode {
     /// value shells may receive from non-FFI paths, but it deliberately
     /// has no [`BindingError`] counterpart, because a successful FFI call
     /// returns its value instead of an error.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Ok,
         Self::InvalidArgument,
         Self::InvalidTaskState,
@@ -38,6 +39,7 @@ impl BindingErrorCode {
         Self::HandleIdExhausted,
         Self::InvalidTransition,
         Self::StorageUnavailable,
+        Self::RuntimeUnavailable,
     ];
 
     /// Convert a stable wire code back to an enum.
@@ -58,6 +60,7 @@ impl BindingErrorCode {
             6 => Ok(Self::HandleIdExhausted),
             7 => Ok(Self::InvalidTransition),
             8 => Ok(Self::StorageUnavailable),
+            9 => Ok(Self::RuntimeUnavailable),
             _ => Err(BindingError::InvalidArgument),
         }
     }
@@ -82,12 +85,15 @@ pub enum BindingError {
     /// wc-storage is not open on this handle, or its file I/O failed.
     /// Shells fall back to their legacy storage path on this error.
     StorageUnavailable,
+    /// A wc-runtime block failed (IO, corrupt/diverged persistence,
+    /// transport). Shells fall back to their legacy runtime path.
+    RuntimeUnavailable,
 }
 
 impl BindingError {
     /// Every error variant, in wire-code order (Rust-side completeness
     /// helper, not exported across the FFI boundary).
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::InvalidArgument,
         Self::InvalidTaskState,
         Self::InvalidHandle,
@@ -96,6 +102,7 @@ impl BindingError {
         Self::HandleIdExhausted,
         Self::InvalidTransition,
         Self::StorageUnavailable,
+        Self::RuntimeUnavailable,
     ];
 
     /// Stable numeric mapping for languages that prefer integer errors.
@@ -109,6 +116,7 @@ impl BindingError {
             Self::HandleIdExhausted => BindingErrorCode::HandleIdExhausted,
             Self::InvalidTransition => BindingErrorCode::InvalidTransition,
             Self::StorageUnavailable => BindingErrorCode::StorageUnavailable,
+            Self::RuntimeUnavailable => BindingErrorCode::RuntimeUnavailable,
         }
     }
 
@@ -128,6 +136,7 @@ impl fmt::Display for BindingError {
             Self::HandleIdExhausted => "handle id space exhausted",
             Self::InvalidTransition => "illegal task state transition",
             Self::StorageUnavailable => "storage unavailable",
+            Self::RuntimeUnavailable => "runtime unavailable",
         };
         f.write_str(message)
     }

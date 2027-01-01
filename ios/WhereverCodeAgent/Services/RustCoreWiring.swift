@@ -58,7 +58,14 @@ enum RustCoreWiring {
     /// smoke result; the caller must not arm seat/channel work on
     /// `.failed`.
     static func startupProbe() -> RustCoreSmokeResult {
-        smoke()
+        let result = smoke()
+        if case .ok = result {
+            // Whole runtime block opens behind the core gate;
+            // failure keeps legacy Swift paths (see
+            // RustRuntimeWiring) and never blocks launch.
+            RustRuntimeWiring.startup()
+        }
+        return result
     }
 
     /// The real call sequence: task surface plus channel surface
