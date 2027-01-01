@@ -19,6 +19,8 @@ mod builtin;
 mod config;
 mod decision;
 mod engine;
+#[cfg(test)]
+mod engine_tests;
 mod rule;
 mod suffix;
 mod table;
