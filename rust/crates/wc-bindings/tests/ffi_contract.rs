@@ -198,7 +198,7 @@ fn error_mapping_is_total_and_stable() {
     assert_eq!(seen.len(), BindingError::ALL.len());
     // Ok is a wire value only; unknown codes are lossily InvalidArgument.
     assert_eq!(BindingErrorCode::from_i32(0), Ok(BindingErrorCode::Ok));
-    for unknown in [-1, 9, i32::MAX] {
+    for unknown in [-1, 10, i32::MAX] {
         assert_eq!(
             BindingErrorCode::from_i32(unknown),
             Err(BindingError::InvalidArgument)
