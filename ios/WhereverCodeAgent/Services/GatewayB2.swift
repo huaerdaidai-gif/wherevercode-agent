@@ -1746,6 +1746,17 @@ public enum GatewayB2RoutePolicy {
     ) -> (route: GatewayB2Route, hitRule: GatewayB2Rule?) {
         let base = decide(host: host)
         if base == .bypass { return (base, nil) }
+        // Rust gateway in production path (verdict C): a Rust
+        // "reject" decision is authoritative fail-closed; other
+        // Rust outcomes fall through to legacy rules below, and
+        // unavailable/failed records fallback, never swallows.
+        if let hook = RustRuntimeBridge.hooks.gatewayDecide {
+            switch hook(host) {
+            case .rust("reject"): return (.reject, nil)
+            case .rust, .unavailable: break
+            case .failed(let code): RustRuntimeBridge.recordFallback(code: code)
+            }
+        }
         guard let hit = GatewayB2RuleEngine.decide(
             host: host, userRules: userRules,
             adBlockEnabled: adBlockEnabled) else {
