@@ -17,10 +17,33 @@ public enum LoopbackProbe {
                              timeout: TimeInterval = 5) async -> [String] {
         var results: [String] = []
         for port in ports {
-            let ok = await tcpConnect(host: host, port: port, timeout: timeout)
+            let ok = await probeOne(host: host, port: port, timeout: timeout)
             results.append("\(host):\(port) \(ok ? "reachable" : "unreachable")")
         }
         return results
+    }
+
+    /// Production TCP entry for the Rust runtime block: when the
+    /// wiring registered `tcpProbe`, the Rust TCP frame transport
+    /// connects and sends a probe frame first. `.rust(true)` is
+    /// reachable; `.failed` records the fallback and the legacy
+    /// NWConnection path below decides; `.unavailable`/no hook
+    /// runs the legacy path directly (Rust not started).
+    static func probeOne(host: String, port: UInt16,
+                         timeout: TimeInterval) async -> Bool {
+        if let tcpProbe = RustRuntimeBridge.hooks.tcpProbe {
+            switch tcpProbe("\(host):\(port)") {
+            case .rust(true):
+                return true
+            case .rust(false):
+                return false
+            case .failed(let code):
+                RustRuntimeBridge.recordFallback(code: code)
+            case .unavailable:
+                break
+            }
+        }
+        return await tcpConnect(host: host, port: port, timeout: timeout)
     }
 
     static func tcpConnect(host: String, port: UInt16, timeout: TimeInterval) async -> Bool {
