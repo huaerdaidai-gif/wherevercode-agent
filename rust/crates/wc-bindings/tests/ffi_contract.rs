@@ -13,9 +13,9 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use wc_bindings::{
-    BindingError, BindingErrorCode, CoreHandle, GatewayAction, GatewayCoreGroupOperation, GatewayCoreHealth, GatewayCoreNode,
-    GatewayIosRoute, GatewaySelectorStrategy, GatewayUserRule, HandleState,
-    TaskKind, TaskSnapshot, TaskState,
+    BindingError, BindingErrorCode, CoreHandle, GatewayAction, GatewayCoreGroupOperation,
+    GatewayCoreHealth, GatewayCoreNode, GatewayIosRoute, GatewaySelectorStrategy, GatewayUserRule,
+    HandleState, TaskKind, TaskSnapshot, TaskState,
 };
 
 #[test]
@@ -310,7 +310,12 @@ fn gateway_ios_whole_block_contract() {
         )
         .expect("valid subscription");
     assert_eq!(parsed.nodes.len(), 1);
-    assert_eq!(handle.gateway_ios_region("JP-01".to_string()).expect("region"), "日本");
+    assert_eq!(
+        handle
+            .gateway_ios_region("JP-01".to_string())
+            .expect("region"),
+        "日本"
+    );
     let bad = handle
         .gateway_ios_parse_subscription("proxies: []".to_string())
         .expect("empty nodes is a result");
@@ -324,14 +329,26 @@ fn gateway_ios_whole_block_contract() {
         .gateway_core_group_apply(
             "g".to_string(),
             vec![
-                GatewayCoreNode { name: "a".to_string(), latency_ms: Some(10) },
-                GatewayCoreNode { name: "b".to_string(), latency_ms: Some(20) },
+                GatewayCoreNode {
+                    name: "a".to_string(),
+                    latency_ms: Some(10),
+                },
+                GatewayCoreNode {
+                    name: "b".to_string(),
+                    latency_ms: Some(20),
+                },
             ],
             GatewaySelectorStrategy::Ordered,
             500,
             vec![
-                GatewayCoreHealth { consecutive_failures: 3, failure_threshold: 3 },
-                GatewayCoreHealth { consecutive_failures: 0, failure_threshold: 3 },
+                GatewayCoreHealth {
+                    consecutive_failures: 3,
+                    failure_threshold: 3,
+                },
+                GatewayCoreHealth {
+                    consecutive_failures: 0,
+                    failure_threshold: 3,
+                },
             ],
             0,
             Some(0),
