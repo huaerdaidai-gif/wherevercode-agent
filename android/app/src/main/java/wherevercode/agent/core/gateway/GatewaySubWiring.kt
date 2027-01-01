@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import wherevercode.agent.rustcore.RustGatewaySubscription
 
 /**
  * 可注入的接线核心（生产与单测共用）：订阅导入
@@ -109,7 +110,11 @@ class GatewaySubWiringCore(
         val measured = GatewayLatency.validById(
             runCatching { latencies() }.getOrDefault(emptyList()),
         )
-        return loadState()?.nodes.orEmpty().map { entry ->
+        val nodes = loadState()?.nodes.orEmpty()
+        val ranked = RustGatewaySubscription.selection(nodes,
+            measured.values.toList(), emptyMap(), null, null, false)?.rankedIds
+        val ordered = if (ranked == null) nodes else ranked.mapNotNull { id -> nodes.firstOrNull { it.id == id } }
+        return ordered.map { entry ->
             GatewayUiNodeEntry(
                 id = entry.id,
                 name = entry.name,
@@ -129,7 +134,9 @@ class GatewaySubWiringCore(
      */
     fun selectManual(id: String): String? {
         val state = loadState() ?: return "尚无订阅节点"
-        if (state.nodes.none { it.id == id }) return "手动选择的节点不存在"
+        val known = RustGatewaySubscription.selection(state.nodes, emptyList(), emptyMap(), id, id, false)
+            ?.rankedIds?.contains(id) ?: state.nodes.any { it.id == id }
+        if (!known) return "手动选择的节点不存在"
         try {
             saveState(state.copy(manualId = id, currentId = id))
         } catch (e: Exception) {

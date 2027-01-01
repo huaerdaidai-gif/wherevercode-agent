@@ -19,6 +19,7 @@
 package wherevercode.agent.core.gateway
 
 import wherevercode.agent.rustcore.RustGatewayRules
+import wherevercode.agent.rustcore.RustGatewaySubscription
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -216,6 +217,8 @@ object GatewayRules {
         // verdict when the contract can express the custom rules;
         // no verdict (other rule types, no hit, core unavailable)
         // falls through to the legacy logic below unchanged.
+        RustGatewaySubscription.ruleHit(h, settings)
+            ?.takeUnless { it.rule.startsWith("builtin:bypass") }?.let { return it }
         RustGatewayRules.userRuleHit(h, settings)?.let { return it }
         settings.customRules.firstOrNull { it.matches(h) }?.let {
             return GatewayRuleHit(it.action, "custom:${it.canonical()}")
@@ -275,7 +278,10 @@ object GatewayRules {
      * no-resolve，尾随 no-resolve 选项接受但不改变语义）；
      * IP-CIDR6 暂不支持，导入逐条报错不静默降级。
      */
-    fun parseImport(text: String): ImportResult {
+    fun parseImport(text: String): ImportResult =
+        RustGatewaySubscription.parseRuleImport(text) ?: parseImportLegacy(text)
+
+    internal fun parseImportLegacy(text: String): ImportResult {
         val rules = mutableListOf<GatewayCustomRule>()
         val errors = mutableListOf<String>()
         text.lines().forEachIndexed { idx, raw ->
