@@ -131,9 +131,7 @@ impl Inner {
         }
         if self.host.is_none() {
             let store = self.store()?;
-            self.host = Some(
-                ExecutorHost::open(store, self.capacity).map_err(map_runtime_error)?,
-            );
+            self.host = Some(ExecutorHost::open(store, self.capacity).map_err(map_runtime_error)?);
         }
         Ok(self.host.as_mut().expect("host just opened"))
     }
@@ -251,7 +249,6 @@ impl RuntimeHandle {
             inner: Mutex::new(inner),
         })
     }
-
 
     // ---- ExecutorHost (sync claim/complete) ----
 
