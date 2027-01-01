@@ -228,19 +228,36 @@ final class GatewayB2Model: ObservableObject {
         subscription.lastError = result.errors.isEmpty
             ? nil : result.errors.joined(separator: "；")
         // 手动名在新列表里不存在就清掉，避免指向幽灵节点。
+        // 整块判定 Rust 优先，绑定失败回退旧 Swift 清理。
         let names = Set(result.nodes.map { $0.name })
-        if let manual = subscription.manualName, !names.contains(manual) {
-            subscription.manualName = nil
-        }
-        if let auto = subscription.autoName, !names.contains(auto) {
-            subscription.autoName = nil
-        }
-        if let current = subscription.currentName,
-           !names.contains(current) {
-            subscription.currentName = nil
-        }
-        subscription.latenciesMs = subscription.latenciesMs.filter {
-            names.contains($0.key)
+        if let cleanup = RustGateway.subscriptionCleanup(
+            manualName: subscription.manualName,
+            autoName: subscription.autoName,
+            currentName: subscription.currentName,
+            latencyNames: Array(subscription.latenciesMs.keys),
+            availableNames: Array(names)) {
+            subscription.manualName = cleanup.manualName
+            subscription.autoName = cleanup.autoName
+            subscription.currentName = cleanup.currentName
+            let keep = Set(cleanup.latencyNames)
+            subscription.latenciesMs = subscription.latenciesMs.filter {
+                keep.contains($0.key)
+            }
+        } else {
+            if let manual = subscription.manualName,
+               !names.contains(manual) {
+                subscription.manualName = nil
+            }
+            if let auto = subscription.autoName, !names.contains(auto) {
+                subscription.autoName = nil
+            }
+            if let current = subscription.currentName,
+               !names.contains(current) {
+                subscription.currentName = nil
+            }
+            subscription.latenciesMs = subscription.latenciesMs.filter {
+                names.contains($0.key)
+            }
         }
         state.subscription = subscription
         persist()
@@ -314,16 +331,26 @@ final class GatewayB2Model: ObservableObject {
                 }
             }
             let previousActive = activeNodeName
-            subscription.autoName =
-                GatewayB2NodeSelection.pickFastest(results)
             // 手动节点测速可达则恢复手动（故障切换保留的偏好）；
             // 无手动时当前跟随自动最快；手动不可达保持当前备选。
-            let reachable = Set(results.filter { $0.ok }.map { $0.nodeName })
-            if let manual = subscription.manualName,
-               reachable.contains(manual) {
-                subscription.currentName = manual
-            } else if subscription.manualName == nil {
-                subscription.currentName = subscription.autoName
+            // 整块判定 Rust 优先，绑定失败回退旧 Swift 选择。
+            if let selection = RustGateway.speedSelection(
+                manualName: subscription.manualName,
+                currentName: subscription.currentName,
+                latencies: results) {
+                subscription.autoName = selection.autoName
+                subscription.currentName = selection.currentName
+            } else {
+                subscription.autoName =
+                    GatewayB2NodeSelection.pickFastest(results)
+                let reachable = Set(
+                    results.filter { $0.ok }.map { $0.nodeName })
+                if let manual = subscription.manualName,
+                   reachable.contains(manual) {
+                    subscription.currentName = manual
+                } else if subscription.manualName == nil {
+                    subscription.currentName = subscription.autoName
+                }
             }
             state.subscription = subscription
             persist()
