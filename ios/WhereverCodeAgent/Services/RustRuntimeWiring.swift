@@ -33,6 +33,22 @@ enum RustRuntimeWiring {
     private(set) static var startupResult: RustRuntimeStartup?
     private(set) static var lastFailureCode: String?
     private(set) static var failureCount = 0
+    private static let asyncLock = NSLock()
+    private static var asyncStarted = false
+
+    /// Async pool starts lazily on first jobSubmit, never at boot:
+    /// startup() holds `lock` while registering hooks and run()
+    /// re-acquires it (NSLock is non-recursive), so starting the
+    /// pool at boot deadlocked the startup thread.
+    private static func ensureAsyncStarted() -> RustBridgeResult<Bool> {
+        asyncLock.lock(); defer { asyncLock.unlock() }
+        if asyncStarted { return .rust(true) }
+        switch startAsyncResult(workers: 2, nowMs: UInt64(Date().timeIntervalSince1970 * 1_000), handler: { _, payload, _ in payload }) {
+        case .rust: asyncStarted = true; return .rust(true)
+        case .unavailable: return .unavailable
+        case .failed(let code): return .failed(code: code)
+        }
+    }
 
     /// Persistent root only (verdict D): nil when Application
     /// Support is unavailable — startup then fails explicitly and
@@ -119,8 +135,8 @@ enum RustRuntimeWiring {
     private static func registerBridgeHooks() {
         // Whole-block production hooks (verdict C): inbox/audit/
         // hand/task/gateway + ExecutorHost jobs + frame + TCP probe.
-        // Async pool started at boot; job submit/complete drive it.
-        _ = startAsyncResult(workers: 2, nowMs: UInt64(Date().timeIntervalSince1970 * 1_000)) { _, payload, _ in payload }
+        // Async pool is NOT started here (see ensureAsyncStarted);
+        // first jobSubmit starts it lazily.
         RustRuntimeBridge.install(RustRuntimeBridge.Hooks(
             inboxOffer: { c, m, s in inboxOfferResult(channelId: c, messageId: m, seatId: s) },
             auditAppend: { entry in
@@ -130,6 +146,11 @@ enum RustRuntimeWiring {
             taskMirror: { taskId, state, agent in mirrorTaskResult(localId: taskId, state: state, agent: agent) },
             gatewayDecide: { host in gatewayDecideResult(host: host) },
             jobSubmit: { key, payload in
+                switch ensureAsyncStarted() {
+                case .rust: break
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
                 switch asyncSubmitResult(key: key, payload: Data(payload.utf8), deadlineMs: nil,
                                          nowMs: UInt64(Date().timeIntervalSince1970 * 1_000)) {
                 case .rust: return .rust(true)
@@ -238,6 +259,8 @@ enum RustRuntimeWiring {
     static func status() -> RuntimeStatus? { opt(statusResult()) }
 
     static func resetForTests() {
+        _ = asyncShutdownResult()  // stop pool before dropping handle
+        asyncLock.lock(); asyncStarted = false; asyncLock.unlock()
         lock.lock(); handle = nil; rootPath = nil; startupResult = nil; lastFailureCode = nil; failureCount = 0; lock.unlock()
         RustRuntimeBridge.resetForTests()
     }
