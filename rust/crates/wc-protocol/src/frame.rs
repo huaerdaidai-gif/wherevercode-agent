@@ -1,5 +1,6 @@
-use crate::codec;
 use crate::constants::{CRC_LEN, HEADER_LEN, MAX_PAYLOAD};
+use crate::decode;
+use crate::encode;
 use crate::error::Error;
 use crate::message_type::MessageType;
 
@@ -42,14 +43,14 @@ impl Frame {
 
     pub fn encode(&self) -> Vec<u8> {
         // Invariant from the private fields: payload.len() <= MAX_PAYLOAD.
-        codec::encode(self.message_type, &self.payload)
+        encode::encode(self.message_type, &self.payload)
     }
 
     /// Decode one frame from the front of `buf`.
     /// Returns the frame and bytes consumed, so stream callers can
     /// keep any trailing bytes for the next frame.
     pub fn decode(buf: &[u8]) -> Result<(Self, usize), Error> {
-        let (message_type, payload, consumed) = codec::decode(buf)?;
+        let (message_type, payload, consumed) = decode::decode(buf)?;
         Ok((
             Self {
                 message_type,
