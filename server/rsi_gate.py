@@ -328,8 +328,18 @@ def extract_dev_fields(goal):
             if _repo_candidate(m.group(1)):
                 repo = m.group(1)
                 break
+    # Prefer the SHA explicitly labelled as baseline/main; the first
+    # SHA in prose may be the branch head (e.g. continuation tickets
+    # naming the current head before the baseline), which made the
+    # pack gate compare head...head and reject with compare=[].
+    labelled = None
+    for m in SHA40.finditer(goal):
+        ctx = goal[max(0, m.start() - 24):m.start()]
+        if any(k in ctx for k in ("基线", "main", "baseline", "base")):
+            labelled = m.group(0)
+            break
     return {"repo": repo, "branch": branch.group(1) if branch else None,
-            "base_sha": sha.group(0) if sha else None}
+            "base_sha": labelled or (sha.group(0) if sha else None)}
 
 
 def is_dev_goal(goal, args=None):
