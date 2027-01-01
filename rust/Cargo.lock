@@ -532,6 +532,10 @@ dependencies = [
  "wc-runtime",
  "wc-storage",
  "wc-task-core",
+ "wc-audit",
+ "wc-hand",
+ "wc-protocol",
+ "wc-task-server",
 ]
 
 [[package]]
