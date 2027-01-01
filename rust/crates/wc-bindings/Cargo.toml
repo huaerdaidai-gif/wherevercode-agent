@@ -30,6 +30,10 @@ wc-channel.workspace = true
 wc-gateway.workspace = true
 wc-runtime.workspace = true
 wc-storage.workspace = true
+wc-audit.workspace = true
+wc-hand.workspace = true
+wc-protocol.workspace = true
+wc-task-server.workspace = true
 camino = { workspace = true, optional = true }
 
 [lints]
