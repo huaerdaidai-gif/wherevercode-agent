@@ -2352,10 +2352,7 @@ pub fn ios_switch_log_append(
 
 pub fn ios_switch_log_lines(records: &[IosSwitchRecord]) -> Vec<String> {
     fn one_line(value: Option<&str>) -> Option<String> {
-        let flattened = value?
-            .replace(['\n', '\r'], " ")
-            .trim()
-            .to_owned();
+        let flattened = value?.replace(['\n', '\r'], " ").trim().to_owned();
         if flattened.is_empty() {
             None
         } else {
