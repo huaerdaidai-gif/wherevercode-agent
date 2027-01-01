@@ -34,11 +34,17 @@
 //! part: the pure `wc-gateway` `decide` contract (host + user
 //! suffix rules) via [`CoreHandle::gateway_decide`]; subscription
 //! parsing, node selection and health checks stay off this
-//! boundary. The other workspace crates (`wc-audit`, `wc-hand`,
-//! `wc-protocol`, `wc-storage`, `wc-task-server`) and the
-//! I/O-bearing `wc-runtime` types are deliberately not exposed yet:
-//! each needs its own shell contract before it crosses this
-//! boundary. The crate README carries the full
+//! boundary. `wc-storage` crosses in
+//! part: one file store per handle via
+//! [`CoreHandle::storage_open`] plus `storage_get` / `storage_put` /
+//! `storage_delete` / `storage_list_keys`, rooted at the shell's
+//! sandbox directory; not-open or I/O failure maps to
+//! [`BindingError::StorageUnavailable`] so shells fall back to their
+//! legacy storage path. The other workspace
+//! crates (`wc-audit`, `wc-hand`, `wc-protocol`,
+//! `wc-task-server`) and the I/O-bearing `wc-runtime`
+//! types are deliberately not exposed yet: each needs its own shell
+//! contract before it crosses this boundary. The crate README carries the full
 //! per-crate matrix, the error-mapping table, and the memory/ownership
 //! contract; `scripts/check-bindings-consistency.sh` verifies the
 //! generated Kotlin/Swift bindings declare this whole surface

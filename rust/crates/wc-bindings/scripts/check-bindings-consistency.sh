@@ -61,7 +61,9 @@ METHODS = [
     "echoTaskStateChecked", "validateTaskTransition",
     "isTerminalTaskState", "parseTaskState", "queuedTask",
     "applyTaskTransition", "taskStateName",
-    "offerMention", "mentionCodecRoundtrip", "gatewayDecide",
+    "offerMention", "mentionCodecRoundtrip",
+    "storageOpen", "storageGet", "storagePut", "storageDelete",
+    "storageListKeys", "gatewayDecide",
     "channelMentionVerdict", "channelDedupOffer",
     "channelSequenceObserve",
     "encodeSignalFrame", "consumeSignalFrame",
@@ -91,13 +93,14 @@ ENUMS = {
         ("ALREADY_CLOSED", "alreadyClosed", 5),
         ("HANDLE_ID_EXHAUSTED", "handleIdExhausted", 6),
         ("INVALID_TRANSITION", "invalidTransition", 7),
+        ("STORAGE_UNAVAILABLE", "storageUnavailable", 8),
     ],
 }
 # BindingError variants (no Ok: success returns a value, not an error).
 ERROR_VARIANTS = [
     "InvalidArgument", "InvalidTaskState", "InvalidHandle",
     "HandleClosed", "AlreadyClosed", "HandleIdExhausted",
-    "InvalidTransition",
+    "InvalidTransition", "StorageUnavailable",
 ]
 
 TOKEN = re.compile(r"/\*|//|\"|'")

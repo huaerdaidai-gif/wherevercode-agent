@@ -29,6 +29,7 @@ wc-task-core.workspace = true
 wc-channel.workspace = true
 wc-gateway.workspace = true
 wc-runtime.workspace = true
+wc-storage.workspace = true
 camino = { workspace = true, optional = true }
 
 [lints]

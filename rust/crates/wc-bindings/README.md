@@ -69,7 +69,7 @@ ownership), never by re-exporting its Rust API wholesale.
 | `wc-gateway` | Partially | Pure `decide` contract via `CoreHandle::gateway_decide` (host + switches + user suffix rules -> `GatewayDecision`); subscription parsing, node selection, health checks and the config/subscription contract are not exposed, and no node/subscription data crosses or is logged. |
 | `wc-hand` | No | Device-action gate; exposing it is a security decision for the shell, not a binding detail. |
 | `wc-protocol` | No | Byte-frame codec; shells should not hand-roll frames until a message-level contract exists. |
-| `wc-storage` | No | File I/O with platform paths; needs a sandbox-directory contract per shell. |
+| `wc-storage` | Partially | One `FileStore` per handle: `storage_open(root_path)` (shell sandbox directory, duplicate open conflicts) + `storage_get`/`storage_put`/`storage_delete`/`storage_list_keys`. Invalid namespace/key → `InvalidArgument`; not open or I/O failure → `StorageUnavailable` (legacy-path fallback). Migration/envelope surface is not exposed. |
 | `wc-task-server` | No | Server-side service (leases, review, packs); not a shell capability. |
 
 ### Error mapping
@@ -88,6 +88,7 @@ successful call returns its value instead of an error.
 | 5 | `AlreadyClosed` | Second `close()`; exactly one concurrent `close()` succeeds. |
 | 6 | `HandleIdExhausted` | Handle id space exhausted; ids are never reused or wrapped. |
 | 7 | `InvalidTransition` | Illegal (kind, from, action) triple, including empty/oversized/NUL-bearing action strings. |
+| 8 | `StorageUnavailable` | `wc-storage` not open on this handle, or its file I/O failed; shells fall back to the legacy storage path. Invalid storage namespace/key and duplicate `storage_open` are `InvalidArgument`. |
 
 `handle_id()`, `state()` and `is_closed()` stay available after
 `close()` by design, so a shell can log which handle it closed.

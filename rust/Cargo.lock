@@ -530,6 +530,7 @@ dependencies = [
  "wc-channel",
  "wc-gateway",
  "wc-runtime",
+ "wc-storage",
  "wc-task-core",
 ]
 

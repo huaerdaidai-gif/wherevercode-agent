@@ -31,10 +31,13 @@ public final class LocalData: ObservableObject {
     /// 需要真实持久的路径（如个人资料保存）须据此报错。
     public var isPersistent: Bool { database.isPersistent }
 
-    public init(database: SQLiteDatabase) throws {
+    /// wc-storage 根目录名（与旧库同目录并存，旧库不删）。
+    public static let rustStorageDirectoryName = "wc-storage"
+
+    public init(database: SQLiteDatabase, rustKV: RustKVBackend? = nil) throws {
         self.database = database
         try Self.createSchema(database)
-        let kv = KeyValueStore(db: database)
+        let kv = KeyValueStore(db: database, rust: rustKV)
         self.kv = kv
         self.conversations = SQLiteConversationStore(db: database)
         self.tasks = LocalTaskStore(db: database)
@@ -54,7 +57,12 @@ public final class LocalData: ObservableObject {
         // programming-environment error, surfaced loudly in debug
         // and degrading to an in-memory database in production so
         // the App still opens (its platform features keep working).
-        if let database = try? SQLiteDatabase(path: path), let data = try? LocalData(database: database) {
+        // wc-storage 新路径与旧 SQLite 并存；原生不可用时
+        // makeDefault 返回 nil，KV 纯走旧路径。
+        let rustKV = RustStorageKV.makeDefault(
+            rootURL: base.appendingPathComponent(rustStorageDirectoryName))
+        if let database = try? SQLiteDatabase(path: path),
+           let data = try? LocalData(database: database, rustKV: rustKV) {
             return data
         }
         let fallback = try! SQLiteDatabase.inMemory()
@@ -71,7 +79,11 @@ public final class LocalData: ObservableObject {
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         let dbPath = baseDir.appendingPathComponent(Self.databaseFileName).path
         let db = (try? SQLiteDatabase(path: dbPath)) ?? (try! SQLiteDatabase.inMemory())
-        try! self.init(database: db)
+        let rustKV = db.isPersistent
+            ? RustStorageKV.makeDefault(
+                rootURL: baseDir.appendingPathComponent(Self.rustStorageDirectoryName))
+            : nil
+        try! self.init(database: db, rustKV: rustKV)
     }
 
     private static func createSchema(_ db: SQLiteDatabase) throws {

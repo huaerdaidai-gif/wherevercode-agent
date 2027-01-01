@@ -19,6 +19,7 @@ pub enum BindingErrorCode {
     AlreadyClosed = 5,
     HandleIdExhausted = 6,
     InvalidTransition = 7,
+    StorageUnavailable = 8,
 }
 
 impl BindingErrorCode {
@@ -27,7 +28,7 @@ impl BindingErrorCode {
     /// value shells may receive from non-FFI paths, but it deliberately
     /// has no [`BindingError`] counterpart, because a successful FFI call
     /// returns its value instead of an error.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Ok,
         Self::InvalidArgument,
         Self::InvalidTaskState,
@@ -36,6 +37,7 @@ impl BindingErrorCode {
         Self::AlreadyClosed,
         Self::HandleIdExhausted,
         Self::InvalidTransition,
+        Self::StorageUnavailable,
     ];
 
     /// Convert a stable wire code back to an enum.
@@ -55,6 +57,7 @@ impl BindingErrorCode {
             5 => Ok(Self::AlreadyClosed),
             6 => Ok(Self::HandleIdExhausted),
             7 => Ok(Self::InvalidTransition),
+            8 => Ok(Self::StorageUnavailable),
             _ => Err(BindingError::InvalidArgument),
         }
     }
@@ -76,12 +79,15 @@ pub enum BindingError {
     /// The (kind, from, action) triple is not a legal `wc-task-core`
     /// transition row.
     InvalidTransition,
+    /// wc-storage is not open on this handle, or its file I/O failed.
+    /// Shells fall back to their legacy storage path on this error.
+    StorageUnavailable,
 }
 
 impl BindingError {
     /// Every error variant, in wire-code order (Rust-side completeness
     /// helper, not exported across the FFI boundary).
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::InvalidArgument,
         Self::InvalidTaskState,
         Self::InvalidHandle,
@@ -89,6 +95,7 @@ impl BindingError {
         Self::AlreadyClosed,
         Self::HandleIdExhausted,
         Self::InvalidTransition,
+        Self::StorageUnavailable,
     ];
 
     /// Stable numeric mapping for languages that prefer integer errors.
@@ -101,6 +108,7 @@ impl BindingError {
             Self::AlreadyClosed => BindingErrorCode::AlreadyClosed,
             Self::HandleIdExhausted => BindingErrorCode::HandleIdExhausted,
             Self::InvalidTransition => BindingErrorCode::InvalidTransition,
+            Self::StorageUnavailable => BindingErrorCode::StorageUnavailable,
         }
     }
 
@@ -119,6 +127,7 @@ impl fmt::Display for BindingError {
             Self::AlreadyClosed => "handle was already closed",
             Self::HandleIdExhausted => "handle id space exhausted",
             Self::InvalidTransition => "illegal task state transition",
+            Self::StorageUnavailable => "storage unavailable",
         };
         f.write_str(message)
     }

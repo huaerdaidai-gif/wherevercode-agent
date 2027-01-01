@@ -12,6 +12,7 @@ use crate::channel::{
 use crate::error::BindingError;
 use crate::gateway::{gateway_decide, GatewayDecision, GatewayUserRule};
 use crate::task::{TaskKind, TaskSnapshot, TaskState};
+use wc_storage::Store as _;
 
 /// The next unallocated handle ID. Zero is a permanent exhausted sentinel.
 static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
@@ -92,6 +93,7 @@ pub struct CoreHandle {
     /// to this same ledger, so no API can re-report a
     /// delivery another API already recorded as fresh.
     pub(crate) channel: Mutex<ChannelState>,
+    storage: Mutex<Option<wc_storage::FileStore>>,
 }
 
 pub(crate) fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
@@ -147,6 +149,7 @@ impl CoreHandle {
                 closed: false,
             }),
             channel: Mutex::new(ChannelState::new()),
+            storage: Mutex::new(None),
         })
     }
 
@@ -302,6 +305,64 @@ impl CoreHandle {
         })?
     }
 
+    /// Open the `wc-storage` file store rooted at `root_path` (the
+    /// shell's sandbox directory; created if missing). One store per
+    /// handle: a second open is a conflict and returns
+    /// [`BindingError::InvalidArgument`] without replacing the open
+    /// store, so a duplicate shell wiring cannot silently re-root
+    /// live data. An empty path is also `InvalidArgument`; file I/O
+    /// failure is [`BindingError::StorageUnavailable`], on which the
+    /// shell falls back to its legacy storage path.
+    pub fn storage_open(&self, root_path: String) -> Result<(), BindingError> {
+        with_active(self, || {
+            if root_path.trim().is_empty() {
+                return Err(BindingError::InvalidArgument);
+            }
+            let mut slot = self
+                .storage
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
+            if slot.is_some() {
+                return Err(BindingError::InvalidArgument);
+            }
+            let store = wc_storage::FileStore::new(&root_path).map_err(map_storage_error)?;
+            *slot = Some(store);
+            Ok(())
+        })?
+    }
+
+    /// Read one `wc-storage` value; `None` when the key is absent.
+    /// Invalid namespace/key is [`BindingError::InvalidArgument`];
+    /// storage not open or I/O failure is
+    /// [`BindingError::StorageUnavailable`] (legacy fallback).
+    pub fn storage_get(
+        &self,
+        namespace: String,
+        key: String,
+    ) -> Result<Option<Vec<u8>>, BindingError> {
+        self.with_storage(|store| store.get(&namespace, &key))
+    }
+
+    /// Atomically write one `wc-storage` value (overwrite).
+    pub fn storage_put(
+        &self,
+        namespace: String,
+        key: String,
+        value: Vec<u8>,
+    ) -> Result<(), BindingError> {
+        self.with_storage(|store| store.put(&namespace, &key, value))
+    }
+
+    /// Delete one `wc-storage` key; absent keys succeed silently.
+    pub fn storage_delete(&self, namespace: String, key: String) -> Result<(), BindingError> {
+        self.with_storage(|store| store.delete(&namespace, &key))
+    }
+
+    /// List sorted keys in one `wc-storage` namespace.
+    pub fn storage_list_keys(&self, namespace: String) -> Result<Vec<String>, BindingError> {
+        self.with_storage(|store| store.list_keys(&namespace))
+    }
+
     /// Encode one mention plus its per-channel sequence position
     /// as a `wc-runtime` signal frame. See
     /// [`CoreHandle::consume_signal_frame`] for the consuming side;
@@ -379,6 +440,20 @@ impl CoreHandle {
 }
 
 impl CoreHandle {
+    fn with_storage<T>(
+        &self,
+        operation: impl FnOnce(&wc_storage::FileStore) -> Result<T, wc_storage::StorageError>,
+    ) -> Result<T, BindingError> {
+        with_active(self, || {
+            let slot = self
+                .storage
+                .lock()
+                .map_err(|_| BindingError::InvalidHandle)?;
+            let store = slot.as_ref().ok_or(BindingError::StorageUnavailable)?;
+            operation(store).map_err(map_storage_error)
+        })?
+    }
+
     /// Test-only: poison the lifecycle mutex the way a panic while
     /// holding it would, so tests can pin the `InvalidHandle` mapping.
     #[cfg(test)]
@@ -403,5 +478,12 @@ impl CoreHandle {
     pub fn echo_task_state(&self, state: i32) -> Result<i32, String> {
         self.echo_task_state_checked(state)
             .map_err(|error| error.to_string())
+    }
+}
+
+fn map_storage_error(error: wc_storage::StorageError) -> BindingError {
+    match error {
+        wc_storage::StorageError::KeyInvalid(_) => BindingError::InvalidArgument,
+        _ => BindingError::StorageUnavailable,
     }
 }
