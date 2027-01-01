@@ -1047,8 +1047,6 @@ class TestA2A(ServerMixin, unittest.TestCase):
             ws.close()
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
 
 
 class TestCoordinatorCancelCascade(unittest.TestCase):
@@ -1126,3 +1124,7 @@ class TestCoordinatorCancelCascade(unittest.TestCase):
 
     def test_cancel_submitted_parent_cascades(self):
         self._check("submitted")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
