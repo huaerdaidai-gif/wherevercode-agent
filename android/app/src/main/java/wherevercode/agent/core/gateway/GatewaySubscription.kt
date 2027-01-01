@@ -909,7 +909,7 @@ class GatewayNodeSelector(
                 return current()
             }
             lastError = null
-            switchTo(d.selectedId, GatewaySwitchReason.FAILOVER)
+            switchTo(d.selectedId!!, GatewaySwitchReason.FAILOVER)
             diagnose("failover 切换：${failedId ?: "-"} -> ${d.selectedId}（$detail；手动偏好=${manualId ?: "-"} 保留）")
             return current()
         }
