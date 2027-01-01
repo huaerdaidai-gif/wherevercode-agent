@@ -107,9 +107,10 @@ fn is_uuid(raw: &str) -> bool {
         return false;
     }
     let lens = [8usize, 4, 4, 4, 12];
-    parts.iter().zip(lens).all(|(p, n)| {
-        p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit())
-    })
+    parts
+        .iter()
+        .zip(lens)
+        .all(|(p, n)| p.len() == n && p.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,10 +191,7 @@ fn bounded_code(name: &str, code: &str, lower_form: bool) -> bool {
             if c.is_ascii_digit() {
                 return true;
             }
-            if c == b' '
-                && after + 1 < bytes.len()
-                && bytes[after + 1].is_ascii_digit()
-            {
+            if c == b' ' && after + 1 < bytes.len() && bytes[after + 1].is_ascii_digit() {
                 return true;
             }
         }
@@ -227,9 +225,7 @@ impl Collector {
             node.config.port,
             node.config.node_type.raw_value()
         );
-        if self.seen_names.contains(&name_key)
-            || self.seen_endpoints.contains(&endpoint_key)
-        {
+        if self.seen_names.contains(&name_key) || self.seen_endpoints.contains(&endpoint_key) {
             return;
         }
         self.seen_names.insert(name_key);
@@ -333,9 +329,7 @@ fn parse_link(line: &str, line_no: usize) -> Result<IosSubscriptionNode, String>
         } else {
             "未知"
         };
-        return Err(format!(
-            "第{line_no}行：不支持的协议 {shown}，已跳过"
-        ));
+        return Err(format!("第{line_no}行：不支持的协议 {shown}，已跳过"));
     }
     let rest = &line[scheme_end + 3..];
     let (main, raw_name) = match rest.split_once('#') {
@@ -346,18 +340,13 @@ fn parse_link(line: &str, line_no: usize) -> Result<IosSubscriptionNode, String>
         Some((a, q)) => (a, q),
         None => (main, ""),
     };
-    let query = parse_query(query_text)
-        .map_err(|_| format!("第{line_no}行：链接参数重复，已跳过"))?;
+    let query =
+        parse_query(query_text).map_err(|_| format!("第{line_no}行：链接参数重复，已跳过"))?;
     let Some(at) = authority.rfind('@') else {
-        return Err(format!(
-            "第{line_no}行：{scheme} 链接缺少凭据部分，已跳过"
-        ));
+        return Err(format!("第{line_no}行：{scheme} 链接缺少凭据部分，已跳过"));
     };
     let user_info = percent_decode(&authority[..at]);
-    let host_port = authority[at + 1..]
-        .split('/')
-        .next()
-        .unwrap_or("");
+    let host_port = authority[at + 1..].split('/').next().unwrap_or("");
     let (server, port) = parse_host_port(host_port, line_no)?;
     let decoded_name = percent_decode(raw_name).trim().to_owned();
     let name = if decoded_name.is_empty() {
@@ -368,9 +357,7 @@ fn parse_link(line: &str, line_no: usize) -> Result<IosSubscriptionNode, String>
     let tls_verify = !insecure_requested(&query);
     let config = if scheme == "anytls" {
         if user_info.trim().is_empty() {
-            return Err(format!(
-                "第{line_no}行：anytls 链接缺少 password，已跳过"
-            ));
+            return Err(format!("第{line_no}行：anytls 链接缺少 password，已跳过"));
         }
         IosNodeConfig {
             server: server.clone(),
@@ -387,29 +374,18 @@ fn parse_link(line: &str, line_no: usize) -> Result<IosSubscriptionNode, String>
             tls_verify,
         }
     } else {
-        if query
-            .get("security")
-            .map(|s| s.to_lowercase())
-            .as_deref()
-            != Some("reality")
-        {
-            return Err(format!(
-                "第{line_no}行：vless 非 reality 节点，已跳过"
-            ));
+        if query.get("security").map(|s| s.to_lowercase()).as_deref() != Some("reality") {
+            return Err(format!("第{line_no}行：vless 非 reality 节点，已跳过"));
         }
         if user_info.trim().is_empty() {
-            return Err(format!(
-                "第{line_no}行：vless 链接缺少 uuid，已跳过"
-            ));
+            return Err(format!("第{line_no}行：vless 链接缺少 uuid，已跳过"));
         }
         let Some(public_key) = first_non_blank(&[
             query.get("pbk"),
             query.get("public-key"),
             query.get("publickey"),
         ]) else {
-            return Err(format!(
-                "第{line_no}行：vless reality 链接缺少 pbk，已跳过"
-            ));
+            return Err(format!("第{line_no}行：vless reality 链接缺少 pbk，已跳过"));
         };
         IosNodeConfig {
             server: server.clone(),
@@ -424,8 +400,7 @@ fn parse_link(line: &str, line_no: usize) -> Result<IosSubscriptionNode, String>
             .unwrap_or_default(),
             sni: first_non_blank(&[query.get("sni"), query.get("servername")])
                 .unwrap_or_else(|| server.clone()),
-            flow: first_non_blank(&[query.get("flow")])
-                .unwrap_or_else(|| DEFAULT_FLOW.to_owned()),
+            flow: first_non_blank(&[query.get("flow")]).unwrap_or_else(|| DEFAULT_FLOW.to_owned()),
             core_socks_port: 0,
             node_type: IosNodeType::VlessReality,
             password: String::new(),
@@ -439,9 +414,7 @@ fn parse_link(line: &str, line_no: usize) -> Result<IosSubscriptionNode, String>
 fn parse_host_port(host_port: &str, line_no: usize) -> Result<(String, i64), String> {
     let (server, port_text) = if let Some(rest) = host_port.strip_prefix('[') {
         let Some(close) = rest.find(']') else {
-            return Err(format!(
-                "第{line_no}行：服务器地址格式无效，已跳过"
-            ));
+            return Err(format!("第{line_no}行：服务器地址格式无效，已跳过"));
         };
         let server = rest[..close].to_owned();
         let remainder = &rest[close + 1..];
@@ -529,9 +502,7 @@ fn validate_or_throw(config: &IosNodeConfig, prefix: &str) -> Result<(), String>
             sanitized = sanitized.replace(secret.as_str(), "***");
         }
     }
-    Err(format!(
-        "{prefix}：节点配置无效：{sanitized}，已跳过"
-    ))
+    Err(format!("{prefix}：节点配置无效：{sanitized}，已跳过"))
 }
 
 /// Percent-decode as UTF-8; `+` is not a space (password fidelity).
@@ -602,60 +573,515 @@ fn decode_base64(text: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
-pub const IOS_DOUBAO_DIRECT_DOMAINS: &[&str] = &["doubao.com", "doubao.cn", "byteimg.com", "zijieapi.com", "bytedance.com"];
-pub const IOS_CHINA_DIRECT_SUFFIXES: &[&str] = &["doubao.com", "doubao.cn", "byteimg.com", "zijieapi.com", "bytedance.com", "cn", "gov.cn", "edu.cn", "12306.cn", "qq.com", "weixin.qq.com", "tencent.com", "tencentcloud.com", "qcloud.com", "myqcloud.com", "taobao.com", "tmall.com", "alibaba.com", "alipay.com", "aliyun.com", "aliyuncs.com", "fliggy.com", "youku.com", "amap.com", "dingtalk.com", "ele.me", "cainiao.com", "douyin.com", "toutiao.com", "ixigua.com", "feishu.cn", "volcengine.com", "volces.com", "snssdk.com", "pstatp.com", "baidu.com", "baidubce.com", "bcebos.com", "iqiyi.com", "163.com", "126.com", "netease.com", "icourse163.org", "jd.com", "pinduoduo.com", "vip.com", "suning.com", "dangdang.com", "xiaohongshu.com", "xiaomi.com", "mi.com", "huawei.com", "honor.com", "oppo.com", "vivo.com", "bilibili.com", "zhihu.com", "weibo.com", "douban.com", "kuaishou.com", "huya.com", "douyu.com", "hupu.com", "csdn.net", "gitee.com", "oschina.net", "cnblogs.com", "juejin.cn", "segmentfault.com", "36kr.com", "huxiu.com", "mgtv.com", "kugou.com", "kuwo.cn", "ximalaya.com", "sina.com", "sohu.com", "ifeng.com", "xinhuanet.com", "thepaper.cn", "caixin.com", "yicai.com", "meituan.com", "dianping.com", "didi.com", "didiglobal.com", "didichuxing.com", "ctrip.com", "qunar.com", "tuniu.com", "mafengwo.cn", "csair.com", "ceair.com", "hnair.com", "autohome.com.cn", "dongchedi.com", "bitauto.com", "10010.com", "qiniu.com", "qiniucdn.com", "upyun.com", "ucloud.cn", "wps.cn", "kdocs.cn", "shimo.im", "yuque.com", "eastmoney.com", "xueqiu.com", "unionpay.com", "xueersi.com", "yuanfudao.com", "zuoyebang.com", "haodf.com", "dxy.cn", "guahao.com", "lianjia.com", "ke.com", "anjuke.com", "fang.com", "zhaopin.com", "51job.com", "liepin.com", "bosszhipin.com", "lagou.com"];
-pub const IOS_AD_SUFFIXES: &[&str] = &["doubleclick.net", "googlesyndication.com", "pagead2.googlesyndication.com", "googleadservices.com", "adservice.google.com", "googletagservices.com", "google-analytics.com", "analytics.google.com", "2mdn.net", "amazon-adsystem.com", "ads.yahoo.com", "adnxs.com", "adsrvr.org", "rubiconproject.com", "pubmatic.com", "openx.net", "casalemedia.com", "smartadserver.com", "criteo.com", "criteo.net", "taboola.com", "outbrain.com", "revcontent.com", "mgid.com", "adform.net", "adroll.com", "bidswitch.net", "indexww.com", "sharethrough.com", "triplelift.com", "teads.tv", "spotxchange.com", "springserve.com", "innovid.com", "serving-sys.com", "flashtalking.com", "sizmek.com", "mediamath.com", "everesttech.net", "moatads.com", "adsafeprotected.com", "connect.facebook.net", "ads.facebook.com", "analytics.twitter.com", "ads.twitter.com", "syndication.twitter.com", "ads.linkedin.com", "snap.licdn.com", "ads.pinterest.com", "ads.tiktok.com", "analytics.tiktok.com", "bat.bing.com", "scorecardresearch.com", "quantserve.com", "quantcast.com", "chartbeat.com", "hotjar.com", "mixpanel.com", "segment.io", "amplitude.com", "fullstory.com", "mouseflow.com", "clarity.ms", "bluekai.com", "demdex.net", "omtrdc.net", "adcolony.com", "applovin.com", "unityads.unity3d.com", "vungle.com", "chartboost.com", "inmobi.com", "smaato.net", "mobfox.com", "startapp.com", "popads.net", "popcash.net", "propellerads.com", "exoclick.com", "juicyads.com", "trafficjunky.com", "adsterra.com", "hilltopads.com", "clickadu.com", "pos.baidu.com", "union.baidu.com", "ad.qq.com", "e.qq.com", "pangolin-sdk-toutiao.com", "pangle.io"];
-const FLAG_REGIONS: &[(&str,&str)] = &[("🇯🇵","日本"), ("🇭🇰","香港"), ("🇸🇬","新加坡"), ("🇺🇸","美国"), ("🇰🇷","韩国"), ("🇹🇼","台湾"), ("🇩🇪","德国"), ("🇬🇧","英国"), ("🇫🇷","法国"), ("🇳🇱","荷兰"), ("🇨🇦","加拿大"), ("🇦🇺","澳大利亚"), ("🇨🇳","中国"), ("🇮🇳","印度"), ("🇹🇭","泰国"), ("🇻🇳","越南"), ("🇲🇾","马来西亚"), ("🇮🇩","印度尼西亚"), ("🇵🇭","菲律宾"), ("🇨🇭","瑞士"), ("🇸🇪","瑞典"), ("🇪🇸","西班牙"), ("🇮🇹","意大利"), ("🇷🇺","俄罗斯"), ("🇹🇷","土耳其"), ("🇧🇷","巴西"), ("🇳🇿","新西兰"), ("🇮🇪","爱尔兰"), ("🇵🇱","波兰"), ("🇫🇮","芬兰"), ("🇦🇹","奥地利"), ("🇦🇪","阿联酋"), ("🇿🇦","南非")];
-const REGION_RULES: &[(&str,&[&str],&[&str])] = &[
-("日本",&["日本", "东京", "大阪", "名古屋", "福冈", "japan", "tokyo", "osaka", "nagoya", "fukuoka"],&["JP"]),
-("香港",&["香港", "hong kong", "hongkong"],&["HK"]),
-("新加坡",&["新加坡", "狮城", "singapore"],&["SG"]),
-("台湾",&["台湾", "台北", "高雄", "taiwan", "taipei", "kaohsiung"],&["TW"]),
-("韩国",&["韩国", "首尔", "南韩", "korea", "seoul"],&["KR"]),
-("美国",&["美国", "洛杉矶", "纽约", "硅谷", "西雅图", "芝加哥", "达拉斯", "圣何塞", "凤凰城", "拉斯维加斯", "迈阿密", "波士顿", "休斯顿", "亚特兰大", "丹佛", "united states", "los angeles", "new york", "silicon valley", "seattle", "chicago", "dallas", "san jose", "phoenix", "las vegas", "miami", "boston", "houston", "atlanta", "denver", "austin", "indianapolis"],&["US", "USA"]),
-("德国",&["德国", "法兰克福", "柏林", "慕尼黑", "germany", "frankfurt", "berlin", "munich"],&["DE"]),
-("英国",&["英国", "伦敦", "united kingdom", "london"],&["GB", "UK"]),
-("法国",&["法国", "巴黎", "france", "paris"],&["FR"]),
-("荷兰",&["荷兰", "阿姆斯特丹", "netherlands", "amsterdam"],&["NL"]),
-("加拿大",&["加拿大", "多伦多", "温哥华", "canada", "toronto", "vancouver"],&["CA"]),
-("澳大利亚",&["澳大利亚", "澳洲", "悉尼", "墨尔本", "australia", "sydney", "melbourne"],&["AU"]),
-("印度",&["印度", "孟买", "india", "mumbai"],&["IN"]),
-("泰国",&["泰国", "曼谷", "thailand", "bangkok"],&["TH"]),
-("越南",&["越南", "胡志明", "vietnam"],&["VN"]),
-("马来西亚",&["马来西亚", "吉隆坡", "malaysia", "kuala lumpur"],&["MY"]),
-("印度尼西亚",&["印度尼西亚", "印尼", "雅加达", "indonesia", "jakarta"],&["ID"]),
-("菲律宾",&["菲律宾", "马尼拉", "philippines", "manila"],&["PH"]),
-("瑞士",&["瑞士", "苏黎世", "switzerland", "zurich"],&["CH"]),
-("瑞典",&["瑞典", "斯德哥尔摩", "sweden", "stockholm"],&["SE"]),
-("西班牙",&["西班牙", "马德里", "spain", "madrid"],&["ES"]),
-("意大利",&["意大利", "米兰", "italy", "milan"],&["IT"]),
-("俄罗斯",&["俄罗斯", "莫斯科", "russia", "moscow"],&["RU"]),
-("土耳其",&["土耳其", "伊斯坦布尔", "turkey", "istanbul"],&["TR"]),
-("巴西",&["巴西", "圣保罗", "brazil", "sao paulo"],&["BR"]),
-("墨西哥",&["墨西哥", "mexico"],&["MX"]),
-("新西兰",&["新西兰", "奥克兰", "new zealand", "auckland"],&["NZ"]),
-("爱尔兰",&["爱尔兰", "都柏林", "ireland", "dublin"],&["IE"]),
-("波兰",&["波兰", "华沙", "poland", "warsaw"],&["PL"]),
-("芬兰",&["芬兰", "赫尔辛基", "finland", "helsinki"],&["FI"]),
-("挪威",&["挪威", "奥斯陆", "norway", "oslo"],&["NO"]),
-("丹麦",&["丹麦", "哥本哈根", "denmark", "copenhagen"],&["DK"]),
-("奥地利",&["奥地利", "维也纳", "austria", "vienna"],&["AT"]),
-("比利时",&["比利时", "布鲁塞尔", "belgium", "brussels"],&["BE"]),
-("葡萄牙",&["葡萄牙", "里斯本", "portugal", "lisbon"],&["PT"]),
-("希腊",&["希腊", "雅典", "greece", "athens"],&["GR"]),
-("捷克",&["捷克", "布拉格", "czech", "prague"],&["CZ"]),
-("匈牙利",&["匈牙利", "布达佩斯", "hungary", "budapest"],&["HU"]),
-("罗马尼亚",&["罗马尼亚", "布加勒斯特", "romania", "bucharest"],&["RO"]),
-("保加利亚",&["保加利亚", "索非亚", "bulgaria", "sofia"],&["BG"]),
-("乌克兰",&["乌克兰", "基辅", "ukraine", "kyiv", "kiev"],&["UA"]),
-("以色列",&["以色列", "特拉维夫", "israel", "tel aviv"],&["IL"]),
-("阿联酋",&["阿联酋", "迪拜", "dubai"],&["AE"]),
-("南非",&["南非", "约翰内斯堡", "south africa", "johannesburg"],&["ZA"]),
-("阿根廷",&["阿根廷", "布宜诺斯艾利斯", "argentina", "buenos aires"],&["AR"]),
-("智利",&["智利", "圣地亚哥", "chile", "santiago"],&["CL"]),
-("哥伦比亚",&["哥伦比亚", "波哥大", "colombia", "bogota"],&["CO"]),
-("秘鲁",&["秘鲁", "利马", "peru", "lima"],&["PE"]),
-("中国",&["中国", "北京", "上海", "广州", "深圳", "china", "beijing", "shanghai", "guangzhou", "shenzhen"],&["CN"]),
+pub const IOS_DOUBAO_DIRECT_DOMAINS: &[&str] = &[
+    "doubao.com",
+    "doubao.cn",
+    "byteimg.com",
+    "zijieapi.com",
+    "bytedance.com",
+];
+pub const IOS_CHINA_DIRECT_SUFFIXES: &[&str] = &[
+    "doubao.com",
+    "doubao.cn",
+    "byteimg.com",
+    "zijieapi.com",
+    "bytedance.com",
+    "cn",
+    "gov.cn",
+    "edu.cn",
+    "12306.cn",
+    "qq.com",
+    "weixin.qq.com",
+    "tencent.com",
+    "tencentcloud.com",
+    "qcloud.com",
+    "myqcloud.com",
+    "taobao.com",
+    "tmall.com",
+    "alibaba.com",
+    "alipay.com",
+    "aliyun.com",
+    "aliyuncs.com",
+    "fliggy.com",
+    "youku.com",
+    "amap.com",
+    "dingtalk.com",
+    "ele.me",
+    "cainiao.com",
+    "douyin.com",
+    "toutiao.com",
+    "ixigua.com",
+    "feishu.cn",
+    "volcengine.com",
+    "volces.com",
+    "snssdk.com",
+    "pstatp.com",
+    "baidu.com",
+    "baidubce.com",
+    "bcebos.com",
+    "iqiyi.com",
+    "163.com",
+    "126.com",
+    "netease.com",
+    "icourse163.org",
+    "jd.com",
+    "pinduoduo.com",
+    "vip.com",
+    "suning.com",
+    "dangdang.com",
+    "xiaohongshu.com",
+    "xiaomi.com",
+    "mi.com",
+    "huawei.com",
+    "honor.com",
+    "oppo.com",
+    "vivo.com",
+    "bilibili.com",
+    "zhihu.com",
+    "weibo.com",
+    "douban.com",
+    "kuaishou.com",
+    "huya.com",
+    "douyu.com",
+    "hupu.com",
+    "csdn.net",
+    "gitee.com",
+    "oschina.net",
+    "cnblogs.com",
+    "juejin.cn",
+    "segmentfault.com",
+    "36kr.com",
+    "huxiu.com",
+    "mgtv.com",
+    "kugou.com",
+    "kuwo.cn",
+    "ximalaya.com",
+    "sina.com",
+    "sohu.com",
+    "ifeng.com",
+    "xinhuanet.com",
+    "thepaper.cn",
+    "caixin.com",
+    "yicai.com",
+    "meituan.com",
+    "dianping.com",
+    "didi.com",
+    "didiglobal.com",
+    "didichuxing.com",
+    "ctrip.com",
+    "qunar.com",
+    "tuniu.com",
+    "mafengwo.cn",
+    "csair.com",
+    "ceair.com",
+    "hnair.com",
+    "autohome.com.cn",
+    "dongchedi.com",
+    "bitauto.com",
+    "10010.com",
+    "qiniu.com",
+    "qiniucdn.com",
+    "upyun.com",
+    "ucloud.cn",
+    "wps.cn",
+    "kdocs.cn",
+    "shimo.im",
+    "yuque.com",
+    "eastmoney.com",
+    "xueqiu.com",
+    "unionpay.com",
+    "xueersi.com",
+    "yuanfudao.com",
+    "zuoyebang.com",
+    "haodf.com",
+    "dxy.cn",
+    "guahao.com",
+    "lianjia.com",
+    "ke.com",
+    "anjuke.com",
+    "fang.com",
+    "zhaopin.com",
+    "51job.com",
+    "liepin.com",
+    "bosszhipin.com",
+    "lagou.com",
+];
+pub const IOS_AD_SUFFIXES: &[&str] = &[
+    "doubleclick.net",
+    "googlesyndication.com",
+    "pagead2.googlesyndication.com",
+    "googleadservices.com",
+    "adservice.google.com",
+    "googletagservices.com",
+    "google-analytics.com",
+    "analytics.google.com",
+    "2mdn.net",
+    "amazon-adsystem.com",
+    "ads.yahoo.com",
+    "adnxs.com",
+    "adsrvr.org",
+    "rubiconproject.com",
+    "pubmatic.com",
+    "openx.net",
+    "casalemedia.com",
+    "smartadserver.com",
+    "criteo.com",
+    "criteo.net",
+    "taboola.com",
+    "outbrain.com",
+    "revcontent.com",
+    "mgid.com",
+    "adform.net",
+    "adroll.com",
+    "bidswitch.net",
+    "indexww.com",
+    "sharethrough.com",
+    "triplelift.com",
+    "teads.tv",
+    "spotxchange.com",
+    "springserve.com",
+    "innovid.com",
+    "serving-sys.com",
+    "flashtalking.com",
+    "sizmek.com",
+    "mediamath.com",
+    "everesttech.net",
+    "moatads.com",
+    "adsafeprotected.com",
+    "connect.facebook.net",
+    "ads.facebook.com",
+    "analytics.twitter.com",
+    "ads.twitter.com",
+    "syndication.twitter.com",
+    "ads.linkedin.com",
+    "snap.licdn.com",
+    "ads.pinterest.com",
+    "ads.tiktok.com",
+    "analytics.tiktok.com",
+    "bat.bing.com",
+    "scorecardresearch.com",
+    "quantserve.com",
+    "quantcast.com",
+    "chartbeat.com",
+    "hotjar.com",
+    "mixpanel.com",
+    "segment.io",
+    "amplitude.com",
+    "fullstory.com",
+    "mouseflow.com",
+    "clarity.ms",
+    "bluekai.com",
+    "demdex.net",
+    "omtrdc.net",
+    "adcolony.com",
+    "applovin.com",
+    "unityads.unity3d.com",
+    "vungle.com",
+    "chartboost.com",
+    "inmobi.com",
+    "smaato.net",
+    "mobfox.com",
+    "startapp.com",
+    "popads.net",
+    "popcash.net",
+    "propellerads.com",
+    "exoclick.com",
+    "juicyads.com",
+    "trafficjunky.com",
+    "adsterra.com",
+    "hilltopads.com",
+    "clickadu.com",
+    "pos.baidu.com",
+    "union.baidu.com",
+    "ad.qq.com",
+    "e.qq.com",
+    "pangolin-sdk-toutiao.com",
+    "pangle.io",
+];
+const FLAG_REGIONS: &[(&str, &str)] = &[
+    ("🇯🇵", "日本"),
+    ("🇭🇰", "香港"),
+    ("🇸🇬", "新加坡"),
+    ("🇺🇸", "美国"),
+    ("🇰🇷", "韩国"),
+    ("🇹🇼", "台湾"),
+    ("🇩🇪", "德国"),
+    ("🇬🇧", "英国"),
+    ("🇫🇷", "法国"),
+    ("🇳🇱", "荷兰"),
+    ("🇨🇦", "加拿大"),
+    ("🇦🇺", "澳大利亚"),
+    ("🇨🇳", "中国"),
+    ("🇮🇳", "印度"),
+    ("🇹🇭", "泰国"),
+    ("🇻🇳", "越南"),
+    ("🇲🇾", "马来西亚"),
+    ("🇮🇩", "印度尼西亚"),
+    ("🇵🇭", "菲律宾"),
+    ("🇨🇭", "瑞士"),
+    ("🇸🇪", "瑞典"),
+    ("🇪🇸", "西班牙"),
+    ("🇮🇹", "意大利"),
+    ("🇷🇺", "俄罗斯"),
+    ("🇹🇷", "土耳其"),
+    ("🇧🇷", "巴西"),
+    ("🇳🇿", "新西兰"),
+    ("🇮🇪", "爱尔兰"),
+    ("🇵🇱", "波兰"),
+    ("🇫🇮", "芬兰"),
+    ("🇦🇹", "奥地利"),
+    ("🇦🇪", "阿联酋"),
+    ("🇿🇦", "南非"),
+];
+const REGION_RULES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "日本",
+        &[
+            "日本",
+            "东京",
+            "大阪",
+            "名古屋",
+            "福冈",
+            "japan",
+            "tokyo",
+            "osaka",
+            "nagoya",
+            "fukuoka",
+        ],
+        &["JP"],
+    ),
+    ("香港", &["香港", "hong kong", "hongkong"], &["HK"]),
+    ("新加坡", &["新加坡", "狮城", "singapore"], &["SG"]),
+    (
+        "台湾",
+        &["台湾", "台北", "高雄", "taiwan", "taipei", "kaohsiung"],
+        &["TW"],
+    ),
+    ("韩国", &["韩国", "首尔", "南韩", "korea", "seoul"], &["KR"]),
+    (
+        "美国",
+        &[
+            "美国",
+            "洛杉矶",
+            "纽约",
+            "硅谷",
+            "西雅图",
+            "芝加哥",
+            "达拉斯",
+            "圣何塞",
+            "凤凰城",
+            "拉斯维加斯",
+            "迈阿密",
+            "波士顿",
+            "休斯顿",
+            "亚特兰大",
+            "丹佛",
+            "united states",
+            "los angeles",
+            "new york",
+            "silicon valley",
+            "seattle",
+            "chicago",
+            "dallas",
+            "san jose",
+            "phoenix",
+            "las vegas",
+            "miami",
+            "boston",
+            "houston",
+            "atlanta",
+            "denver",
+            "austin",
+            "indianapolis",
+        ],
+        &["US", "USA"],
+    ),
+    (
+        "德国",
+        &[
+            "德国",
+            "法兰克福",
+            "柏林",
+            "慕尼黑",
+            "germany",
+            "frankfurt",
+            "berlin",
+            "munich",
+        ],
+        &["DE"],
+    ),
+    (
+        "英国",
+        &["英国", "伦敦", "united kingdom", "london"],
+        &["GB", "UK"],
+    ),
+    ("法国", &["法国", "巴黎", "france", "paris"], &["FR"]),
+    (
+        "荷兰",
+        &["荷兰", "阿姆斯特丹", "netherlands", "amsterdam"],
+        &["NL"],
+    ),
+    (
+        "加拿大",
+        &[
+            "加拿大",
+            "多伦多",
+            "温哥华",
+            "canada",
+            "toronto",
+            "vancouver",
+        ],
+        &["CA"],
+    ),
+    (
+        "澳大利亚",
+        &[
+            "澳大利亚",
+            "澳洲",
+            "悉尼",
+            "墨尔本",
+            "australia",
+            "sydney",
+            "melbourne",
+        ],
+        &["AU"],
+    ),
+    ("印度", &["印度", "孟买", "india", "mumbai"], &["IN"]),
+    ("泰国", &["泰国", "曼谷", "thailand", "bangkok"], &["TH"]),
+    ("越南", &["越南", "胡志明", "vietnam"], &["VN"]),
+    (
+        "马来西亚",
+        &["马来西亚", "吉隆坡", "malaysia", "kuala lumpur"],
+        &["MY"],
+    ),
+    (
+        "印度尼西亚",
+        &["印度尼西亚", "印尼", "雅加达", "indonesia", "jakarta"],
+        &["ID"],
+    ),
+    (
+        "菲律宾",
+        &["菲律宾", "马尼拉", "philippines", "manila"],
+        &["PH"],
+    ),
+    (
+        "瑞士",
+        &["瑞士", "苏黎世", "switzerland", "zurich"],
+        &["CH"],
+    ),
+    (
+        "瑞典",
+        &["瑞典", "斯德哥尔摩", "sweden", "stockholm"],
+        &["SE"],
+    ),
+    ("西班牙", &["西班牙", "马德里", "spain", "madrid"], &["ES"]),
+    ("意大利", &["意大利", "米兰", "italy", "milan"], &["IT"]),
+    ("俄罗斯", &["俄罗斯", "莫斯科", "russia", "moscow"], &["RU"]),
+    (
+        "土耳其",
+        &["土耳其", "伊斯坦布尔", "turkey", "istanbul"],
+        &["TR"],
+    ),
+    ("巴西", &["巴西", "圣保罗", "brazil", "sao paulo"], &["BR"]),
+    ("墨西哥", &["墨西哥", "mexico"], &["MX"]),
+    (
+        "新西兰",
+        &["新西兰", "奥克兰", "new zealand", "auckland"],
+        &["NZ"],
+    ),
+    (
+        "爱尔兰",
+        &["爱尔兰", "都柏林", "ireland", "dublin"],
+        &["IE"],
+    ),
+    ("波兰", &["波兰", "华沙", "poland", "warsaw"], &["PL"]),
+    (
+        "芬兰",
+        &["芬兰", "赫尔辛基", "finland", "helsinki"],
+        &["FI"],
+    ),
+    ("挪威", &["挪威", "奥斯陆", "norway", "oslo"], &["NO"]),
+    (
+        "丹麦",
+        &["丹麦", "哥本哈根", "denmark", "copenhagen"],
+        &["DK"],
+    ),
+    (
+        "奥地利",
+        &["奥地利", "维也纳", "austria", "vienna"],
+        &["AT"],
+    ),
+    (
+        "比利时",
+        &["比利时", "布鲁塞尔", "belgium", "brussels"],
+        &["BE"],
+    ),
+    (
+        "葡萄牙",
+        &["葡萄牙", "里斯本", "portugal", "lisbon"],
+        &["PT"],
+    ),
+    ("希腊", &["希腊", "雅典", "greece", "athens"], &["GR"]),
+    ("捷克", &["捷克", "布拉格", "czech", "prague"], &["CZ"]),
+    (
+        "匈牙利",
+        &["匈牙利", "布达佩斯", "hungary", "budapest"],
+        &["HU"],
+    ),
+    (
+        "罗马尼亚",
+        &["罗马尼亚", "布加勒斯特", "romania", "bucharest"],
+        &["RO"],
+    ),
+    (
+        "保加利亚",
+        &["保加利亚", "索非亚", "bulgaria", "sofia"],
+        &["BG"],
+    ),
+    (
+        "乌克兰",
+        &["乌克兰", "基辅", "ukraine", "kyiv", "kiev"],
+        &["UA"],
+    ),
+    (
+        "以色列",
+        &["以色列", "特拉维夫", "israel", "tel aviv"],
+        &["IL"],
+    ),
+    ("阿联酋", &["阿联酋", "迪拜", "dubai"], &["AE"]),
+    (
+        "南非",
+        &["南非", "约翰内斯堡", "south africa", "johannesburg"],
+        &["ZA"],
+    ),
+    (
+        "阿根廷",
+        &["阿根廷", "布宜诺斯艾利斯", "argentina", "buenos aires"],
+        &["AR"],
+    ),
+    ("智利", &["智利", "圣地亚哥", "chile", "santiago"], &["CL"]),
+    (
+        "哥伦比亚",
+        &["哥伦比亚", "波哥大", "colombia", "bogota"],
+        &["CO"],
+    ),
+    ("秘鲁", &["秘鲁", "利马", "peru", "lima"], &["PE"]),
+    (
+        "中国",
+        &[
+            "中国",
+            "北京",
+            "上海",
+            "广州",
+            "深圳",
+            "china",
+            "beijing",
+            "shanghai",
+            "guangzhou",
+            "shenzhen",
+        ],
+        &["CN"],
+    ),
 ];
 
 // MARK: Clash YAML (scalar proxy fields only, no YAML dependency)
@@ -679,8 +1105,7 @@ fn proxies_line(line: &str) -> Option<(usize, String)> {
 
 fn parse_clash(text: &str) -> IosSubscriptionParseResult {
     let lines: Vec<&str> = text.lines().collect();
-    let Some(proxies_index) = lines.iter().position(|l| proxies_line(l).is_some())
-    else {
+    let Some(proxies_index) = lines.iter().position(|l| proxies_line(l).is_some()) else {
         return IosSubscriptionParseResult {
             nodes: vec![],
             errors: vec!["Clash YAML 缺少 proxies 段".to_owned()],
@@ -837,10 +1262,8 @@ fn parse_clash_block_items(
                             && !sub_value.starts_with('[')
                         {
                             let last = items.len() - 1;
-                            items[last].insert(
-                                format!("reality-opts.{sub_key}"),
-                                parse_scalar(sub_value),
-                            );
+                            items[last]
+                                .insert(format!("reality-opts.{sub_key}"), parse_scalar(sub_value));
                         }
                     }
                 }
@@ -888,9 +1311,7 @@ fn clash_node(
         } else {
             format!("「{label}」")
         };
-        return Err(format!(
-            "{prefix}{who}：不支持的类型 {shown}，已跳过"
-        ));
+        return Err(format!("{prefix}{who}：不支持的类型 {shown}，已跳过"));
     }
     let server = fields.get("server").map(|s| s.trim()).unwrap_or("");
     if server.is_empty() || server.chars().any(|c| c.is_whitespace()) {
@@ -917,9 +1338,7 @@ fn clash_node(
     let config = if type_raw == "anytls" {
         let secret = fields.get("password").cloned().unwrap_or_default();
         if secret.trim().is_empty() {
-            return Err(format!(
-                "{prefix}「{name}」：anytls 缺少 password，已跳过"
-            ));
+            return Err(format!("{prefix}「{name}」：anytls 缺少 password，已跳过"));
         }
         IosNodeConfig {
             server: server.to_owned(),
@@ -940,9 +1359,7 @@ fn clash_node(
             .map(|s| s.trim().to_owned())
             .unwrap_or_default();
         if uuid.is_empty() {
-            return Err(format!(
-                "{prefix}「{name}」：vless 缺少 uuid，已跳过"
-            ));
+            return Err(format!("{prefix}「{name}」：vless 缺少 uuid，已跳过"));
         }
         let Some(public_key) = first_non_blank(&[
             fields.get("reality-opts.public-key"),
@@ -965,8 +1382,7 @@ fn clash_node(
             ])
             .unwrap_or_default(),
             sni,
-            flow: first_non_blank(&[fields.get("flow")])
-                .unwrap_or_else(|| DEFAULT_FLOW.to_owned()),
+            flow: first_non_blank(&[fields.get("flow")]).unwrap_or_else(|| DEFAULT_FLOW.to_owned()),
             core_socks_port: 0,
             node_type: IosNodeType::VlessReality,
             password: String::new(),
@@ -1150,9 +1566,7 @@ impl IosRule {
                     || normalized_host.ends_with(&format!(".{normalized_value}"))
             }
             IosRuleKind::DomainKeyword => normalized_host.contains(&normalized_value),
-            IosRuleKind::IpCidr => {
-                ios_matches_cidr(&normalized_host, &normalized_value)
-            }
+            IosRuleKind::IpCidr => ios_matches_cidr(&normalized_host, &normalized_value),
         }
     }
 
@@ -1383,9 +1797,9 @@ pub fn ios_doubao_direct(host: &str) -> bool {
     if normalized.is_empty() {
         return false;
     }
-    IOS_DOUBAO_DIRECT_DOMAINS.iter().any(|d| {
-        normalized == *d || normalized.ends_with(&format!(".{d}"))
-    })
+    IOS_DOUBAO_DIRECT_DOMAINS
+        .iter()
+        .any(|d| normalized == *d || normalized.ends_with(&format!(".{d}")))
 }
 
 fn suffix_rules(suffixes: &[&str], action: IosRuleAction, source: &str) -> Vec<IosRule> {
@@ -1425,11 +1839,7 @@ pub fn ios_rule_engine_decide(
             }
         }
     }
-    for rule in suffix_rules(
-        IOS_DOUBAO_DIRECT_DOMAINS,
-        IosRuleAction::Direct,
-        "builtin",
-    ) {
+    for rule in suffix_rules(IOS_DOUBAO_DIRECT_DOMAINS, IosRuleAction::Direct, "builtin") {
         if rule.matches(host) {
             return Some(IosRuleHit {
                 action: rule.action,
@@ -1437,11 +1847,7 @@ pub fn ios_rule_engine_decide(
             });
         }
     }
-    for rule in suffix_rules(
-        IOS_CHINA_DIRECT_SUFFIXES,
-        IosRuleAction::Direct,
-        "builtin",
-    ) {
+    for rule in suffix_rules(IOS_CHINA_DIRECT_SUFFIXES, IosRuleAction::Direct, "builtin") {
         if rule.matches(host) {
             return Some(IosRuleHit {
                 action: rule.action,
@@ -1683,8 +2089,7 @@ pub fn ios_load_gate_decision(
     }
     let Some(port) = proxy_port.filter(|p| *p > 0) else {
         return IosLoadGateDecision::FailClosed {
-            reason: "网关开关开但本地代理未启动，拒绝直连加载（fail-closed）"
-                .to_owned(),
+            reason: "网关开关开但本地代理未启动，拒绝直连加载（fail-closed）".to_owned(),
         };
     };
     if !proxy_applied {
@@ -1734,11 +2139,7 @@ impl IosNodeLatency {
 
 /// Speed-test judgment around the shell's TCP connect: pre-check
 /// error category, or `None` when the connect may proceed.
-pub fn ios_speed_test_precheck(
-    server: &str,
-    port: i64,
-    timeout_ms: i64,
-) -> Option<String> {
+pub fn ios_speed_test_precheck(server: &str, port: i64, timeout_ms: i64) -> Option<String> {
     if timeout_ms <= 0 {
         return Some("invalid_timeout".to_owned());
     }
@@ -1774,15 +2175,13 @@ pub fn ios_speed_test_result(
 }
 
 pub fn ios_sort_latencies(results: &[IosNodeLatency]) -> Vec<IosNodeLatency> {
-    let mut ok: Vec<IosNodeLatency> =
-        results.iter().filter(|r| r.ok()).cloned().collect();
+    let mut ok: Vec<IosNodeLatency> = results.iter().filter(|r| r.ok()).cloned().collect();
     ok.sort_by(|a, b| {
         let left = a.latency_ms.unwrap_or(i64::MAX);
         let right = b.latency_ms.unwrap_or(i64::MAX);
         left.cmp(&right).then_with(|| a.node_name.cmp(&b.node_name))
     });
-    let mut failed: Vec<IosNodeLatency> =
-        results.iter().filter(|r| !r.ok()).cloned().collect();
+    let mut failed: Vec<IosNodeLatency> = results.iter().filter(|r| !r.ok()).cloned().collect();
     failed.sort_by(|a, b| a.node_name.cmp(&b.node_name));
     ok.extend(failed);
     ok
@@ -1805,8 +2204,7 @@ pub fn ios_next_after_failure(
     latencies: &[IosNodeLatency],
     failed_names: &[String],
 ) -> Option<String> {
-    let mut excluded: HashSet<&str> =
-        failed_names.iter().map(String::as_str).collect();
+    let mut excluded: HashSet<&str> = failed_names.iter().map(String::as_str).collect();
     if let Some(current) = current_name {
         excluded.insert(current);
     }
@@ -1899,11 +2297,7 @@ impl IosFailoverGate {
     }
 }
 
-pub fn ios_subscription_is_due(
-    last_updated_at_ms: i64,
-    interval_hours: i64,
-    now_ms: i64,
-) -> bool {
+pub fn ios_subscription_is_due(last_updated_at_ms: i64, interval_hours: i64, now_ms: i64) -> bool {
     if interval_hours <= 0 {
         return false;
     }
@@ -2079,7 +2473,8 @@ mod tests {
     #[test]
     fn parse_base64_and_clash() {
         // base64 of the anytls link above (standard alphabet).
-        let encoded = "YW55dGxzOi8vc2VjcmV0QGpwLmV4YW1wbGUuY29tOjQ0M39zbmk9anAuZXhhbXBsZS5jb20jSlAtMDE=";
+        let encoded =
+            "YW55dGxzOi8vc2VjcmV0QGpwLmV4YW1wbGUuY29tOjQ0M39zbmk9anAuZXhhbXBsZS5jb20jSlAtMDE=";
         let result = ios_parse_subscription(encoded);
         assert_eq!(result.nodes.len(), 1);
         let clash = "proxies:\n  - name: SG-01\n    type: anytls\n    server: sg.example.com\n    port: 8443\n    password: secret\n    sni: sg.example.com\n";
@@ -2148,8 +2543,8 @@ mod tests {
         );
         assert_eq!(parsed.rules.len(), 2);
         assert_eq!(parsed.errors.len(), 1);
-        let hit = ios_rule_engine_decide("www.example.com", &parsed.rules, false)
-            .expect("user rule hit");
+        let hit =
+            ios_rule_engine_decide("www.example.com", &parsed.rules, false).expect("user rule hit");
         assert_eq!(hit.action, IosRuleAction::Node);
         assert!(ios_matches_cidr("203.0.113.9", "203.0.113.0/24"));
         assert!(!ios_matches_cidr("203.0.114.9", "203.0.113.0/24"));
