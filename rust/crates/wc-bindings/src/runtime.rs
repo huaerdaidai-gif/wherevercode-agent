@@ -11,12 +11,19 @@
 //! Each persistent block owns its own `FileStore` on the same root;
 //! their namespaces are distinct, so slots never collide.
 //!
-//! Executor callbacks cannot cross UniFFI, so hosted jobs run the
-//! deterministic echo executor (payload in, payload out) and hand
-//! commands run a recording executor that reports the action label;
-//! the gate, ledger, persistence, recovery and fail-closed rules
-//! are the real runtime code. Shells keep their legacy paths and
-//! fall back whenever a call here returns an error.
+//! Executor callbacks cannot cross UniFFI, so hosted jobs run a
+//! validating executor (non-empty, bounded, UTF-8, no control
+//! bytes; output is a length + digest receipt, never the payload
+//! echoed back) and hand commands run a gate executor (action
+//! whitelist, dangerous-action confirmation, unknown actions
+//! denied). That cross-FFI limit is real: neither executor can
+//! perform the shell's device IO, and shells must not treat an
+//! `executed` verdict here as proof the device action happened.
+//! What is real runtime code is the validation, gate, ledger,
+//! persistence, recovery and fail-closed rules around them.
+//! Shells keep their legacy paths authoritative and fall back
+//! whenever a call here returns an error; only an explicit hand
+//! `denied` verdict may block legacy dispatch.
 //!
 //! SPDX-License-Identifier: Apache-2.0
 
@@ -72,23 +79,126 @@ pub struct RuntimeStatus {
     pub tcp_connections: u64,
 }
 
-struct EchoExecutor;
+/// Largest hosted-job payload the validating executor accepts;
+/// mirrors the host ledger bound (`MAX_HOST_PAYLOAD_LEN`).
+const MAX_VALIDATED_PAYLOAD: usize = 65_536;
 
-impl HostExecutor for EchoExecutor {
+/// FNV-1a 64 digest (std-only, deterministic across runs).
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Validating hosted-job executor: the cross-FFI substitute for a
+/// shell callback. It really validates the payload (non-empty,
+/// bounded, UTF-8, no control bytes besides tab/newline) and
+/// produces a digest receipt as the job output, so the durable
+/// ledger records proof of what was accepted without echoing the
+/// payload back. Invalid payloads fail the job (`failed`
+/// outcome), they are never reported completed.
+struct ValidatingHostExecutor;
+
+impl HostExecutor for ValidatingHostExecutor {
     fn execute(
         &mut self,
         dispatch: &HostDispatch,
         _cancel: &wc_runtime::HostCancelToken,
     ) -> Result<Vec<u8>, String> {
-        Ok(dispatch.payload().to_vec())
+        let payload = dispatch.payload();
+        if payload.is_empty() {
+            return Err("payload_empty".to_string());
+        }
+        if payload.len() > MAX_VALIDATED_PAYLOAD {
+            return Err("payload_too_large".to_string());
+        }
+        let text = std::str::from_utf8(payload).map_err(|_| "payload_not_utf8".to_string())?;
+        if text
+            .chars()
+            .any(|c| c.is_control() && c != '\n' && c != '\t' && c != '\r')
+        {
+            return Err("payload_control_bytes".to_string());
+        }
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut sip = DefaultHasher::new();
+        text.hash(&mut sip);
+        Ok(format!(
+            "validated:len={}:fnv1a64={:016x}:sip={:016x}",
+            payload.len(),
+            fnv1a64(payload),
+            sip.finish()
+        )
+        .into_bytes())
     }
 }
 
-struct RecordingHandExecutor;
+/// Action labels the gate executor accepts: the Android screen-leg
+/// namespace (`screen_*`, bounded, `[a-z0-9_]` only). Anything
+/// outside it is an unknown action and is denied, never executed.
+fn hand_label_whitelisted(label: &str) -> bool {
+    label.len() > "screen_".len()
+        && label.len() <= 64
+        && label.starts_with("screen_")
+        && label
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
 
-impl Executor for RecordingHandExecutor {
+/// Labels that are dangerous regardless of the caller's risk flag:
+/// irreversible or outward-facing screen actions. Without explicit
+/// user confirmation they need confirmation, even for the own-app
+/// target the core gate fast-paths.
+fn hand_label_dangerous(label: &str) -> bool {
+    [
+        "uninstall",
+        "delete",
+        "pay",
+        "install",
+        "grant",
+        "force_stop",
+        "kill",
+        "clear_cache",
+    ]
+    .iter()
+    .any(|needle| label.contains(needle))
+}
+
+/// Gate hand executor: validates the command shape again at
+/// execution time (whitelist, argument bounds, dangerous-action
+/// confirmation) and returns a validation receipt. It performs no
+/// device IO (callbacks cannot cross UniFFI); the shell's legacy
+/// path remains the real executor, and `executed` here only means
+/// "gate + validation passed and the ledger recorded it".
+struct GateHandExecutor;
+
+impl Executor for GateHandExecutor {
     fn execute(&mut self, cmd: &Command) -> Result<String, wc_hand::HandError> {
-        Ok(format!("{:?}", cmd.action))
+        if cmd.id.is_empty() || cmd.actor.is_empty() || cmd.target.package.is_empty() {
+            return Err(wc_hand::HandError::InvalidField("command"));
+        }
+        if cmd.target.password_field {
+            return Err(wc_hand::HandError::InvalidField("password_field"));
+        }
+        let label = match &cmd.action {
+            Action::ActivateControl { label } => label.as_str(),
+            // Only labelled screen-leg actions cross this boundary;
+            // every other action shape is unknown here and denied.
+            _ => return Err(wc_hand::HandError::InvalidField("action")),
+        };
+        if !hand_label_whitelisted(label) {
+            return Err(wc_hand::HandError::InvalidField("unknown_action"));
+        }
+        if (hand_label_dangerous(label) || cmd.risk == Risk::Dangerous) && !cmd.user_confirmed {
+            return Err(wc_hand::HandError::InvalidField("needs_confirmation"));
+        }
+        Ok(format!(
+            "validated:{label}:fnv1a64={:016x}",
+            fnv1a64(label.as_bytes())
+        ))
     }
 }
 
@@ -172,7 +282,7 @@ impl RuntimeState {
             capacity as usize,
             workers as usize,
             now_ms,
-            || EchoExecutor,
+            || ValidatingHostExecutor,
         )
         .map_err(map_err)?;
         Ok(Self {
@@ -298,7 +408,7 @@ impl CoreHandle {
         })
     }
 
-    /// Dispatch one queued host job through the echo executor.
+    /// Dispatch one queued host job through the validating executor.
     pub fn runtime_host_run_next(
         &self,
         now_ms: u64,
@@ -306,7 +416,7 @@ impl CoreHandle {
         self.with_runtime(|s| {
             let r = s
                 .host
-                .run_next(now_ms, &mut EchoExecutor)
+                .run_next(now_ms, &mut ValidatingHostExecutor)
                 .map_err(map_err)?;
             Ok(r.as_ref().map(receipt))
         })
@@ -491,6 +601,25 @@ impl CoreHandle {
         if command_id.is_empty() || actor.is_empty() || label.is_empty() || package.is_empty() {
             return Err(BindingError::InvalidArgument);
         }
+        if !hand_label_whitelisted(&label) {
+            // Unknown action: denied verdict, audited in the
+            // persistent ledger, command id not consumed.
+            return self.with_runtime(|s| {
+                let _ = s.audit.append(
+                    at_ms.max(0) as u64,
+                    actor.clone(),
+                    "hand_denied".to_string(),
+                    label.clone(),
+                );
+                Ok("denied:UnknownAction".to_string())
+            });
+        }
+        if (hand_label_dangerous(&label) || dangerous) && !user_confirmed {
+            // Dangerous without confirmation needs confirmation
+            // even when the core gate would fast-path an own-app
+            // target; not submitted, so a confirmed retry works.
+            return Ok("needs_confirmation".to_string());
+        }
         self.with_runtime(|s| {
             let cmd = Command {
                 id: command_id,
@@ -510,7 +639,7 @@ impl CoreHandle {
             };
             let outcome = s
                 .hand
-                .submit(at_ms, &cmd, &mut RecordingHandExecutor)
+                .submit(at_ms, &cmd, &mut GateHandExecutor)
                 .map_err(map_err)?;
             Ok(match outcome {
                 Outcome::Executed(detail) => format!("executed:{detail}"),
@@ -735,7 +864,11 @@ mod tests {
         );
         let done = handle.runtime_host_run_next(1_001).unwrap().unwrap();
         assert_eq!(done.outcome, "completed");
-        assert_eq!(done.output, b"ping");
+        let done_output = String::from_utf8(done.output).unwrap();
+        assert!(
+            done_output.starts_with("validated:len=4:fnv1a64="),
+            "{done_output}"
+        );
         // Async pool executes.
         handle
             .runtime_async_submit("a1".into(), b"pong".to_vec(), -1, 1_000)
@@ -748,7 +881,11 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(got.unwrap().output, b"pong");
+        let async_output = String::from_utf8(got.unwrap().output).unwrap();
+        assert!(
+            async_output.starts_with("validated:len=4:fnv1a64="),
+            "{async_output}"
+        );
         // Persistent blocks.
         assert_eq!(
             handle
@@ -771,7 +908,7 @@ mod tests {
                 1_000,
                 "cmd1".into(),
                 "muse2".into(),
-                "OK".into(),
+                "screen_click".into(),
                 wc_hand::OWN_PACKAGE.into(),
                 false,
                 true,
@@ -801,6 +938,103 @@ mod tests {
             .runtime_inbox_offer("c".into(), "m".into(), "s".into())
             .unwrap());
         handle2.runtime_close().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validating_executor_rejects_bad_payloads() {
+        let root = temp_root("validating");
+        let handle = CoreHandle::new().unwrap();
+        handle.runtime_open(root.clone(), 16, 2, 1_000).unwrap();
+        // Empty payload: job fails, never completed.
+        handle
+            .runtime_host_submit("empty".into(), Vec::new(), -1, 1_000)
+            .unwrap();
+        let empty = handle.runtime_host_run_next(1_001).unwrap().unwrap();
+        assert_eq!(empty.outcome, "failed");
+        assert_eq!(empty.error, "payload_empty");
+        // Non-UTF8 payload: job fails.
+        handle
+            .runtime_host_submit("bin".into(), vec![0xff, 0xfe], -1, 1_000)
+            .unwrap();
+        let bin = handle.runtime_host_run_next(1_002).unwrap().unwrap();
+        assert_eq!(bin.outcome, "failed");
+        assert_eq!(bin.error, "payload_not_utf8");
+        // Control bytes: job fails.
+        handle
+            .runtime_host_submit("ctl".into(), vec![b'a', 0x01], -1, 1_000)
+            .unwrap();
+        let ctl = handle.runtime_host_run_next(1_003).unwrap().unwrap();
+        assert_eq!(ctl.outcome, "failed");
+        assert_eq!(ctl.error, "payload_control_bytes");
+        handle.runtime_close().unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn gate_executor_denies_unknown_and_unconfirmed_dangerous() {
+        let root = temp_root("gate");
+        let handle = CoreHandle::new().unwrap();
+        handle.runtime_open(root.clone(), 16, 2, 1_000).unwrap();
+        // Unknown action label: denied, audited, id not consumed.
+        let unknown = handle
+            .runtime_hand_submit(
+                1_000,
+                "cmd-unknown".into(),
+                "muse2".into(),
+                "delete_everything".into(),
+                wc_hand::OWN_PACKAGE.into(),
+                false,
+                true,
+            )
+            .unwrap();
+        assert_eq!(unknown, "denied:UnknownAction");
+        // Dangerous label without confirmation: needs_confirmation
+        // even for the own-app target; confirmed retry executes.
+        let dangerous = handle
+            .runtime_hand_submit(
+                1_001,
+                "cmd-uninstall".into(),
+                "muse2".into(),
+                "screen_app_uninstall".into(),
+                wc_hand::OWN_PACKAGE.into(),
+                false,
+                false,
+            )
+            .unwrap();
+        assert_eq!(dangerous, "needs_confirmation");
+        let confirmed = handle
+            .runtime_hand_submit(
+                1_002,
+                "cmd-uninstall".into(),
+                "muse2".into(),
+                "screen_app_uninstall".into(),
+                wc_hand::OWN_PACKAGE.into(),
+                true,
+                true,
+            )
+            .unwrap();
+        assert!(confirmed.starts_with("executed:validated:"), "{confirmed}");
+        // Emergency stop persists as a denied verdict.
+        handle
+            .runtime_hand_emergency_stop(1_003, "human".into())
+            .unwrap();
+        let stopped = handle
+            .runtime_hand_submit(
+                1_004,
+                "cmd-after-stop".into(),
+                "muse2".into(),
+                "screen_click".into(),
+                wc_hand::OWN_PACKAGE.into(),
+                false,
+                true,
+            )
+            .unwrap();
+        assert!(stopped.starts_with("denied"), "{stopped}");
+        handle
+            .runtime_hand_reset_stop(1_005, "human".into())
+            .unwrap();
+        handle.runtime_close().unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
