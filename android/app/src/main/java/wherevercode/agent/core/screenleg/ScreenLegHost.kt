@@ -2,6 +2,7 @@ package wherevercode.agent.core.screenleg
 
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * Host tool surface for the screen leg: sealed-admin actions dispatched
@@ -65,6 +66,31 @@ object ScreenLegHost {
             return error("screen_bad_args", "$action 参数不合法")
         }
         val svc = ScreenLegAccessibilityService.instance
+        // Rust PersistentHand gate at the production entry. Only an
+        // explicit `denied` verdict blocks dispatch (e.g. latched
+        // emergency stop, unknown action); `needs_confirmation`,
+        // `executed` (validation receipt only, not device proof)
+        // and no verdict all fall through to the legacy execution
+        // path, which stays authoritative. Status/stop/reset are
+        // exempt so the stop can always be latched and cleared.
+        if (action !in RUST_HAND_GATE_EXEMPT) {
+            val verdict = RustRuntimeRules.handSubmit(
+                System.currentTimeMillis(),
+                "screenleg:$action:${System.nanoTime()}",
+                "screenleg-host",
+                action,
+                svc?.targetPackage ?: "wherevercode.agent",
+                dangerous = RUST_HAND_DANGEROUS.any { action.contains(it) },
+                userConfirmed = args.opt("confirm") == true ||
+                    args.opt("confirmed") == true,
+            )
+            if (verdict != null && verdict.startsWith("denied")) {
+                return error(
+                    "screen_hand_denied",
+                    "Rust hand gate denied $action: $verdict",
+                )
+            }
+        }
         if (action == "screen_status") {
             return JSONObject()
                 .put("connected", svc != null)
@@ -538,8 +564,23 @@ object ScreenLegHost {
                             .put("op", op)
                     }
                 }
-                "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
-                "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
+                "screen_stop" -> {
+                    val cancelled = svc.emergencyStopNow()
+                    // Dual-write the latched stop into Rust
+                    // PersistentHand so the gate above denies
+                    // later actions across process restart.
+                    RustRuntimeRules.handEmergencyStop(
+                        System.currentTimeMillis(), "human",
+                    )
+                    JSONObject().put("cancelled", cancelled)
+                }
+                "screen_reset" -> {
+                    val reset = svc.resetByHumanNow()
+                    RustRuntimeRules.handResetStop(
+                        System.currentTimeMillis(), "human",
+                    )
+                    JSONObject().put("reset", reset)
+                }
                 "screen_screenshot", "screen_capture" -> capture(action, svc) {
                     ScreenCaptureManager.screenshot(
                         svc, args.optInt("max_dimension", 1280))
@@ -910,6 +951,16 @@ object ScreenLegHost {
             result.optString("error").ifBlank { "ok" })
         return result
     }
+
+    private val RUST_HAND_GATE_EXEMPT = setOf(
+        "screen_status", "screen_capture_status",
+        "screen_stop", "screen_reset",
+    )
+
+    private val RUST_HAND_DANGEROUS = listOf(
+        "uninstall", "delete", "pay", "install", "grant",
+        "force_stop", "kill", "clear_cache",
+    )
 
     private fun error(code: String, message: String): JSONObject =
         JSONObject().put("error", code).put("message", message)
