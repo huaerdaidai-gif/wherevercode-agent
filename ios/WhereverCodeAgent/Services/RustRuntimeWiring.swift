@@ -251,8 +251,9 @@ enum RustRuntimeWiring {
             .appendingPathComponent("rust-runtime").path
     }
 
-    /// Startup reconciliation (round7 verdict): replay the
-    /// persisted task-map `pendingWithdraw` entries, then the
+    /// Startup reconciliation (round7/9 verdicts): replay the
+    /// persisted task-map `pendingWithdraw`/`pendingReopen`
+    /// entries, then the
     /// caller's persisted local tasks (production:
     /// `LocalTaskStore.reconcilePersistedTasksToRust`, injected
     /// by `RustCoreWiring.startupProbe`). A crash after the
@@ -266,9 +267,14 @@ enum RustRuntimeWiring {
     private static func reconcileOnStartup(_ reconcilePersisted: () -> Void) {
         if case .loaded(let map) = loadTaskMap() {
             for localId in map.keys.sorted()
-            where map[localId]?.pendingWithdraw == true {
+            where map[localId]?.pendingWithdraw == true
+                || map[localId]?.pendingReopen == true {
+                let entry = map[localId]
+                let target = entry?.pendingReopen == true
+                    ? (entry?.pendingReopenState ?? entry?.state ?? "queued")
+                    : (entry?.state ?? "cancelled")
                 if case .failed(let code) = mirrorTaskResult(
-                    localId: localId, state: map[localId]?.state ?? "cancelled",
+                    localId: localId, state: target,
                     agent: "ios-shell") {
                     RustRuntimeBridge.recordFallback(code: code)
                 }
@@ -330,16 +336,27 @@ enum RustRuntimeWiring {
     // failed withdraw is retried on the next mirror of the same
     // state instead of being masked as a no-op success. Rust
     // withdraw_task is idempotent on an already-cancelled task,
-    // so retrying after a commit-save failure is safe.
+    // so retrying after a commit-save failure is safe. A
+    // terminal-to-active reopen likewise persists pendingReopen
+    // (+ target state) before the Rust mutation; reconciliation
+    // queries the Rust task state, reopens only if still
+    // terminal, and otherwise just commits/clears the intent,
+    // so a crash after a successful reopen never reopens twice.
     private static let taskMapLock = NSLock()
     static let taskMapFailureCode = "RUST_TASK_MAP_IO_FAILED"
     /// Test-only fault injection for the save-failure path;
     /// cleared by resetForTests.
     static var taskMapWriteFailureForTests = false
+    /// Test-only: fail the Nth subsequent save (1-based), letting
+    /// earlier saves land — models a crash/failure after the
+    /// pendingReopen intent save but at the final commit.
+    static var taskMapSaveFailureCountdownForTests: Int?
     private struct TaskMapEntry: Codable {
         var rustId: String
         var state: String
         var pendingWithdraw: Bool?
+        var pendingReopen: Bool? = nil
+        var pendingReopenState: String? = nil
     }
     private enum TaskMapLoad {
         case absent
@@ -370,6 +387,13 @@ enum RustRuntimeWiring {
     }
     private static func saveTaskMap(_ map: [String: TaskMapEntry]) -> RustBridgeResult<Bool> {
         if taskMapWriteFailureForTests { return .failed(code: taskMapFailureCode) }
+        if let countdown = taskMapSaveFailureCountdownForTests {
+            if countdown <= 1 {
+                taskMapSaveFailureCountdownForTests = nil
+                return .failed(code: taskMapFailureCode)
+            }
+            taskMapSaveFailureCountdownForTests = countdown - 1
+        }
         guard let url = taskMapURL() else { return .failed(code: taskMapFailureCode) }
         do {
             let data = try JSONEncoder().encode(map)
