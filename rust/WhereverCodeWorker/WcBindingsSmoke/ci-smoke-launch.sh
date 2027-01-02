@@ -44,7 +44,9 @@ LOG="target/wc-smoke.log"
 INSTALL_BUDGET="${WC_SMOKE_INSTALL_BUDGET:-240}"
 INSTALL_ATTEMPT_TIMEOUT="${WC_SMOKE_INSTALL_ATTEMPT_TIMEOUT:-45}"
 INSTALL_RETRY_SLEEP="${WC_SMOKE_INSTALL_RETRY_SLEEP:-10}"
-LAUNCH_TIMEOUT="${WC_SMOKE_LAUNCH_TIMEOUT:-90}"
+LAUNCH_TIMEOUT="${WC_SMOKE_LAUNCH_TIMEOUT:-60}"
+LAUNCH_BUDGET="${WC_SMOKE_LAUNCH_BUDGET:-300}"
+LAUNCH_RETRY_SLEEP="${WC_SMOKE_LAUNCH_RETRY_SLEEP:-15}"
 CREATE_TIMEOUT="${WC_SMOKE_CREATE_TIMEOUT:-60}"
 DEADLINE_SECONDS="${WC_SMOKE_DEADLINE:-480}"
 MAX_DEVICES="${WC_SMOKE_MAX_DEVICES:-3}"
@@ -151,13 +153,14 @@ try_device() {
       return 2
     fi
     stage "install attempt $attempt on $UDID (timeout ${budget}s)"
-    if perl -e 'alarm shift; exec @ARGV' "$budget" \
-      xcrun simctl install "$UDID" "$APP" > target/wc-smoke-install.log 2>&1; then
+    perl -e 'alarm shift; exec @ARGV' "$budget" \
+      xcrun simctl install "$UDID" "$APP" > target/wc-smoke-install.log 2>&1
+    rc=$?
+    if [ "$rc" -eq 0 ]; then
       stage "install succeeded on $UDID after $attempt attempt(s)"
       READY=1
       break
     fi
-    rc=$?
     stage "install attempt $attempt rc=$rc: $(tail -n 1 target/wc-smoke-install.log 2>/dev/null)"
     if [ "$(date +%s)" -ge "$install_deadline" ]; then
       stage "install never succeeded on $UDID within ${INSTALL_BUDGET}s; trying next candidate"
@@ -168,50 +171,63 @@ try_device() {
     sleep "$INSTALL_RETRY_SLEEP"
   done
 
-  budget=$(capped "$LAUNCH_TIMEOUT")
-  if [ "$budget" -le 0 ]; then
-    stage "deadline exhausted before launch on $UDID"
-    return 2
-  fi
-  stage "launch (alarm ${budget}s, marker checks at 15/30/60/90s)"
-  : > "$LOG"
-  perl -e 'alarm shift; exec @ARGV' "$budget" \
-    xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" \
-    </dev/null > "$LOG" 2>&1 &
-  local launch_pid=$! elapsed=0
-  while kill -0 "$launch_pid" 2>/dev/null; do
-    sleep 1
-    elapsed=$((elapsed + 1))
-    case "$elapsed" in
-      15|30|60|90)
-        stage "launch segment ${elapsed}s: markers so far:"
-        grep -E 'WC_BINDINGS_SMOKE_(START|HANDLE_READY|OK|FAIL)' "$LOG" \
-          || echo "(no marker yet)"
-        ;;
-    esac
-    if [ "$elapsed" -gt $((budget + 15)) ]; then
-      stage "launch still running past alarm+15s; killing"
-      kill -9 "$launch_pid" 2>/dev/null || true
-      break
+  # Launch retry loop on this device: no START means the system
+  # was not actually ready yet (migration still running), so
+  # terminate and relaunch until LAUNCH_BUDGET; START without
+  # OK/FAIL is app-side and fails at once.
+  local launch_deadline=$(( $(date +%s) + LAUNCH_BUDGET ))
+  local launch_attempt=0
+  while :; do
+    launch_attempt=$((launch_attempt + 1))
+    budget=$(capped "$LAUNCH_TIMEOUT")
+    if [ "$budget" -le 0 ]; then
+      stage "deadline exhausted before launch attempt $launch_attempt on $UDID"
+      return 2
     fi
+    stage "launch attempt $launch_attempt (alarm ${budget}s, marker checks at 15/30/60s)"
+    : > "$LOG"
+    perl -e 'alarm shift; exec @ARGV' "$budget" \
+      xcrun simctl launch --console-pty "$UDID" "$BUNDLE_ID" \
+      </dev/null > "$LOG" 2>&1 &
+    local launch_pid=$! elapsed=0
+    while kill -0 "$launch_pid" 2>/dev/null; do
+      sleep 1
+      elapsed=$((elapsed + 1))
+      case "$elapsed" in
+        15|30|60)
+          stage "launch segment ${elapsed}s: markers so far:"
+          grep -E 'WC_BINDINGS_SMOKE_(START|HANDLE_READY|OK|FAIL)' "$LOG" \
+            || echo "(no marker yet)"
+          ;;
+      esac
+      if [ "$elapsed" -gt $((budget + 15)) ]; then
+        stage "launch still running past alarm+15s; killing"
+        kill -9 "$launch_pid" 2>/dev/null || true
+        break
+      fi
+    done
+    wait "$launch_pid"
+    local launch_rc=$?
+    stage "launch attempt $launch_attempt rc=$launch_rc after ~${elapsed}s"
+    cat "$LOG"
+    if [ "$launch_rc" -eq 0 ] && grep -q WC_BINDINGS_SMOKE_OK "$LOG"; then
+      stage "iOS smoke app: link + simulator runtime OK (device $UDID)"
+      return 0
+    fi
+    if grep -q WC_BINDINGS_SMOKE_START "$LOG"; then
+      dump_diagnostics
+      stage "app-side failure on $UDID; not retrying"
+      return 1
+    fi
+    if [ "$(date +%s)" -ge "$launch_deadline" ]; then
+      dump_diagnostics
+      stage "launch never reached app init on $UDID within ${LAUNCH_BUDGET}s; trying next candidate"
+      return 2
+    fi
+    stage "no START yet on $UDID (system not ready); terminate + relaunch in ${LAUNCH_RETRY_SLEEP}s"
+    xcrun simctl terminate "$UDID" "$BUNDLE_ID" >/dev/null 2>&1 || true
+    sleep "$LAUNCH_RETRY_SLEEP"
   done
-  wait "$launch_pid"
-  local launch_rc=$?
-  stage "launch rc=$launch_rc after ~${elapsed}s"
-  cat "$LOG"
-  if [ "$launch_rc" -eq 0 ] && grep -q WC_BINDINGS_SMOKE_OK "$LOG"; then
-    stage "iOS smoke app: link + simulator runtime OK (device $UDID)"
-    return 0
-  fi
-  dump_diagnostics
-  if grep -q WC_BINDINGS_SMOKE_START "$LOG"; then
-    # App init was reached: this is the app's failure, not the
-    # simulator's. Do not shop for another device.
-    stage "app-side failure on $UDID; not retrying on another device"
-    return 1
-  fi
-  stage "launch-side failure on $UDID; trying next candidate"
-  return 2
 }
 
 # Candidate list: a fresh ephemeral device first (no pending data
