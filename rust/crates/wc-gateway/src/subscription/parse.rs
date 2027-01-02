@@ -678,9 +678,8 @@ mod tests {
         assert_eq!(pct("%zz%4"), "%zz%4");
         assert_eq!(pct("100%"), "100%");
         // End-to-end: external subscription fragment with '%' + multibyte.
-        let r = parse_subscription(
-            "anytls://pw@a.example.com:443?sni=a.example.com#%\u{65e5}\u{672c}",
-        );
+        let r =
+            parse_subscription("anytls://pw@a.example.com:443?sni=a.example.com#%\u{65e5}\u{672c}");
         assert_eq!(r.nodes.len(), 1, "{:?}", r.errors);
     }
     #[test]
