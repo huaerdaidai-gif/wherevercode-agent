@@ -243,6 +243,10 @@ object GatewayDestinationPolicy {
         }
     }
 
+    // IANA special-purpose table, identical to Rust judge.rs
+    // NON_GLOBAL_IPV4 / is_public_address (fail-closed: the whole
+    // 192.0.0.0/24 and 2001::/23 are denied incl. their global
+    // anycast exceptions; 2002::/16 6to4 embedded IPv4 untrusted).
     private fun isPublicIpv4(b: ByteArray): Boolean {
         val a = b[0].toInt() and 0xFF
         val c = b[1].toInt() and 0xFF
@@ -252,14 +256,14 @@ object GatewayDestinationPolicy {
             a == 100 && c in 64..127 -> false // CGNAT 100.64/10
             a == 169 && c == 254 -> false // link-local
             a == 172 && c in 16..31 -> false
-            a == 192 && c == 0 && d == 0 -> false
+            a == 192 && c == 0 && d == 0 -> false // 192.0.0.0/24 IETF assignments
             a == 192 && c == 0 && d == 2 -> false // TEST-NET-1
-            a == 192 && c == 88 && d == 99 -> false
+            a == 192 && c == 88 && d == 99 -> false // deprecated 6to4 relay
             a == 192 && c == 168 -> false
             a == 198 && c in 18..19 -> false // benchmarking
             a == 198 && c == 51 && d == 100 -> false // TEST-NET-2
             a == 203 && c == 0 && d == 113 -> false // TEST-NET-3
-            a >= 224 -> false // multicast / reserved
+            a >= 224 -> false // multicast 224/4 + reserved 240/4
             else -> true
         }
     }
@@ -270,15 +274,17 @@ object GatewayDestinationPolicy {
         if ((0..9).all { u(it) == 0 } && u(10) == 0xFF && u(11) == 0xFF) {
             return isPublicIpv4(b.copyOfRange(12, 16))
         }
+        val s0 = (u(0) shl 8) or u(1)
+        val s1 = (u(2) shl 8) or u(3)
+        // Only 2000::/3 global unicast can be public; loopback,
+        // ULA, link-local, multicast, NAT64, discard, SRv6 etc.
+        // all fall outside it.
+        if (s0 and 0xE000 != 0x2000) return false
         return when {
-            b.all { it.toInt() == 0 } -> false // ::
-            (0..14).all { u(it) == 0 } && u(15) == 1 -> false // ::1
-            u(0) == 0x64 && u(1) == 0xFF && u(2) == 0x9B -> false // NAT64
-            u(0) == 0x01 && u(1) == 0x00 && (2..7).all { u(it) == 0 } -> false // 100::/64 discard
-            u(0) == 0x20 && u(1) == 0x01 && u(2) == 0x0D && u(3) == 0xB8 -> false // documentation
-            u(0) and 0xFE == 0xFC -> false // fc00::/7 unique local
-            u(0) == 0xFE && u(1) and 0xC0 == 0x80 -> false // fe80::/10 link-local
-            u(0) == 0xFF -> false // multicast
+            s0 == 0x2001 && s1 <= 0x01FF -> false // 2001::/23 IETF assignments
+            s0 == 0x2001 && s1 == 0x0DB8 -> false // documentation
+            s0 == 0x2002 -> false // 6to4
+            s0 == 0x3FFF && s1 < 0x1000 -> false // 3fff::/20 documentation
             else -> true
         }
     }
