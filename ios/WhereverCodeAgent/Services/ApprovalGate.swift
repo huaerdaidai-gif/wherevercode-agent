@@ -219,7 +219,12 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
     }
 
     public func requestApproval(action: BrainAction) async -> Bool {
-        if let hook = RustRuntimeBridge.hooks.handIsStopped {
+        // Emergency stop gates Hand (screen/device) commands only:
+        // a non-Hand tool keeps its original approval semantics
+        // even while Hand is stopped, so classify first and only
+        // consult the stop hook for mapped Hand actions.
+        if Self.handCommand(for: action) != nil,
+           let hook = RustRuntimeBridge.hooks.handIsStopped {
             switch hook() {
             case .rust(true):
                 recordAudit("[HAND-STOPPED denied] \(action.tool) (key=\(action.idempotencyKey))")
