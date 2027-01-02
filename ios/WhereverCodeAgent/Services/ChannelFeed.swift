@@ -167,8 +167,8 @@ public enum RustRuntimeBridge {
         public var jobSubmit: JobHook?
         public var jobComplete: JobHook?
         public var frameRoundTrip: FrameHook?
-        public var handSubmit: HandSubmitHook?
         public var tcpProbe: TcpProbeHook?
+        public var handSubmit: HandSubmitHook?
     }
     private static let lock = NSLock()
     private static var _hooks = Hooks()
