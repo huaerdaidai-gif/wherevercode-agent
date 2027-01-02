@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import XCTest
+import Network
 @testable import WhereverCodeAgent
 
 final class RustRuntimeWiringTests: XCTestCase {
@@ -32,16 +33,21 @@ final class RustRuntimeWiringTests: XCTestCase {
         XCTAssertEqual(
             RustRuntimeWiring.inboxOffer(
                 channelId: "c", messageId: "m", seatId: "muse4"), false)
+        // AsyncExecutorHost owns the ledger: submit dispatches to
+        // a worker, completion signals it; no synchronous claim.
+        XCTAssertTrue(RustRuntimeWiring.asyncRunning)
         let receipt = RustRuntimeWiring.submitJob(
             key: "job-1", payload: Data("ping".utf8),
             deadlineMs: nil, nowMs: 1_001)
-        XCTAssertEqual(receipt?.state, "queued")
-        let claim = RustRuntimeWiring.claimNextJob(nowMs: 1_002)
-        XCTAssertEqual(claim?.key, "job-1")
+        XCTAssertTrue(["queued", "running"].contains(receipt?.state ?? ""))
+        if case .failed = RustRuntimeWiring.claimNextJobResult(nowMs: 1_002) {} else {
+            XCTFail("sync claim must fail on async-owned ledger")
+        }
         let done = RustRuntimeWiring.completeJob(
             key: "job-1", success: true, output: Data("pong".utf8),
             error: "")
         XCTAssertEqual(done?.outcomeKind, "completed")
+        XCTAssertEqual(done?.output, Data("pong".utf8))
         XCTAssertEqual(RustRuntimeWiring.gatewayDecide(host: "example.com"),
                        "direct")
         XCTAssertEqual(RustRuntimeWiring.handIsStopped(), false)
@@ -351,5 +357,182 @@ final class RustRuntimeWiringTests: XCTestCase {
         XCTAssertFalse(closed)
         XCTAssertGreaterThan(RustRuntimeBridge.fallbackCount, before)
         XCTAssertNotNil(RustRuntimeBridge.lastFailureCode)
+    }
+
+    // Round6 verdict 1: graceful shutdown cancels a working job
+    // (never completed/failed), joins the pool, and after
+    // restart the cancelled outcome is idempotent while a
+    // conflicting outcome fails closed.
+    func testAsyncShutdownCancelsWorkingJobAndRestart() {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.asyncRunning)
+        if case .rust = RustRuntimeWiring.submitTaskJobResult(
+            key: "job-shutdown",
+            payload: Data("{\"state\":\"working\"}".utf8)) {} else {
+            XCTFail("submit working")
+        }
+        if case .rust = RustRuntimeWiring.shutdownAsync() {} else {
+            XCTFail("shutdown")
+        }
+        XCTAssertFalse(RustRuntimeWiring.asyncRunning)
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(key: "job-shutdown") {
+            XCTAssertEqual(receipt?.state, "finished")
+            XCTAssertEqual(receipt?.outcomeKind, "cancelled")
+        } else { XCTFail("get after shutdown") }
+        RustRuntimeWiring.resetForTests()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 2_000)
+        XCTAssertTrue(RustRuntimeWiring.asyncRunning)
+        if case .rust = RustRuntimeWiring.completeTaskJobResult(
+            key: "job-shutdown", state: "cancelled", output: Data(),
+            error: "", payload: Data()) {} else {
+            XCTFail("cancelled repeat after restart idempotent")
+        }
+        if case .failed = RustRuntimeWiring.completeTaskJobResult(
+            key: "job-shutdown", state: "completed", output: Data(),
+            error: "", payload: Data()) {} else {
+            XCTFail("conflicting outcome after restart must fail")
+        }
+    }
+
+    // Round6 verdict 2: approved Hand commands go through the
+    // Rust persistent Hand gate in the production approval path:
+    // allow, password deny, open-app needs-confirmation then
+    // user-confirmed allow, emergency stop/reset, and Rust
+    // failure falling back to the legacy decision.
+    func testApprovedHandCommandsThroughRustGate() async {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertNotNil(RustRuntimeBridge.hooks.handSubmit)
+        let store = InteractiveApprovalStore()
+        func action(_ tool: String, _ args: [String: JSONValue],
+                    _ key: String) -> BrainAction {
+            BrainAction(tool: tool, args: args,
+                        requiresApproval: false, idempotencyKey: key)
+        }
+        // Allow: tap in own app.
+        let tap = action("tap", ["x": .number(10), "y": .number(20),
+                                 "targetPackage": .string("wherevercode.agent")],
+                         "hand-tap-1")
+        let tapOK = await store.requestApproval(action: tap)
+        XCTAssertTrue(tapOK)
+        XCTAssertTrue(store.auditTrail.contains { $0.contains("HAND-EXECUTED") })
+        // Deny: password field never crosses, confirmed or not.
+        let pw = action("input_text",
+                        ["text": .string("secret"),
+                         "targetPackage": .string("wherevercode.agent"),
+                         "passwordField": .bool(true)], "hand-pw-1")
+        let pwOK = await store.requestApproval(action: pw)
+        XCTAssertFalse(pwOK)
+        // Needs confirmation: cross-app launch unconfirmed denied
+        // by Rust; user decide(approve) confirms and executes.
+        let open = BrainAction(
+            tool: "open_app",
+            args: ["package": .string("com.example.other")],
+            requiresApproval: true, idempotencyKey: "hand-open-1")
+        XCTAssertFalse(store.submitApprovedHand(open, userConfirmed: false))
+        store.enqueue(open)
+        store.decide(actionId: open.id, approve: true)
+        XCTAssertEqual(store.items.first?.decision, true)
+        // Emergency stop denies in production path; reset allows.
+        if case .rust = RustRuntimeWiring.handEmergencyStopResult(atMs: 10, actor: "test") {} else {
+            XCTFail("hand stop")
+        }
+        let stoppedOK = await store.requestApproval(action: action(
+            "screenshot", ["targetPackage": .string("wherevercode.agent")],
+            "hand-shot-1"))
+        XCTAssertFalse(stoppedOK)
+        if case .rust = RustRuntimeWiring.handResetStopResult(atMs: 11, actor: "test") {} else {
+            XCTFail("hand reset")
+        }
+        let resetOK = await store.requestApproval(action: action(
+            "screenshot", ["targetPackage": .string("wherevercode.agent")],
+            "hand-shot-2"))
+        XCTAssertTrue(resetOK)
+        // Failure fallback: Rust hook failure keeps legacy allow
+        // and records the fallback.
+        var hooks = RustRuntimeBridge.Hooks()
+        hooks.handSubmit = { _, _, _, _, _, _, _, _, _ in
+            .failed(code: "RUST_RUNTIME_UNAVAILABLE")
+        }
+        RustRuntimeBridge.install(hooks)
+        let before = RustRuntimeBridge.fallbackCount
+        XCTAssertTrue(store.submitApprovedHand(tap, userConfirmed: false))
+        XCTAssertGreaterThan(RustRuntimeBridge.fallbackCount, before)
+    }
+
+    // Round6 verdict 3: generic probe is connect-only — a local
+    // listener receives no application payload bytes.
+    func testTcpProbeConnectOnlySendsNoPayload() async throws {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        let listener = try NWListener(using: .tcp, on: .any)
+        let received = LockedBox<Data>(Data())
+        let ready = expectation(description: "listener ready")
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { ready.fulfill() }
+        }
+        listener.newConnectionHandler = { conn in
+            conn.start(queue: .global())
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 4096) {
+                data, _, _, _ in
+                if let data { received.mutate { $0.append(data) } }
+            }
+        }
+        listener.start(queue: .global())
+        await fulfillment(of: [ready], timeout: 5)
+        let port = try XCTUnwrap(listener.port?.rawValue)
+        let ok = await LoopbackProbe.probeOne(
+            host: "127.0.0.1", port: port, timeout: 2)
+        XCTAssertTrue(ok)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(received.value.count, 0,
+                       "probe must not inject payload bytes")
+        listener.cancel()
+    }
+
+    // Round6 verdict 4: app-level startup chain — core failure
+    // never opens runtime/hooks; core ok + runtime failure keeps
+    // legacy (no hooks) and retries; core ok + runtime ok
+    // registers hooks and starts the async pool.
+    func testAppStartupChainGateHooksAndRetry() {
+        var runtimeCalls = 0
+        let coreFailed = RustCoreWiring.startupProbe(
+            probe: { throw RustCoreWiringError.invariant("test") },
+            runtimeStartup: {
+                runtimeCalls += 1
+                return .legacyFallback(code: "X")
+            })
+        if case .failed = coreFailed {} else { XCTFail("core failed") }
+        XCTAssertEqual(runtimeCalls, 0)
+        XCTAssertNil(RustRuntimeBridge.hooks.handSubmit)
+        // Runtime failure: legacy, no hooks, retry succeeds.
+        let root = tempRoot()
+        let first = RustCoreWiring.startupProbe(
+            probe: { "wc-bindings test" },
+            runtimeStartup: { RustRuntimeWiring.startup(root: "", nowMs: 1_000) })
+        if case .ok = first {} else { XCTFail("core ok") }
+        XCTAssertFalse(RustRuntimeWiring.isRustActive)
+        XCTAssertNil(RustRuntimeBridge.hooks.handSubmit)
+        let second = RustCoreWiring.startupProbe(
+            probe: { "wc-bindings test" },
+            runtimeStartup: { RustRuntimeWiring.startup(root: root, nowMs: 2_000) })
+        if case .ok = second {} else { XCTFail("core ok retry") }
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        XCTAssertTrue(RustRuntimeWiring.asyncRunning)
+        XCTAssertNotNil(RustRuntimeBridge.hooks.handSubmit)
+        XCTAssertNotNil(RustRuntimeBridge.hooks.jobSubmit)
+        XCTAssertNotNil(RustRuntimeBridge.hooks.tcpProbe)
+    }
+}
+
+/// Tiny locked box for listener test callbacks.
+final class LockedBox<T> {
+    private let lock = NSLock()
+    private var _value: T
+    init(_ value: T) { _value = value }
+    var value: T { lock.lock(); defer { lock.unlock() }; return _value }
+    func mutate(_ body: (inout T) -> Void) {
+        lock.lock(); body(&_value); lock.unlock()
     }
 }
