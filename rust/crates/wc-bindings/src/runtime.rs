@@ -245,12 +245,16 @@ impl RuntimeHandle {
     fn tcp_conn_lock(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Option<TcpFrameConnection>>, BindingError> {
-        self.tcp_conn.lock().map_err(|_| BindingError::InvalidHandle)
+        self.tcp_conn
+            .lock()
+            .map_err(|_| BindingError::InvalidHandle)
     }
     fn tcp_server_lock(
         &self,
     ) -> Result<std::sync::MutexGuard<'_, Option<TcpFrameServer>>, BindingError> {
-        self.tcp_server.lock().map_err(|_| BindingError::InvalidHandle)
+        self.tcp_server
+            .lock()
+            .map_err(|_| BindingError::InvalidHandle)
     }
 }
 
@@ -881,7 +885,9 @@ impl RuntimeHandle {
             || node_names
                 .iter()
                 .any(|node| node.is_empty() || node.len() > MAX_GATEWAY_NAME_BYTES)
-            || latencies_ms.iter().any(|latency| *latency > i64::from(u32::MAX))
+            || latencies_ms
+                .iter()
+                .any(|latency| *latency > i64::from(u32::MAX))
         {
             return Err(BindingError::InvalidArgument);
         }
@@ -1297,7 +1303,8 @@ mod negative_tests {
             .collect();
         h.gateway_set_user_rules(at_cap).unwrap();
         assert_eq!(h.status().unwrap().gateway_rules, MAX_GATEWAY_RULES as u64);
-        h.gateway_set_user_rules(vec![rule("a".repeat(MAX_RULE_SUFFIX_BYTES))]).unwrap();
+        h.gateway_set_user_rules(vec![rule("a".repeat(MAX_RULE_SUFFIX_BYTES))])
+            .unwrap();
         // Subscription: node count, names, latency range.
         let nodes = |n: usize| (0..n).map(|i| format!("n{i}")).collect::<Vec<_>>();
         assert!(h
@@ -1328,13 +1335,7 @@ mod negative_tests {
             )
             .is_err());
         assert!(h
-            .gateway_set_subscription(
-                "sub".into(),
-                vec![String::new()],
-                vec![1],
-                0,
-                1_000,
-            )
+            .gateway_set_subscription("sub".into(), vec![String::new()], vec![1], 0, 1_000,)
             .is_err());
         assert!(h
             .gateway_set_subscription(
@@ -1356,7 +1357,9 @@ mod negative_tests {
         assert!(h
             .gateway_add_node("n".repeat(MAX_GATEWAY_NAME_BYTES + 1), 1)
             .is_err());
-        assert!(h.gateway_add_node("ok".into(), i64::from(u32::MAX) + 1).is_err());
+        assert!(h
+            .gateway_add_node("ok".into(), i64::from(u32::MAX) + 1)
+            .is_err());
     }
 
     #[test]
@@ -1369,7 +1372,8 @@ mod negative_tests {
         let server_recv = std::thread::spawn(move || server_h.tcp_server_recv(10_000));
         std::thread::sleep(Duration::from_millis(200));
         let started = std::time::Instant::now();
-        h.audit_append(1, "t".into(), "a".into(), "during-server-recv".into()).unwrap();
+        h.audit_append(1, "t".into(), "a".into(), "during-server-recv".into())
+            .unwrap();
         h.hand_emergency_stop(2, "test".into()).unwrap();
         assert!(h.hand_is_stopped().unwrap());
         h.hand_reset_stop(3, "test".into()).unwrap();
@@ -1388,7 +1392,8 @@ mod negative_tests {
         let client_recv = std::thread::spawn(move || client_h.tcp_recv_frame());
         std::thread::sleep(Duration::from_millis(200));
         let started = std::time::Instant::now();
-        h.audit_append(4, "t".into(), "a".into(), "during-client-recv".into()).unwrap();
+        h.audit_append(4, "t".into(), "a".into(), "during-client-recv".into())
+            .unwrap();
         h.hand_emergency_stop(5, "test".into()).unwrap();
         assert!(h.hand_is_stopped().unwrap());
         let status = h.status().unwrap();
