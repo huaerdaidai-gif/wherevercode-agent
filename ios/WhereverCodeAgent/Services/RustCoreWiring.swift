@@ -57,13 +57,21 @@ enum RustCoreWiring {
     /// Launch gate used by `WhereverCodeAgentApp`: returns the
     /// smoke result; the caller must not arm seat/channel work on
     /// `.failed`.
-    static func startupProbe() -> RustCoreSmokeResult {
-        let result = smoke()
+    static func startupProbe(
+        probe: () throws -> String = runSmoke,
+        runtimeStartup: () -> RustRuntimeStartup = {
+            RustRuntimeWiring.startup()
+        }
+    ) -> RustCoreSmokeResult {
+        let result = smoke(probe: probe)
         if case .ok = result {
             // Whole runtime block opens behind the core gate;
-            // failure keeps legacy Swift paths (see
-            // RustRuntimeWiring) and never blocks launch.
-            RustRuntimeWiring.startup()
+            // hooks register only inside a successful runtime
+            // startup, failure keeps legacy Swift paths (see
+            // RustRuntimeWiring) and never blocks launch. A
+            // failed runtime startup is not cached, so the next
+            // launch/seat startup retries this chain.
+            _ = runtimeStartup()
         }
         return result
     }
