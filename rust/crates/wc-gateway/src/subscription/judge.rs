@@ -304,46 +304,71 @@ pub fn is_private_ipv6(h: &str) -> bool {
     };
     (v & 0xfe00) == 0xfc00 || (v & 0xffc0) == 0xfe80
 }
+/// IANA IPv4 special-purpose ranges that are not globally reachable
+/// (auditable CIDR table). 192.0.0.0/24 is denied whole, including
+/// its few global anycast exceptions, and 192.88.99.0/24 (deprecated
+/// 6to4 relay) likewise: this gate fails closed. Global special
+/// ranges 192.31.196.0/24, 192.52.193.0/24 and 192.175.48.0/24
+/// stay public. Android GatewayProbe mirrors this exact table.
+const NON_GLOBAL_IPV4: &[([u8; 4], u8)] = &[
+    ([0, 0, 0, 0], 8),       // "this host on this network"
+    ([10, 0, 0, 0], 8),      // private
+    ([100, 64, 0, 0], 10),   // shared address space (CGNAT)
+    ([127, 0, 0, 0], 8),     // loopback
+    ([169, 254, 0, 0], 16),  // link-local
+    ([172, 16, 0, 0], 12),   // private
+    ([192, 0, 0, 0], 24),    // IETF protocol assignments (incl. 192.0.0.8)
+    ([192, 0, 2, 0], 24),    // TEST-NET-1 documentation
+    ([192, 88, 99, 0], 24),  // deprecated 6to4 relay anycast
+    ([192, 168, 0, 0], 16),  // private
+    ([198, 18, 0, 0], 15),   // benchmarking
+    ([198, 51, 100, 0], 24), // TEST-NET-2 documentation
+    ([203, 0, 113, 0], 24),  // TEST-NET-3 documentation
+    ([224, 0, 0, 0], 4),     // multicast
+    ([240, 0, 0, 0], 4),     // reserved (incl. 255.255.255.255)
+];
+fn is_public_ipv4(b: [u8; 4]) -> bool {
+    let ip = u32::from_be_bytes(b);
+    !NON_GLOBAL_IPV4.iter().any(|(net, prefix)| {
+        let mask = u32::MAX << (32 - prefix);
+        ip & mask == u32::from_be_bytes(*net) & mask
+    })
+}
+/// True only for globally reachable unicast addresses. IPv6 must
+/// sit in 2000::/3 global unicast and outside every IANA
+/// special-purpose range inside it: 2001::/23 IETF protocol
+/// assignments (Teredo, benchmarking 2001:2::/48, ORCHID,
+/// AMT, AS112; its few global exceptions are denied too,
+/// fail-closed), 2001:db8::/32 documentation, 2002::/16 6to4
+/// (embedded IPv4 not trusted) and 3fff::/20 documentation.
+/// Everything outside 2000::/3 (loopback, ULA, link-local,
+/// multicast, NAT64 64:ff9b::/96 + 64:ff9b:1::/48, discard
+/// 100::/64, SRv6 5f00::/16, ...) is not public. IPv4-mapped
+/// ::ffff:a.b.c.d is judged by the embedded IPv4 table.
+/// Android GatewayProbe mirrors this exact table.
 pub fn is_public_address(ip: &str) -> bool {
+    let ip = ip.trim().trim_start_matches('[').trim_end_matches(']');
     if let Some(b) = parse_ipv4(ip) {
-        let (a, c, d) = (b[0], b[1], b[2]);
-        return !(a == 0
-            || a == 10
-            || a == 127
-            || (a == 100 && (64..=127).contains(&c))
-            || (a == 169 && c == 254)
-            || (a == 172 && (16..=31).contains(&c))
-            || (a == 192 && c == 0 && d == 0)
-            || (a == 192 && c == 0 && d == 2)
-            || (a == 192 && c == 88 && d == 99)
-            || (a == 192 && c == 168)
-            || (a == 198 && (c == 18 || c == 19))
-            || (a == 198 && c == 51 && d == 100)
-            || (a == 203 && c == 0 && d == 113)
-            || a >= 224);
+        // Reject leading zeros: other parsers read them as octal.
+        if ip.split('.').any(|p| p.len() > 1 && p.starts_with('0')) {
+            return false;
+        }
+        return is_public_ipv4(b);
     }
-    if ip.contains(':') {
-        let h = ip.to_lowercase();
-        if is_private_ipv6(&h) || h == "::" {
-            return false;
-        }
-        if let Some(v4) = h.strip_prefix("::ffff:") {
-            return is_public_address(v4);
-        }
-        if h.starts_with("64:ff9b:")
-            || h.starts_with("100::")
-            || h.starts_with("2001:db8:")
-            || h.starts_with("ff")
-        {
-            return false;
-        }
-        let first = h.split(':').next().unwrap_or("");
-        if let Ok(v) = u32::from_str_radix(if first.is_empty() { "0" } else { first }, 16) {
-            return (v & 0xe000) == 0x2000;
-        }
+    let Ok(addr) = ip.parse::<std::net::Ipv6Addr>() else {
+        return false;
+    };
+    if let Some(v4) = addr.to_ipv4_mapped() {
+        return is_public_ipv4(v4.octets());
+    }
+    let s = addr.segments();
+    if s[0] & 0xe000 != 0x2000 {
         return false;
     }
-    false
+    !(s[0] == 0x2001 && s[1] <= 0x01ff // 2001::/23
+        || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+        || s[0] == 0x2002 // 6to4
+        || (s[0] == 0x3fff && s[1] < 0x1000)) // 3fff::/20 documentation
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TlsProbePlan {
@@ -615,6 +640,36 @@ mod tests {
                 .len(),
             1
         )
+    }
+    #[test]
+    fn public_address_special_purpose_boundaries() {
+        // Same table asserted on Android (GatewayProbeTest).
+        for ip in [
+            "0.0.0.0", "0.1.2.3", "10.0.0.1", "100.64.0.1", "100.127.255.254",
+            "127.0.0.1", "169.254.1.1", "172.16.0.1", "172.31.255.254",
+            "192.0.0.0", "192.0.0.8", "192.0.0.9", "192.0.0.170", "192.0.0.255",
+            "192.0.2.1", "192.88.99.1", "192.168.1.1", "198.18.0.1",
+            "198.19.255.254", "198.51.100.1", "203.0.113.1", "224.0.0.1",
+            "239.255.255.255", "240.0.0.1", "255.255.255.255", "010.0.0.1",
+            "::", "::1", "::ffff:192.0.0.8", "::ffff:127.0.0.1",
+            "64:ff9b::8.8.8.8", "64:ff9b:1::1", "100::1", "2001::1",
+            "2001:1::1", "2001:2::1", "2001:3::1", "2001:4:112::1",
+            "2001:20::1", "2001:db8::1", "2001:1ff:ffff::1", "2002:0808:0808::1",
+            "3fff::1", "3fff:fff:ffff::1", "5f00::1", "fc00::1", "fd00::1",
+            "fe80::1", "febf::1", "ff02::1", "4000::1", "not-an-ip",
+        ] {
+            assert!(!is_public_address(ip), "{ip} must not be public");
+        }
+        for ip in [
+            "8.8.8.8", "93.184.216.34", "100.63.255.255", "100.128.0.1",
+            "172.15.0.1", "172.32.0.1", "192.0.1.1", "192.31.196.1",
+            "192.52.193.1", "192.175.48.1", "198.17.0.1", "198.20.0.1",
+            "223.255.255.255", "::ffff:8.8.8.8", "2001:200::1",
+            "2001:4860:4860::8888", "2606:4700:4700::1111",
+            "2620:4f:8000::1", "3fff:1000::1",
+        ] {
+            assert!(is_public_address(ip), "{ip} must be public");
+        }
     }
     #[test]
     fn health_public_tls() {
