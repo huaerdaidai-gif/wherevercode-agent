@@ -138,13 +138,23 @@ fn decode_base64(t: &str) -> Option<String> {
     }
 }
 fn pct(v: &str) -> String {
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
     let b = v.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(n) = u8::from_str_radix(&v[i + 1..i + 3], 16) {
-                out.push(n);
+            // Byte-level ASCII hex only: never slice the &str, so a '%'
+            // followed by a multibyte UTF-8 char cannot panic.
+            if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push((hi << 4) | lo);
                 i += 3;
                 continue;
             }
@@ -656,6 +666,22 @@ mod tests {
         // empty section errors, unsupported anchor errors per entry.
         let r = parse_subscription("proxies: []\nproxies:\n  - name: X\n    type: anytls\n    server: &a a.example.com\n    port: 443\n    password: pw\n");
         assert!(r.nodes.is_empty() && r.errors.len() >= 2, "{:?}", r.errors);
+    }
+    #[test]
+    fn pct_multibyte_after_percent_no_panic() {
+        // '%' + multibyte UTF-8: bytes retained verbatim, no str slicing.
+        assert_eq!(pct("%\u{65e5}\u{672c}"), "%\u{65e5}\u{672c}");
+        assert_eq!(pct("a%\u{1f600}b"), "a%\u{1f600}b");
+        assert_eq!(pct("%2\u{65e5}"), "%2\u{65e5}");
+        // Valid ASCII hex still decodes; invalid/truncated retained.
+        assert_eq!(pct("%41%4a%4A"), "AJJ");
+        assert_eq!(pct("%zz%4"), "%zz%4");
+        assert_eq!(pct("100%"), "100%");
+        // End-to-end: external subscription fragment with '%' + multibyte.
+        let r = parse_subscription(
+            "anytls://pw@a.example.com:443?sni=a.example.com#%\u{65e5}\u{672c}",
+        );
+        assert_eq!(r.nodes.len(), 1, "{:?}", r.errors);
     }
     #[test]
     fn base64_uri() {
