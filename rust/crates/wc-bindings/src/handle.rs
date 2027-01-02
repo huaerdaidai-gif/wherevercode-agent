@@ -118,6 +118,7 @@ pub struct CoreHandle {
     /// delivery another API already recorded as fresh.
     pub(crate) channel: Mutex<ChannelState>,
     storage: Mutex<Option<wc_storage::FileStore>>,
+    pub(crate) runtime: crate::runtime::RuntimeSlot,
 }
 
 pub(crate) fn allocate_id_from(next_id: &AtomicU64) -> Result<u64, BindingError> {
@@ -174,6 +175,7 @@ impl CoreHandle {
             }),
             channel: Mutex::new(ChannelState::new()),
             storage: Mutex::new(None),
+            runtime: Mutex::new(None),
         })
     }
 
