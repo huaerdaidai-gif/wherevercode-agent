@@ -256,6 +256,83 @@ final class RustRuntimeWiringTests: XCTestCase {
         }
     }
 
+
+    // Round9 verdict: terminal-to-active reopen crash
+    // consistency. Failure at the final map commit after a
+    // successful Rust reopen leaves pendingReopen on disk;
+    // restart reconciliation queries the Rust state, sees it
+    // already queued, and commits without a duplicate reopen.
+    // The mirror window (crash after intent, before reopen)
+    // reopens exactly once on restart.
+    func testPendingReopenCrashConsistencyAndRestart() throws {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(
+            localId: "local-r", state: "queued", agent: "ios-shell") {} else {
+            XCTFail("seed mirror")
+        }
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(
+            localId: "local-r", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("terminal mirror")
+        }
+        let mapURL = URL(fileURLWithPath: root)
+            .appendingPathComponent("task-map.json")
+        // Intent save lands (1st), Rust reopen succeeds, final
+        // commit save fails (2nd): mirror must report failure.
+        RustRuntimeWiring.taskMapSaveFailureCountdownForTests = 2
+        if case .failed(let code) = RustRuntimeWiring.mirrorTaskResult(
+            localId: "local-r", state: "queued", agent: "ios-shell") {
+            XCTAssertEqual(code, RustRuntimeWiring.taskMapFailureCode)
+        } else { XCTFail("final commit failure must fail") }
+        let pending = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        XCTAssertEqual(pending?["local-r"]?["pendingReopen"] as? Bool, true)
+        XCTAssertEqual(pending?["local-r"]?["pendingReopenState"] as? String,
+                       "queued")
+        XCTAssertEqual(pending?["local-r"]?["state"] as? String, "completed")
+        // Restart: startup reconciliation converges the mapping
+        // (Rust task already queued; a duplicate reopen would
+        // fail) and clears the intent.
+        RustRuntimeWiring.resetForTests()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 2_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        let committed = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        XCTAssertNil(committed?["local-r"]?["pendingReopen"],
+                     "startup replay must clear pendingReopen")
+        XCTAssertEqual(committed?["local-r"]?["state"] as? String, "queued")
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids after restart") }
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(
+            localId: "local-r", state: "working", agent: "ios-shell") {} else {
+            XCTFail("mirror after recovery")
+        }
+        // Crash after intent, before reopen: Rust task terminal,
+        // pendingReopen persisted. Restart reopens exactly once.
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(
+            localId: "local-r", state: "completed", agent: "ios-shell") {} else {
+            XCTFail("terminal again")
+        }
+        var map = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]])
+        let rustId = try XCTUnwrap(map["local-r"]?["rustId"] as? String)
+        map["local-r"] = ["rustId": rustId, "state": "completed",
+                          "pendingReopen": true,
+                          "pendingReopenState": "queued"]
+        try JSONSerialization.data(withJSONObject: map).write(to: mapURL)
+        RustRuntimeWiring.resetForTests()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 3_000)
+        let recommitted = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        XCTAssertNil(recommitted?["local-r"]?["pendingReopen"])
+        XCTAssertEqual(recommitted?["local-r"]?["state"] as? String, "queued")
+        if case .rust(let ids) = RustRuntimeWiring.taskIdsResult() {
+            XCTAssertEqual(ids.count, 1)
+        } else { XCTFail("task ids after intent replay") }
+    }
+
     // Round5 verdict 1+3: terminal states map to distinct job
     // outcomes (never all success), repeat is idempotent, a
     // conflicting outcome fails closed, and a working job
