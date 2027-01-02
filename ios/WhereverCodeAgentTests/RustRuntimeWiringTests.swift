@@ -453,7 +453,7 @@ final class RustRuntimeWiringTests: XCTestCase {
             "read_file", [:], "nonhand-read-1"))
         XCTAssertTrue(readOK)
         let queued = BrainAction(
-            tool: "write_file", args: [:],
+            tool: "write_file", args: [String: JSONValue](),
             requiresApproval: true, idempotencyKey: "nonhand-write-1")
         let queuedOK = await store.requestApproval(action: queued)
         XCTAssertFalse(queuedOK)
