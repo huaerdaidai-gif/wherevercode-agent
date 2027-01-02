@@ -453,6 +453,21 @@ enum RustRuntimeWiring {
                 case .failed(let code): return .failed(code: code)
                 }
             },
+            tcpProbe: { addr in
+                // Connect-only reachability: a generic probe must
+                // not inject an application payload into an
+                // arbitrary service. Connect, disconnect, report;
+                // failure returns .failed so LoopbackProbe
+                // records the fallback and its legacy NWConnection
+                // path decides (same semantics as legacy).
+                switch tcpConnectResult(addr: addr) {
+                case .rust:
+                    _ = tcpDisconnectResult()
+                    return .rust(true)
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+            },
             handSubmit: { commandId, kind, x, y, text, target,
                           password, dangerous, confirmed in
                 // Approved Hand commands execute through the Rust
@@ -468,21 +483,6 @@ enum RustRuntimeWiring {
                     dangerous: dangerous, timeoutMs: 30_000,
                     userConfirmed: confirmed,
                     handler: { action, _ in "approved:\(action)" })
-            },
-            tcpProbe: { addr in
-                // Connect-only reachability: a generic probe must
-                // not inject an application payload into an
-                // arbitrary service. Connect, disconnect, report;
-                // failure returns .failed so LoopbackProbe
-                // records the fallback and its legacy NWConnection
-                // path decides (same semantics as legacy).
-                switch tcpConnectResult(addr: addr) {
-                case .rust:
-                    _ = tcpDisconnectResult()
-                    return .rust(true)
-                case .unavailable: return .unavailable
-                case .failed(let code): return .failed(code: code)
-                }
             }))
     }
 
