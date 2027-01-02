@@ -525,9 +525,15 @@ impl RuntimeHandle {
         let conn = self.tcp_conn_lock()?.take();
         self.tcp_connected.store(false, Ordering::SeqCst);
         match conn {
-            Some(conn) => conn
-                .shutdown()
-                .map_err(|_| BindingError::RuntimeUnavailable),
+            Some(conn) => {
+                // The slot is already taken and the socket drops
+                // here, so local teardown is guaranteed. A peer
+                // that already closed (EOF) makes shutdown fail
+                // with ENOTCONN on some platforms; that is the
+                // desired end state, not a disconnect failure.
+                let _ = conn.shutdown();
+                Ok(())
+            }
             None => Err(BindingError::InvalidArgument),
         }
     }
