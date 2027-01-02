@@ -150,6 +150,11 @@ public enum RustRuntimeBridge {
     public typealias JobHook = (String, String) -> RustBridgeResult<Bool>
     public typealias FrameHook = (Data) -> RustBridgeResult<Bool>
     public typealias TcpProbeHook = (String) -> RustBridgeResult<Bool>
+    /// Approved Hand command through the Rust persistent Hand
+    /// service: (commandId, actionKind, x, y, text, targetPackage,
+    /// passwordField, dangerous, userConfirmed) -> outcome string
+    /// (`executed:<detail>` / `needs_confirmation` / `denied:<r>`).
+    public typealias HandSubmitHook = (String, String, UInt32, UInt32, String, String, Bool, Bool, Bool) -> RustBridgeResult<String>
 
     /// Immutable snapshot taken under lock (verdict E): production
     /// readers never touch mutable statics directly.
@@ -163,6 +168,7 @@ public enum RustRuntimeBridge {
         public var jobComplete: JobHook?
         public var frameRoundTrip: FrameHook?
         public var tcpProbe: TcpProbeHook?
+        public var handSubmit: HandSubmitHook?
     }
     private static let lock = NSLock()
     private static var _hooks = Hooks()
