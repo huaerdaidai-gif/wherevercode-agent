@@ -7,7 +7,11 @@
 //! client/server transport, frame stream encode/decode, and the
 //! persistent blocks ([`PersistentAudit`], [`PersistentTaskService`],
 //! [`PersistentHand`], [`PersistentGateway`], [`ChannelInbox`]).
-//! All state serializes on one mutex; every failure maps to a fixed
+//! Persistent state serializes on one mutex, while TCP sockets sit
+//! behind their own locks: blocking socket I/O (connect/recv) never
+//! holds the persistent-state mutex, so audit, inbox, task
+//! settlement and Hand emergency-stop stay responsive while a
+//! receive is parked. Every failure maps to a fixed
 //! [`BindingError`] category so shells fall back to their legacy path
 //! instead of guessing. Bounds are fail-closed: capacity, workers,
 //! payload and rule/node counts are capped before any work starts.
@@ -15,6 +19,7 @@
 //! SPDX-License-Identifier: Apache-2.0
 
 use std::io::Cursor;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -37,6 +42,14 @@ use crate::error::BindingError;
 const MAX_CAPACITY: u32 = 10_000;
 const MAX_WORKERS: u32 = 16;
 const MAX_TCP_CAPACITY: u32 = 1_024;
+/// Gateway bounds, checked before any parsed allocation or
+/// persistence write (fail-closed): user-rule count, rule suffix
+/// length (DNS name maximum), subscription node count, and
+/// subscription/node name length.
+const MAX_GATEWAY_RULES: usize = 1_024;
+const MAX_RULE_SUFFIX_BYTES: usize = 253;
+const MAX_GATEWAY_NODES: usize = 512;
+const MAX_GATEWAY_NAME_BYTES: usize = 128;
 
 /// Shell executor for async jobs. Implemented in Swift/Kotlin; called
 /// on Rust worker threads, never on the shell UI thread.
@@ -117,8 +130,6 @@ struct Inner {
     tasks: PersistentTaskService<FileStore>,
     hand: PersistentHand<FileStore>,
     gateway: PersistentGateway<FileStore>,
-    tcp_conn: Option<TcpFrameConnection>,
-    tcp_server: Option<TcpFrameServer>,
 }
 
 impl Inner {
@@ -141,6 +152,18 @@ impl Inner {
 #[derive(uniffi::Object)]
 pub struct RuntimeHandle {
     inner: Mutex<Inner>,
+    /// TCP client socket behind its own lock: a blocking
+    /// `tcp_recv_frame`/`tcp_connect` holds only this lock, never
+    /// `inner`, so persistent operations and emergency-stop are
+    /// not stalled by socket I/O.
+    tcp_conn: Mutex<Option<TcpFrameConnection>>,
+    /// TCP server behind its own lock for the same reason:
+    /// `tcp_server_recv` parks only on this lock.
+    tcp_server: Mutex<Option<TcpFrameServer>>,
+    /// Lock-free status mirrors so `status()` never waits on a
+    /// parked TCP receive to report connected/listening.
+    tcp_connected: AtomicBool,
+    tcp_listening: AtomicBool,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -219,6 +242,16 @@ impl RuntimeHandle {
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Inner>, BindingError> {
         self.inner.lock().map_err(|_| BindingError::InvalidHandle)
     }
+    fn tcp_conn_lock(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<TcpFrameConnection>>, BindingError> {
+        self.tcp_conn.lock().map_err(|_| BindingError::InvalidHandle)
+    }
+    fn tcp_server_lock(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, Option<TcpFrameServer>>, BindingError> {
+        self.tcp_server.lock().map_err(|_| BindingError::InvalidHandle)
+    }
 }
 
 #[uniffi::export]
@@ -242,11 +275,13 @@ impl RuntimeHandle {
             tasks: PersistentTaskService::open(store(&root_path)?).map_err(map_runtime_error)?,
             hand: PersistentHand::open(store(&root_path)?).map_err(map_runtime_error)?,
             gateway: PersistentGateway::open(store(&root_path)?).map_err(map_runtime_error)?,
-            tcp_conn: None,
-            tcp_server: None,
         };
         Ok(Self {
             inner: Mutex::new(inner),
+            tcp_conn: Mutex::new(None),
+            tcp_server: Mutex::new(None),
+            tcp_connected: AtomicBool::new(false),
+            tcp_listening: AtomicBool::new(false),
         })
     }
 
@@ -449,41 +484,43 @@ impl RuntimeHandle {
     // ---- TCP frame transport + frame stream ----
 
     pub fn tcp_connect(&self, addr: String) -> Result<String, BindingError> {
-        let mut inner = self.lock()?;
-        if inner.tcp_conn.is_some() {
+        // Blocking connect holds only the TCP-client lock.
+        let mut slot = self.tcp_conn_lock()?;
+        if slot.is_some() {
             return Err(BindingError::InvalidArgument);
         }
         let conn = TcpFrameConnection::connect(addr.as_str()).map_err(map_runtime_error)?;
         let peer = conn.peer_addr().to_string();
-        inner.tcp_conn = Some(conn);
+        *slot = Some(conn);
+        self.tcp_connected.store(true, Ordering::SeqCst);
         Ok(peer)
     }
 
     pub fn tcp_send_frame(&self, message_type: u8, payload: Vec<u8>) -> Result<(), BindingError> {
-        let mut inner = self.lock()?;
         let frame = make_frame(message_type, payload)?;
-        let conn = inner
-            .tcp_conn
-            .as_mut()
-            .ok_or(BindingError::InvalidArgument)?;
+        let mut slot = self.tcp_conn_lock()?;
+        let conn = slot.as_mut().ok_or(BindingError::InvalidArgument)?;
         conn.send_frame(&frame).map_err(map_runtime_error)
     }
 
-    /// Blocking receive; call off the UI thread. `None` on clean EOF.
+    /// Blocking receive; call off the UI thread. `None` on clean
+    /// EOF. Parks only on the TCP-client lock: audit, inbox, task
+    /// settlement and Hand emergency-stop on `inner` stay live
+    /// while this waits, however long the peer stays silent.
     pub fn tcp_recv_frame(&self) -> Result<Option<RuntimeFrame>, BindingError> {
-        let mut inner = self.lock()?;
-        let conn = inner
-            .tcp_conn
-            .as_mut()
-            .ok_or(BindingError::InvalidArgument)?;
+        let mut slot = self.tcp_conn_lock()?;
+        let conn = slot.as_mut().ok_or(BindingError::InvalidArgument)?;
         let frame = conn.recv_frame().map_err(map_runtime_error)?;
         let skipped = conn.skipped_bytes();
         Ok(frame.map(|frame| frame_of(&frame, skipped)))
     }
 
     pub fn tcp_disconnect(&self) -> Result<(), BindingError> {
-        let mut inner = self.lock()?;
-        match inner.tcp_conn.take() {
+        // Serializes with an in-flight receive on the TCP lock
+        // only; `inner` is never taken here.
+        let conn = self.tcp_conn_lock()?.take();
+        self.tcp_connected.store(false, Ordering::SeqCst);
+        match conn {
             Some(conn) => conn
                 .shutdown()
                 .map_err(|_| BindingError::RuntimeUnavailable),
@@ -495,31 +532,35 @@ impl RuntimeHandle {
         if capacity == 0 || capacity > MAX_TCP_CAPACITY {
             return Err(BindingError::InvalidArgument);
         }
-        let mut inner = self.lock()?;
-        if inner.tcp_server.is_some() {
+        let mut slot = self.tcp_server_lock()?;
+        if slot.is_some() {
             return Err(BindingError::InvalidArgument);
         }
         let server =
             TcpFrameServer::bind(addr.as_str(), capacity as usize).map_err(map_runtime_error)?;
         let local = server.local_addr().to_string();
-        inner.tcp_server = Some(server);
+        *slot = Some(server);
+        self.tcp_listening.store(true, Ordering::SeqCst);
         Ok(local)
     }
 
+    /// Blocking server receive (bounded by `timeout_ms`); parks
+    /// only on the TCP-server lock, never on `inner`.
     pub fn tcp_server_recv(&self, timeout_ms: u64) -> Result<Option<RuntimeFrame>, BindingError> {
-        let inner = self.lock()?;
-        let server = inner
-            .tcp_server
-            .as_ref()
-            .ok_or(BindingError::InvalidArgument)?;
+        let slot = self.tcp_server_lock()?;
+        let server = slot.as_ref().ok_or(BindingError::InvalidArgument)?;
         let frame = server.recv_frame_timeout(Duration::from_millis(timeout_ms));
         let skipped = server.skipped_bytes();
         Ok(frame.map(|frame| frame_of(&frame, skipped)))
     }
 
     pub fn tcp_server_shutdown(&self) -> Result<u64, BindingError> {
-        let mut inner = self.lock()?;
-        match inner.tcp_server.take() {
+        // Take the server out, then shut it down (joining its
+        // threads) without holding any lock; this also wakes a
+        // client receive parked on the peer socket with EOF.
+        let server = self.tcp_server_lock()?.take();
+        self.tcp_listening.store(false, Ordering::SeqCst);
+        match server {
             Some(server) => Ok(server.shutdown()),
             None => Err(BindingError::InvalidArgument),
         }
@@ -792,6 +833,16 @@ impl RuntimeHandle {
         &self,
         rules: Vec<RuntimeGatewayRule>,
     ) -> Result<(), BindingError> {
+        // Bounds first, before allocating the parsed set or
+        // touching persistence: rule count and every suffix
+        // length are capped fail-closed.
+        if rules.len() > MAX_GATEWAY_RULES
+            || rules
+                .iter()
+                .any(|rule| rule.suffix.is_empty() || rule.suffix.len() > MAX_RULE_SUFFIX_BYTES)
+        {
+            return Err(BindingError::InvalidArgument);
+        }
         let mut parsed = Vec::with_capacity(rules.len());
         for rule in &rules {
             let action = match rule.action.as_str() {
@@ -820,7 +871,18 @@ impl RuntimeHandle {
         strategy: u8,
         max_latency_ms: u32,
     ) -> Result<(), BindingError> {
-        if node_names.len() != latencies_ms.len() {
+        // Bounds first, before building nodes or writing: group
+        // name, node count and every node name are capped, and a
+        // latency above u32 range is rejected instead of wrapping.
+        if node_names.len() != latencies_ms.len()
+            || node_names.len() > MAX_GATEWAY_NODES
+            || name.is_empty()
+            || name.len() > MAX_GATEWAY_NAME_BYTES
+            || node_names
+                .iter()
+                .any(|node| node.is_empty() || node.len() > MAX_GATEWAY_NAME_BYTES)
+            || latencies_ms.iter().any(|latency| *latency > i64::from(u32::MAX))
+        {
             return Err(BindingError::InvalidArgument);
         }
         let strategy = match strategy {
@@ -852,6 +914,12 @@ impl RuntimeHandle {
     }
 
     pub fn gateway_add_node(&self, name: String, latency_ms: i64) -> Result<(), BindingError> {
+        if name.is_empty()
+            || name.len() > MAX_GATEWAY_NAME_BYTES
+            || latency_ms > i64::from(u32::MAX)
+        {
+            return Err(BindingError::InvalidArgument);
+        }
         let node = SubNode::new(
             &name,
             if latency_ms < 0 {
@@ -911,8 +979,8 @@ impl RuntimeHandle {
             task_count: inner.tasks.service().list_visible().len() as u64,
             hand_stopped: inner.hand.is_stopped(),
             gateway_rules: inner.gateway.user_rules().len() as u64,
-            tcp_connected: inner.tcp_conn.is_some(),
-            tcp_listening: inner.tcp_server.is_some(),
+            tcp_connected: self.tcp_connected.load(Ordering::SeqCst),
+            tcp_listening: self.tcp_listening.load(Ordering::SeqCst),
         })
     }
 }
@@ -1204,5 +1272,139 @@ mod negative_tests {
                 action: "bogus".into(),
             }])
             .is_err());
+    }
+
+    #[test]
+    fn gateway_bounds_fail_closed_at_and_over_cap() {
+        let h = RuntimeHandle::open(root("gwbounds"), 16).unwrap();
+        let rule = |suffix: String| RuntimeGatewayRule {
+            suffix,
+            action: "direct".into(),
+        };
+        // Over cap rejected before write; state stays empty.
+        let over: Vec<_> = (0..=MAX_GATEWAY_RULES)
+            .map(|i| rule(format!("d{i}.example")))
+            .collect();
+        assert!(h.gateway_set_user_rules(over).is_err());
+        assert_eq!(h.status().unwrap().gateway_rules, 0);
+        assert!(h
+            .gateway_set_user_rules(vec![rule("a".repeat(MAX_RULE_SUFFIX_BYTES + 1))])
+            .is_err());
+        assert!(h.gateway_set_user_rules(vec![rule(String::new())]).is_err());
+        // At cap accepted.
+        let at_cap: Vec<_> = (0..MAX_GATEWAY_RULES)
+            .map(|i| rule(format!("d{i}.example")))
+            .collect();
+        h.gateway_set_user_rules(at_cap).unwrap();
+        assert_eq!(h.status().unwrap().gateway_rules, MAX_GATEWAY_RULES as u64);
+        h.gateway_set_user_rules(vec![rule("a".repeat(MAX_RULE_SUFFIX_BYTES))]).unwrap();
+        // Subscription: node count, names, latency range.
+        let nodes = |n: usize| (0..n).map(|i| format!("n{i}")).collect::<Vec<_>>();
+        assert!(h
+            .gateway_set_subscription(
+                "sub".into(),
+                nodes(MAX_GATEWAY_NODES + 1),
+                vec![1; MAX_GATEWAY_NODES + 1],
+                0,
+                1_000,
+            )
+            .is_err());
+        assert!(h
+            .gateway_set_subscription(
+                "s".repeat(MAX_GATEWAY_NAME_BYTES + 1),
+                nodes(1),
+                vec![1],
+                0,
+                1_000,
+            )
+            .is_err());
+        assert!(h
+            .gateway_set_subscription(
+                "sub".into(),
+                vec!["n".repeat(MAX_GATEWAY_NAME_BYTES + 1)],
+                vec![1],
+                0,
+                1_000,
+            )
+            .is_err());
+        assert!(h
+            .gateway_set_subscription(
+                "sub".into(),
+                vec![String::new()],
+                vec![1],
+                0,
+                1_000,
+            )
+            .is_err());
+        assert!(h
+            .gateway_set_subscription(
+                "sub".into(),
+                nodes(1),
+                vec![i64::from(u32::MAX) + 1],
+                0,
+                1_000,
+            )
+            .is_err());
+        h.gateway_set_subscription(
+            "sub".into(),
+            nodes(MAX_GATEWAY_NODES),
+            vec![1; MAX_GATEWAY_NODES],
+            0,
+            1_000,
+        )
+        .unwrap();
+        assert!(h
+            .gateway_add_node("n".repeat(MAX_GATEWAY_NAME_BYTES + 1), 1)
+            .is_err());
+        assert!(h.gateway_add_node("ok".into(), i64::from(u32::MAX) + 1).is_err());
+    }
+
+    #[test]
+    fn blocking_tcp_recv_does_not_block_persistent_ops_or_emergency_stop() {
+        let h = Arc::new(RuntimeHandle::open(root("tcpconc"), 16).unwrap());
+        let local = h.tcp_listen("127.0.0.1:0".into(), 8).unwrap();
+        // Phase 1: server receive parked (10s timeout) must not
+        // stall audit append or Hand emergency-stop/reset.
+        let server_h = Arc::clone(&h);
+        let server_recv = std::thread::spawn(move || server_h.tcp_server_recv(10_000));
+        std::thread::sleep(Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        h.audit_append(1, "t".into(), "a".into(), "during-server-recv".into()).unwrap();
+        h.hand_emergency_stop(2, "test".into()).unwrap();
+        assert!(h.hand_is_stopped().unwrap());
+        h.hand_reset_stop(3, "test".into()).unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "persistent ops stalled behind server recv: {:?}",
+            started.elapsed()
+        );
+        h.tcp_connect(local).unwrap();
+        h.tcp_send_frame(5, b"hb".to_vec()).unwrap();
+        let received = server_recv.join().unwrap().unwrap().expect("frame");
+        assert_eq!(received.payload, b"hb");
+        // Phase 2: client receive parked with no peer frame must
+        // not stall audit, emergency-stop, or status.
+        let client_h = Arc::clone(&h);
+        let client_recv = std::thread::spawn(move || client_h.tcp_recv_frame());
+        std::thread::sleep(Duration::from_millis(200));
+        let started = std::time::Instant::now();
+        h.audit_append(4, "t".into(), "a".into(), "during-client-recv".into()).unwrap();
+        h.hand_emergency_stop(5, "test".into()).unwrap();
+        assert!(h.hand_is_stopped().unwrap());
+        let status = h.status().unwrap();
+        assert!(status.tcp_connected && status.tcp_listening);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "persistent ops stalled behind client recv: {:?}",
+            started.elapsed()
+        );
+        // Server shutdown closes the accepted socket: the parked
+        // client receive wakes with clean EOF instead of hanging.
+        h.tcp_server_shutdown().unwrap();
+        let eof = client_recv.join().unwrap().unwrap();
+        assert!(eof.is_none());
+        h.tcp_disconnect().unwrap();
+        let status = h.status().unwrap();
+        assert!(!status.tcp_connected && !status.tcp_listening);
     }
 }
