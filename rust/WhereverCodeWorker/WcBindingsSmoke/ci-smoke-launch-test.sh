@@ -2,8 +2,8 @@
 # Stub regression for ci-smoke-launch.sh: no simulator needed.
 # A fake `xcrun` on PATH simulates the failure classes the script
 # must distinguish:
-#   1. wedged-boot: first device never finishes bootstatus (even
-#      after erase), second device boots/installs/launches OK
+#   1. wedged-boot: install never succeeds on the first device
+#      (simulator never ready), second device installs/launches OK
 #      -> script must recover on the second device, exit 0.
 #   2. app-hang: launch prints START then hangs
 #      -> script must fail at once, exit 1, no second device tried.
@@ -35,14 +35,12 @@ case "$cmd" in
   boot|shutdown|erase|delete)
     exit 0
     ;;
-  bootstatus)
+  install)
     udid="$1"
     if [ "$STUB_SCENARIO" = "wedged-boot" ] && [ "$udid" = "DEV-A" ]; then
-      sleep 30
+      echo "Unable to lookup in current state: Booting" >&2
+      exit 1
     fi
-    exit 0
-    ;;
-  install)
     exit 0
     ;;
   launch)
@@ -86,11 +84,10 @@ run_case() {
   PATH="$WORK/bin:$PATH" \
   WC_SMOKE_SKIP_CREATE=1 \
   WC_SMOKE_UDIDS="DEV-A,DEV-B" \
-  WC_SMOKE_BOOTSTATUS_TIMEOUT=2 \
-  WC_SMOKE_BOOTSTATUS_RETRY_TIMEOUT=2 \
-  WC_SMOKE_INSTALL_TIMEOUT=5 \
+  WC_SMOKE_INSTALL_BUDGET=3 \
+  WC_SMOKE_INSTALL_ATTEMPT_TIMEOUT=5 \
+  WC_SMOKE_INSTALL_RETRY_SLEEP=1 \
   WC_SMOKE_LAUNCH_TIMEOUT=3 \
-  WC_SMOKE_ERASE_TIMEOUT=5 \
   WC_SMOKE_DEADLINE=60 \
     bash "$HERE/ci-smoke-launch.sh" "$WORK/app.app" \
     > "$WORK/$scenario.out" 2>&1
@@ -105,8 +102,8 @@ run_case() {
 }
 
 run_case wedged-boot 0
-grep -q "erase DEV-A" "$WORK/wedged-boot.log" \
-  || { echo "FAIL wedged-boot: erase retry not attempted"; failures=$((failures + 1)); }
+grep -q "install DEV-A" "$WORK/wedged-boot.log" \
+  || { echo "FAIL wedged-boot: install retry not attempted"; failures=$((failures + 1)); }
 grep -q "launch --console-pty DEV-B" "$WORK/wedged-boot.log" \
   || { echo "FAIL wedged-boot: second device not tried"; failures=$((failures + 1)); }
 grep -q "classification: simulator-not-ready" "$WORK/wedged-boot.out" \

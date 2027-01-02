@@ -6,25 +6,30 @@
 # Why: the apple smoke step repeatedly died before install/launch
 # because the one pre-created simulator picked first sat in
 # boot/Data Migration past the bootstatus alarm (rc 142, no smoke
-# log, app init never reached). Retrying the whole CI run blindly
-# just re-rolls the same device. This script instead:
+# log, app init never reached). A first fix (fresh ephemeral
+# device, erase + re-boot, next candidate) proved on CI run
+# 53253726090 that `simctl bootstatus -b` itself never completes
+# on this runner class within 180s + 120s even on a brand-new
+# device, so bootstatus cannot be the readiness gate. Readiness
+# is therefore defined by the operation that actually needs it:
+# `simctl install` is retried until it succeeds (it cannot succeed
+# until the simulated system is ready to accept apps), bounded
+# per device and by an overall deadline. The script:
 #   1. creates a fresh ephemeral simulator on the newest available
-#      iOS runtime when possible (a brand-new device has no pending
-#      data migration), falling back to the pre-created devices;
-#   2. waits for boot readiness per device with segmented progress
-#      (device state every 15s), and on bootstatus timeout does
-#      shutdown + erase + one re-boot of the same device, then
-#      moves on to the next candidate device;
+#      iOS runtime when possible (no pending data migration),
+#      falling back to the pre-created devices;
+#   2. boots each candidate and retries install with segmented
+#      progress; a device whose install never succeeds inside its
+#      budget is abandoned for the next candidate;
 #   3. bounds the whole device hunt by an overall deadline so the
 #      10-minute CI step still fails with diagnostics, not a kill;
-#   4. classifies every failure: simulator-not-ready (bootstatus
-#      never completed, install never attempted), launch-side
-#      (booted and installed but no WC_BINDINGS_SMOKE_START), or
-#      app-side (START seen without OK/FAIL = hang inside the app
-#      smoke sequence; HANDLE_READY narrows it further). Only the
-#      first two classes retry on another device; an app-side hang
-#      fails immediately so a real regression is never masked by
-#      device shopping.
+#   4. classifies every failure: simulator-not-ready (install
+#      never succeeded), launch-side (installed but no
+#      WC_BINDINGS_SMOKE_START), or app-side (START seen without
+#      OK/FAIL = hang inside the app smoke sequence; HANDLE_READY
+#      narrows it further). Only the first two classes retry on
+#      another device; an app-side hang fails immediately so a
+#      real regression is never masked by device shopping.
 #
 # Usage (from the rust/ working directory, as in CI):
 #   bash WhereverCodeWorker/WcBindingsSmoke/ci-smoke-launch.sh "$APP"
@@ -36,12 +41,11 @@ set -uo pipefail
 APP="${1:?usage: ci-smoke-launch.sh <path-to-WcBindingsSmoke.app>}"
 BUNDLE_ID="org.wherevercode.wc-bindings-smoke"
 LOG="target/wc-smoke.log"
-BOOTSTATUS_TIMEOUT="${WC_SMOKE_BOOTSTATUS_TIMEOUT:-180}"
-BOOTSTATUS_RETRY_TIMEOUT="${WC_SMOKE_BOOTSTATUS_RETRY_TIMEOUT:-120}"
-INSTALL_TIMEOUT="${WC_SMOKE_INSTALL_TIMEOUT:-120}"
+INSTALL_BUDGET="${WC_SMOKE_INSTALL_BUDGET:-240}"
+INSTALL_ATTEMPT_TIMEOUT="${WC_SMOKE_INSTALL_ATTEMPT_TIMEOUT:-45}"
+INSTALL_RETRY_SLEEP="${WC_SMOKE_INSTALL_RETRY_SLEEP:-10}"
 LAUNCH_TIMEOUT="${WC_SMOKE_LAUNCH_TIMEOUT:-90}"
 CREATE_TIMEOUT="${WC_SMOKE_CREATE_TIMEOUT:-60}"
-ERASE_TIMEOUT="${WC_SMOKE_ERASE_TIMEOUT:-60}"
 DEADLINE_SECONDS="${WC_SMOKE_DEADLINE:-480}"
 MAX_DEVICES="${WC_SMOKE_MAX_DEVICES:-3}"
 START_EPOCH=$(date +%s)
@@ -103,33 +107,6 @@ device_state() {
     | grep -F "$1" | head -1 || echo "(device $1 not listed)"
 }
 
-# bootstatus -b in the background with 15s segmented progress, so
-# a slow-but-progressing boot (Data Migration) is visibly distinct
-# from a wedged one, and the alarm bounds the wait either way.
-wait_boot_ready() {
-  local udid="$1" timeout="$2" label="$3"
-  stage "$label: bootstatus -b $udid (timeout ${timeout}s)"
-  perl -e 'alarm shift; exec @ARGV' "$timeout" \
-    xcrun simctl bootstatus "$udid" -b &
-  local pid=$! elapsed=0
-  while kill -0 "$pid" 2>/dev/null; do
-    sleep 1
-    elapsed=$((elapsed + 1))
-    if [ $((elapsed % 15)) -eq 0 ]; then
-      stage "$label: bootstatus ${elapsed}s elapsed, state: $(device_state "$udid")"
-    fi
-    if [ "$elapsed" -gt $((timeout + 15)) ]; then
-      stage "$label: bootstatus still running past alarm+15s; killing"
-      kill -9 "$pid" 2>/dev/null || true
-      break
-    fi
-  done
-  wait "$pid"
-  local rc=$?
-  stage "$label: bootstatus rc=$rc after ~${elapsed}s"
-  return "$rc"
-}
-
 dump_diagnostics() {
   stage "diagnostics: simulator state"
   device_state "$UDID"
@@ -137,10 +114,10 @@ dump_diagnostics() {
   cat "$LOG" 2>/dev/null || echo "(no smoke log)"
   if grep -q WC_BINDINGS_SMOKE_START "$LOG" 2>/dev/null; then
     echo "classification: app-side; START seen but no OK/FAIL, hang is inside the app smoke sequence"
-  elif [ "${BOOTED:-0}" -eq 1 ]; then
-    echo "classification: launch-side; simulator booted but no START marker, app init not reached or stdout not attached"
+  elif [ "${READY:-0}" -eq 1 ]; then
+    echo "classification: launch-side; app installed but no START marker, app init not reached or stdout not attached"
   else
-    echo "classification: simulator-not-ready; bootstatus never completed, install/launch never attempted"
+    echo "classification: simulator-not-ready; install never succeeded, launch never attempted"
   fi
   stage "diagnostics: simulator system log tail"
   tail -n 100 "$HOME/Library/Logs/CoreSimulator/$UDID/system.log" 2>/dev/null \
@@ -156,51 +133,40 @@ dump_diagnostics() {
 # 1 for an app-side failure that must fail the step as-is.
 try_device() {
   UDID="$1"
-  BOOTED=0
+  READY=0
   local budget rc
   stage "device attempt: $UDID ($(device_state "$UDID"))"
   xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
 
-  budget=$(capped "$BOOTSTATUS_TIMEOUT")
-  if [ "$budget" -le 0 ]; then
-    stage "deadline exhausted before bootstatus on $UDID"
-    return 2
-  fi
-  if ! wait_boot_ready "$UDID" "$budget" "boot"; then
-    # Boot never became ready (the Data Migration wedge): erase
-    # the device state that migration is stuck on and re-boot
-    # once before giving up on this candidate.
-    stage "boot not ready on $UDID; shutdown + erase + re-boot once"
-    xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
-    budget=$(capped "$ERASE_TIMEOUT")
-    if [ "$budget" -gt 0 ]; then
-      run_with_timeout "$budget" "erase $UDID" \
-        xcrun simctl erase "$UDID" || true
+  # Readiness gate: retry install until the simulated system
+  # accepts the app. Each attempt is alarm-bounded; the loop is
+  # bounded by INSTALL_BUDGET and the overall deadline.
+  local install_deadline=$(( $(date +%s) + INSTALL_BUDGET ))
+  local attempt=0
+  while :; do
+    attempt=$((attempt + 1))
+    budget=$(capped "$INSTALL_ATTEMPT_TIMEOUT")
+    if [ "$budget" -le 0 ]; then
+      stage "deadline exhausted during install retries on $UDID"
+      return 2
     fi
-    xcrun simctl boot "$UDID" >/dev/null 2>&1 || true
-    budget=$(capped "$BOOTSTATUS_RETRY_TIMEOUT")
-    if [ "$budget" -le 0 ] \
-      || ! wait_boot_ready "$UDID" "$budget" "boot-after-erase"; then
-      stage "device $UDID never became ready; trying next candidate"
+    stage "install attempt $attempt on $UDID (timeout ${budget}s)"
+    if perl -e 'alarm shift; exec @ARGV' "$budget" \
+      xcrun simctl install "$UDID" "$APP" > target/wc-smoke-install.log 2>&1; then
+      stage "install succeeded on $UDID after $attempt attempt(s)"
+      READY=1
+      break
+    fi
+    rc=$?
+    stage "install attempt $attempt rc=$rc: $(tail -n 1 target/wc-smoke-install.log 2>/dev/null)"
+    if [ "$(date +%s)" -ge "$install_deadline" ]; then
+      stage "install never succeeded on $UDID within ${INSTALL_BUDGET}s; trying next candidate"
       dump_diagnostics
       xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true
       return 2
     fi
-  fi
-  BOOTED=1
-  stage "device $UDID booted and ready"
-
-  budget=$(capped "$INSTALL_TIMEOUT")
-  if [ "$budget" -le 0 ]; then
-    stage "deadline exhausted before install on $UDID"
-    return 2
-  fi
-  if ! run_with_timeout "$budget" "install" \
-    xcrun simctl install "$UDID" "$APP"; then
-    stage "install failed on $UDID (simulator-side); trying next candidate"
-    dump_diagnostics
-    return 2
-  fi
+    sleep "$INSTALL_RETRY_SLEEP"
+  done
 
   budget=$(capped "$LAUNCH_TIMEOUT")
   if [ "$budget" -le 0 ]; then
