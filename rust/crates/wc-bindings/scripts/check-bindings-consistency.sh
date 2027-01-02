@@ -69,7 +69,7 @@ METHODS = [
     "encodeSignalFrame", "consumeSignalFrame",
 ]
 RUNTIME_METHODS = [
-    "hostSubmit", "hostClaimNext", "hostComplete", "hostCancel", "hostExpire", "hostGet", "hostPendingKeys", "asyncStart", "asyncSubmit", "asyncShutdown", "tcpConnect", "tcpSendFrame", "tcpRecvFrame", "tcpDisconnect", "tcpListen", "tcpServerRecv", "tcpServerShutdown", "frameEncode", "frameDecode", "auditAppend", "auditLen", "auditVerify", "inboxOffer", "inboxOfferMention", "inboxLen", "taskRegisterAgent", "taskStart", "taskWithdraw", "taskReopen", "taskIds", "handIsStopped", "handEmergencyStop", "handResetStop", "handSubmit", "gatewayDecide", "gatewaySetConfig", "gatewaySetUserRules", "gatewaySetSubscription", "gatewayAddNode", "gatewaySelect", "gatewayFailover", "gatewayMark", "status",
+    "hostSubmit", "hostClaimNext", "hostComplete", "hostCancel", "hostExpire", "hostGet", "hostPendingKeys", "asyncStart", "asyncSubmit", "asyncShutdown", "tcpConnect", "tcpSendFrame", "tcpRecvFrame", "tcpDisconnect", "tcpListen", "tcpServerRecv", "tcpServerShutdown", "frameEncode", "frameDecode", "auditAppend", "auditLen", "auditVerify", "inboxOffer", "inboxOfferMention", "inboxLen", "taskRegisterAgent", "taskStart", "taskWithdraw", "taskReopen", "taskState", "taskIds", "handIsStopped", "handEmergencyStop", "handResetStop", "handSubmit", "gatewayDecide", "gatewaySetConfig", "gatewaySetUserRules", "gatewaySetSubscription", "gatewayAddNode", "gatewaySelect", "gatewayFailover", "gatewayMark", "status",
 ]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]
