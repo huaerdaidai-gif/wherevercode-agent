@@ -305,6 +305,24 @@ public final class LocalTaskStore {
         }
     }
 
+    /// Startup reconciliation (round7): enumerate persisted
+    /// rows and replay each through the same mirror path as a
+    /// live transition. Idempotent — task mirror is create-once
+    /// / pending-withdraw retry, job submit of an unfinished
+    /// job is a no-op, terminal settlement repeats as a no-op —
+    /// so a crash between the SQLite terminal write and the
+    /// Rust settlement is healed on next launch without
+    /// duplicate execution. Enumeration failure records the
+    /// legacy fallback instead of being swallowed.
+    public func reconcilePersistedTasksToRust() {
+        do {
+            for task in try listTasks() { mirrorToRust(task) }
+        } catch {
+            RustRuntimeBridge.recordFallback(
+                code: "RUST_RUNTIME_UNAVAILABLE")
+        }
+    }
+
     /// Real execution payload handed to the Rust job ledger:
     /// what the assigned agent is to execute on `working`, and
     /// the settled outcome on a terminal state. JSON so the

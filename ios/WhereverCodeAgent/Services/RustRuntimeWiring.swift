@@ -67,8 +67,9 @@ enum RustRuntimeWiring {
     // from the LocalTaskStore lifecycle — the worker settles
     // the job exactly once with that outcome. Recovery: jobs
     // left Running by a crash are re-queued by Rust on open
-    // (`asyncRecoveredRunning`) and dispatched again; a
-    // terminal mirror after restart signals the outcome.
+    // (`asyncRecoveredRunning`) and dispatched again; startup
+    // reconciliation replays persisted terminal rows so their
+    // outcome is signalled even if no new transition occurs.
     // Shutdown: `shutdownAsync` cancels pending jobs first
     // (recorded Cancelled), then wakes handlers, then joins
     // the pool — a graceful shutdown never hangs and never
@@ -139,6 +140,21 @@ enum RustRuntimeWiring {
     /// submit of a finished job fails closed instead of
     /// resurrecting it.
     static func submitTaskJobResult(key: String, payload: Data) -> RustBridgeResult<Bool> {
+        // Idempotent replay (startup reconciliation): a job the
+        // ledger already holds unfinished is not submitted twice,
+        // so recovery never duplicates execution.
+        switch getJobResult(key: key) {
+        case .rust(let existing):
+            if let existing {
+                if existing.state == "finished" {
+                    return .failed(code: jobOutcomeConflictCode)
+                }
+                asyncCondition.lock(); asyncJobKeys.insert(key); asyncCondition.unlock()
+                return .rust(true)
+            }
+        case .unavailable: return .unavailable
+        case .failed(let code): return .failed(code: code)
+        }
         switch asyncSubmitResult(key: key, payload: payload, deadlineMs: nil, nowMs: nowMs()) {
         case .rust(let receipt):
             if receipt.state == "finished" {
@@ -235,11 +251,42 @@ enum RustRuntimeWiring {
             .appendingPathComponent("rust-runtime").path
     }
 
+    /// Startup reconciliation (round7 verdict): replay the
+    /// persisted task-map `pendingWithdraw` entries, then the
+    /// caller's persisted local tasks (production:
+    /// `LocalTaskStore.reconcilePersistedTasksToRust`, injected
+    /// by `RustCoreWiring.startupProbe`). A crash after the
+    /// SQLite terminal transition but before `jobComplete`
+    /// therefore settles the recovered Running job on next
+    /// launch instead of leaving its worker waiting forever,
+    /// and a pending withdraw is finished idempotently.
+    /// Failures record the legacy fallback; SQLite stays
+    /// authoritative. Must run without `lock` held: replay
+    /// goes through `run`, which takes `lock`.
+    private static func reconcileOnStartup(_ reconcilePersisted: () -> Void) {
+        if case .loaded(let map) = loadTaskMap() {
+            for localId in map.keys.sorted()
+            where map[localId]?.pendingWithdraw == true {
+                if case .failed(let code) = mirrorTaskResult(
+                    localId: localId, state: map[localId]?.state ?? "cancelled",
+                    agent: "ios-shell") {
+                    RustRuntimeBridge.recordFallback(code: code)
+                }
+            }
+        }
+        reconcilePersisted()
+    }
+
     @discardableResult
     static func startup(root: String? = defaultRoot(), capacity: UInt32 = 1_024,
-                        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000)) -> RustRuntimeStartup {
-        lock.lock(); defer { lock.unlock() }
-        if let existing = startupResult, case .rust = existing { return existing }
+                        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000),
+                        reconcilePersisted: () -> Void = {}) -> RustRuntimeStartup {
+        lock.lock()
+        if let existing = startupResult, case .rust = existing {
+            lock.unlock()
+            reconcileOnStartup(reconcilePersisted)
+            return existing
+        }
         do {
             guard let root, !root.isEmpty else { throw NSError(domain: failureCode, code: 1) }
             let runtime = try RuntimeHandle.open(rootPath: root, capacity: capacity)
@@ -257,11 +304,17 @@ enum RustRuntimeWiring {
             registerBridgeHooks()
             let result = RustRuntimeStartup.rust(status: "audit=\(status.auditLen) inbox=\(status.inboxLen) tasks=\(status.taskCount) pending=\(status.hostPending)")
             startupResult = result
+            lock.unlock()
+            // Workers are enabled and recovered Running jobs are
+            // dispatched; reconciliation signals their terminal
+            // outcomes from persisted rows (see above).
+            reconcileOnStartup(reconcilePersisted)
             return result
         } catch {
             handle = nil; failureCount += 1; lastFailureCode = failureCode
             let result = RustRuntimeStartup.legacyFallback(code: failureCode)
             startupResult = result  // not sticky: next startup() retries
+            lock.unlock()
             return result
         }
     }

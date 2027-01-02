@@ -60,7 +60,11 @@ enum RustCoreWiring {
     static func startupProbe(
         probe: () throws -> String = runSmoke,
         runtimeStartup: () -> RustRuntimeStartup = {
-            RustRuntimeWiring.startup()
+            // Production startup reconciliation: replay persisted
+            // SQLite task rows into the Rust ledger on launch.
+            RustRuntimeWiring.startup(reconcilePersisted: {
+                LocalData.shared.tasks.reconcilePersistedTasksToRust()
+            })
         }
     ) -> RustCoreSmokeResult {
         let result = smoke(probe: probe)

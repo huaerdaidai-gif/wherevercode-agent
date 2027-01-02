@@ -524,7 +524,96 @@ final class RustRuntimeWiringTests: XCTestCase {
         XCTAssertNotNil(RustRuntimeBridge.hooks.jobSubmit)
         XCTAssertNotNil(RustRuntimeBridge.hooks.tcpProbe)
     }
+    // Round7 verdict: AsyncExecutorHost restart recovery.
+    // Crash window 1: SQLite row already terminal, Rust job
+    // still Running (worker waiting on the in-memory signal).
+    // Next-launch startup reconciliation enumerates persisted
+    // rows and settles the job exactly once; repeating it (and
+    // a conflicting outcome) cannot duplicate execution.
+    // Crash window 2: task-map entry persisted pendingWithdraw
+    // is finished by startup replay, not masked as success.
+    func testStartupReconciliationSettlesCrashWindows() throws {
+        let root = tempRoot()
+        _ = RustRuntimeWiring.startup(root: root, nowMs: 1_000)
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        let db = try SQLiteDatabase(path: ":memory:")
+        let store = LocalTaskStore(db: db)
+        let created = try store.createTask(
+            LocalTask(taskId: "crash-1", title: "crash window",
+                      state: "queued", assignedAgentId: "ios-shell"))
+        _ = try store.transition(taskId: created.taskId, to: "working")
+        _ = try store.transition(taskId: created.taskId, to: "review")
+        // Crash after the SQLite terminal write, before the
+        // mirror/jobComplete could run: write the terminal row
+        // directly, bypassing mirrorToRust.
+        try db.execute(
+            "UPDATE tasks SET state = ?, result = ? WHERE taskId = ?",
+            [.text("completed"), .text("done-result"),
+             .text(created.taskId)])
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(
+            key: created.taskId) {
+            XCTAssertNotEqual(receipt?.state, "finished",
+                              "job must still be unsettled pre-reconcile")
+        } else { XCTFail("get crash job") }
+        // Next launch: startup reconciliation replays persisted
+        // rows through the production store path.
+        _ = RustRuntimeWiring.startup(
+            root: root, nowMs: 2_000,
+            reconcilePersisted: { store.reconcilePersistedTasksToRust() })
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(
+            key: created.taskId) {
+            XCTAssertEqual(receipt?.state, "finished")
+            XCTAssertEqual(receipt?.outcomeKind, "completed")
+            XCTAssertEqual(receipt?.output, Data("done-result".utf8))
+        } else { XCTFail("get settled crash job") }
+        // Idempotent: replay again, still completed exactly once;
+        // a conflicting outcome fails closed.
+        store.reconcilePersistedTasksToRust()
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(
+            key: created.taskId) {
+            XCTAssertEqual(receipt?.outcomeKind, "completed")
+        } else { XCTFail("get after repeat reconcile") }
+        if case .failed(let code) = RustRuntimeWiring.completeTaskJobResult(
+            key: created.taskId, state: "failed", output: Data(),
+            error: "late", payload: Data()) {
+            XCTAssertEqual(code, RustRuntimeWiring.jobOutcomeConflictCode)
+        } else { XCTFail("conflicting outcome must fail") }
+        // Crash window 2: pendingWithdraw persisted in the map.
+        if case .rust = RustRuntimeWiring.mirrorTaskResult(
+            localId: "crash-2", state: "queued", agent: "ios-shell") {} else {
+            XCTFail("seed crash-2 mirror")
+        }
+        let mapURL = URL(fileURLWithPath: root)
+            .appendingPathComponent("task-map.json")
+        var map = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]])
+        let rustId = try XCTUnwrap(map["crash-2"]?["rustId"] as? String)
+        map["crash-2"] = ["rustId": rustId, "state": "cancelled",
+                          "pendingWithdraw": true]
+        try JSONSerialization.data(withJSONObject: map).write(to: mapURL)
+        // Restart against the same root: startup replay finishes
+        // the pending withdraw and commits the map entry.
+        RustRuntimeWiring.resetForTests()
+        _ = RustRuntimeWiring.startup(
+            root: root, nowMs: 3_000,
+            reconcilePersisted: { store.reconcilePersistedTasksToRust() })
+        XCTAssertTrue(RustRuntimeWiring.isRustActive)
+        let committed = try JSONSerialization.jsonObject(
+            with: Data(contentsOf: mapURL)) as? [String: [String: Any]]
+        XCTAssertNil(committed?["crash-2"]?["pendingWithdraw"],
+                     "startup replay must finish pendingWithdraw")
+        XCTAssertEqual(committed?["crash-2"]?["state"] as? String,
+                       "cancelled")
+        // The settled crash-1 job survives the restart finished,
+        // and reconciliation after restart stays idempotent.
+        if case .rust(let receipt) = RustRuntimeWiring.getJobResult(
+            key: created.taskId) {
+            XCTAssertEqual(receipt?.state, "finished")
+            XCTAssertEqual(receipt?.outcomeKind, "completed")
+        } else { XCTFail("get crash job after restart") }
+    }
 }
+
 
 /// Tiny locked box for listener test callbacks.
 final class LockedBox<T> {
