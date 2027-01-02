@@ -438,6 +438,41 @@ enum RustRuntimeWiring {
                 }
                 // Fall through with the withdraw settled; the
                 // transition below re-saves before mutating Rust.
+            } else if entry.pendingReopen == true {
+                // A previous reopen did not commit: reconcile
+                // against the Rust task state before anything
+                // else. Still terminal -> reopen now; already
+                // active -> the reopen landed pre-crash, commit
+                // without reopening a second time.
+                guard let target = entry.pendingReopenState,
+                      !target.isEmpty, !isTerminalState(target) else {
+                    return .failed(code: taskMapFailureCode)
+                }
+                switch taskStateResult(taskId: entry.rustId) {
+                case .rust(let rustState):
+                    switch rustState {
+                    case "approved", "done", "cancelled":
+                        switch taskReopenResult(taskId: entry.rustId, nowS: nowS) {
+                        case .rust: break
+                        case .unavailable: return .unavailable
+                        case .failed(let code): return .failed(code: code)
+                        }
+                    case "queued", "claimed", "reviewing", "needs_decision":
+                        break  // already reopened; do not reopen again
+                    default:
+                        return .failed(code: taskMapFailureCode)
+                    }
+                case .unavailable: return .unavailable
+                case .failed(let code): return .failed(code: code)
+                }
+                entry.state = target
+                entry.pendingReopen = nil; entry.pendingReopenState = nil
+                map[localId] = entry
+                if target == state {
+                    return saveTaskMap(map)  // commit; failure keeps pending on disk
+                }
+                // Fall through with the reopen settled; the
+                // transition below re-saves before mutating Rust.
             } else if entry.state == state {
                 return .rust(true)  // repeat transition: no-op
             }
@@ -446,6 +481,7 @@ enum RustRuntimeWiring {
                 // Persist pending first: if withdraw fails, the
                 // next mirror retries it instead of no-op success.
                 entry.state = state; entry.pendingWithdraw = true
+                entry.pendingReopen = nil; entry.pendingReopenState = nil
                 map[localId] = entry
                 if case .failed(let code) = saveTaskMap(map) { return .failed(code: code) }
                 switch taskWithdrawResult(taskId: entry.rustId, reason: state, nowS: nowS) {
@@ -458,8 +494,14 @@ enum RustRuntimeWiring {
                 return saveTaskMap(map)
             }
             if wasTerminal {
-                // Probe writability before reopening so a save
-                // failure surfaces before the Rust mutation.
+                // Persist the reopen intent before the Rust
+                // mutation: a crash/final-save failure after a
+                // successful reopen leaves pendingReopen on disk
+                // for startup/next-mirror reconciliation instead
+                // of a stale terminal entry that would reopen an
+                // already-queued task and fail forever.
+                entry.pendingReopen = true; entry.pendingReopenState = state
+                map[localId] = entry
                 if case .failed(let code) = saveTaskMap(map) { return .failed(code: code) }
                 switch taskReopenResult(taskId: entry.rustId, nowS: nowS) {
                 case .rust: break
@@ -468,6 +510,7 @@ enum RustRuntimeWiring {
                 }
             }
             entry.state = state; entry.pendingWithdraw = nil
+            entry.pendingReopen = nil; entry.pendingReopenState = nil
             map[localId] = entry
             return saveTaskMap(map)
         }
@@ -640,6 +683,7 @@ enum RustRuntimeWiring {
     static func taskStartResult(agentId: String, goal: String, projectId: String, nowS: UInt64) -> RustBridgeResult<String> { run { try $0.taskStart(agentId: agentId, goal: goal, projectId: projectId, nowS: nowS) } }
     static func taskWithdrawResult(taskId: String, reason: String?, nowS: UInt64) -> RustBridgeResult<Bool> { run { try $0.taskWithdraw(taskId: taskId, reason: reason, nowS: nowS); return true } }
     static func taskReopenResult(taskId: String, nowS: UInt64) -> RustBridgeResult<Bool> { run { try $0.taskReopen(taskId: taskId, nowS: nowS); return true } }
+    static func taskStateResult(taskId: String) -> RustBridgeResult<String?> { run { try $0.taskState(taskId: taskId) } }
     static func taskIdsResult() -> RustBridgeResult<[String]> { run { try $0.taskIds() } }
     static func handIsStoppedResult() -> RustBridgeResult<Bool> { run { try $0.handIsStopped() } }
     static func handEmergencyStopResult(atMs: Int64, actor: String) -> RustBridgeResult<Bool> { run { try $0.handEmergencyStop(atMs: atMs, actor: actor); return true } }
@@ -667,6 +711,7 @@ enum RustRuntimeWiring {
         _ = shutdownAsync()  // cancel pending, wake, join pool
         lock.lock(); handle = nil; rootPath = nil; startupResult = nil; lastFailureCode = nil; failureCount = 0; lock.unlock()
         taskMapWriteFailureForTests = false
+        taskMapSaveFailureCountdownForTests = nil
         RustRuntimeBridge.resetForTests()
     }
 }
