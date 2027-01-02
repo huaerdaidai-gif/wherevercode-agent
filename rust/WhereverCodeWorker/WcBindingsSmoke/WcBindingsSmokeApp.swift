@@ -15,6 +15,12 @@ import SwiftUI
 @main
 struct WcBindingsSmokeApp: App {
     init() {
+        // First-line marker: distinguishes "launch never reached app
+        // init" (no START in the console log) from a hang inside the
+        // smoke sequence below (START without OK/FAIL). Flushed so the
+        // marker survives a later hang killed by the CI alarm.
+        print("WC_BINDINGS_SMOKE_START")
+        fflush(stdout)
         do {
             let health = try coreHandleSmoke()
             print("WC_BINDINGS_SMOKE_OK \(health)")
@@ -38,6 +44,8 @@ struct WcBindingsSmokeApp: App {
 /// because `precondition` takes a non-throwing autoclosure.
 func coreHandleSmoke() throws -> String {
     let handle = try CoreHandle()
+    print("WC_BINDINGS_SMOKE_HANDLE_READY")
+    fflush(stdout)
     let handleId = try handle.handleId()
     precondition(handleId != 0, "handle id must be non-zero")
     let initialState = try handle.state()
