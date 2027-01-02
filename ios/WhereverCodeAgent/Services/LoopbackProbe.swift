@@ -24,8 +24,9 @@ public enum LoopbackProbe {
     }
 
     /// Production TCP entry for the Rust runtime block: when the
-    /// wiring registered `tcpProbe`, the Rust TCP frame transport
-    /// connects and sends a probe frame first. `.rust(true)` is
+    /// wiring registered `tcpProbe`, the Rust TCP transport does
+    /// a connect-only reachability check — no application payload
+    /// is injected into the probed service. `.rust(true)` is
     /// reachable; `.failed` records the fallback and the legacy
     /// NWConnection path below decides; `.unavailable`/no hook
     /// runs the legacy path directly (Rust not started).
