@@ -67,6 +67,16 @@ METHODS = [
     "channelMentionVerdict", "channelDedupOffer",
     "channelSequenceObserve",
     "encodeSignalFrame", "consumeSignalFrame",
+    "runtimeOpen", "runtimeStatus", "runtimeClose",
+    "runtimeHostSubmit", "runtimeHostRunNext", "runtimeHostCancel",
+    "runtimeHostPendingKeys", "runtimeAsyncSubmit", "runtimeAsyncGet",
+    "runtimeAsyncCancel", "runtimeAuditAppend", "runtimeTaskStart",
+    "runtimeTaskCount", "runtimeInboxOffer", "runtimeInboxOfferMention",
+    "runtimeHandSubmit", "runtimeHandEmergencyStop", "runtimeHandResetStop",
+    "runtimeGatewayDecide", "runtimeGatewaySetSubscription",
+    "runtimeGatewaySelect", "runtimeGatewayMarkHealth",
+    "runtimeTcpBind", "runtimeTcpRecv", "runtimeTcpConnect",
+    "runtimeTcpSend", "runtimeFrameRoundtrip",
 ]
 # Record fields: (field name, declared type) in both languages.
 FIELDS = [("kind", "TaskKind"), ("state", "TaskState")]

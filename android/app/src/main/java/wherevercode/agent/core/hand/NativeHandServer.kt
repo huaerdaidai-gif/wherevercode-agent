@@ -17,6 +17,7 @@ import javax.crypto.spec.SecretKeySpec
 import org.json.JSONArray
 import org.json.JSONObject
 import wherevercode.agent.core.security.DeviceKeys
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * Native Hand server: Kotlin replacement for the embedded-Python
@@ -61,6 +62,7 @@ class NativeHandServer(
     private val startedAt = System.currentTimeMillis()
     @Volatile private var serverSocket: ServerSocket? = null
     @Volatile private var running = false
+    @Volatile private var frameRecvRunning = false
     private var relay: RelayBridge? = null
     @Volatile var relayAddress: String = ""
         private set
@@ -129,9 +131,27 @@ class NativeHandServer(
                 }
             }
         }.apply { isDaemon = true; name = "native-hand-accept"; start() }
+        // Shadow Rust TCP frame listener beside the legacy server:
+        // loopback-only bind (ephemeral port) + recv loop with a
+        // short timeout so the runtime lock is never held long.
+        // Legacy accept loop above stays authoritative; no bind
+        // verdict (runtime uninitialised) means no shadow listener.
+        val bound = RustRuntimeRules.tcpBind("127.0.0.1:0", 256)
+        if (bound != null) {
+            frameRecvRunning = true
+            Thread {
+                while (running && frameRecvRunning) {
+                    val frame = RustRuntimeRules.tcpRecv(25L)
+                    if (frame == null) {
+                        try { Thread.sleep(25L) } catch (_: Exception) { }
+                    }
+                }
+            }.apply { isDaemon = true; name = "rust-frame-recv"; start() }
+        }
     }
 
     fun stop() {
+        frameRecvRunning = false
         running = false
         relay?.close(); relay = null
         try { serverSocket?.close() } catch (_: Exception) { }

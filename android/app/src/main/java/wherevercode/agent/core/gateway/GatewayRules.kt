@@ -19,6 +19,7 @@
 package wherevercode.agent.core.gateway
 
 import wherevercode.agent.rustcore.RustGatewayRules
+import wherevercode.agent.rustcore.RustRuntimeRules
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -210,6 +211,27 @@ object GatewayRules {
      * 之前处理，自定义规则不劫持本机/私网目的地。
      */
     fun decide(host: String, settings: GatewayRuleSettings): GatewayRuleHit {
+        val hit = decideLegacy(host, settings)
+        // Shadow comparison through the persistent Rust gateway
+        // (config + user suffix rules persisted, then decide);
+        // the legacy hit above stays authoritative and is never
+        // replaced by the shadow verdict. Suffix rules are passed
+        // reversed: Kotlin custom rules are first-match, Rust user
+        // rules are last-match.
+        RustRuntimeRules.gatewayDecide(
+            normalizeHost(host),
+            settings.cnDirect,
+            settings.foreignNode,
+            settings.adBlock,
+            settings.customRules
+                .filter { it.type == GatewayRuleType.DOMAIN_SUFFIX }
+                .asReversed()
+                .map { it.value to it.action.name },
+        )
+        return hit
+    }
+
+    private fun decideLegacy(host: String, settings: GatewayRuleSettings): GatewayRuleHit {
         val h = normalizeHost(host)
         if (h.isEmpty()) return GatewayRuleHit(GatewayRuleAction.NODE, "final:NODE(empty-host)")
         // Rust wc-gateway decide consumes the user suffix-rule

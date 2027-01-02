@@ -12,6 +12,7 @@ import wherevercode.agent.core.task.TaskOrigins
 import wherevercode.agent.core.task.TaskRecord
 import wherevercode.agent.core.task.TaskStates
 import wherevercode.agent.core.task.TaskStore
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * ControlPlane: the single entry point for user-sovereignty control
@@ -786,6 +787,15 @@ class ControlPlane(
                 reason = auditReason,
                 ts = nowEpochSeconds(),
             ),
+        )
+        // Dual-write into the persistent Rust audit ledger (ids and
+        // outcome only, never the caller reason text); legacy audit
+        // row above stays authoritative.
+        RustRuntimeRules.auditAppend(
+            nowEpochSeconds() * 1000,
+            actor,
+            action,
+            "$taskId:$operationId:ok=${result.ok}",
         )
     }
 

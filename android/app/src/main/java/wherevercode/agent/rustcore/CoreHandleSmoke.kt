@@ -93,6 +93,15 @@ fun runCoreHandleSmoke(): String {
         check(receipt.channelId == "chan-smoke") { "codec channel mismatch" }
         check(receipt.targets == listOf("muse2")) { "codec targets mismatch" }
         check(receipt.encodedLen > 4uL) { "codec frame too small" }
+        // Whole-runtime signal frame roundtrip through the
+        // production RustRuntimeRules session when initialised;
+        // no verdict (uninitialised) does not fail the smoke.
+        val framePayload = "frame-smoke".encodeToByteArray()
+        RustRuntimeRules.frameRoundtrip(framePayload)?.let { back ->
+            check(back.contentEquals(framePayload)) {
+                "runtime frame roundtrip mismatch"
+            }
+        }
         // Explicit logical close invalidates the handle; a second one
         // throws BindingException.AlreadyClosed rather than being
         // silently accepted. (Named closeHandle in the generated

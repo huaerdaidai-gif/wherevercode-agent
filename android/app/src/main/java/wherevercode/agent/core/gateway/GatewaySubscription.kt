@@ -22,6 +22,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /** 订阅导入的一个节点：名称 + 现有内核节点配置。id 不含凭据。 */
 data class GatewayNodeEntry(
@@ -703,7 +704,7 @@ object GatewayLatency {
         val pool = Executors.newFixedThreadPool(
             parallelism.coerceIn(1, 8),
         ) { r -> Thread(r, "gateway-latency").apply { isDaemon = true } }
-        return try {
+        val results = try {
             entries.map { entry ->
                 pool.submit(Callable {
                     runCatching {
@@ -729,6 +730,16 @@ object GatewayLatency {
         } finally {
             pool.shutdown()
         }
+        // Dual-write health into the persistent Rust gateway
+        // (index within this measured list, reachable = success);
+        // legacy latency results below stay authoritative.
+        val byId = results.associateBy { it.entryId }
+        entries.forEachIndexed { index, entry ->
+            RustRuntimeRules.gatewayMarkHealth(
+                index, byId[entry.id]?.latencyMs != null,
+            )
+        }
+        return results
     }
 }
 
@@ -783,6 +794,13 @@ class GatewayNodeSelector(
     /** 订阅更新后换节点集：手动/当前不在新集里则清掉对应偏好。 */
     fun replaceEntries(newEntries: List<GatewayNodeEntry>) {
         entries = newEntries
+        // Dual-write the applied subscription into the persistent
+        // Rust gateway: node names only, never URL or credentials.
+        if (newEntries.isNotEmpty()) {
+            RustRuntimeRules.gatewaySetSubscription(
+                "subscription", newEntries.map { it.name },
+            )
+        }
         if (manualId != null && newEntries.none { it.id == manualId }) manualId = null
         if (currentId != null && newEntries.none { it.id == currentId }) {
             currentId = manualId
@@ -908,6 +926,12 @@ class GatewayNodeSelector(
         log += GatewaySwitchRecord(clock(), currentId, id, reason)
         while (log.size > 100) log.removeAt(0)
         currentId = id
+        // Shadow comparison: persistent Rust gateway selection
+        // (failover vs plain select) read after the legacy switch;
+        // legacy currentId above stays authoritative.
+        RustRuntimeRules.gatewaySelect(
+            reason == GatewaySwitchReason.FAILOVER,
+        )
     }
 }
 
@@ -1168,6 +1192,11 @@ class GatewaySubscriptionUpdater(
             },
         )
         val ids = reconciled.map { it.id }.toSet()
+        // Import succeeded: dual-write node names only into the
+        // persistent Rust gateway (no URL, no node credentials).
+        RustRuntimeRules.gatewaySetSubscription(
+            "subscription", reconciled.map { it.name },
+        )
         return Result.Updated(
             state.copy(
                 nodes = reconciled,
