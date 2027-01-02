@@ -17,6 +17,7 @@ import wherevercode.agent.core.gateway.GatewayB2Runtime
 import wherevercode.agent.core.webseat.DutyPowerState
 import wherevercode.agent.core.webseat.KeepAliveGuard
 import wherevercode.agent.core.webseat.WebSeatEngine
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * Foreground service: keeps the agent process in the foreground class while
@@ -84,6 +85,11 @@ class AgentService : Service() {
         McpDispatchRuntime.restore(applicationContext)
         // B2 网关宿主：本 specialUse FGS 同进程托管（开关默认关，
         // 关时不启动代理/锁；开时恢复代理+覆盖，失败 fail-closed）。
+        // Whole Rust runtime session: root injected from filesDir
+        // (filesDir/wc-runtime, no tmpdir fallback); open eagerly
+        // and read status once. No verdict -> legacy paths only.
+        RustRuntimeRules.init(applicationContext)
+        RustRuntimeRules.status()
         GatewayB2Runtime.init(applicationContext)
         if (GatewayB2Runtime.isEnabled()) {
             GatewayB2Runtime.ensureApplied { }
@@ -129,6 +135,7 @@ class AgentService : Service() {
         stopForeground(STOP_FOREGROUND_REMOVE)
         GatewayB2Runtime.stop()
         McpDispatchRuntime.stop()
+        RustRuntimeRules.close()
         super.onDestroy()
     }
 

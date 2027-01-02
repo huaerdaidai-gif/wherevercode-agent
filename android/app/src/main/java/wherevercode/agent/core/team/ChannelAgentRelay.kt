@@ -12,6 +12,7 @@ import wherevercode.agent.core.mcp.HandEvent
 import wherevercode.agent.core.mcp.RemoteAgentChatPort
 import wherevercode.agent.core.mcp.RemoteTarget
 import wherevercode.agent.rustcore.RustChannelRules
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /** 一次 @ 中转的结果（供调用方写提示，不直接进频道）。 */
 enum class RelayStatus {
@@ -115,6 +116,16 @@ class ChannelAgentRelay(
                 seatId,
             )
         },
+    /**
+     * Whole-runtime verdict: persistent ChannelInbox dedup +
+     * ExecutorHost job + audit entry via RustRuntimeRules.
+     * false = duplicate, null = no core verdict, legacy set
+     * decides. Injectable for JVM tests.
+     */
+    private val rustRuntimeVerdict: (String, String, String, Long) -> Boolean? =
+        { channelId, messageId, seatId, nowMs ->
+            RustRuntimeRules.relayVerdict(channelId, messageId, seatId, nowMs)
+        },
 ) {
     /** 两组 id 共用一把锁（调用方传进来的集合本身也要同步访问，见下）。 */
     private val idLock = Any()
@@ -159,6 +170,25 @@ class ChannelAgentRelay(
                 message.id in relayedIds -> true
                 else -> when (
                     try {
+                        rustRuntimeVerdict(
+                            channelId,
+                            message.id,
+                            RELAY_CONSUMER_SEAT,
+                            (message.createdAtSeconds * 1000.0).toLong()
+                                .coerceAtLeast(0L),
+                        )
+                    } catch (_: Exception) {
+                        null
+                    } catch (_: LinkageError) {
+                        null
+                    }
+                ) {
+                    false -> {
+                        relayedIds += message.id
+                        true
+                    }
+                    true, null -> when (
+                    try {
                         rustSignalVerdict(
                             channelId,
                             message.id,
@@ -186,12 +216,25 @@ class ChannelAgentRelay(
                         relayedIds += message.id
                         false
                     }
+                    }
                 }
             }
         }
         if (alreadyHandled) return emptyList()
         val mentions = findMentions(message.text, agents)
         if (mentions.isEmpty()) return emptyList()
+        // Dual-write each mention hit into the persistent Rust
+        // ChannelInbox (per-agent seat); relay decision unchanged.
+        for (agent in mentions) {
+            RustRuntimeRules.inboxOfferMention(
+                channelId,
+                message.id,
+                message.agentId.ifBlank { "unknown" },
+                listOf(agent.agentId),
+                (message.createdAtSeconds * 1000.0).toLong().coerceAtLeast(0L),
+                agent.agentId,
+            )
+        }
         val trusted = try {
             isTrustedSender(message)
         } catch (_: Exception) {

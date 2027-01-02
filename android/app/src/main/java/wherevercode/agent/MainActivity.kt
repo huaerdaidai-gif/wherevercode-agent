@@ -118,6 +118,7 @@ import wherevercode.agent.core.agent.DeviceProbeResult
 import wherevercode.agent.core.agent.enabledAgents
 import wherevercode.agent.core.agent.setAgentEnabled
 import wherevercode.agent.core.agent.AgentSecretEdit
+import wherevercode.agent.core.screenleg.ScreenLegHost
 import wherevercode.agent.core.agent.AgentStore
 import wherevercode.agent.core.agent.AgentSecretReferencePolicy
 import wherevercode.agent.core.autonomy.AutonomyMode
@@ -892,6 +893,43 @@ class MainActivity : AppCompatActivity() {
     private var approvalTickerActive = false
     private val approvalTick = Runnable { tickApproval() }
 
+    /** Dangerous hand action awaiting in-app human approval:
+     * dialog shown once per confirmation id (exact action +
+     * package); approve/reject are explicit human taps. */
+    private var handConfirmDialogId: Long? = null
+    private val handConfirmHandler = Handler(Looper.getMainLooper())
+    private val handConfirmTick = Runnable { pollHandConfirmation() }
+
+    private fun pollHandConfirmation() {
+        if (isFinishing || isDestroyed) return
+        val pending = ScreenLegHost.pendingHandConfirmationForHuman()
+        if (pending == null) {
+            handConfirmDialogId = null
+        } else if (handConfirmDialogId != pending.id) {
+            handConfirmDialogId = pending.id
+            AlertDialog.Builder(this)
+                .setTitle("危险动作待批准")
+                .setMessage(
+                    "动作：${pending.action}\n" +
+                        "包名：${pending.packageName}\n" +
+                        "批准后 60 秒内重试一次有效，一次性消费；" +
+                        "拒绝后该动作不会执行。")
+                .setCancelable(false)
+                .setPositiveButton("批准一次") { _, _ ->
+                    ScreenLegHost.approveHandConfirmationByHuman(
+                        pending.id)
+                    handConfirmDialogId = null
+                }
+                .setNegativeButton("拒绝") { _, _ ->
+                    ScreenLegHost.rejectHandConfirmationByHuman(
+                        pending.id)
+                    handConfirmDialogId = null
+                }
+                .show()
+        }
+        handConfirmHandler.postDelayed(handConfirmTick, 1_000L)
+    }
+
     /** 控制台自动刷新 ticker：控制台打开时每 5 秒重读一次快照，切走即停。 */
     private val consoleHandler = Handler(Looper.getMainLooper())
     private var consoleTickerActive = false
@@ -1503,6 +1541,9 @@ class MainActivity : AppCompatActivity() {
         // 不占端口。进程被杀监听即停，下次启动再恢复。
         restoreWebhookListener()
         setContentView(R.layout.activity_main)
+        // Dangerous hand confirmation UI: poll for a pending
+        // request and surface approve/reject in-app.
+        window.decorView.post { pollHandConfirmation() }
         // 70 屏旗舰导航深链（双端组装第一轮）：FlagshipActivity 经 extra 指定
         // 要打开的既有入口；等首帧后再分发，保证各屏控制器已绑定完成。
         window.decorView.post { handleFlagshipEntryIntent(intent) }

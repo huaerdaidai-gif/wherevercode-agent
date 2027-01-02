@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * 阶段 B（WhereverCode 紧急开发）：直连远程 Hand 的传输。
@@ -357,6 +358,14 @@ class DirectTransport(
                 throw IOException("连接 ${peer.displayName}（${peer.host}:${peer.port}）失败：${e.message}，请检查设备在线且 Hand 在运行", e)
             }
         }
+        // Shadow frame roundtrip + loopback TCP connect/send
+        // beside the real connection (never to the peer itself:
+        // tcpLoopbackShadow only targets the locally bound Rust
+        // frame listener). Legacy connection stays authoritative.
+        val shadow = "direct-connect:${peer.host}:${peer.port}"
+            .encodeToByteArray()
+        RustRuntimeRules.frameRoundtrip(shadow)
+        RustRuntimeRules.tcpLoopbackShadow(shadow)
         return DirectTransportConnection(opened, peer)
     }
 
@@ -647,6 +656,12 @@ class DirectTransport(
             check(!started) { "该连接已开始接收回包，不能再发送请求：每连接只发一次请求信封" }
             check(requestBytes == null) { "该连接已发送过请求信封，不能重复发送" }
             requestBytes = bytes
+            // Shadow frame roundtrip + loopback TCP send of a
+            // bounded prefix beside the real envelope; the legacy
+            // send path (incoming flow) stays authoritative.
+            val shadow = bytes.copyOf(minOf(bytes.size, 4096))
+            RustRuntimeRules.frameRoundtrip(shadow)
+            RustRuntimeRules.tcpLoopbackShadow(shadow)
         }
 
         override fun incoming(): Flow<ByteArray> = flow {

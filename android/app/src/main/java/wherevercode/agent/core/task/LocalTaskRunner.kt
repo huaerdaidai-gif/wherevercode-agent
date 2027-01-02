@@ -16,6 +16,7 @@ import wherevercode.agent.brain.SkillRefiner
 import wherevercode.agent.core.team.RemoteMemberVerdict
 import wherevercode.agent.core.team.RemoteMemberVerdictClassifier
 import wherevercode.agent.core.team.classifyRemoteMemberOutput
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * Local task execution result. [summary] is the human-readable outcome
@@ -231,6 +232,10 @@ class LocalTaskRunner(
      */
     fun cancel(taskId: String): Boolean {
         if (executingTaskId != taskId) return false
+        // Dual-write cancellation into both Rust host ledgers; the
+        // legacy job cancellation below stays authoritative.
+        RustRuntimeRules.hostCancel(taskId)
+        RustRuntimeRules.asyncCancel(taskId)
         executingJob?.cancel()
         return true
     }
@@ -269,6 +274,16 @@ class LocalTaskRunner(
         if (scheduler.activeWorkCount() != 0) return
         val claimed = scheduler.claimTask(candidate.taskId, LOCAL_AGENT_ID) ?: return
         val started = scheduler.startTask(claimed.taskId) ?: return
+        // Dual-write the started task into the Rust host ledgers:
+        // durable host job (submit + dispatch through the
+        // validating executor) and async pool job. Legacy runner
+        // execution below stays authoritative.
+        val nowMs = System.currentTimeMillis()
+        val payload = started.title.ifBlank { started.taskId }
+            .encodeToByteArray()
+        RustRuntimeRules.hostSubmit(started.taskId, payload, nowMs = nowMs)
+        RustRuntimeRules.hostRunNext(nowMs)
+        RustRuntimeRules.asyncSubmit(started.taskId, payload, nowMs = nowMs)
         onTasksChanged?.invoke()
         // Publish job + task id BEFORE the execution can run: with a
         // plain launch, runTask could start (and a user cancel could
@@ -284,6 +299,8 @@ class LocalTaskRunner(
             // The job was cancelled: runTask already recorded the
             // task as cancelled. The loop must survive this.
         }
+        // Shadow-read the async ledger receipt after the legacy run.
+        RustRuntimeRules.asyncGet(started.taskId)
         executingJob = null
         executingTaskId = null
     }
@@ -309,6 +326,11 @@ class LocalTaskRunner(
             // 阶段 B：远程任务由 RemoteTaskPump 处理，见 listSkippedRemoteTasks。
             .filter { it.assignedAgentId == null || it.assignedAgentId == LOCAL_AGENT_ID }
             .minByOrNull { it.createdAt }
+            .also {
+                // Shadow comparison: durable Rust host pending keys
+                // read alongside the legacy pick; pick unchanged.
+                RustRuntimeRules.hostPending()
+            }
     }
 
     /**

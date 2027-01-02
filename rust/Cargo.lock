@@ -527,11 +527,15 @@ version = "0.1.0"
 dependencies = [
  "camino",
  "uniffi",
+ "wc-audit",
  "wc-channel",
  "wc-gateway",
+ "wc-hand",
+ "wc-protocol",
  "wc-runtime",
  "wc-storage",
  "wc-task-core",
+ "wc-task-server",
 ]
 
 [[package]]

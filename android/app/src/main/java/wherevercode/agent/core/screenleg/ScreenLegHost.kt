@@ -2,6 +2,7 @@ package wherevercode.agent.core.screenleg
 
 import org.json.JSONArray
 import org.json.JSONObject
+import wherevercode.agent.rustcore.RustRuntimeRules
 
 /**
  * Host tool surface for the screen leg: sealed-admin actions dispatched
@@ -65,6 +66,154 @@ object ScreenLegHost {
             return error("screen_bad_args", "$action 参数不合法")
         }
         val svc = ScreenLegAccessibilityService.instance
+        // Rust PersistentHand gate at the production entry, as an
+        // explicit verdict state machine (see [handGateDecision]):
+        // `denied` and `needs_confirmation` NEVER fall through to
+        // legacy dispatch; dangerous actions additionally fail
+        // closed on no verdict / unknown verdict / untrusted
+        // confirmation. Confirmation is trusted only when a human
+        // approved the exact pending action in-app via
+        // [approveHandConfirmationByHuman] -- an args
+        // confirm/confirmed boolean is caller input, never proof.
+        // Non-dangerous actions keep the legacy fallback on
+        // no/unknown verdict. Status/stop/reset are exempt so the
+        // stop can always be latched and cleared.
+        val packageName = args.optString("package").trim()
+            .ifBlank { svc?.targetPackage ?: "wherevercode.agent" }
+        return gatedHandle(
+            action = action,
+            packageName = packageName,
+            verdictProvider = { trustedConfirmed ->
+                RustRuntimeRules.handSubmit(
+                    System.currentTimeMillis(),
+                    "screenleg:$action:${System.nanoTime()}",
+                    "screenleg-host",
+                    action,
+                    packageName,
+                    dangerous = isDangerousHandAction(action),
+                    userConfirmed = trustedConfirmed,
+                )
+            },
+            legacy = { handleLegacy(action, args, svc) },
+        )
+    }
+
+    /**
+     * Gate wrapper around legacy dispatch. [legacy] is invoked
+     * only on an explicit allow decision; every block returns an
+     * error object without touching Accessibility/legacy code.
+     * Internal so integration tests can count legacy invocations.
+     */
+    internal fun gatedHandle(
+        action: String,
+        packageName: String,
+        nowMs: Long = System.currentTimeMillis(),
+        verdictProvider: (trustedConfirmed: Boolean) -> String?,
+        legacy: () -> JSONObject,
+    ): JSONObject {
+        if (action in RUST_HAND_GATE_EXEMPT) return legacy()
+        val dangerous = isDangerousHandAction(action)
+        // Atomic one-time claim BEFORE the verdict provider and
+        // legacy: a single synchronized check of exact
+        // action+package+TTL that also consumes the approval.
+        // Two concurrent requests can never both observe it;
+        // the loser gets trustedConfirmed=false and blocks as
+        // needs_confirmation. The approval is spent even if
+        // the verdict then denies / is unavailable (fail
+        // closed; a fresh human approval is required).
+        val trustedConfirmed = dangerous &&
+            ScreenHandConfirmation.claimApproved(action, packageName, nowMs)
+        val verdict = try {
+            verdictProvider(trustedConfirmed)
+        } catch (_: RuntimeException) {
+            // Judge exception == no verdict: dangerous fails
+            // closed below, non-dangerous keeps legacy fallback.
+            null
+        }
+        return when (handGateDecision(action, verdict, trustedConfirmed)) {
+            HandGateDecision.ALLOW_LEGACY -> legacy()
+            HandGateDecision.DENIED -> error(
+                "screen_hand_denied",
+                "Rust hand gate denied $action: $verdict",
+            )
+            HandGateDecision.NEEDS_CONFIRMATION -> {
+                val pending = ScreenHandConfirmation.request(
+                    action, packageName, nowMs)
+                error(
+                    "screen_hand_needs_confirmation",
+                    "危险动作 $action 须人工在 App 内批准后重试" +
+                        "（args confirm 布尔不算确认）",
+                ).put("needs_confirmation", true)
+                    .put("confirmation_id", pending.id)
+                    .put("confirmation_expires_at_ms",
+                        pending.expiresAtMs)
+                    .put("action", action)
+            }
+            HandGateDecision.GATE_UNAVAILABLE -> error(
+                "screen_hand_gate_unavailable",
+                "危险动作 $action 的 Rust hand gate 无判定" +
+                    "（未初始化/异常/未知 verdict），fail-closed 拒绝",
+            ).put("needs_confirmation", false).put("action", action)
+        }
+    }
+
+    internal enum class HandGateDecision {
+        ALLOW_LEGACY, NEEDS_CONFIRMATION, DENIED, GATE_UNAVAILABLE,
+    }
+
+    internal fun isDangerousHandAction(action: String): Boolean =
+        RUST_HAND_DANGEROUS.any { action.contains(it) }
+
+    internal fun handGateDecision(
+        action: String,
+        verdict: String?,
+        trustedConfirmed: Boolean,
+    ): HandGateDecision {
+        if (action in RUST_HAND_GATE_EXEMPT) {
+            return HandGateDecision.ALLOW_LEGACY
+        }
+        val v = verdict?.trim().orEmpty()
+        if (v.startsWith("denied")) return HandGateDecision.DENIED
+        if (v.startsWith("needs_confirmation")) {
+            return HandGateDecision.NEEDS_CONFIRMATION
+        }
+        if (!isDangerousHandAction(action)) {
+            // Compat fallback: executed / no verdict / unknown
+            // verdict never replace the legacy path here.
+            return HandGateDecision.ALLOW_LEGACY
+        }
+        // Dangerous: only an explicit allow verdict backed by a
+        // trusted human confirmation may reach legacy dispatch.
+        if (!v.startsWith("executed")) {
+            return HandGateDecision.GATE_UNAVAILABLE
+        }
+        return if (trustedConfirmed) HandGateDecision.ALLOW_LEGACY
+        else HandGateDecision.NEEDS_CONFIRMATION
+    }
+
+    /**
+     * Trusted confirmation entry: callable only from in-app UI
+     * (human tap in the App), never from a hand/screen action --
+     * no [handle] action maps to it, so a remote caller cannot
+     * approve its own dangerous action.
+     */
+    fun approveHandConfirmationByHuman(id: Long): Boolean =
+        ScreenHandConfirmation.approve(id, System.currentTimeMillis())
+
+    fun rejectHandConfirmationByHuman(id: Long): Boolean =
+        ScreenHandConfirmation.reject(id)
+
+    /** Pending request for the in-app approval UI (exact
+     * action + package the human is asked to approve). */
+    internal fun pendingHandConfirmationForHuman():
+        ScreenHandConfirmation.Pending? =
+        ScreenHandConfirmation.pending(System.currentTimeMillis())
+
+    private fun handleLegacy(
+        action: String,
+        args: JSONObject,
+        svc: ScreenLegAccessibilityService?,
+    ): JSONObject {
         if (action == "screen_status") {
             return JSONObject()
                 .put("connected", svc != null)
@@ -74,6 +223,14 @@ object ScreenLegHost {
                     svc?.lastObserveDiagnostics ?: JSONObject.NULL)
                 .put("pending_confirmation", svc?.pendingConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
                 .put("approved_confirmation", svc?.approvedConfirmation()?.let { pendingJson(it) } ?: JSONObject.NULL)
+                .put("pending_hand_confirmation",
+                    ScreenHandConfirmation.pending(
+                        System.currentTimeMillis())?.let {
+                        handPendingJson(it) } ?: JSONObject.NULL)
+                .put("approved_hand_confirmation",
+                    ScreenHandConfirmation.approved(
+                        System.currentTimeMillis())?.let {
+                        handPendingJson(it) } ?: JSONObject.NULL)
                 .put("last_approve_result", svc?.lastApproveResult ?: JSONObject.NULL)
                 .put("capture", ScreenCaptureManager.statusJson())
                 .put("clipboard_file_actions",
@@ -538,8 +695,25 @@ object ScreenLegHost {
                             .put("op", op)
                     }
                 }
-                "screen_stop" -> JSONObject().put("cancelled", svc.emergencyStopNow())
-                "screen_reset" -> JSONObject().put("reset", svc.resetByHumanNow())
+                "screen_stop" -> {
+                    ScreenHandConfirmation.clear()
+                    val cancelled = svc.emergencyStopNow()
+                    // Dual-write the latched stop into Rust
+                    // PersistentHand so the gate above denies
+                    // later actions across process restart.
+                    RustRuntimeRules.handEmergencyStop(
+                        System.currentTimeMillis(), "human",
+                    )
+                    JSONObject().put("cancelled", cancelled)
+                }
+                "screen_reset" -> {
+                    ScreenHandConfirmation.clear()
+                    val reset = svc.resetByHumanNow()
+                    RustRuntimeRules.handResetStop(
+                        System.currentTimeMillis(), "human",
+                    )
+                    JSONObject().put("reset", reset)
+                }
                 "screen_screenshot", "screen_capture" -> capture(action, svc) {
                     ScreenCaptureManager.screenshot(
                         svc, args.optInt("max_dimension", 1280))
@@ -911,8 +1085,25 @@ object ScreenLegHost {
         return result
     }
 
+    private val RUST_HAND_GATE_EXEMPT = setOf(
+        "screen_status", "screen_capture_status",
+        "screen_stop", "screen_reset",
+    )
+
+    private val RUST_HAND_DANGEROUS = listOf(
+        "uninstall", "delete", "pay", "install", "grant",
+        "force_stop", "kill", "clear_cache",
+    )
+
     private fun error(code: String, message: String): JSONObject =
         JSONObject().put("error", code).put("message", message)
+
+    private fun handPendingJson(
+        p: ScreenHandConfirmation.Pending,
+    ): JSONObject = JSONObject()
+        .put("id", p.id).put("action", p.action)
+        .put("package", p.packageName)
+        .put("expires_at_ms", p.expiresAtMs)
 
     private fun pendingJson(p: PendingConfirmation): JSONObject = JSONObject()
         .put("id", p.id).put("element", p.elementNumber).put("label", p.label)
@@ -949,4 +1140,97 @@ object ScreenLegHost {
             .put("diagnostics", obs.diagnostics)
             .put("elements", elements)
     }
+}
+
+/**
+ * Trusted, in-process confirmation for dangerous hand actions.
+ * A pending request is created when the gate blocks an action;
+ * only a human approving in-app ([ScreenLegHost
+ * .approveHandConfirmationByHuman]) arms a one-time approval for
+ * the exact action+package, consumed on the allowed retry.
+ * Caller-supplied args booleans never enter this registry.
+ * Emergency stop / reset clear both slots.
+ */
+internal object ScreenHandConfirmation {
+    data class Pending(
+        val id: Long,
+        val action: String,
+        val packageName: String,
+        val expiresAtMs: Long,
+    )
+
+    private var nextId = 1L
+    private var pendingSlot: Pending? = null
+    private var approvedSlot: Pending? = null
+
+    @Synchronized
+    fun request(action: String, packageName: String, nowMs: Long): Pending {
+        pending(nowMs)?.let {
+            if (it.action == action && it.packageName == packageName) {
+                return it
+            }
+        }
+        val created = Pending(nextId++, action, packageName,
+            nowMs + PENDING_TTL_MS)
+        pendingSlot = created
+        return created
+    }
+
+    @Synchronized
+    fun approve(id: Long, nowMs: Long): Boolean {
+        val current = pending(nowMs) ?: return false
+        if (current.id != id) return false
+        pendingSlot = null
+        approvedSlot = current.copy(expiresAtMs = nowMs + APPROVED_TTL_MS)
+        return true
+    }
+
+    @Synchronized
+    fun reject(id: Long): Boolean {
+        if (pendingSlot?.id == id) { pendingSlot = null; return true }
+        if (approvedSlot?.id == id) { approvedSlot = null; return true }
+        return false
+    }
+
+    @Synchronized
+    fun pending(nowMs: Long): Pending? {
+        val current = pendingSlot ?: return null
+        if (nowMs > current.expiresAtMs) { pendingSlot = null; return null }
+        return current
+    }
+
+    @Synchronized
+    fun approved(nowMs: Long): Pending? {
+        val current = approvedSlot ?: return null
+        if (nowMs > current.expiresAtMs) { approvedSlot = null; return null }
+        return current
+    }
+
+    /**
+     * Atomically claim the one-time approval: exact
+     * action+package+TTL checked and the slot consumed in
+     * this single synchronized operation, so concurrent
+     * callers cannot both pass (no has/consume window).
+     */
+    @Synchronized
+    fun claimApproved(
+        action: String,
+        packageName: String,
+        nowMs: Long,
+    ): Boolean {
+        val current = approved(nowMs) ?: return false
+        if (current.action != action ||
+            current.packageName != packageName) return false
+        approvedSlot = null
+        return true
+    }
+
+    @Synchronized
+    fun clear() {
+        pendingSlot = null
+        approvedSlot = null
+    }
+
+    private const val PENDING_TTL_MS = 60_000L
+    private const val APPROVED_TTL_MS = 60_000L
 }
