@@ -442,6 +442,28 @@ final class RustRuntimeWiringTests: XCTestCase {
             "screenshot", ["targetPackage": .string("wherevercode.agent")],
             "hand-shot-1"))
         XCTAssertFalse(stoppedOK)
+        // Non-Hand tools keep original approval semantics while
+        // Hand is stopped: no-approval tool still allowed, and a
+        // requires-approval tool still queues undecided instead
+        // of being denied by the Hand stop gate.
+        let stoppedAuditCount = store.auditTrail.filter {
+            $0.contains("HAND-STOPPED")
+        }.count
+        let readOK = await store.requestApproval(action: action(
+            "read_file", [:], "nonhand-read-1"))
+        XCTAssertTrue(readOK)
+        let queued = BrainAction(
+            tool: "write_file", args: [:],
+            requiresApproval: true, idempotencyKey: "nonhand-write-1")
+        let queuedOK = await store.requestApproval(action: queued)
+        XCTAssertFalse(queuedOK)
+        XCTAssertTrue(store.items.contains {
+            $0.action.idempotencyKey == "nonhand-write-1"
+                && $0.decision == nil
+        })
+        XCTAssertEqual(store.auditTrail.filter {
+            $0.contains("HAND-STOPPED")
+        }.count, stoppedAuditCount)
         if case .rust = RustRuntimeWiring.handResetStopResult(atMs: 11, actor: "test") {} else {
             XCTFail("hand reset")
         }
