@@ -1047,5 +1047,84 @@ class TestA2A(ServerMixin, unittest.TestCase):
             ws.close()
 
 
+
+
+class TestCoordinatorCancelCascade(unittest.TestCase):
+    """Regression: cancelling a REVIEWING/SUBMITTED parent must
+    cascade-cancel open pack/review children in the same
+    transaction, clearing lease/claim/reservation/rework/cancel
+    flags and app_seat_dispatches, without touching terminal
+    children."""
+
+    def _seed(self, store, parent_state):
+        now = time.time()
+        cols = ("task_id, project_id, kind, parent_id, title, goal,"
+                " state, lease_until, claimed_by_id, claimed_by_name,"
+                " reserved_for_id, reserved_until, cancel_pending,"
+                " created_at, updated_at")
+        rows = [
+            ("parent", "p", "work", None, "parent", "g",
+             parent_state, now + 3600, "chair", "Chair",
+             "chair", now + 3600, 1, now, now),
+            ("pack-child", "p", "pack", "parent", "pack", "g",
+             "claimed", now + 3600, "chair", "Chair",
+             "chair", now + 3600, 1, now, now),
+            ("review-child", "p", "review", "parent", "review", "g",
+             "queued", None, None, None,
+             "gpt", now + 3600, 0, now, now),
+            ("done-child", "p", "review", "parent", "done", "g",
+             "done", None, None, None,
+             None, None, 0, now, now),
+        ]
+        store._conn.executemany(
+            f"INSERT INTO tasks ({cols}) VALUES"
+            " (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        store._conn.executemany(
+            "INSERT INTO app_seat_dispatches"
+            " (task_id, agent_id, cloud_channel_id, status,"
+            "  created_at) VALUES (?,?,?,?,?)",
+            [("parent", "chair", "p", "sent", now),
+             ("pack-child", "chair", "p", "pending", now),
+             ("review-child", "gpt", "p", "blocked", now),
+             ("done-child", "gpt", "p", "sent", now)])
+        store._conn.commit()
+
+    def _check(self, parent_state):
+        tmp = tempfile.TemporaryDirectory()
+        store = Store(os.path.join(tmp.name, "v5.db"))
+        try:
+            self._seed(store, parent_state)
+            store.coordinator_cancel_task(
+                "chair", "parent", "duplicate cleanup",
+                unrestricted=True)
+            for tid in ("parent", "pack-child", "review-child"):
+                row = store._row(tid)
+                self.assertEqual(row["state"], "cancelled", tid)
+                self.assertIsNone(row["lease_until"], tid)
+                self.assertIsNone(row["claimed_by_id"], tid)
+                self.assertIsNone(row["reserved_for_id"], tid)
+                self.assertIsNone(row["reserved_until"], tid)
+                self.assertEqual(row["cancel_pending"], 0, tid)
+                status = store._conn.execute(
+                    "SELECT status FROM app_seat_dispatches"
+                    " WHERE task_id=?", (tid,)).fetchone()[0]
+                self.assertEqual(status, "cancelled", tid)
+            done = store._row("done-child")
+            self.assertEqual(done["state"], "done")
+            status = store._conn.execute(
+                "SELECT status FROM app_seat_dispatches"
+                " WHERE task_id='done-child'").fetchone()[0]
+            self.assertEqual(status, "sent")
+        finally:
+            store.close()
+            tmp.cleanup()
+
+    def test_cancel_reviewing_parent_cascades(self):
+        self._check("reviewing")
+
+    def test_cancel_submitted_parent_cascades(self):
+        self._check("submitted")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
