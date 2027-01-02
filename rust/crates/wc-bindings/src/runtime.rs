@@ -715,6 +715,21 @@ impl RuntimeHandle {
             .map_err(|_| BindingError::InvalidArgument)
     }
 
+    /// Read-only task state for crash reconciliation: `None` when
+    /// the id is unknown/deleted, otherwise the canonical wire
+    /// name (queued/claimed/reviewing/approved/needs_decision/
+    /// done/cancelled). Lets the shell distinguish "reopen already
+    /// landed" from "reopen not yet run" after a crash.
+    pub fn task_state(&self, task_id: String) -> Result<Option<String>, BindingError> {
+        let inner = self.lock()?;
+        Ok(inner
+            .tasks
+            .service()
+            .get(&task_id)
+            .filter(|record| !record.is_deleted())
+            .map(|record| record.state().as_str().to_string()))
+    }
+
     pub fn task_ids(&self) -> Result<Vec<String>, BindingError> {
         let inner = self.lock()?;
         Ok(inner
@@ -1085,7 +1100,12 @@ mod tests {
             let task_id = runtime
                 .task_start("muse4".into(), "goal".into(), "proj".into(), 1_000)
                 .expect("task");
-            assert_eq!(runtime.task_ids().expect("ids"), vec![task_id]);
+            assert_eq!(runtime.task_ids().expect("ids"), vec![task_id.clone()]);
+            assert_eq!(
+                runtime.task_state(task_id.clone()).expect("state"),
+                Some("queued".to_string())
+            );
+            assert_eq!(runtime.task_state("missing".into()).expect("missing"), None);
             runtime
                 .gateway_set_user_rules(vec![RuntimeGatewayRule {
                     suffix: "example.com".into(),
