@@ -88,12 +88,110 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
             lock.unlock()
             return
         }
-        _items[idx].decision = approve
-        let verb = approve ? "APPROVED" : "REJECTED"
-        let tool = _items[idx].action.tool
-        _auditTrail.insert("[\(verb)] \(tool) (id=\(actionId))", at: 0)
+        let action = _items[idx].action
+        lock.unlock()
+        // A user-approved Hand command still goes through the Rust
+        // persistent Hand gate (stop/password/own-app policy); a
+        // Rust denial overrides the approval, a Rust failure falls
+        // back to the legacy decision and is recorded.
+        var effective = approve
+        if approve, !submitApprovedHand(action, userConfirmed: true) {
+            effective = false
+        }
+        lock.lock()
+        guard let idx2 = _items.firstIndex(where: { $0.id == actionId }) else {
+            lock.unlock()
+            return
+        }
+        _items[idx2].decision = effective
+        let verb = effective ? "APPROVED" : "REJECTED"
+        _auditTrail.insert("[\(verb)] \(action.tool) (id=\(actionId))", at: 0)
         lock.unlock()
         notifyObservers()
+    }
+
+    /// Map a BrainAction to a Rust Hand command, or nil when the
+    /// tool is not a Hand (screen/device) command. Only the five
+    /// Hand action kinds cross; everything else stays legacy.
+    static func handCommand(for action: BrainAction)
+        -> (kind: String, x: UInt32, y: UInt32, text: String,
+            target: String, password: Bool)? {
+        func str(_ keys: [String]) -> String {
+            for k in keys {
+                if case .string(let v)? = action.args[k] { return v }
+            }
+            return ""
+        }
+        func num(_ keys: [String]) -> UInt32 {
+            for k in keys {
+                if case .number(let v)? = action.args[k], v >= 0 {
+                    return UInt32(min(v, Double(UInt32.max)))
+                }
+                if case .string(let v)? = action.args[k],
+                   let n = UInt32(v) { return n }
+            }
+            return 0
+        }
+        func flag(_ keys: [String]) -> Bool {
+            for k in keys {
+                if case .bool(let v)? = action.args[k] { return v }
+            }
+            return false
+        }
+        let tool = action.tool.lowercased()
+        let target = str(["targetPackage", "package", "bundleId", "app"])
+        let password = flag(["passwordField", "isPassword"])
+        if tool.contains("screenshot") || tool.contains("screen_capture") {
+            return ("screenshot", 0, 0, "", target, password)
+        }
+        if tool.contains("open_app") || tool.contains("launch_app")
+            || tool.contains("openapp") {
+            return ("open_app", 0, 0, "", target, password)
+        }
+        if tool.contains("input_text") || tool.contains("type_text")
+            || tool.contains("inputtext") {
+            return ("input_text", 0, 0, str(["text", "value", "input"]),
+                    target, password)
+        }
+        if tool.contains("activate_control") || tool.contains("activatecontrol") {
+            return ("activate_control", 0, 0, str(["label", "text", "name"]),
+                    target, password)
+        }
+        if tool.contains("tap") || tool.contains("click") {
+            return ("tap", num(["x"]), num(["y"]), "", target, password)
+        }
+        return nil
+    }
+
+    /// Route an approved Hand command through the Rust persistent
+    /// Hand service. Returns false only on an explicit Rust
+    /// denial / needs-confirmation (fail-closed); unavailable or
+    /// failed Rust keeps the legacy approval and records the
+    /// fallback. Non-Hand tools are not submitted.
+    @discardableResult
+    func submitApprovedHand(_ action: BrainAction,
+                            userConfirmed: Bool) -> Bool {
+        guard let cmd = Self.handCommand(for: action),
+              let hook = RustRuntimeBridge.hooks.handSubmit else {
+            return true
+        }
+        let dangerous = AutonomyPolicy.isHighRisk(tool: action.tool)
+        switch hook(action.idempotencyKey, cmd.kind, cmd.x, cmd.y,
+                    cmd.text, cmd.target, cmd.password, dangerous,
+                    userConfirmed) {
+        case .rust(let outcome):
+            if outcome.hasPrefix("executed:") {
+                recordAudit("[HAND-EXECUTED] \(action.tool) (key=\(action.idempotencyKey))")
+                return true
+            }
+            recordAudit("[HAND-DENIED \(outcome)] \(action.tool) (key=\(action.idempotencyKey))")
+            return false
+        case .unavailable:
+            return true
+        case .failed(let code):
+            RustRuntimeBridge.recordFallback(code: code)
+            return true
+        }
     }
 
     public func recordAudit(_ entry: String) {
@@ -140,7 +238,7 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
         if AutonomyPolicy.shouldAutoApprove() {
             if AutonomyPolicy.isAutoApprovable(tool: action.tool) {
                 recordAudit("[AUTO-APPROVED autonomyFull] \(action.tool) (key=\(action.idempotencyKey))")
-                return true
+                return submitApprovedHand(action, userConfirmed: false)
             }
             let reason = AutonomyPolicy.isHighRisk(tool: action.tool) ? "HIGH-RISK" : "NOT-ALLOWLISTED"
             recordAudit("[\(reason) manual-approval-required] \(action.tool) (key=\(action.idempotencyKey))")
@@ -149,7 +247,9 @@ public final class InteractiveApprovalStore: ObservableObject, ApprovalGate, @un
         }
         // 监督模式保持原语义：调用方标记无需审批的动作直接放行，
         // 需审批的动作入队等用户确认，不自动批准。
-        guard action.requiresApproval else { return true }
+        guard action.requiresApproval else {
+            return submitApprovedHand(action, userConfirmed: false)
+        }
         enqueue(action)
         return false
     }
